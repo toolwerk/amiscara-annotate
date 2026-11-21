@@ -89,10 +89,14 @@ targets:
   AmiscaraAnnotateTests:
     type: bundle.unit-test
     platform: macOS
-    # Reine Logik ohne Host-App: die Kachelaufteilung.
+    # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen und Warteschlange,
+    # gerendert von einer Attrappe (TileRenderer).
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
+      - path: AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
+      - path: AmiscaraAnnotate/TileView/TileRenderQueue.swift
+      - path: AmiscaraAnnotate/Document/CoreError.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests
