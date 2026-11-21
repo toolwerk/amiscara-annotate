@@ -97,4 +97,119 @@ do {
     fail("\(error)")
 }
 
+// --- Dateizugriff der Bibliothek: Foreign Trait aus Swift (docs/spikes/icloud.md) ---
+
+/// Bibliothek im Speicher: erfüllt `LibraryFiles` so, wie es die Versuchs-App und
+/// später die echte Hülle tun, nur ohne Dateisystem.
+final class MemoryFiles: LibraryFiles, @unchecked Sendable {
+    private let guardLock = NSLock()
+    private var contents: [String: Data] = [:]
+    /// Pfade, die als nicht geladen gemeldet werden, bis sie geladen sind.
+    private var evicted: Set<String> = []
+    /// Pfade, deren Lesen mit `NotFound` fehlschlägt (Datei zwischen Auflisten und Lesen weg).
+    private var vanished: Set<String> = []
+    private(set) var downloads: [String] = []
+
+    init(evicted: [String: Data] = [:]) {
+        for (path, data) in evicted {
+            contents[path] = data
+            self.evicted.insert(path)
+        }
+    }
+
+    /// Lässt das Lesen dieses Pfads mit `NotFound` fehlschlagen, wie eine Datei, die
+    /// zwischen Auflisten und Lesen verschwindet.
+    func letVanish(_ path: String) {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        vanished.insert(path)
+    }
+
+    func list() throws -> [FileEntry] {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        return contents.keys.sorted().map { path in
+            let away = evicted.contains(path)
+            return FileEntry(
+                path: path,
+                size: away ? 0 : UInt64(contents[path]?.count ?? 0),
+                state: away ? .notDownloaded : .local)
+        }
+    }
+
+    func readFrom(path: String, offset: UInt64) throws -> Data {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        if vanished.contains(path) { throw FileAccessError.NotFound }
+        guard let data = contents[path] else { throw FileAccessError.NotFound }
+        if evicted.contains(path) { throw FileAccessError.NotDownloaded }
+        let from = min(Int(offset), data.count)
+        return data.subdata(in: from..<data.count)
+    }
+
+    func append(path: String, data: Data) throws {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        contents[path, default: Data()].append(data)
+    }
+
+    func startDownload(path: String) throws {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        downloads.append(path)
+        evicted.remove(path)
+    }
+}
+
+func tail(_ snapshot: LibrarySnapshot, _ path: String) -> LogTail {
+    guard let log = snapshot.logs.first(where: { $0.path == path }) else {
+        fail("kein Log \(path) im Abbild")
+    }
+    return log
+}
+
+func state(_ snapshot: LibrarySnapshot, _ path: String) -> FileState {
+    guard let file = snapshot.files.first(where: { $0.path == path }) else {
+        fail("keine Datei \(path) im Abbild")
+    }
+    return file.state
+}
+
+do {
+    let files = MemoryFiles()
+    let library = AnnotateLibrary(files: files)
+    let written = try library.appendLine(path: "log/probe/a.txt", text: "erste Zeile")
+    guard tail(written, "log/probe/a.txt").lines == ["erste Zeile"] else {
+        fail("Zeile fehlt: \(tail(written, "log/probe/a.txt").lines)")
+    }
+    guard state(written, "log/probe/a.txt") == .local else { fail("Log nicht lokal") }
+
+    // Ein ausgelagertes Log wird genau einmal angefordert und steht dabei als geladen werdend da.
+    let away = MemoryFiles(evicted: ["log/fremd/a.txt": Data("fremd\n".utf8)])
+    let awayLibrary = AnnotateLibrary(files: away)
+    let first = try awayLibrary.refresh()
+    guard state(first, "log/fremd/a.txt") == .downloading else {
+        fail("ausgelagertes Log nicht als geladen werdend: \(state(first, "log/fremd/a.txt"))")
+    }
+    guard away.downloads == ["log/fremd/a.txt"] else { fail("Anforderungen \(away.downloads)") }
+    let second = try awayLibrary.refresh()
+    guard away.downloads == ["log/fremd/a.txt"] else {
+        fail("zweite Anforderung: \(away.downloads)")
+    }
+    guard tail(second, "log/fremd/a.txt").lines == ["fremd"] else {
+        fail("Zeile nach dem Laden fehlt: \(tail(second, "log/fremd/a.txt").lines)")
+    }
+
+    // Ein in Swift geworfenes NotFound bricht den Durchlauf nicht ab.
+    let gone = MemoryFiles()
+    let goneLibrary = AnnotateLibrary(files: gone)
+    _ = try goneLibrary.appendLine(path: "log/probe/a.txt", text: "eins")
+    try gone.append(path: "log/probe/a.txt", data: Data("zwei\n".utf8))
+    gone.letVanish("log/probe/a.txt")
+    let after = try goneLibrary.refresh()
+    guard after.logs.isEmpty else { fail("verschwundenes Log noch im Abbild") }
+} catch {
+    fail("Bibliothek: \(error)")
+}
+
 print("annotate-ffi ok: \(version)")

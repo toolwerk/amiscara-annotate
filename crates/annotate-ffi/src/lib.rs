@@ -221,3 +221,256 @@ impl AnnotateDocument {
         Ok(self.inner.render_tile(&request.into())?.into())
     }
 }
+
+/// Whether a file of the library lies on the device, mirrors `annotate_core::FileState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileState {
+    /// The content lies on the device and can be read.
+    Local,
+    /// Only the placeholder lies on the device, the content has to be fetched.
+    NotDownloaded,
+    /// The download has been asked for and has not arrived yet.
+    Downloading,
+}
+
+impl From<annotate_core::FileState> for FileState {
+    fn from(state: annotate_core::FileState) -> Self {
+        match state {
+            annotate_core::FileState::Local => Self::Local,
+            annotate_core::FileState::NotDownloaded => Self::NotDownloaded,
+            annotate_core::FileState::Downloading => Self::Downloading,
+        }
+    }
+}
+
+impl From<FileState> for annotate_core::FileState {
+    fn from(state: FileState) -> Self {
+        match state {
+            FileState::Local => Self::Local,
+            FileState::NotDownloaded => Self::NotDownloaded,
+            FileState::Downloading => Self::Downloading,
+        }
+    }
+}
+
+/// One file of the library, mirrors `annotate_core::FileEntry`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileEntry {
+    /// Path relative to the root of the library, parts separated by `/`.
+    pub path: String,
+    /// Size in bytes, `0` while the file is not downloaded.
+    pub size: u64,
+    pub state: FileState,
+}
+
+impl From<annotate_core::FileEntry> for FileEntry {
+    fn from(entry: annotate_core::FileEntry) -> Self {
+        Self {
+            path: entry.path,
+            size: entry.size,
+            state: entry.state.into(),
+        }
+    }
+}
+
+impl From<FileEntry> for annotate_core::FileEntry {
+    fn from(entry: FileEntry) -> Self {
+        Self {
+            path: entry.path,
+            size: entry.size,
+            state: entry.state.into(),
+        }
+    }
+}
+
+/// Error of a file access, mirrors `annotate_core::FileError`.
+///
+/// Not flat: the shell throws it from its own implementation of [`LibraryFiles`], so every
+/// case has to arrive on the Rust side as itself.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum FileAccessError {
+    /// No file lies at this path.
+    NotFound,
+    /// The file is known but its content is not on the device yet.
+    NotDownloaded,
+    /// Any other failure of the file system or of the shell.
+    Io { detail: String },
+}
+
+impl From<annotate_core::FileError> for FileAccessError {
+    fn from(err: annotate_core::FileError) -> Self {
+        use annotate_core::FileError as E;
+        match err {
+            E::NotFound => Self::NotFound,
+            E::NotDownloaded => Self::NotDownloaded,
+            E::Io(detail) => Self::Io { detail },
+        }
+    }
+}
+
+impl From<FileAccessError> for annotate_core::FileError {
+    fn from(err: FileAccessError) -> Self {
+        match err {
+            FileAccessError::NotFound => Self::NotFound,
+            FileAccessError::NotDownloaded => Self::NotDownloaded,
+            FileAccessError::Io { detail } => Self::Io(detail),
+        }
+    }
+}
+
+/// An error the shell did not declare (any other exception in Swift) becomes `Io`.
+impl From<uniffi::UnexpectedUniFFICallbackError> for FileAccessError {
+    fn from(err: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Io { detail: err.reason }
+    }
+}
+
+impl std::fmt::Display for FileAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        annotate_core::FileError::from(self.clone()).fmt(f)
+    }
+}
+
+impl std::error::Error for FileAccessError {}
+
+/// File access of one library, implemented by the shell (Swift: protocol `LibraryFiles`).
+///
+/// Mirrors `annotate_core::LibraryFiles`. The core calls these methods while it holds its
+/// own lock, so an implementation must never call back into [`AnnotateLibrary`].
+#[uniffi::export(foreign)]
+pub trait LibraryFiles: Send + Sync {
+    /// All files of the library, folders walked recursively, folders themselves left out.
+    fn list(&self) -> Result<Vec<FileEntry>, FileAccessError>;
+
+    /// Reads the file from `offset` to its end.
+    fn read_from(&self, path: String, offset: u64) -> Result<Vec<u8>, FileAccessError>;
+
+    /// Appends `data` to the file, creating it and its folders if needed. The bytes are on
+    /// the disk when the call returns.
+    fn append(&self, path: String, data: Vec<u8>) -> Result<(), FileAccessError>;
+
+    /// Asks the system to fetch the content of an evicted file.
+    fn start_download(&self, path: String) -> Result<(), FileAccessError>;
+}
+
+/// Passes the foreign trait through to the core, the only place that converts the types.
+struct ForeignFiles {
+    files: Arc<dyn LibraryFiles>,
+}
+
+impl annotate_core::LibraryFiles for ForeignFiles {
+    fn list(&self) -> Result<Vec<annotate_core::FileEntry>, annotate_core::FileError> {
+        Ok(self
+            .files
+            .list()?
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<_>>())
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, annotate_core::FileError> {
+        Ok(self.files.read_from(path.to_owned(), offset)?)
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), annotate_core::FileError> {
+        Ok(self.files.append(path.to_owned(), data.to_vec())?)
+    }
+
+    fn start_download(&self, path: &str) -> Result<(), annotate_core::FileError> {
+        Ok(self.files.start_download(path.to_owned())?)
+    }
+}
+
+/// Last lines of one log file, mirrors `annotate_core::LogTail`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LogTail {
+    /// Path of the log file relative to the root of the library.
+    pub path: String,
+    /// The last lines that have been read, oldest first, at most 20.
+    pub lines: Vec<String>,
+    /// Offset of the first byte that has not been read yet.
+    pub read_offset: u64,
+}
+
+impl From<annotate_core::LogTail> for LogTail {
+    fn from(tail: annotate_core::LogTail) -> Self {
+        Self {
+            path: tail.path,
+            lines: tail.lines,
+            read_offset: tail.read_offset,
+        }
+    }
+}
+
+impl From<LogTail> for annotate_core::LogTail {
+    fn from(tail: LogTail) -> Self {
+        Self {
+            path: tail.path,
+            lines: tail.lines,
+            read_offset: tail.read_offset,
+        }
+    }
+}
+
+/// What the library looks like right now, mirrors `annotate_core::LibrarySnapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LibrarySnapshot {
+    /// All files, sorted by path.
+    pub files: Vec<FileEntry>,
+    /// One entry per log file that has been read, sorted by path.
+    pub logs: Vec<LogTail>,
+}
+
+impl From<annotate_core::LibrarySnapshot> for LibrarySnapshot {
+    fn from(snapshot: annotate_core::LibrarySnapshot) -> Self {
+        Self {
+            files: snapshot.files.into_iter().map(Into::into).collect(),
+            logs: snapshot.logs.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<LibrarySnapshot> for annotate_core::LibrarySnapshot {
+    fn from(snapshot: LibrarySnapshot) -> Self {
+        Self {
+            files: snapshot.files.into_iter().map(Into::into).collect(),
+            logs: snapshot.logs.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// One library of the app, wraps `annotate_core::Library`.
+#[derive(uniffi::Object)]
+pub struct AnnotateLibrary {
+    inner: annotate_core::Library,
+}
+
+#[uniffi::export]
+impl AnnotateLibrary {
+    /// Opens a library on the file access `files` of the shell.
+    #[uniffi::constructor]
+    pub fn new(files: Arc<dyn LibraryFiles>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: annotate_core::Library::new(Arc::new(ForeignFiles { files })),
+        })
+    }
+
+    /// Lists the library and reads what came in since the last refresh.
+    pub fn refresh(&self) -> Result<LibrarySnapshot, FileAccessError> {
+        Ok(self.inner.refresh()?.into())
+    }
+
+    /// Appends `text` as one line to the log file at `path` and refreshes afterwards.
+    pub fn append_line(
+        &self,
+        path: String,
+        text: String,
+    ) -> Result<LibrarySnapshot, FileAccessError> {
+        Ok(self.inner.append_line(&path, &text)?.into())
+    }
+
+    /// Asks the system to fetch the content of the file at `path`.
+    pub fn download(&self, path: String) -> Result<(), FileAccessError> {
+        Ok(self.inner.download(&path)?)
+    }
+}
