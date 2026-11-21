@@ -50,6 +50,7 @@ targets:
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileRenderQueue.swift
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreBridge.swift
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreError.swift
       - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
         optional: true
     dependencies:
