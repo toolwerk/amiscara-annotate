@@ -23,8 +23,9 @@ def read(path, fps):
         missing = {"modus", "bild", "abstand", "schritt"} - set(reader.fieldnames or [])
         if missing:
             raise ValueError(f"Spalten fehlen: {', '.join(sorted(missing))}")
-        for number, row in enumerate(reader, start=2):
-            if row.get(None):
+        for row in reader:
+            number = reader.line_num
+            if any((extra or "").strip() for extra in row.get(None) or []):
                 # Ein Komma als Dezimalzeichen ohne Anführungszeichen zerlegt die Zeile.
                 print(
                     f"Zeile {number}: zu viele Felder (Komma als Dezimalzeichen? Punkt verwenden), übersprungen",
