@@ -42,9 +42,10 @@ check_workflows() {
   shopt -s nullglob
   for f in .github/workflows/*.yml .github/workflows/*.yaml; do
     hit=$(awk '
-      /^[[:space:]]*#/ { next }
-      /^jobs:/ { exit }
-      /(^|[^[:alnum:]_-])(push|pull_request|pull_request_target)([^[:alnum:]_-]|$)/ {
+      /^[^[:space:]#]/ { injobs = ($0 ~ /^jobs:/); inname = ($0 ~ /^name:/) }
+      injobs || inname { next }
+      { line = $0; sub(/#.*/, "", line) }
+      line ~ /(^|[^[:alnum:]_-])(push|pull_request|pull_request_target)([^[:alnum:]_-]|$)/ {
         print FILENAME ":" FNR ": " $0
       }
     ' "$f")
