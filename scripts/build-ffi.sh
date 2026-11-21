@@ -36,7 +36,7 @@ if ! command -v rustup >/dev/null 2>&1; then
   exit 1
 fi
 if ! xcodebuild -version >/dev/null 2>&1; then
-  echo "build-ffi.sh: Xcode fehlt (xcodebuild). Installation: Xcode aus dem App Store." >&2
+  echo "build-ffi.sh: xcodebuild läuft nicht. Xcode aus dem App Store installieren, bei installiertem Xcode: sudo xcode-select -s /Applications/Xcode.app" >&2
   exit 1
 fi
 
@@ -69,10 +69,11 @@ done
 build_target "$IOS_TARGET" "$IOS_SDK"
 build_target "$SIM_TARGET" "$SIM_SDK"
 
-lib() { echo "$ROOT/target/$1/$PROFILE_DIR/libannotate_ffi.a"; }
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+lib() { echo "$TARGET_DIR/$1/$PROFILE_DIR/libannotate_ffi.a"; }
 
 OUT="$ROOT/apps/AmiscaraAnnotate/Generated"
-WORK="$ROOT/target/ffi"
+WORK="$TARGET_DIR/ffi"
 rm -rf "$WORK"
 mkdir -p "$WORK/macos" "$WORK/swift" "$WORK/headers"
 

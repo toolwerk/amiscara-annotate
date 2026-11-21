@@ -38,6 +38,9 @@ if command -v rustup >/dev/null 2>&1; then
   if [ "$(uname -s)" = "Darwin" ]; then
     rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
   fi
+elif [ "$(uname -s)" = "Darwin" ]; then
+  echo "rustup fehlt. Auf dem Mac braucht der Build die Rust-Ziele für macOS und iOS: https://rustup.rs" >&2
+  exit 1
 else
   echo "Warnung: rustup fehlt, rustfmt und clippy müssen selbst vorhanden sein." >&2
 fi

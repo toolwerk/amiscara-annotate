@@ -26,7 +26,7 @@ if ! command -v cargo-deny >/dev/null 2>&1; then
 fi
 if [ "$(uname -s)" = "Darwin" ]; then
   if ! xcodebuild -version >/dev/null 2>&1; then
-    echo "check.sh: xcodebuild fehlt. Installation: Xcode aus dem App Store." >&2
+    echo "check.sh: xcodebuild läuft nicht. Xcode aus dem App Store installieren, bei installiertem Xcode: sudo xcode-select -s /Applications/Xcode.app" >&2
     exit 1
   fi
   if ! command -v swiftc >/dev/null 2>&1; then
