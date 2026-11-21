@@ -1,0 +1,51 @@
+{
+  "sourceLanguage" : "de",
+  "strings" : {
+    "Amiscara Annotate" : {
+      "shouldTranslate" : false
+    },
+    "Das PDF lässt sich nicht öffnen" : {
+
+    },
+    "Das PDF lässt sich nicht öffnen: %@" : {
+
+    },
+    "Die Datei ist kein lesbares PDF." : {
+
+    },
+    "Die Datei lässt sich nicht lesen." : {
+
+    },
+    "Die PDF-Engine lässt sich nicht laden: %@" : {
+
+    },
+    "Kein PDF geöffnet" : {
+
+    },
+    "OK" : {
+
+    },
+    "Öffnen" : {
+
+    },
+    "Öffnen…" : {
+
+    },
+    "PDF öffnen" : {
+
+    },
+    "PDF öffnen (⌘O)" : {
+
+    },
+    "PDF-Engine nicht verfügbar" : {
+
+    },
+    "PDFs mit Passwort werden noch nicht unterstützt." : {
+
+    },
+    "Seite %lld von %lld" : {
+
+    }
+  },
+  "version" : "1.0"
+}

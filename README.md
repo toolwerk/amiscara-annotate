@@ -12,6 +12,7 @@
 - [`docs/umsetzungsplan.md`](docs/umsetzungsplan.md): Meilensteine und Technik
 - [`docs/implementierungsplan.md`](docs/implementierungsplan.md): Arbeitspakete je Meilenstein, verknüpft mit den GitHub-Issues
 - [`docs/mockups/index.html`](docs/mockups/index.html): klickbare Mockups
+- [`docs/app.md`](docs/app.md): App für Mac und iPad, Kachelansicht und Warteschlange
 - [`docs/pruefbericht.md`](docs/pruefbericht.md): Prüfung von Version 0.1 zu Technik, Recht und Lektorat
 - [`docs/Amiscara-Annotate-Konzept.pdf`](docs/Amiscara-Annotate-Konzept.pdf): alles als ein PDF, gebaut mit `python3 tools/pdf/build.py`
 - [`spikes/engines/`](spikes/engines/README.md): Vergleich der PDF-Engines mit Messungen
@@ -24,7 +25,7 @@
 - Windows und Linux: Tauri 2 mit Svelte 5
 - Android: Kotlin mit Compose, Kern über UniFFI
 - `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik mit der Sitzung, die Dokumente öffnet und Kacheln liefert), `annotate-ffi` (UniFFI-Hülle ohne eigene Logik) und `uniffi-bindgen` (Generator der Swift-Bindings)
-- `apps/AmiscaraAnnotate/`: Mac- und iPad-App; `Generated/` (nicht eingecheckt) enthält `AnnotateFFI.xcframework` und `annotate_ffi.swift` aus `scripts/build-ffi.sh`, `Tests/FFISmoke/` den Swift-Probelauf
+- `apps/AmiscaraAnnotate/`: Mac- und iPad-App in SwiftUI, Projekt über `project.yml` und xcodegen (siehe [`docs/app.md`](docs/app.md)); `Generated/` (nicht eingecheckt) enthält `AnnotateFFI.xcframework` und `annotate_ffi.swift` aus `scripts/build-ffi.sh`, `Tests/AmiscaraAnnotateTests/` die Tests der App, `Tests/FFISmoke/` den Swift-Probelauf
 
 ## Setup
 
@@ -35,7 +36,8 @@
 - `scripts/fetch-corpus.sh` lädt die öffentlichen Test-PDFs aus `tests/corpus/corpus.lock` mit Prüfsummen nach `tests/corpus/pdf/` (nicht in Git). Die Engine wird damit gegen Referenzbilder und Text-Erwartungen geprüft, siehe `tests/corpus/README.md`.
 - `scripts/build-ffi.sh [debug|release]` (nur macOS, Standard `release`) baut `annotate-ffi` für macOS (arm64 und x86_64), iOS-Gerät und iOS-Simulator, erzeugt die Swift-Bindings und schreibt `apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework` samt `annotate_ffi.swift`. Ist nichts geändert, meldet es `unchanged`. PDFium steckt nicht darin: Die App bettet `vendor/pdfium.xcframework` selbst ein und übergibt der Sitzung (`AnnotateSession(pdfiumLibrary:)`) den Pfad der Bibliothek.
 - `scripts/ffi-smoke.sh` (nur macOS) baut den Swift-Probelauf gegen das XCFramework, öffnet ein PDF, holt eine Kachel als `CGImage` und erwartet die Ausgabe `annotate-ffi ok: <Version>`. PDFium kommt aus `AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-mac-univ/lib`.
-- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), auf dem Mac `scripts/build-ffi.sh debug` und `scripts/ffi-smoke.sh` (braucht Xcode), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
+- App: [xcodegen](https://github.com/yonaskolb/XcodeGen) installieren (`brew install xcodegen`), dann `cd apps/AmiscaraAnnotate && xcodegen generate` und `AmiscaraAnnotate.xcodeproj` in Xcode öffnen; das Schema `AmiscaraAnnotate` läuft auf „My Mac“ und im iPad-Simulator. Das `.xcodeproj` ist nicht eingecheckt, nach Änderungen an `project.yml` oder neuen Dateien neu erzeugen. Details in [`docs/app.md`](docs/app.md).
+- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), auf dem Mac `scripts/build-ffi.sh debug` und `scripts/ffi-smoke.sh` (braucht Xcode), dazu das Xcode-Projekt erzeugen, die Tests der App auf dem Mac und den Build für den iPad-Simulator (braucht xcodegen), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
 - `scripts/test-linux.sh` testet den Workspace unter Linux in Docker, die Engine-Tests mit dem Linux-PDFium aus `vendor/` (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64). Auf dem Mac lädt es PDFium vorher selbst.
 - Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
 
