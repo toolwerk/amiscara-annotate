@@ -7,10 +7,14 @@
 //!
 //! [`PdfiumEngine`] implements it with PDFium through `pdfium-render`. This crate is the only
 //! one that knows PDFium.
+//!
+//! [`RenderWorker`] runs all calls to an engine on one thread, ordered by [`Priority`], with
+//! cancellation, page tiles and an in-memory tile cache (see [`worker`]).
 
 mod error;
 mod pdfium;
 pub mod types;
+pub mod worker;
 
 use std::path::Path;
 
@@ -18,6 +22,9 @@ pub use error::EngineError;
 pub use pdfium::PdfiumEngine;
 pub use types::{
     DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+};
+pub use worker::{
+    JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
 };
 
 /// A PDF engine: opens documents and answers page size, tiles, text and search.
