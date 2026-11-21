@@ -515,6 +515,23 @@ fn cache_hits_evicts_by_bytes_and_close_empties() {
 }
 
 #[test]
+fn closing_an_unissued_id_keeps_the_cache_for_it() {
+    let (worker, probe) = start();
+    let first = open(&worker);
+    let next = WorkerDocument(first.0 + 1);
+    assert_eq!(worker.close(next).wait(), Err(JobError::UnknownDocument));
+    let doc = open(&worker);
+    assert_eq!(doc, next);
+    for _ in 0..2 {
+        worker
+            .render_tile(coord(doc, 0, 0.5, 0, 0), Priority::Visible)
+            .wait()
+            .expect("tile");
+    }
+    assert_eq!(probe.count("tile:"), 1, "second request from the cache");
+}
+
+#[test]
 fn zero_cache_bytes_turns_the_cache_off() {
     let (worker, probe) = start_with(WorkerConfig { cache_bytes: 0 });
     let doc = open(&worker);

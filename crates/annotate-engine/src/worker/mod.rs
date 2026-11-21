@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -398,6 +398,8 @@ impl Job {
 struct Shared {
     queue: Queue<Job>,
     cache: Mutex<TileCache>,
+    /// Highest document id the worker has handed out so far (0: none).
+    issued: AtomicU64,
 }
 
 impl Shared {
@@ -459,6 +461,7 @@ impl RenderWorker {
         let shared = Arc::new(Shared {
             queue: Queue::new(),
             cache: Mutex::new(TileCache::new(config.cache_bytes)),
+            issued: AtomicU64::new(0),
         });
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), JobError>>(1);
         let thread_shared = Arc::clone(&shared);
@@ -577,7 +580,11 @@ impl RenderWorker {
         if let Err(job) = pushed {
             job.control().fail(JobError::Stopped);
         }
-        self.shared.cache().close_document(doc);
+        // Only ids the worker handed out: closing an id not yet issued must not turn off
+        // the cache for the document that gets it later.
+        if doc.0 != 0 && doc.0 <= self.shared.issued.load(Ordering::SeqCst) {
+            self.shared.cache().close_document(doc);
+        }
         Ticket::new(slot)
     }
 
@@ -717,6 +724,7 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
                 })
                 .map(|id| {
                     let doc = WorkerDocument(next_doc);
+                    shared.issued.store(next_doc, Ordering::SeqCst);
                     next_doc += 1;
                     docs.insert(doc, id);
                     doc
@@ -725,10 +733,12 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
             }
             Job::Close { doc, slot } => {
                 let result = match docs.remove(&doc) {
-                    Some(id) => guarded(|| engine.close(id)),
+                    Some(id) => {
+                        shared.cache().close_document(doc);
+                        guarded(|| engine.close(id))
+                    }
                     None => Err(JobError::UnknownDocument),
                 };
-                shared.cache().close_document(doc);
                 slot.complete(result);
             }
             Job::PageCount { doc, slot } => {
