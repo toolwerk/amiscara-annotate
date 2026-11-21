@@ -33,7 +33,7 @@ if [[ ! -f "$PDFIUM" ]]; then
   exit 1
 fi
 
-OUT="$ROOT/target/ffi-smoke"
+OUT="${CARGO_TARGET_DIR:-$ROOT/target}/ffi-smoke"
 mkdir -p "$OUT"
 swiftc -O -swift-version 6 -I "$SLICE/Headers" -L "$SLICE" -lannotate_ffi \
   "$GEN/annotate_ffi.swift" "$ROOT/apps/AmiscaraAnnotate/Tests/FFISmoke/main.swift" \
