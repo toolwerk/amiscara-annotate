@@ -235,8 +235,8 @@ impl PdfEngine for PdfiumEngine {
         options: SearchOptions,
     ) -> Result<Vec<SearchHit>, EngineError> {
         if query.is_empty() {
-            // Checks only the id; PDFium rejects an empty query.
-            self.document(document)?;
+            // PDFium rejects an empty query; check document and page like any other call.
+            self.page(document, page)?;
             return Ok(Vec::new());
         }
         let page_index = page;
@@ -252,14 +252,15 @@ impl PdfEngine for PdfiumEngine {
             )
             .map_err(engine_error)?;
 
-        let mut char_boxes: Option<Vec<(usize, PdfRect)>> = None;
+        let mut centres: Option<Vec<CharCentre>> = None;
         let mut hits = Vec::new();
         while let Some(segments) = search.find_next() {
             let boxes: Vec<PdfRect> = segments.iter().map(|s| s.bounds()).collect();
-            let char_boxes = char_boxes.get_or_insert_with(|| tight_char_boxes(&text));
-            let (char_start, char_count) = hit_chars(&boxes, char_boxes)
-                .or_else(|| segment_chars(&segments))
-                .unwrap_or((0, 0));
+            let centres = centres.get_or_insert_with(|| char_centres(&text));
+            let Some((char_start, char_count)) = hit_chars(&boxes, centres) else {
+                // No drawn character lies in the hit boxes: no usable range, skip the hit.
+                continue;
+            };
             hits.push(SearchHit {
                 page: page_index,
                 char_start,
@@ -289,53 +290,70 @@ fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Tight boxes of all drawn characters, in PDF page space.
-fn tight_char_boxes(text: &PdfPageText) -> Vec<(usize, PdfRect)> {
+/// A character of the page for matching search hits: `None` for generated characters and
+/// characters without a box, else the centre of its tight box in PDF page space.
+type CharCentre = Option<(f32, f32)>;
+
+/// Centres of all characters, indexed by PDFium character index.
+fn char_centres(text: &PdfPageText) -> Vec<CharCentre> {
     text.chars()
         .iter()
-        .filter(|c| !c.is_generated().unwrap_or(false))
-        .filter_map(|c| c.tight_bounds().ok().map(|r| (c.index(), r)))
+        .map(|c| {
+            if c.is_generated().unwrap_or(false) {
+                return None;
+            }
+            let r = c.tight_bounds().ok()?;
+            Some((
+                (r.left().value + r.right().value) / 2.0,
+                (r.bottom().value + r.top().value) / 2.0,
+            ))
+        })
         .collect()
 }
 
-/// Character range of a search hit: the characters whose box centre lies in one of the hit
-/// boxes. PDFium builds the hit boxes from these character boxes. Generated characters inside
-/// the match (a space between runs) fall into the range between first and last.
-fn hit_chars(boxes: &[PdfRect], char_boxes: &[(usize, PdfRect)]) -> Option<(u32, u32)> {
-    let inside = |r: &PdfRect, x: f32, y: f32| {
-        x >= r.left().value - HIT_TOLERANCE
-            && x <= r.right().value + HIT_TOLERANCE
-            && y >= r.bottom().value - HIT_TOLERANCE
-            && y <= r.top().value + HIT_TOLERANCE
-    };
-    let mut range: Option<(usize, usize)> = None;
-    for (index, c) in char_boxes {
-        let x = (c.left().value + c.right().value) / 2.0;
-        let y = (c.bottom().value + c.top().value) / 2.0;
-        if boxes.iter().any(|r| inside(r, x, y)) {
-            range = Some(match range {
-                None => (*index, *index),
-                Some((first, last)) => (first.min(*index), last.max(*index)),
-            });
+fn inside(r: &PdfRect, (x, y): (f32, f32)) -> bool {
+    x >= r.left().value - HIT_TOLERANCE
+        && x <= r.right().value + HIT_TOLERANCE
+        && y >= r.bottom().value - HIT_TOLERANCE
+        && y <= r.top().value + HIT_TOLERANCE
+}
+
+/// Character range of a search hit. `pdfium-render` does not expose the start and length
+/// PDFium reports for a match, and the characters it lists for the hit boxes include one
+/// character too many. So the range is rebuilt from the boxes, which PDFium builds from the
+/// character boxes of the match:
+///
+/// - start: the first drawn character whose centre lies in the first box,
+/// - then every following character as long as it is generated (a space or line break
+///   between runs) or its centre lies in one of the boxes,
+/// - trailing generated characters are not part of the match.
+///
+/// Counting on from the start, instead of taking every character inside the boxes, keeps
+/// unrelated text that happens to lie inside a box (a small label over a large heading)
+/// out of the range.
+fn hit_chars(boxes: &[PdfRect], centres: &[CharCentre]) -> Option<(u32, u32)> {
+    let first_box = boxes.first()?;
+    let in_boxes = |c: (f32, f32)| boxes.iter().any(|r| inside(r, c));
+    let first = centres
+        .iter()
+        .position(|c| c.is_some_and(|c| inside(first_box, c)))?;
+    let mut last = first;
+    for (index, centre) in centres.iter().enumerate().skip(first + 1) {
+        match centre {
+            None => {}
+            Some(c) if in_boxes(*c) => last = index,
+            Some(_) => break,
         }
     }
-    let (first, last) = range?;
     Some((
         u32::try_from(first).ok()?,
         u32::try_from(last - first + 1).ok()?,
     ))
 }
 
-/// Fallback for a hit without drawn characters (only generated ones): the first character
-/// `pdfium-render` reports for the hit boxes.
-fn segment_chars(segments: &pdfium_render::prelude::PdfPageTextSegments) -> Option<(u32, u32)> {
-    let first = segments.iter().next()?.chars().ok()?.first_char_index()?;
-    Some((u32::try_from(first).ok()?, 1))
-}
-
-/// Maps PDF page space (origin bottom left of the media box, unrotated) to display space.
+/// Maps PDF page space (unrotated user space) to display space.
 struct PageFrame {
-    /// Crop box origin.
+    /// Origin of the visible box (crop box clipped to the media box, inherited values included).
     x0: f32,
     y0: f32,
     /// Crop box size, unrotated.
@@ -346,13 +364,22 @@ struct PageFrame {
 
 impl PageFrame {
     fn of(page: &PdfPage) -> Self {
+        // `bounding()` is FPDF_GetPageBoundingBox: the crop box clipped to the media box,
+        // including boxes inherited from the page tree, unrotated. `crop()` and `media()` read
+        // only the page dictionary itself.
         let boundaries = page.boundaries();
         let rect = boundaries
-            .crop()
+            .bounding()
             .or_else(|_| boundaries.media())
             .map(|b| b.bounds)
             .unwrap_or_else(|_| {
-                PdfRect::new_from_values(0.0, 0.0, page.height().value, page.width().value)
+                let (w, h) = (page.width().value, page.height().value);
+                match page.rotation() {
+                    Ok(PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270) => {
+                        PdfRect::new_from_values(0.0, 0.0, w, h)
+                    }
+                    _ => PdfRect::new_from_values(0.0, 0.0, h, w),
+                }
             });
         Self {
             x0: rect.left().value,
@@ -615,36 +642,124 @@ mod tests {
         Ok(())
     }
 
+    /// Hand-written one-page PDF: `pages` and `page` are extra entries of the page tree
+    /// node and the page, `content` is the content stream. Font /F1 is Helvetica.
+    fn raw_pdf(pages: &str, page: &str, content: &str) -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>"),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R {page} >>"
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        pdf
+    }
+
+    /// Fails unless the box of the first character lies on the page and covers dark pixels
+    /// of the rendered page.
+    fn assert_first_char_drawn(
+        engine: &PdfiumEngine,
+        id: DocumentId,
+        page: u32,
+        expected: char,
+    ) -> TestResult {
+        let scale = 2.0;
+        let text = engine.page_text(id, page)?;
+        let first = text.chars.first().ok_or("page without text")?;
+        assert_eq!(first.ch, expected);
+        assert!(!first.generated);
+        let bounds = first.bounds.ok_or("first char has no box")?;
+        let size = engine.page_size(id, page)?;
+        assert!(
+            bounds.left >= 0.0
+                && bounds.right <= size.width
+                && bounds.top >= 0.0
+                && bounds.bottom <= size.height,
+            "page {page}: {bounds:?} outside {size:?}"
+        );
+        let tile = full_page(engine, id, page, scale)?;
+        let mut dark = 0;
+        let (x0, x1) = ((bounds.left * scale) as u32, (bounds.right * scale) as u32);
+        let (y0, y1) = ((bounds.top * scale) as u32, (bounds.bottom * scale) as u32);
+        for y in y0..y1.min(tile.height) {
+            for x in x0..x1.min(tile.width) {
+                if pixel(&tile, x, y)[..3].iter().all(|&c| c < 128) {
+                    dark += 1;
+                }
+            }
+        }
+        assert!(
+            dark > 20,
+            "page {page}: only {dark} dark pixels in the box of {expected}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn char_boxes_cover_the_glyphs() -> TestResult {
         let (engine, id) = open_sample()?;
-        let scale = 2.0;
         for page in [0, 2] {
-            let text = engine.page_text(id, page)?;
-            assert_eq!(text.text(), "Hallo Welt");
-            let h = text.chars[0];
-            assert_eq!(h.ch, 'H');
-            assert!(!h.generated);
-            let bounds = h.bounds.ok_or("H has no box")?;
-            let size = engine.page_size(id, page)?;
-            assert!(bounds.left >= 0.0 && bounds.right <= size.width);
-            assert!(bounds.top >= 0.0 && bounds.bottom <= size.height);
+            assert_eq!(engine.page_text(id, page)?.text(), "Hallo Welt");
+            assert_first_char_drawn(&engine, id, page, 'H')?;
+        }
+        Ok(())
+    }
 
-            let tile = full_page(&engine, id, page, scale)?;
-            let mut dark = 0;
-            let (x0, x1) = ((bounds.left * scale) as u32, (bounds.right * scale) as u32);
-            let (y0, y1) = ((bounds.top * scale) as u32, (bounds.bottom * scale) as u32);
-            for y in y0..y1.min(tile.height) {
-                for x in x0..x1.min(tile.width) {
-                    if pixel(&tile, x, y)[..3].iter().all(|&c| c < 128) {
-                        dark += 1;
-                    }
-                }
+    #[test]
+    fn boxes_follow_inherited_and_clipped_page_boxes() -> TestResult {
+        let mut engine = engine()?;
+        let text = "BT /F1 24 Tf 172 800 Td (Hallo Welt) Tj ET";
+        for (pages, page) in [
+            // Media box inherited from the page tree, with an offset origin.
+            ("/MediaBox [100 100 695 942]", ""),
+            ("/MediaBox [100 100 695 942]", "/Rotate 90"),
+            ("/MediaBox [100 100 695 942]", "/Rotate 180"),
+            ("/MediaBox [100 100 695 942]", "/Rotate 270"),
+            // Crop box larger than the media box: clipped to the media box.
+            ("", "/MediaBox [100 100 695 942] /CropBox [0 0 795 1042]"),
+        ] {
+            let id = engine.open_bytes(raw_pdf(pages, page, text), None)?;
+            let size = engine.page_size(id, 0)?;
+            let turned = page.contains("90") || page.contains("270");
+            let (w, h) = if turned {
+                (842.0, 595.0)
+            } else {
+                (595.0, 842.0)
+            };
+            assert_close(size.width, w);
+            assert_close(size.height, h);
+            assert_first_char_drawn(&engine, id, 0, 'H')?;
+            if !page.contains("Rotate") {
+                // Unrotated: 72 pt from the left edge of the visible box.
+                let h_box = engine.page_text(id, 0)?.chars[0]
+                    .bounds
+                    .ok_or("H has no box")?;
+                assert_close(h_box.left, 72.0);
             }
-            assert!(
-                dark > 20,
-                "page {page}: only {dark} dark pixels in the box of H"
-            );
+            engine.close(id)?;
         }
         Ok(())
     }
@@ -671,6 +786,11 @@ mod tests {
             assert!(centre >= hit.left && centre <= hit.right);
         }
 
+        let hallo = engine.search_page(id, 0, "Hallo", options)?;
+        assert_eq!((hallo[0].char_start, hallo[0].char_count), (0, 5));
+        let across = engine.search_page(id, 0, "o W", options)?;
+        assert_eq!((across[0].char_start, across[0].char_count), (4, 3));
+
         let second = engine.search_page(id, 1, "Welt", options)?;
         assert_eq!(second.len(), 1);
         assert_eq!((second[0].char_start, second[0].char_count), (0, 4));
@@ -678,6 +798,18 @@ mod tests {
         let all = engine.search_document(id, "Welt", options)?;
         let pages: Vec<u32> = all.iter().map(|h| h.page).collect();
         assert_eq!(pages, [0, 1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn small_text_inside_a_hit_box_is_not_part_of_the_hit() -> TestResult {
+        let mut engine = engine()?;
+        let content = "BT /F1 48 Tf 72 700 Td (Ab) Tj /F1 8 Tf (cd) Tj ET \
+                       BT /F1 8 Tf 80 710 Td (xy) Tj ET";
+        let id = engine.open_bytes(raw_pdf("/MediaBox [0 0 595 842]", "", content), None)?;
+        let hits = engine.search_page(id, 0, "Ab", SearchOptions::default())?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].char_start, hits[0].char_count), (0, 2));
         Ok(())
     }
 
@@ -715,6 +847,10 @@ mod tests {
             engine
                 .search_document(id, "", SearchOptions::default())?
                 .is_empty()
+        );
+        assert_eq!(
+            engine.search_page(id, 3, "", SearchOptions::default()),
+            Err(EngineError::PageOutOfRange)
         );
         Ok(())
     }
