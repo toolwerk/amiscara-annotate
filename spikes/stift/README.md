@@ -5,7 +5,7 @@ Versuchs-App für das iPad zu #9. Ergebnis und Empfehlung stehen in [`docs/spike
 ## Aufbau
 
 - `project.yml`: Projekt `StiftSpike` für xcodegen, nur iPadOS 18, Bundle-ID `net.staude.amiscara.annotate.spike-stift`. Die Kachelansicht der App (`TileLayout`, `TiledDocumentLayer`, `TileRenderQueue`) und `CoreBridge.swift` kommen unverändert per Pfad aus `apps/AmiscaraAnnotate`, ebenso `Generated/` mit dem Kern.
-- `Sources/StrokeCodec.swift`: Striche als Punktfolge (`SpikeStroke`, `SpikePoint`) in PDF-Punkten und zurück über `PKStrokePoint`, `PKStrokePath` und `PKStroke`, in drei Stufen: `Voll` (alle Werte), `Ohne Neigung` (Azimut 0, Höhe π/2), `Minimal` (nur Lage, Druck und Zeit wie im Datenkonzept, dazu die mittlere Größe des Strichs und Deckkraft 1).
+- `Sources/StrokeCodec.swift`: Striche als Punktfolge (`SpikeStroke`, `SpikePoint`) in PDF-Punkten und zurück über `PKStrokePoint`, `PKStrokePath` und `PKStroke`, in drei Stufen: `Voll` (alle Werte), `Ohne Neigung` (Azimut 0, Höhe π/2), `Minimal` (Lage, Druck und Zeit wie im Datenkonzept, dazu eine Breite je Strich als mittlere Größe, Deckkraft und Zweitskala 1). Gespeichert wird alles, was `PKStrokePoint` hat, dazu Zufallswert und Entstehungszeit des Strichs; nur die Maske des Radierers nicht, der Spike radiert nicht.
 - `Sources/PageCanvasView.swift`: Modus „Kacheln“. Scroll-Ansicht mit Zoom 1 bis 4, die Kacheln werden beim Zoomen nur vergrößert. Je Seite im Vorlauf ein Raster und eine durchsichtige `PKCanvasView` (`pencilOnly`), Striche enden am Seitenrand. Scrollen und Zoomen nur mit dem Finger.
 - `Sources/PlainCanvasView.swift`: Modus „Rein“, eine bildschirmfüllende `PKCanvasView` auf Weiß mit demselben Raster und Werkzeug (Stift, Schwarz, 3 pt).
 - `Sources/FrameMonitor.swift`: zählt zwischen Aufsetzen und Abheben des Stifts Bilder und verpasste Bilder (Abstand über 1,5 Bildern) mit einem `CADisplayLink` bis 120 Hz, je Modus.
@@ -37,6 +37,7 @@ Gebraucht werden das iPad mit Apple Pencil und ein iPhone mit Zeitlupe (240 Bild
    - `bild`: Nummer des Einzelbilds (nur zur Nachverfolgung)
    - `abstand`: Weg von der Stiftspitze bis zum Ende des gezeichneten Strichs, in Rastereinheiten auf ein Zehntel
    - `schritt`: Weg der Spitze seit dem vorigen Einzelbild, in Rastereinheiten auf ein Zehntel
+   Dezimalzahlen mit Punkt schreiben (`2.5`); eine Zeile mit Komma als Dezimalzeichen hat zu viele Felder und wird übersprungen.
 4. `python3 tools/latency.py` (oder `tools/latency.py <datei> --fps 240`) gibt je Modus Anzahl, Median und Mittel in ms aus, danach die Mehrlatenz als Differenz der Mediane. Zeilen ohne Zahl oder mit `schritt` 0 werden mit Meldung übersprungen, unter 5 Werten je Modus kommt eine Warnung.
 
 Dazu nach jedem Strich „Bilder n, verpasst m“ in der Leiste ablesen; „Zurücksetzen“ leert Zeichnung und Zähler des aktuellen Modus.
@@ -44,5 +45,5 @@ Dazu nach jedem Strich „Bilder n, verpasst m“ in der Leiste ablesen; „Zur�
 ## Rückbau prüfen
 
 1. Im Modus „Kacheln“ auf zwei Seiten zeichnen, mit dem Finger scrollen und bis 4-fach zoomen.
-2. „Speichern“, App beenden und neu starten, dasselbe PDF öffnen.
-3. „Laden“ in Stufe „Voll“, dann „Rückbau prüfen“: Die Leiste zeigt für alle drei Stufen die Abweichung von der geladenen Zeichnung. Zum Ansehen danach „Ohne Neigung“ und „Minimal“ laden (geprüft wird immer gegen die gerade geladene Zeichnung).
+2. Direkt nach dem Zeichnen, noch vor dem Speichern, die Seite in die Mitte holen und „Rückbau prüfen“: Die Leiste zeigt je Stufe die Abweichung des Rückbaus vom gezeichneten Original. Geprüft wird immer gegen die Zeichnung, die gerade zu sehen ist; nach einem „Laden“ ist das schon ein Rückbau.
+3. „Speichern“, App beenden und neu starten, dasselbe PDF öffnen, „Laden“ in jeder Stufe: Die Striche erscheinen wieder an ihrer Stelle, die Stufen lassen sich mit dem Auge vergleichen.

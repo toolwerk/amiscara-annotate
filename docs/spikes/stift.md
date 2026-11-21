@@ -19,7 +19,7 @@ Eine Versuchs-App `StiftSpike` für das iPad (iPadOS 18) nutzt die Kachelansicht
 
 In beiden Modi liegt unter der Zeichenfläche ein Raster mit 10 pt, das Werkzeug ist der Stift von PencilKit in Schwarz mit 3 pt.
 
-Die Zeichnungen hält die App je Seite in Punkten bei Zoom 1. Ändert sich die Breite (Drehen), rechnet sie sie über den Hin- und Rückweg (`encode` in PDF-Punkte, `decode` in der neuen Skala) um. Gespeichert wird je Strich die Tintenart, die Farbe (sRGB) und je Kontrollpunkt Lage, Zeit, Druck, Größe, Azimut, Höhe und Deckkraft, Lage und Größe in PDF-Punkten.
+Die Zeichnungen hält die App je Seite in Punkten bei Zoom 1. Ändert sich die Breite (Drehen), rechnet sie sie über den Hin- und Rückweg (`encode` in PDF-Punkte, `decode` in der neuen Skala) um. Gespeichert wird je Strich die Tintenart, die Farbe (sRGB), der Zufallswert der Textur und die Entstehungszeit, je Kontrollpunkt Lage, Zeit, Druck, Größe, Azimut, Höhe, Deckkraft und Zweitskala, Lage und Größe in PDF-Punkten. Nur die Maske des Radierers fehlt, der Spike radiert nicht.
 
 Zurückgebaut wird in drei Stufen:
 
@@ -27,7 +27,7 @@ Zurückgebaut wird in drei Stufen:
 |---|---|
 | Voll | alle gespeicherten Werte |
 | Ohne Neigung | Azimut 0, Höhe π/2 |
-| Minimal | nur Lage, Druck und Zeit wie in `docs/datenkonzept.md` 5.3; Größe ist der Mittelwert des Strichs, Deckkraft 1 |
+| Minimal | Lage, Druck und Zeit wie in `docs/datenkonzept.md` 5.3, dazu eine Breite je Strich (Mittelwert der Größe), Deckkraft und Zweitskala 1 |
 
 ## Ergebnis
 
@@ -38,8 +38,8 @@ Zurückgebaut wird in drei Stufen:
 
 ### Rückbau über `PKStroke`
 
-- Hin- und Rückweg in Stufe „Voll“ geben Lage, Größe und Druck synthetischer Striche bei einer Layout-Skala von 1,7 auf 0,01 genau zurück, das JSON ist verlustfrei, eine leere Zeichnung bleibt leer (`StrokeCodecTests`, 5 Tests grün auf dem Mac). `PKStrokePoint`, `PKStrokePath(controlPoints:creationDate:)` und `PKStroke(ink:path:)` reichen also, um einen Strich aus einer eigenen Punktfolge zu bauen.
-- Abweichung je Stufe an echten Strichen („Rückbau prüfen“, Anteil Pixel mit Kanaldifferenz > 48): **offen**, braucht das iPad.
+- Hin- und Rückweg in Stufe „Voll“ geben Lage, Größe und Druck synthetischer Striche bei einer Layout-Skala von 1,7 auf 0,01 genau zurück, ebenso Zufallswert und Entstehungszeit; das JSON ist verlustfrei, eine leere Zeichnung bleibt leer (`StrokeCodecTests`, 6 Tests grün auf dem Mac). `PKStrokePoint`, `PKStrokePath(controlPoints:creationDate:)` und `PKStroke(ink:path:)` reichen also, um einen Strich aus einer eigenen Punktfolge zu bauen.
+- Abweichung je Stufe an echten Strichen („Rückbau prüfen“ direkt nach dem Zeichnen, gegen das Original, Anteil Pixel mit Kanaldifferenz > 48): **offen**, braucht das iPad.
 
 | Stufe | Abweichung, Anteil der Seite | Abweichung, Anteil der Tinte | sichtbar gleich? |
 |---|---|---|---|
@@ -64,7 +64,7 @@ Gerät und iPadOS: offen.
 Vorläufig, bis die Messung auf dem iPad vorliegt:
 
 - **Aufbau übernehmen:** je sichtbarer Seite eine eigene `PKCanvasView` im gezoomten Inhalt, nicht eine große Fläche über dem ganzen Dokument. So scrollt und zoomt die Zeichnung mit den Kacheln, ohne Koordinaten nachzuführen, und eine Seite ist die natürliche Einheit für das Speichern.
-- **Speichern als Punktfolge in PDF-Punkten** wie im Spike; welche Werte zusätzlich zu Lage, Druck und Zeit nötig sind, entscheidet die Stufe, die auf dem iPad gleich aussieht. Sieht „Minimal“ sichtbar anders aus, wächst `aa:ink` in `docs/datenkonzept.md` 5.3 um die Breite je Punkt (bei „Ohne Neigung“) oder zusätzlich um die Neigung (nur „Voll“).
+- **Speichern als Punktfolge in PDF-Punkten** wie im Spike; welche Werte zusätzlich zu Lage, Druck und Zeit nötig sind, entscheidet die Stufe, die auf dem iPad gleich aussieht. Das Datenkonzept kennt bisher keine Strichbreite. Schon die Stufe „Minimal“ braucht eine Breite je Strich, `aa:ink` (oder `aa:style`) wächst also in jedem Fall mindestens darum. Sieht „Minimal“ sichtbar anders aus, kommt die Breite je Punkt dazu (bei „Ohne Neigung“) oder zusätzlich die Neigung (nur „Voll“). Der Nachtrag in `docs/datenkonzept.md` 5.3 folgt mit dem Messergebnis.
 - **Liegt die Mehrlatenz über 5 ms**, in dieser Reihenfolge prüfen: während eines Strichs keine Kacheln nachladen oder einsetzen (die Warteschlange pausiert zwischen `canvasViewDidBeginUsingTool` und `canvasViewDidEndUsingTool`), die Zeichenfläche der aktiven Seite über alle anderen Ebenen legen und die Kachelebenen beim Zeichnen nicht neu anordnen, zuletzt eine einzige Zeichenfläche über dem sichtbaren Ausschnitt, die nach dem Strich in die Seite übernommen wird.
 
 ## Offene Punkte
