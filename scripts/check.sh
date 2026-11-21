@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, test, cargo deny.
+# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, test, Testkorpus, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -67,6 +67,9 @@ step "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
 # Die Engine-Tests brauchen PDFium (vendor/pdfium-<paket>/lib).
 step "PDFium" scripts/fetch-pdfium.sh
 step "test" cargo test --workspace --locked
+# Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
+step "Korpus laden" scripts/fetch-corpus.sh
+step "Korpus" cargo test -p annotate-engine --test corpus --locked -- --ignored
 step "deny" cargo deny --locked check
 
 echo "Alle Prüfungen bestanden."

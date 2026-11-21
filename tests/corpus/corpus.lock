@@ -1,0 +1,38 @@
+# Öffentlicher Testkorpus. Format: file <pfad unter tests/corpus/pdf> <sha256> <url>
+# Geladen und geprüft von scripts/fetch-corpus.sh. Aktualisieren: tests/corpus/README.md.
+#
+# Große Dokumente von den Herausgebern.
+file iso32000.pdf 9de0ca9e8570d6209e8bd48a355be8eb6ec376acfc3fc3ae97cd8730351417ff https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf
+file scan_cu31924028972333.pdf 47723846db854e31a60e9204cd161c8ce6d69a0090c4d1380e155c64b98df758 https://archive.org/download/cu31924028972333/cu31924028972333.pdf
+file usgs_sf_north.pdf 46d26fdd22bdafd9c47b312a94b7bff0c8b288048bacc88c01fea1806ab2a61f https://prd-tnm.s3.amazonaws.com/StagedProducts/Maps/USTopo/PDF/CA/CA_San_Francisco_North_20211230_TM_geo.pdf
+
+# Steuerformulare: feste Schnappschüsse im Webarchiv, weil die Behörde sie jährlich ersetzt.
+file f1040.pdf 3d31c226df0d189ced80e039d01cf0f8820c1019681a0f0ca6264de277b7e982 https://web.archive.org/web/20261105081253id_/https://www.irs.gov/pub/irs-pdf/f1040.pdf
+file fw9.pdf 2d420cbb4123dcf1fb82595b2359cfbb5d81f00b9df9d359fcc7af361d093f53 https://web.archive.org/web/20261120132531id_/https://www.irs.gov/pub/irs-pdf/fw9.pdf
+
+# pdf.js-Testdateien: fester Commit.
+file annots/annotation-button-widget.pdf f7b1c9c7b2ecb909f6b168cc1b137230076533f977a205472b212b7f0d3a78d7 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-button-widget.pdf
+file annots/annotation-caret-ink.pdf afdc6fb72e8dcb8f0796a48388fc011e9db212e18d1d7b8cf95b327e88cf6ce9 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-caret-ink.pdf
+file annots/annotation-choice-widget.pdf 2fcab2aed82afe9775359c1d166fb7aae77e99d25fe03be177e233d02d572538 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-choice-widget.pdf
+file annots/annotation-fileattachment.pdf b2f3751cd63e2402d95673f763e52fb105e6ce8e0b41406ca6d9965f5c894d43 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-fileattachment.pdf
+file annots/annotation-freetext.pdf 318ed4bead93fa6ff023571b17ddca41e82fe2347b497ea24903a11e1892fb71 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-freetext.pdf
+file annots/annotation-highlight.pdf 72b6387356ccfdfb95a0a5eff5e1ceb9b7667019807d7b04abaf64dad7ea143a https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-highlight.pdf
+file annots/annotation-ink-without-appearance.pdf 663c7419206b1995c6ae651a1cbf8dbf9d89f0f6b3e61014cf545e21335e75b8 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-ink-without-appearance.pdf
+file annots/annotation-line.pdf cea9ed8cf5726fa643da0c083bc8db8df790ab5e7ee9a2b62224aab73d9fa742 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-line.pdf
+file annots/annotation-link-text-popup.pdf 06917202feda6b6bb8b57b048655f946f749bdff5a8bfcb35eb0116f38910312 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-link-text-popup.pdf
+file annots/annotation-polyline-polygon.pdf 66303646dd550366994f6715678863536617093335825dda3c123616555b69e2 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-polyline-polygon.pdf
+file annots/annotation-square-circle.pdf 88ed9ed813c3585b3098b9f4eef5107426f7829044117cd87f77bdc38a8e3f72 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-square-circle.pdf
+file annots/annotation-squiggly.pdf 95a2af9d01c2e532711a1483d58a258e469f3ff0e7dd1c2ae45c70bd8f9bb6e8 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-squiggly.pdf
+file annots/annotation-stamp.pdf 76d566c092c23ccbec4bb488c40dc6daec8a381cb5386452b186728652436704 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-stamp.pdf
+file annots/annotation-strikeout.pdf ca7225dbdc6f8a26814cf0d67f5c509589e2cc09ace6bdb04a375a266db5b708 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-strikeout.pdf
+file annots/annotation-text-widget.pdf 9f091ceb368ad0406094efaa6c50d5033735ee52f383e0973dc53a7467089d7c https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-text-widget.pdf
+file annots/annotation-underline.pdf ef04b7049d5cab49c702887c423f20cfecf76d36905772209cc6781425d8f671 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/annotation-underline.pdf
+file tricky/ArabicCIDTrueType.pdf 1cad1de912ba29f89a6d8b08bc5b0f84382874ffedab2c8f9e05ef608c265bb1 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/ArabicCIDTrueType.pdf
+file tricky/Type3WordSpacing.pdf 8ac40dc49d40af8b5a50b442ced56b8db962c961a779a0284cd3a6207adc0bb7 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/Type3WordSpacing.pdf
+file tricky/alphatrans.pdf 234c0ab8e9458f4d17133b08d2b66170eeb92be2a80e1508aa5117a2bf568f63 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/alphatrans.pdf
+file tricky/arial_unicode_ab_cidfont.pdf 049a4330710d8470896061acf7ee486735e94cef2769f6cc13fec3cb13bb65aa https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/arial_unicode_ab_cidfont.pdf
+file tricky/blendmode.pdf 39ce34c2d32738c7c94970fd76559ecb9efd671f5ab99e515a853674e7a824ce https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/blendmode.pdf
+file tricky/bug_jpx.pdf 4010d808557a72278368c05518367735ed186cbdd04974b8506275f9ac40f999 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/bug_jpx.pdf
+file tricky/ccitt_EndOfBlock_false.pdf f2289b94e7e3f05f9e37754c399d3f525edf9444fb32c3279959cf64b575fe62 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/ccitt_EndOfBlock_false.pdf
+file tricky/cid_cff.pdf d894d356411217414fd9040d3d038612e1f4a1598936b2385a76458dd6d64d38 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/cid_cff.pdf
+file tricky/issue18768_type3.pdf 41595618b5c49ab585fd334471206f4db4da55140f428d9951e7fc5e3707fef9 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/issue18768_type3.pdf

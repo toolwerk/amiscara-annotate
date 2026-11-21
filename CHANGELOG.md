@@ -12,6 +12,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 - PDFium-Binärdateien aus `bblanchon/pdfium-binaries` mit festgehaltener Version und Prüfsummen (`vendor/pdfium.lock`), `scripts/fetch-pdfium.sh` für Laden, Prüfen und ein XCFramework mit Slices für macOS (arm64 und x86_64), iOS-Gerät und iOS-Simulator, Lizenztexte in `third_party/pdfium/` (#2)
 - Trait `PdfEngine` in `annotate-engine` (öffnen, Seitengröße, Kachel als RGBA-Bytes, Text mit Zeichenboxen, Suche) und die Umsetzung `PdfiumEngine` mit `pdfium-render`, getestet mit echtem PDFium auf dem Mac und unter Linux (#3)
 - `RenderWorker` in `annotate-engine`: ein Thread führt alle Engine-Aufrufe aus, mit Vorrang (sichtbare Kacheln, Miniaturen, Hintergrund), Abbruch veralteter Anfragen, Kacheln von 512 Pixeln und einem Kachel-Cache im Arbeitsspeicher (Standard 256 MiB), beschrieben in `docs/engine.md` (#4)
+- Testkorpus: `scripts/fetch-corpus.sh` lädt die öffentlichen Test-PDFs des Engine-Spikes mit Prüfsummen (`tests/corpus/corpus.lock`), Referenzbilder und Text-Erwartungen in `tests/corpus/`, Korpustests in `annotate-engine` (Bildvergleich mit Toleranz, Seitenzahl, Text, Suche) als Schritt von `scripts/check.sh` (#5)
 
 ### Changed
 
