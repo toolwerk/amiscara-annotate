@@ -774,6 +774,71 @@ mod tests {
     }
 
     #[test]
+    fn boxes_follow_every_rotation() -> TestResult {
+        let mut engine = engine()?;
+        let mut document = engine.pdfium.create_new_pdf()?;
+        let font = document.fonts_mut().helvetica();
+        let rotations = [
+            PdfPageRenderRotation::None,
+            PdfPageRenderRotation::Degrees90,
+            PdfPageRenderRotation::Degrees180,
+            PdfPageRenderRotation::Degrees270,
+        ];
+        for rotation in rotations {
+            let mut page = document
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::a4())?;
+            page.objects_mut().create_text_object(
+                PdfPoints::new(72.0),
+                PdfPoints::new(700.0),
+                "Hallo Welt",
+                font,
+                PdfPoints::new(24.0),
+            )?;
+            page.set_rotation(rotation);
+        }
+        let id = engine.open_bytes(document.save_to_bytes()?, None)?;
+        let upright = engine.page_text(id, 0)?.chars[0]
+            .bounds
+            .ok_or("H has no box")?;
+        let (w, h) = (595.0, 842.0);
+        for (page, _) in rotations.iter().enumerate() {
+            let page = page as u32;
+            assert_first_char_drawn(&engine, id, page, 'H')?;
+            let b = engine.page_text(id, page)?.chars[0]
+                .bounds
+                .ok_or("H has no box")?;
+            // Expected box: the upright box turned clockwise with the page.
+            let (left, top, right, bottom) = match page {
+                0 => (upright.left, upright.top, upright.right, upright.bottom),
+                1 => (
+                    h - upright.bottom,
+                    upright.left,
+                    h - upright.top,
+                    upright.right,
+                ),
+                2 => (
+                    w - upright.right,
+                    h - upright.bottom,
+                    w - upright.left,
+                    h - upright.top,
+                ),
+                _ => (
+                    upright.top,
+                    w - upright.right,
+                    upright.bottom,
+                    w - upright.left,
+                ),
+            };
+            assert_close(b.left, left);
+            assert_close(b.top, top);
+            assert_close(b.right, right);
+            assert_close(b.bottom, bottom);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn boxes_follow_inherited_and_clipped_page_boxes() -> TestResult {
         let mut engine = engine()?;
         let text = "BT /F1 24 Tf 172 800 Td (Hallo Welt) Tj ET";
