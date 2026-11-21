@@ -36,6 +36,8 @@ Ergebnis des Engine-Spikes (gemessen auf einem Mac mit Apple Silicon, Testkorpus
 
 Nicht gewählt: MuPDF (AGPL, zeigt ausgeschaltete Ebenen, Absturz bei einer JPX-Datei, Android-Build nicht gelungen), PDFKit (nur Apple, schreibt PDFs komplett neu und hat dabei ein Formular beschädigt, abweichende Textpositionen), Poppler (GPL, ohne Zeichenpositionen in Rust), pdf_oxide (Darstellungsfehler).
 
+PDFium kommt als vorübersetztes XCFramework aus `bblanchon/pdfium-binaries` (Version und Prüfsummen in `vendor/pdfium.lock`, Skript `scripts/fetch-pdfium.sh`). Slices: macOS universell (Apple Silicon und Intel, damit die Mac-App auch auf Intel-Macs mit macOS 15 läuft), iOS-Gerät und iOS-Simulator je nur arm64. Lizenztexte liegen in `third_party/pdfium/`.
+
 Folgen für den Bau:
 
 - PDFium ist nicht threadsicher. Ein **Render-Worker** im Kern serialisiert alle Aufrufe: eine Warteschlange mit Vorrang (sichtbare Kacheln, dann Miniaturen, dann Text für Index und Neu-Verankerung), Abbruch veralteter Aufträge, Kacheln für große Seiten, Kachel-Cache.
