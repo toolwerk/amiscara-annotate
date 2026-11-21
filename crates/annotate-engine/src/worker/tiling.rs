@@ -74,9 +74,9 @@ pub struct TileRect {
 /// Tile grid of a page at a scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileGrid {
-    /// Width of the scaled page in pixels, `ceil(points * scale)`.
+    /// Width of the scaled page in pixels, `round(points * scale)` as the engine renders it.
     pub width: u32,
-    /// Height of the scaled page in pixels, `ceil(points * scale)`.
+    /// Height of the scaled page in pixels, `round(points * scale)` as the engine renders it.
     pub height: u32,
     /// Number of tile columns, `ceil(width / TILE_SIZE)`.
     pub columns: u32,
@@ -119,7 +119,7 @@ impl TileGrid {
 }
 
 fn pixels(points: f32, scale: f32) -> Result<u32, JobError> {
-    let px = (f64::from(points) * f64::from(scale)).ceil();
+    let px = (f64::from(points) * f64::from(scale)).round();
     if !px.is_finite() || px < 0.0 || px > f64::from(u32::MAX) {
         return Err(JobError::InvalidRequest(format!(
             "page of {points} pt at scale {scale} out of range"

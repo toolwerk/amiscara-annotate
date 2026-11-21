@@ -500,8 +500,9 @@ fn tile_grid_edges() {
     assert_eq!(grid.tile_rect(3, 0), None);
     assert_eq!(grid.tile_rect(0, 4), None);
 
-    // ceil: 612.06 px are 613 px.
-    assert_eq!(TileGrid::new(PAGE, 1.0001).expect("grid").width, 613);
+    // Rounded like the engine: 612.06 px are 612 px, 612.6 px are 613 px.
+    assert_eq!(TileGrid::new(PAGE, 1.0001).expect("grid").width, 612);
+    assert_eq!(TileGrid::new(PAGE, 1.001).expect("grid").width, 613);
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(matches!(
             TileGrid::new(PAGE, scale),
