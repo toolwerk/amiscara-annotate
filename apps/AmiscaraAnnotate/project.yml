@@ -68,6 +68,8 @@ targets:
         # Name der App im Menü des Mac (CFBundleName), das Modul bleibt ohne Leerzeichen.
         PRODUCT_NAME: Amiscara Annotate
         PRODUCT_MODULE_NAME: AmiscaraAnnotate
+        # Ausführbare Datei wie der Befehl der App (CLAUDE.md).
+        EXECUTABLE_NAME: amiscara-annotate
         TARGETED_DEVICE_FAMILY: "2"
         SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: YES
