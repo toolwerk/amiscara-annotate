@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, test, cargo deny.
+# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, test, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -64,6 +64,8 @@ check_workflows() {
 step "Workflows" check_workflows
 step "fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+# Die Engine-Tests brauchen PDFium (vendor/pdfium-<paket>/lib).
+step "PDFium" scripts/fetch-pdfium.sh
 step "test" cargo test --workspace --locked
 step "deny" cargo deny --locked check
 
