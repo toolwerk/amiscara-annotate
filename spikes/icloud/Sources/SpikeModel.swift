@@ -25,8 +25,10 @@ final class SpikeModel {
     private(set) var status = "Noch kein Ordner gewählt."
     /// Verzögerung je Logzeile in Millisekunden: erste Anzeige minus Zeit in der Zeile.
     private(set) var delays: [String: Int] = [:]
-    /// Läuft gerade ein Durchlauf des Kerns?
-    private(set) var busy = false
+    /// Läuft gerade ein Durchlauf des Kerns? Zählt die laufenden Aufrufe, damit der
+    /// Rücklauf des ersten nicht aufräumt, während ein zweiter noch wartet.
+    var busy: Bool { running > 0 }
+    private var running = 0
 
     /// Kennung dieses Geräts, einmal angelegt und dann behalten.
     let device: String
@@ -39,11 +41,14 @@ final class SpikeModel {
     /// Zählt die gewählten Ordner. Ein Ergebnis aus einer älteren Runde wird verworfen,
     /// sonst erschiene der Fehler des alten Ordners als Zustand des neuen.
     private var generation = 0
-    /// Zeilen, die beim ersten Durchlauf nach der Wahl schon in der Bibliothek lagen.
-    /// Für sie gibt es keine Verzögerung: ihre Zeit liegt beliebig weit zurück und würde
-    /// Median und Maximum der Messung verderben.
+    /// Zeilen, die schon vor der Wahl des Ordners geschrieben wurden. Für sie gibt es
+    /// keine Verzögerung: ihre Zeit liegt beliebig weit zurück und würde Median und
+    /// Maximum der Messung verderben.
     private(set) var preexisting: Set<String> = []
     private var measured = false
+    /// Zeitpunkt der Ordnerwahl. Alles, was davor geschrieben wurde, zählt als vorhanden,
+    /// auch wenn es erst nach dem Nachladen einer ausgelagerten Logdatei auftaucht.
+    private var chosenAt: Date?
     /// Alle Zugriffe des Kerns laufen hier, einer nach dem anderen.
     private let core = DispatchQueue(label: "net.staude.amiscara.annotate.spike-icloud.core")
 
@@ -63,8 +68,11 @@ final class SpikeModel {
         #endif
     }
 
-    /// Pfad der eigenen Logdatei in der Bibliothek.
-    var logPath: String { "log/\(device)/spike.txt" }
+    /// Pfad der eigenen Logdatei in der Bibliothek, relativ zu ihrer Wurzel.
+    ///
+    /// Der Ordner kommt aus dem Kern (`libraryLogFolder()`), damit hier nichts steht, was
+    /// vom Datenkonzept abweichen könnte.
+    var logPath: String { "\(libraryLogFolder())\(device)/spike.txt" }
 
     /// Übernimmt den vom Nutzer gewählten Ordner als Bibliothek.
     ///
@@ -79,6 +87,7 @@ final class SpikeModel {
         scoped = url
         folder = url
         generation += 1
+        chosenAt = Date()
         // Der Beobachter entsteht zuerst: Der Koordinator in ICloudFiles bekommt ihn, damit
         // die eigenen Schreibvorgänge nicht als fremde Änderung zurückkommen.
         let watcher = FolderPresenter(folder: url) { [weak self] in
@@ -104,7 +113,7 @@ final class SpikeModel {
         delays = [:]
         preexisting = []
         measured = false
-        busy = false
+        chosenAt = nil
         generation += 1
     }
 
@@ -127,7 +136,7 @@ final class SpikeModel {
     func download(path: String) {
         guard let library else { return }
         let round = generation
-        busy = true
+        running += 1
         core.async { [weak self] in
             var message: String
             do {
@@ -137,9 +146,10 @@ final class SpikeModel {
                 message = "Laden von \(path) fehlgeschlagen: \(error)"
             }
             Task { @MainActor [weak self] in
-                guard let self, self.generation == round else { return }
+                guard let self else { return }
+                self.running -= 1
+                guard self.generation == round else { return }
                 self.status = message
-                self.busy = false
                 self.refresh(reason: message)
             }
         }
@@ -151,13 +161,14 @@ final class SpikeModel {
     ) {
         guard let library else { return }
         let round = generation
-        busy = true
+        running += 1
         core.async { [weak self] in
             let result = Result { try call(library) }
             Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.running -= 1
                 // Gehört das Ergebnis noch zum gewählten Ordner? Sonst verwerfen.
-                guard let self, self.generation == round else { return }
-                self.busy = false
+                guard self.generation == round else { return }
                 switch result {
                 case .success(let snapshot):
                     self.take(snapshot, reason: reason)
@@ -178,14 +189,20 @@ final class SpikeModel {
         for log in snapshot.logs {
             for line in log.lines {
                 seen.insert(line)
-                if !measured {
+                guard delays[line] == nil, !preexisting.contains(line) else { continue }
+                let written = Self.time(inLine: line)
+                // Vorhanden ist, was im ersten Abbild stand oder vor der Wahl des Ordners
+                // geschrieben wurde. Das zweite Kriterium greift für eine Logdatei, die
+                // beim Wählen ausgelagert war und ihre alten Zeilen erst später liefert.
+                var older = false
+                if let written, let chosenAt { older = written < chosenAt }
+                if !measured || older {
                     preexisting.insert(line)
                     continue
                 }
-                guard delays[line] == nil, !preexisting.contains(line) else { continue }
-                if let written = Self.time(inLine: line) {
-                    delays[line] = Int((now.timeIntervalSince(written) * 1000).rounded())
-                }
+                // Ohne lesbare Zeit gibt es weder Messwert noch Vermerk.
+                guard let written else { continue }
+                delays[line] = Int((now.timeIntervalSince(written) * 1000).rounded())
             }
         }
         measured = true

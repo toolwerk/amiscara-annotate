@@ -222,6 +222,25 @@ impl AnnotateDocument {
     }
 }
 
+/// Folder of the log files inside a library, relative to its root, passed through from
+/// `annotate-core` (Swift: `libraryLogFolder()`).
+///
+/// The shell builds the path of its own log from it instead of spelling it out again:
+/// `AnnotateLibrary.append_line` takes nothing else.
+#[uniffi::export]
+#[must_use]
+pub fn library_log_folder() -> String {
+    annotate_core::LOG_FOLDER.to_owned()
+}
+
+/// Companion folder of a library, relative to its root, passed through from `annotate-core`
+/// (Swift: `libraryDataFolder()`). Everything the app writes beside the PDFs lies below it.
+#[uniffi::export]
+#[must_use]
+pub fn library_data_folder() -> String {
+    annotate_core::DATA_FOLDER.to_owned()
+}
+
 /// Whether a file of the library lies on the device, mirrors `annotate_core::FileState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FileState {

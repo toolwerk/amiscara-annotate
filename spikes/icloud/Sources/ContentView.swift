@@ -66,7 +66,9 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if file.state != .local {
+                    // Nur bei nicht geladenen Dateien: Während eines laufenden Downloads
+                    // würde ein zweiter Druck die Messung von Versuch 2 stören.
+                    if file.state == .notDownloaded {
                         Button("Laden") { model.download(path: file.path) }
                             .buttonStyle(.borderless)
                     }

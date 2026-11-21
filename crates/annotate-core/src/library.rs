@@ -14,8 +14,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// Companion folder of a library, relative to its root (`docs/datenkonzept.md`, section 3).
+/// Everything the app writes beside the PDFs lies below it.
+pub const DATA_FOLDER: &str = "Amiscara Annotate/";
+
 /// Folder of the log files inside a library, every file below it is a log file.
-const LOG_FOLDER: &str = "log/";
+pub const LOG_FOLDER: &str = "Amiscara Annotate/log/";
 
 /// How many lines of a log file a snapshot carries.
 const TAIL_LINES: usize = 20;
@@ -135,7 +139,7 @@ fn lock(state: &Mutex<State>) -> Result<MutexGuard<'_, State>, FileError> {
         .map_err(|_| FileError::Io("library lock poisoned".into()))
 }
 
-/// Whether `path` is a log file, that is any file below `log/`.
+/// Whether `path` is a log file, that is any file below [`LOG_FOLDER`].
 fn is_log(path: &str) -> bool {
     path.starts_with(LOG_FOLDER) && path.len() > LOG_FOLDER.len()
 }
@@ -162,9 +166,11 @@ impl Library {
     /// shell that cannot tell the size must fail instead of reporting `0`, otherwise its
     /// log counts as read to the end for good.
     pub fn refresh(&self) -> Result<LibrarySnapshot, FileError> {
+        // Listing happens under the lock, so two refreshes cannot interleave and apply an
+        // older listing to a newer read position.
+        let mut state = lock(&self.state)?;
         let mut listed = self.files.list()?;
         listed.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut state = lock(&self.state)?;
 
         // Only files that are still listed keep their read position.
         let present: BTreeSet<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
@@ -177,12 +183,18 @@ impl Library {
         for entry in listed {
             let state_shown = match entry.state {
                 FileState::Local => {
-                    state.requested.remove(&entry.path);
-                    if is_log(&entry.path) {
+                    let shown = if is_log(&entry.path) {
                         Self::read_log(&*self.files, &mut state, &entry)?
                     } else {
                         FileState::Local
+                    };
+                    // The mark falls only when the file really was readable. A read that
+                    // reports the file as evicted keeps it, otherwise every refresh would
+                    // ask for the download again.
+                    if shown == FileState::Local {
+                        state.requested.remove(&entry.path);
                     }
+                    shown
                 }
                 FileState::NotDownloaded | FileState::Downloading => {
                     if is_log(&entry.path) {
@@ -206,7 +218,7 @@ impl Library {
 
     /// Appends `text` as one line to the log file at `path` and refreshes afterwards.
     ///
-    /// `path` must be a log file, that is any path below `log/`: nothing else in a library
+    /// `path` must be a log file, that is any path below [`LOG_FOLDER`]: nothing else in a library
     /// is a file that gets lines appended. `text` must not contain a line break: one call
     /// is one line.
     pub fn append_line(&self, path: &str, text: &str) -> Result<LibrarySnapshot, FileError> {
@@ -458,19 +470,23 @@ mod tests {
     #[test]
     fn reads_only_the_new_lines_of_a_log() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\nzwei\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\nzwei\n",
+            FileState::Local,
+        );
         let first = library.refresh().expect("refresh");
-        let log = tail(&first, "log/geraet-a/spike.txt");
+        let log = tail(&first, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["eins", "zwei"]);
         assert_eq!(log.read_offset, 10);
 
         files.put(
-            "log/geraet-a/spike.txt",
+            "Amiscara Annotate/log/geraet-a/spike.txt",
             "eins\nzwei\ndrei\n",
             FileState::Local,
         );
         let second = library.refresh().expect("refresh");
-        let log = tail(&second, "log/geraet-a/spike.txt");
+        let log = tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["eins", "zwei", "drei"]);
         assert_eq!(log.read_offset, 15);
     }
@@ -478,16 +494,24 @@ mod tests {
     #[test]
     fn a_half_written_line_is_read_again() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\nzwe", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\nzwe",
+            FileState::Local,
+        );
         let first = library.refresh().expect("refresh");
-        let log = tail(&first, "log/geraet-a/spike.txt");
+        let log = tail(&first, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["eins"]);
         // The position stops behind the last line break, not at the end of the file.
         assert_eq!(log.read_offset, 5);
 
-        files.put("log/geraet-a/spike.txt", "eins\nzwei\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\nzwei\n",
+            FileState::Local,
+        );
         let second = library.refresh().expect("refresh");
-        let log = tail(&second, "log/geraet-a/spike.txt");
+        let log = tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["eins", "zwei"]);
         assert_eq!(log.read_offset, 10);
     }
@@ -495,9 +519,13 @@ mod tests {
     #[test]
     fn a_log_without_a_line_break_yields_no_line() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "ohne Ende", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "ohne Ende",
+            FileState::Local,
+        );
         let snapshot = library.refresh().expect("refresh");
-        let log = tail(&snapshot, "log/geraet-a/spike.txt");
+        let log = tail(&snapshot, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert!(log.lines.is_empty());
         assert_eq!(log.read_offset, 0);
     }
@@ -506,9 +534,13 @@ mod tests {
     fn only_the_last_twenty_lines_are_kept() {
         let (files, library) = library();
         let content: String = (1..=25).map(|n| format!("Zeile {n}\n")).collect();
-        files.put("log/geraet-a/spike.txt", &content, FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            &content,
+            FileState::Local,
+        );
         let snapshot = library.refresh().expect("refresh");
-        let log = tail(&snapshot, "log/geraet-a/spike.txt");
+        let log = tail(&snapshot, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines.len(), TAIL_LINES);
         assert_eq!(log.lines.first().map(String::as_str), Some("Zeile 6"));
         assert_eq!(log.lines.last().map(String::as_str), Some("Zeile 25"));
@@ -518,14 +550,25 @@ mod tests {
     #[test]
     fn a_shorter_file_is_read_from_the_start() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\nzwei\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\nzwei\n",
+            FileState::Local,
+        );
         let first = library.refresh().expect("refresh");
-        assert_eq!(tail(&first, "log/geraet-a/spike.txt").read_offset, 10);
+        assert_eq!(
+            tail(&first, "Amiscara Annotate/log/geraet-a/spike.txt").read_offset,
+            10
+        );
 
         // The sync service delivered an older, shorter version of the file.
-        files.put("log/geraet-a/spike.txt", "neu\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "neu\n",
+            FileState::Local,
+        );
         let second = library.refresh().expect("refresh");
-        let log = tail(&second, "log/geraet-a/spike.txt");
+        let log = tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["neu"]);
         assert_eq!(log.read_offset, 4);
     }
@@ -534,36 +577,49 @@ mod tests {
     fn an_evicted_log_is_fetched_once_and_shown_as_downloading() {
         let (files, library) = library();
         files.put(
-            "log/geraet-b/spike.txt",
+            "Amiscara Annotate/log/geraet-b/spike.txt",
             "fremd\n",
             FileState::NotDownloaded,
         );
         let first = library.refresh().expect("refresh");
         assert_eq!(
-            entry(&first, "log/geraet-b/spike.txt").state,
+            entry(&first, "Amiscara Annotate/log/geraet-b/spike.txt").state,
             FileState::Downloading
         );
-        assert_eq!(files.downloads(), ["log/geraet-b/spike.txt"]);
+        assert_eq!(
+            files.downloads(),
+            ["Amiscara Annotate/log/geraet-b/spike.txt"]
+        );
 
         // Still not here: no second request.
         let second = library.refresh().expect("refresh");
         assert_eq!(
-            entry(&second, "log/geraet-b/spike.txt").state,
+            entry(&second, "Amiscara Annotate/log/geraet-b/spike.txt").state,
             FileState::Downloading
         );
-        assert_eq!(files.downloads(), ["log/geraet-b/spike.txt"]);
+        assert_eq!(
+            files.downloads(),
+            ["Amiscara Annotate/log/geraet-b/spike.txt"]
+        );
 
-        files.put("log/geraet-b/spike.txt", "fremd\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-b/spike.txt",
+            "fremd\n",
+            FileState::Local,
+        );
         let third = library.refresh().expect("refresh");
         assert_eq!(
-            entry(&third, "log/geraet-b/spike.txt").state,
+            entry(&third, "Amiscara Annotate/log/geraet-b/spike.txt").state,
             FileState::Local
         );
-        assert_eq!(tail(&third, "log/geraet-b/spike.txt").lines, ["fremd"]);
+        assert_eq!(
+            tail(&third, "Amiscara Annotate/log/geraet-b/spike.txt").lines,
+            ["fremd"]
+        );
 
         // Evicted again, so it is asked for again.
         files.put(
-            "log/geraet-b/spike.txt",
+            "Amiscara Annotate/log/geraet-b/spike.txt",
             "fremd\n",
             FileState::NotDownloaded,
         );
@@ -575,43 +631,60 @@ mod tests {
     fn a_refused_download_is_asked_for_again() {
         let (files, library) = library();
         files.put(
-            "log/geraet-b/spike.txt",
+            "Amiscara Annotate/log/geraet-b/spike.txt",
             "fremd\n",
             FileState::NotDownloaded,
         );
         files.with(|fake| {
-            fake.download_errors.insert("log/geraet-b/spike.txt".into());
+            fake.download_errors
+                .insert("Amiscara Annotate/log/geraet-b/spike.txt".into());
         });
         let snapshot = library.refresh().expect("refresh");
         // The request failed, so the file stays what the shell reported.
         assert_eq!(
-            entry(&snapshot, "log/geraet-b/spike.txt").state,
+            entry(&snapshot, "Amiscara Annotate/log/geraet-b/spike.txt").state,
             FileState::NotDownloaded
         );
         files.with(|fake| {
             fake.download_errors.clear();
         });
         library.refresh().expect("refresh");
-        assert_eq!(files.downloads(), ["log/geraet-b/spike.txt"]);
+        assert_eq!(
+            files.downloads(),
+            ["Amiscara Annotate/log/geraet-b/spike.txt"]
+        );
     }
 
     #[test]
     fn a_vanished_log_drops_out_without_an_error() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\n",
+            FileState::Local,
+        );
         let first = library.refresh().expect("refresh");
-        assert_eq!(tail(&first, "log/geraet-a/spike.txt").lines, ["eins"]);
+        assert_eq!(
+            tail(&first, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
+            ["eins"]
+        );
 
         // Listed and grown, but gone by the time it is read.
-        files.put("log/geraet-a/spike.txt", "eins\nzwei\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\nzwei\n",
+            FileState::Local,
+        );
         files.with(|fake| {
-            fake.read_errors
-                .insert("log/geraet-a/spike.txt".into(), FileError::NotFound);
+            fake.read_errors.insert(
+                "Amiscara Annotate/log/geraet-a/spike.txt".into(),
+                FileError::NotFound,
+            );
         });
         let second = library.refresh().expect("refresh");
         assert!(second.logs.is_empty());
         assert_eq!(
-            entry(&second, "log/geraet-a/spike.txt").state,
+            entry(&second, "Amiscara Annotate/log/geraet-a/spike.txt").state,
             FileState::Local
         );
     }
@@ -619,10 +692,15 @@ mod tests {
     #[test]
     fn a_log_that_is_no_longer_listed_loses_its_position() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\n",
+            FileState::Local,
+        );
         library.refresh().expect("refresh");
         files.with(|fake| {
-            fake.files.remove("log/geraet-a/spike.txt");
+            fake.files
+                .remove("Amiscara Annotate/log/geraet-a/spike.txt");
         });
         let snapshot = library.refresh().expect("refresh");
         assert!(snapshot.logs.is_empty());
@@ -632,26 +710,63 @@ mod tests {
     #[test]
     fn a_read_that_reports_an_evicted_file_shows_it_as_downloading() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\n",
+            FileState::Local,
+        );
         files.with(|fake| {
-            fake.read_errors
-                .insert("log/geraet-a/spike.txt".into(), FileError::NotDownloaded);
+            fake.read_errors.insert(
+                "Amiscara Annotate/log/geraet-a/spike.txt".into(),
+                FileError::NotDownloaded,
+            );
         });
         let snapshot = library.refresh().expect("refresh");
         assert_eq!(
-            entry(&snapshot, "log/geraet-a/spike.txt").state,
+            entry(&snapshot, "Amiscara Annotate/log/geraet-a/spike.txt").state,
             FileState::Downloading
         );
-        assert_eq!(files.downloads(), ["log/geraet-a/spike.txt"]);
+        assert_eq!(
+            files.downloads(),
+            ["Amiscara Annotate/log/geraet-a/spike.txt"]
+        );
+    }
+
+    #[test]
+    fn a_read_that_reports_an_evicted_file_asks_only_once() {
+        let (files, library) = library();
+        let path = "Amiscara Annotate/log/geraet-a/spike.txt";
+        files.put(path, "eins\n", FileState::Local);
+        files.with(|fake| {
+            fake.read_errors
+                .insert(path.into(), FileError::NotDownloaded);
+        });
+        for _ in 0..3 {
+            let snapshot = library.refresh().expect("refresh");
+            assert_eq!(entry(&snapshot, path).state, FileState::Downloading);
+        }
+        // The listing keeps saying local, so the mark must survive the read.
+        assert_eq!(files.downloads(), [path]);
+
+        files.with(|fake| {
+            fake.read_errors.clear();
+        });
+        let after = library.refresh().expect("refresh");
+        assert_eq!(entry(&after, path).state, FileState::Local);
+        assert_eq!(tail(&after, path).lines, ["eins"]);
     }
 
     #[test]
     fn another_read_error_fails_the_refresh() {
         let (files, library) = library();
-        files.put("log/geraet-a/spike.txt", "eins\n", FileState::Local);
+        files.put(
+            "Amiscara Annotate/log/geraet-a/spike.txt",
+            "eins\n",
+            FileState::Local,
+        );
         files.with(|fake| {
             fake.read_errors.insert(
-                "log/geraet-a/spike.txt".into(),
+                "Amiscara Annotate/log/geraet-a/spike.txt".into(),
                 FileError::Io("Platte weg".into()),
             );
         });
@@ -666,18 +781,21 @@ mod tests {
     fn append_line_writes_one_line_and_refreshes() {
         let (files, library) = library();
         let snapshot = library
-            .append_line("log/geraet-a/spike.txt", "erste Zeile")
+            .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "erste Zeile")
             .expect("append");
-        assert_eq!(files.content("log/geraet-a/spike.txt"), "erste Zeile\n");
-        let log = tail(&snapshot, "log/geraet-a/spike.txt");
+        assert_eq!(
+            files.content("Amiscara Annotate/log/geraet-a/spike.txt"),
+            "erste Zeile\n"
+        );
+        let log = tail(&snapshot, "Amiscara Annotate/log/geraet-a/spike.txt");
         assert_eq!(log.lines, ["erste Zeile"]);
         assert_eq!(log.read_offset, 12);
 
         let second = library
-            .append_line("log/geraet-a/spike.txt", "zweite Zeile")
+            .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "zweite Zeile")
             .expect("append");
         assert_eq!(
-            tail(&second, "log/geraet-a/spike.txt").lines,
+            tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             ["erste Zeile", "zweite Zeile"]
         );
     }
@@ -687,19 +805,28 @@ mod tests {
         let (files, library) = library();
         // Written, confirmed and therefore visible: an empty line must not vanish.
         let written = library
-            .append_line("log/geraet-a/spike.txt", "")
-            .expect("append");
-        assert_eq!(tail(&written, "log/geraet-a/spike.txt").lines, [""]);
-        assert_eq!(files.content("log/geraet-a/spike.txt"), "\n");
-
-        let second = library
-            .append_line("log/geraet-a/spike.txt", "danach")
+            .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "")
             .expect("append");
         assert_eq!(
-            tail(&second, "log/geraet-a/spike.txt").lines,
+            tail(&written, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
+            [""]
+        );
+        assert_eq!(
+            files.content("Amiscara Annotate/log/geraet-a/spike.txt"),
+            "\n"
+        );
+
+        let second = library
+            .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "danach")
+            .expect("append");
+        assert_eq!(
+            tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             ["", "danach"]
         );
-        assert_eq!(tail(&second, "log/geraet-a/spike.txt").read_offset, 8);
+        assert_eq!(
+            tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").read_offset,
+            8
+        );
     }
 
     #[test]
@@ -718,7 +845,7 @@ mod tests {
     fn a_line_break_in_the_text_is_refused() {
         let (files, library) = library();
         let err = library
-            .append_line("log/geraet-a/spike.txt", "eins\nzwei")
+            .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "eins\nzwei")
             .expect_err("line break refused");
         assert!(matches!(err, FileError::Io(_)), "got {err:?}");
         // Nothing was written.
@@ -731,13 +858,13 @@ mod tests {
         let (files, library) = library();
         files.with(|fake| {
             fake.files.insert(
-                "log/geraet-a/spike.txt".into(),
+                "Amiscara Annotate/log/geraet-a/spike.txt".into(),
                 (vec![b'a', 0xff, b'b', b'\n'], FileState::Local),
             );
         });
         let snapshot = library.refresh().expect("refresh");
         assert_eq!(
-            tail(&snapshot, "log/geraet-a/spike.txt").lines,
+            tail(&snapshot, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             ["a\u{fffd}b"]
         );
     }
@@ -759,7 +886,7 @@ mod tests {
     #[test]
     fn the_log_folder_itself_is_no_log_file() {
         let (files, library) = library();
-        files.put("log/", "", FileState::Local);
+        files.put(LOG_FOLDER, "", FileState::Local);
         let snapshot = library.refresh().expect("refresh");
         assert!(snapshot.logs.is_empty());
     }

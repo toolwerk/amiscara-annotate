@@ -7,7 +7,8 @@ pub mod session;
 
 pub use annotate_engine::{EngineError, PageSize, Tile, TileRequest};
 pub use library::{
-    FileEntry, FileError, FileState, Library, LibraryFiles, LibrarySnapshot, LogTail,
+    DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
+    LibrarySnapshot, LogTail,
 };
 pub use session::{Document, Session};
 

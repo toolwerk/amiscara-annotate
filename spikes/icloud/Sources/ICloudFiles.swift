@@ -68,7 +68,9 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
                 listError = .Io(detail: "\(error)")
             }
         }
-        if let coordinationError { throw Self.accessError(coordinationError, path: "") }
+        if let coordinationError {
+            throw Self.accessError(coordinationError, path: root.lastPathComponent)
+        }
         if let listError { throw listError }
         return entries
     }
@@ -101,7 +103,12 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         for case let url as URL in enumerator {
             let name = url.lastPathComponent
             let placeholderName = realName(ofPlaceholder: name)
-            if placeholderName == nil, name.hasPrefix(".") { continue }
+            if placeholderName == nil, name.hasPrefix(".") {
+                // Nicht nur überspringen, sondern auch nicht hineinlaufen: Sonst stünden
+                // die Dateien aus .git/ oder .Trash/ in der Bibliothek.
+                enumerator.skipDescendants()
+                continue
+            }
             let values: URLResourceValues
             do {
                 values = try url.resourceValues(forKeys: Set(keys))

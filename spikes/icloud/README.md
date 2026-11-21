@@ -8,8 +8,8 @@ Die App ist bewusst klein und bleibt neben der echten App in `apps/AmiscaraAnnot
 
 - den gewählten Ordner, den Gerätenamen und die Gerätekennung dieses Geräts
 - alle Dateien der Bibliothek mit Zustand (lokal, nicht geladen, wird geladen) und Größe, bei einer nicht geladenen Datei den Knopf „Laden“
-- je Logdatei unter `log/` die letzten 20 Zeilen und zu jeder Zeile die gemessene Verzögerung: erste Anzeige auf diesem Gerät minus Zeit in der Zeile, in Millisekunden. Zeilen, die beim Wählen des Ordners schon dort lagen, stehen als „beim Start vorhanden, nicht gemessen“ da, damit Median und Maximum nur echte Messwerte enthalten
-- „Zeile anhängen“ schreibt `<ISO 8601 mit Millisekunden>\t<Gerätename>\t<laufende Nummer>` nach `log/<gerätekennung>/spike.txt`
+- je Logdatei unter `Amiscara Annotate/log/` die letzten 20 Zeilen und zu jeder Zeile die gemessene Verzögerung: erste Anzeige auf diesem Gerät minus Zeit in der Zeile, in Millisekunden. Zeilen, die beim Wählen des Ordners schon dort lagen, stehen als „beim Start vorhanden, nicht gemessen“ da, damit Median und Maximum nur echte Messwerte enthalten
+- „Zeile anhängen“ schreibt `<ISO 8601 mit Millisekunden>\t<Gerätename>\t<laufende Nummer>` nach `Amiscara Annotate/log/<gerätekennung>/spike.txt` (der Begleitordner nach [Datenkonzept, Abschnitt 3](../../docs/datenkonzept.md))
 
 Den Dateizugriff erfüllt `ICloudFiles` (Foreign Trait `LibraryFiles` aus `annotate-ffi`): auflisten über einen Enumerator mit Downloadstatus, lesen und anhängen über `NSFileCoordinator`, nachladen über `startDownloadingUbiquitousItem`. Eine ausgelagerte Datei wird vor dem Lesen erkannt und als „nicht geladen“ gemeldet, statt im koordinierten Lesezugriff auf das Nachladen zu warten. `FolderPresenter` beobachtet den Ordner mit `NSFilePresenter` und löst nach 200 ms Ruhe einen Durchlauf des Kerns aus; er gehört dem Koordinator von `ICloudFiles`, damit die eigenen Schreibvorgänge nicht als fremde Änderung zurückkommen. Die Lese-Logik selbst (Position je Logdatei, letzte Zeilen, Laden anstoßen) steckt im Kern in `annotate-core/src/library.rs`.
 
