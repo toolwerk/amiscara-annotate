@@ -16,3 +16,4 @@ spikes/engines/out/
 /tools/pdf/build/
 /vendor/*
 !/vendor/pdfium.lock
+/tests/corpus/pdf/
