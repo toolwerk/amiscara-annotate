@@ -37,7 +37,8 @@ Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateie
 
 ## Setup & Start
 
-- Noch kein Code. Der Engine-Spike läuft mit `spikes/engines/run.sh` (siehe README dort).
+- `./setup.sh` richtet ein und baut, `scripts/check.sh` prüft vor jedem PR (fmt, clippy, test, `cargo deny`), `scripts/test-linux.sh` testet den Kern unter Linux per Docker.
+- Der Engine-Spike läuft mit `spikes/engines/run.sh` (siehe README dort).
 - Konzept-PDF: `python3 tools/pdf/build.py` (braucht pandoc, xelatex, Google Chrome, Pillow und die Schrift Roboto in `~/Library/Fonts`).
 
 ## Deploy

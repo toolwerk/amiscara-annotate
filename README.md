@@ -23,6 +23,15 @@
 - Mac, iPad, iPhone: SwiftUI, Kern über UniFFI
 - Windows und Linux: Tauri 2 mit Svelte 5
 - Android: Kotlin mit Compose, Kern über UniFFI
+- `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik) und `annotate-ffi` (UniFFI-Hülle)
+
+## Setup
+
+- Rust über [rustup](https://rustup.rs), dazu `cargo install --locked cargo-deny`.
+- `./setup.sh` prüft die Werkzeuge, baut den Workspace und startet die Tests.
+- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, test, `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
+- `scripts/test-linux.sh` testet den Kern unter Linux in Docker (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64).
+- Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
 
 ## Lizenz
 

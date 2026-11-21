@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/annotate-model",
+    "crates/annotate-engine",
+    "crates/annotate-core",
+    "crates/annotate-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Frank Neumann-Staude <frank@staude.net>"]
+license = "MIT"
+repository = "https://github.com/toolwerk/amiscara-annotate"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+
+[workspace.dependencies]
+annotate-model = { path = "crates/annotate-model", version = "0.1.0" }
+annotate-core = { path = "crates/annotate-core", version = "0.1.0" }

@@ -15,7 +15,7 @@ Issues in den gleichnamigen GitHub-Meilensteinen.
 ## 1. Grundsätze
 
 - **Jeder Meilenstein endet lauffähig.** Nach jedem Meilenstein lässt sich die App auf Mac und iPad installieren, und das Neue ist benutzbar.
-- **Der Kern zuerst und plattformneutral.** Datenformat, Sync, Verankerung, Export und Lernlogik liegen im Rust-Kern und werden auf Mac, Linux und Windows in der CI getestet, lange bevor es dort eine App gibt. So gibt es in V2 keine Überraschungen.
+- **Der Kern zuerst und plattformneutral.** Datenformat, Sync, Verankerung, Export und Lernlogik liegen im Rust-Kern und werden auf dem Mac und unter Linux per Docker lokal getestet (Windows und echte Linux-Rechner ab V2 über eigene Runner), lange bevor es dort eine App gibt. So gibt es in V2 keine Überraschungen.
 - **Daten vor Oberfläche.** Das Log-Format und das Zusammenführen sind der Teil, der nie kaputtgehen darf. Sie bekommen Eigenschaftstests (zufällige Änderungsfolgen auf simulierten Geräten müssen überall denselben Stand ergeben) und einen Fuzzer für das Lesen fremder Logs.
 - **Die Engine hinter einem Trait.** Kein Teil außer der Engine-Anbindung kennt PDFium. Ein späterer Wechsel oder ein zweiter Renderer bleibt möglich.
 - **Messen statt schätzen.** Zielwerte für Öffnen, Blättern, Stiftlatenz und Start stehen in Abschnitt 7 und werden ab M2 bei jedem Release gemessen.
@@ -122,7 +122,7 @@ Markdown im eigenen Notizordner.
 - Spike Stift: PencilKit als Ebene je sichtbarer Seite über der Kachelansicht, gemeinsames Zoomen und Scrollen, Rückbau gespeicherter Punktfolgen über `PKStroke`, Latenz gemessen
 - Mac- und iPad-App öffnen ein PDF und zeigen es an
 
-**Fertig, wenn** dieselbe App auf Mac und iPad das 756-seitige Testdokument öffnet und anzeigt, beide Spikes ein Ergebnis in `docs/spikes/` haben, die Tests des Korpus in `scripts/check.sh` laufen und `cargo test` auch unter Linux und Windows grün ist.
+**Fertig, wenn** dieselbe App auf Mac und iPad das 756-seitige Testdokument öffnet und anzeigt, beide Spikes ein Ergebnis in `docs/spikes/` haben, die Tests des Korpus in `scripts/check.sh` laufen und `cargo test` auch unter Linux grün ist.
 
 ### M2 Lesen
 

@@ -1,0 +1,12 @@
+[package]
+name = "annotate-model"
+description = "Data model of Amiscara Annotate: annotations, anchors and the open sidecar format"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
