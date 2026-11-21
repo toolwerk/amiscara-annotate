@@ -1,0 +1,23 @@
+\usepackage{xurl}
+\usepackage{microtype}
+\usepackage{ragged2e}
+\RaggedRight
+\setlength{\emergencystretch}{3em}
+\hyphenpenalty=1000
+\sloppy
+\usepackage{float}
+\floatplacement{figure}{H}
+\usepackage{caption}
+\captionsetup{font={small,it},labelfont={bf,up},skip=4pt}
+\setkomafont{disposition}{\normalcolor\fontspec{Georgia}}
+\setkomafont{chapter}{\Huge}
+\RedeclareSectionCommand[beforeskip=14pt,afterskip=4pt]{subsection}
+\renewcommand{\arraystretch}{1.25}
+\usepackage{longtable}
+\setlength{\LTpre}{6pt}
+\setlength{\LTpost}{8pt}
+\hyphenation{Begleit-daten Biblio-thek Biblio-theken Anno-ta-tion Anno-ta-tionen Kartei-karte Kartei-karten Lern-projekt Lern-projekte Wieder-holung Ände-rungs-datei Ände-rungs-dateien Ein-zel-doku-ment}
+\usepackage{newunicodechar}
+\newfontfamily\symbolfont{DejaVu Sans}
+\newunicodechar{→}{{\symbolfont →}}
+\counterwithout{figure}{chapter}
