@@ -100,18 +100,25 @@ mod tests {
     /// PDFium library: folder from `AMISCARA_PDFIUM_DIR`, else the package that
     /// `scripts/fetch-pdfium.sh` unpacks for this platform.
     fn library() -> Result<PathBuf, Box<dyn Error>> {
-        let (package, file) = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", _) => ("mac-univ", "libpdfium.dylib"),
-            ("linux", "aarch64") => ("linux-arm64", "libpdfium.so"),
-            ("linux", "x86_64") => ("linux-x64", "libpdfium.so"),
-            (os, arch) => return Err(format!("no PDFium package for {os}/{arch}").into()),
+        let file = match std::env::consts::OS {
+            "macos" => "libpdfium.dylib",
+            "windows" => "pdfium.dll",
+            _ => "libpdfium.so",
         };
         let dir = match std::env::var_os("AMISCARA_PDFIUM_DIR") {
             Some(dir) => PathBuf::from(dir),
-            None => Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../vendor")
-                .join(format!("pdfium-{package}"))
-                .join("lib"),
+            None => {
+                let package = match (std::env::consts::OS, std::env::consts::ARCH) {
+                    ("macos", _) => "mac-univ",
+                    ("linux", "aarch64") => "linux-arm64",
+                    ("linux", "x86_64") => "linux-x64",
+                    (os, arch) => return Err(format!("no PDFium package for {os}/{arch}").into()),
+                };
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../vendor")
+                    .join(format!("pdfium-{package}"))
+                    .join("lib")
+            }
         };
         let library = dir.join(file);
         if !library.is_file() {
