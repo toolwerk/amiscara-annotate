@@ -10,6 +10,7 @@ allow = [
     "Zlib",
     "FTL",
     "IJG",
+    "ISC",
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
@@ -24,3 +25,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 
 [advisories]
+ignore = [
+    # chrono kommt nur über pdfium-render (feste Abhängigkeit), ohne Ersatz.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, nur über pdfium-render; bei jedem Update von pdfium-render prüfen" },
+]

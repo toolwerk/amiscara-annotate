@@ -1,0 +1,1045 @@
+//! [`PdfEngine`] with PDFium through `pdfium-render`.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use pdfium_render::prelude::{
+    PdfBitmap, PdfBitmapFormat, PdfColor, PdfDocument, PdfPage, PdfPageRenderRotation, PdfPageText,
+    PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError, PdfiumInternalError,
+};
+
+use crate::PdfEngine;
+use crate::error::EngineError;
+use crate::types::{
+    DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+};
+
+/// Largest tile edge in pixels.
+const MAX_TILE_EDGE: u32 = 4096;
+/// Largest scale in pixels per point.
+const MAX_SCALE: f32 = 64.0;
+/// Tolerance in points when matching characters to the boxes of a search hit.
+const HIT_TOLERANCE: f32 = 0.01;
+
+/// PDFium is initialised once per process. Every engine shares this instance.
+static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+/// Serialises binding, so two engines created at the same time bind the library once.
+static BIND: Mutex<()> = Mutex::new(());
+
+/// [`PdfEngine`] backed by PDFium.
+///
+/// PDFium is not thread safe. `pdfium-render` (feature `thread_safe`) serialises every call
+/// behind one lock, so an engine can be moved to a render worker thread.
+pub struct PdfiumEngine {
+    pdfium: &'static Pdfium,
+    documents: HashMap<DocumentId, PdfDocument<'static>>,
+    next_id: u64,
+}
+
+impl PdfiumEngine {
+    /// Loads PDFium from `library`, the full path of the library file
+    /// (in the app `pdfium.framework/pdfium`, in tests `libpdfium.dylib` or `libpdfium.so`).
+    ///
+    /// The library is bound once per process. Later engines check that `library` exists
+    /// and reuse the bound library.
+    pub fn new(library: &Path) -> Result<Self, EngineError> {
+        if !library.is_file() {
+            return Err(EngineError::LibraryNotFound(format!(
+                "{} is not a file",
+                library.display()
+            )));
+        }
+        let _guard = BIND
+            .lock()
+            .map_err(|_| EngineError::Engine("PDFium binding lock poisoned".into()))?;
+        let pdfium = match PDFIUM.get() {
+            Some(pdfium) => pdfium,
+            None => {
+                let bindings = Pdfium::bind_to_library(library).map_err(|err| {
+                    EngineError::LibraryNotFound(format!("{}: {err}", library.display()))
+                })?;
+                PDFIUM.get_or_init(|| Pdfium::new(bindings))
+            }
+        };
+        Ok(Self {
+            pdfium,
+            documents: HashMap::new(),
+            next_id: 1,
+        })
+    }
+
+    fn insert(&mut self, document: PdfDocument<'static>) -> DocumentId {
+        let id = DocumentId(self.next_id);
+        self.next_id += 1;
+        self.documents.insert(id, document);
+        id
+    }
+
+    fn document(&self, document: DocumentId) -> Result<&PdfDocument<'static>, EngineError> {
+        self.documents
+            .get(&document)
+            .ok_or(EngineError::UnknownDocument)
+    }
+
+    fn page(&self, document: DocumentId, page: u32) -> Result<PdfPage<'static>, EngineError> {
+        let pages = self.document(document)?.pages();
+        let count = u32::try_from(pages.len()).unwrap_or(0);
+        if page >= count {
+            return Err(EngineError::PageOutOfRange);
+        }
+        let index = i32::try_from(page).map_err(|_| EngineError::PageOutOfRange)?;
+        pages.get(index).map_err(engine_error)
+    }
+}
+
+impl PdfEngine for PdfiumEngine {
+    fn open_file(
+        &mut self,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<DocumentId, EngineError> {
+        let document = self
+            .pdfium
+            .load_pdf_from_file(path, password)
+            .map_err(open_error)?;
+        Ok(self.insert(document))
+    }
+
+    fn open_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<DocumentId, EngineError> {
+        let document = self
+            .pdfium
+            .load_pdf_from_byte_vec(bytes, password)
+            .map_err(open_error)?;
+        Ok(self.insert(document))
+    }
+
+    fn close(&mut self, document: DocumentId) -> Result<(), EngineError> {
+        self.documents
+            .remove(&document)
+            .map(drop)
+            .ok_or(EngineError::UnknownDocument)
+    }
+
+    fn page_count(&self, document: DocumentId) -> Result<u32, EngineError> {
+        let len = self.document(document)?.pages().len();
+        u32::try_from(len).map_err(|_| EngineError::Engine(format!("page count {len}")))
+    }
+
+    fn page_size(&self, document: DocumentId, page: u32) -> Result<PageSize, EngineError> {
+        let page = self.page(document, page)?;
+        Ok(PageSize {
+            width: page.width().value,
+            height: page.height().value,
+        })
+    }
+
+    fn render_tile(
+        &self,
+        document: DocumentId,
+        request: &TileRequest,
+    ) -> Result<Tile, EngineError> {
+        check_tile(request)?;
+        let page = self.page(document, request.page)?;
+        let (width, height) = (request.width, request.height);
+        let mut tile = Tile {
+            width,
+            height,
+            rgba: vec![255; width as usize * height as usize * 4],
+        };
+
+        // Size of the whole page in pixels at this scale. It stays below i32::MAX:
+        // page sizes are limited to 14400 points and the scale to 64.
+        let page_width = (page.width().value * request.scale).round() as i64;
+        let page_height = (page.height().value * request.scale).round() as i64;
+        let (x, y) = (i64::from(request.x), i64::from(request.y));
+        if page_width <= 0 || page_height <= 0 || x >= page_width || y >= page_height {
+            // Entirely outside the page: white.
+            return Ok(tile);
+        }
+
+        let to_pixels = |v: i64| {
+            i32::try_from(v).map_err(|_| EngineError::InvalidTile(format!("{v} px too large")))
+        };
+        let mut bitmap = PdfBitmap::empty(
+            to_pixels(width.into())?,
+            to_pixels(height.into())?,
+            PdfBitmapFormat::BGRA,
+        )
+        .map_err(engine_error)?;
+        let config = PdfRenderConfig::new()
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_target_size(to_pixels(page_width)?, to_pixels(page_height)?)
+            .set_origin(to_pixels(-x)?, to_pixels(-y)?)
+            .render_annotations(true)
+            .render_form_data(true)
+            .clear_before_rendering(true)
+            .set_clear_color(PdfColor::WHITE);
+        page.render_into_bitmap_with_config(&mut bitmap, &config)
+            .map_err(engine_error)?;
+        let rgba = bitmap.as_rgba_bytes();
+        if rgba.len() != tile.rgba.len() {
+            return Err(EngineError::Engine(format!(
+                "bitmap has {} bytes, expected {}",
+                rgba.len(),
+                tile.rgba.len()
+            )));
+        }
+
+        // Copy the pixels that lie on the page. The rest stays white: PDFium clears only
+        // the page area of the bitmap.
+        let row_bytes = width as usize * 4;
+        let visible_columns = (page_width - x).min(i64::from(width)) as usize;
+        let visible_rows = (page_height - y).min(i64::from(height)) as usize;
+        for row in 0..visible_rows {
+            let start = row * row_bytes;
+            let end = start + visible_columns * 4;
+            tile.rgba[start..end].copy_from_slice(&rgba[start..end]);
+        }
+        Ok(tile)
+    }
+
+    fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError> {
+        let page = self.page(document, page)?;
+        let frame = PageFrame::of(&page);
+        let text = page.text().map_err(engine_error)?;
+        let chars = text
+            .chars()
+            .iter()
+            .map(|c| {
+                let generated = c.is_generated().unwrap_or(false);
+                let bounds = if generated {
+                    None
+                } else {
+                    c.loose_bounds().ok().map(|r| frame.to_display(&r))
+                };
+                TextChar {
+                    ch: c.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER),
+                    bounds,
+                    generated,
+                }
+            })
+            .collect();
+        Ok(PageText { chars })
+    }
+
+    fn search_page(
+        &self,
+        document: DocumentId,
+        page: u32,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        if query.is_empty() {
+            // PDFium rejects an empty query; check document and page like any other call.
+            self.page(document, page)?;
+            return Ok(Vec::new());
+        }
+        let page_index = page;
+        let page = self.page(document, page)?;
+        let frame = PageFrame::of(&page);
+        let text = page.text().map_err(engine_error)?;
+        let search = text
+            .search(
+                query,
+                &PdfSearchOptions::new()
+                    .match_case(options.match_case)
+                    .match_whole_word(options.whole_word),
+            )
+            .map_err(engine_error)?;
+
+        let mut chars: Option<Vec<PageChar>> = None;
+        let mut cursor = 0;
+        let mut hits = Vec::new();
+        while let Some(segments) = search.find_next() {
+            let boxes: Vec<PdfRect> = segments.iter().map(|s| s.bounds()).collect();
+            let chars = chars.get_or_insert_with(|| page_chars(&text));
+            let found = matched_chars(&boxes, chars, query, options.match_case, cursor)
+                .or_else(|| hit_chars(&boxes, chars));
+            let Some((char_start, char_count)) = found else {
+                // No drawn character lies in the hit boxes: no usable range, skip the hit.
+                continue;
+            };
+            cursor = char_start as usize + 1;
+            hits.push(SearchHit {
+                page: page_index,
+                char_start,
+                char_count,
+                rects: boxes.iter().map(|r| frame.to_display(r)).collect(),
+            });
+        }
+        Ok(hits)
+    }
+}
+
+/// Validates size and scale of a tile request.
+fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
+    for (name, edge) in [("width", request.width), ("height", request.height)] {
+        if !(1..=MAX_TILE_EDGE).contains(&edge) {
+            return Err(EngineError::InvalidTile(format!(
+                "{name} {edge} not in 1..={MAX_TILE_EDGE}"
+            )));
+        }
+    }
+    let scale = request.scale;
+    if !scale.is_finite() || scale <= 0.0 || scale > MAX_SCALE {
+        return Err(EngineError::InvalidTile(format!(
+            "scale {scale} not in (0, {MAX_SCALE}]"
+        )));
+    }
+    Ok(())
+}
+
+/// A character of the page for matching search hits: the character and, for drawn
+/// characters with a box, the centre of its tight box in PDF page space.
+struct PageChar {
+    ch: char,
+    centre: Option<(f32, f32)>,
+}
+
+/// All characters, indexed by PDFium character index.
+fn page_chars(text: &PdfPageText) -> Vec<PageChar> {
+    text.chars()
+        .iter()
+        .map(|c| {
+            let centre = if c.is_generated().unwrap_or(false) {
+                None
+            } else {
+                c.tight_bounds().ok().map(|r| {
+                    (
+                        (r.left().value + r.right().value) / 2.0,
+                        (r.bottom().value + r.top().value) / 2.0,
+                    )
+                })
+            };
+            PageChar {
+                ch: c.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER),
+                centre,
+            }
+        })
+        .collect()
+}
+
+/// Character range of a search hit, found by matching the query against the page text.
+///
+/// `pdfium-render` does not expose the start and length PDFium reports for a match, and the
+/// characters it lists for the hit boxes include one character too many. PDFium returns hits
+/// in text order and builds their boxes from the matched characters. So the range is the
+/// first occurrence of `query` at or after `cursor` whose drawn characters all lie in the
+/// hit boxes, and every box holds one of them. Occurrences elsewhere on the page, and small
+/// text that sorts in between, do not fit the boxes.
+fn matched_chars(
+    boxes: &[PdfRect],
+    chars: &[PageChar],
+    query: &str,
+    match_case: bool,
+    cursor: usize,
+) -> Option<(u32, u32)> {
+    let same = |a: char, b: char| a == b || (!match_case && a.to_lowercase().eq(b.to_lowercase()));
+    let query: Vec<char> = query.chars().collect();
+    let count = query.len();
+    if count == 0 || count > chars.len() {
+        return None;
+    }
+    let fits = |range: &[PageChar]| {
+        let centres: Vec<(f32, f32)> = range.iter().filter_map(|c| c.centre).collect();
+        !centres.is_empty()
+            && centres.iter().all(|c| boxes.iter().any(|r| inside(r, *c)))
+            && boxes.iter().all(|r| centres.iter().any(|c| inside(r, *c)))
+    };
+    let start = (cursor..=chars.len() - count).find(|&start| {
+        let range = &chars[start..start + count];
+        range.iter().zip(&query).all(|(c, q)| same(c.ch, *q)) && fits(range)
+    })?;
+    Some((u32::try_from(start).ok()?, u32::try_from(count).ok()?))
+}
+
+fn inside(r: &PdfRect, (x, y): (f32, f32)) -> bool {
+    x >= r.left().value - HIT_TOLERANCE
+        && x <= r.right().value + HIT_TOLERANCE
+        && y >= r.bottom().value - HIT_TOLERANCE
+        && y <= r.top().value + HIT_TOLERANCE
+}
+
+/// Fallback for [`matched_chars`], for matches whose text differs from the query (PDFium
+/// matches a space against a line break, for example). The range is rebuilt from the boxes:
+///
+/// - start: the first drawn character whose centre lies in the first box,
+/// - then every following character as long as it is generated (a space or line break
+///   between runs) or its centre lies in one of the boxes,
+/// - trailing generated characters are not part of the match.
+///
+/// Counting on from the start, instead of taking every character inside the boxes, keeps
+/// unrelated text that happens to lie inside a box (a small label over a large heading)
+/// out of the range.
+fn hit_chars(boxes: &[PdfRect], chars: &[PageChar]) -> Option<(u32, u32)> {
+    let first_box = boxes.first()?;
+    let in_boxes = |c: (f32, f32)| boxes.iter().any(|r| inside(r, c));
+    let first = chars
+        .iter()
+        .position(|c| c.centre.is_some_and(|c| inside(first_box, c)))?;
+    let mut last = first;
+    for (index, c) in chars.iter().enumerate().skip(first + 1) {
+        match c.centre {
+            None => {}
+            Some(c) if in_boxes(c) => last = index,
+            Some(_) => break,
+        }
+    }
+    Some((
+        u32::try_from(first).ok()?,
+        u32::try_from(last - first + 1).ok()?,
+    ))
+}
+
+/// Maps PDF page space (unrotated user space) to display space.
+struct PageFrame {
+    /// Origin of the visible box (crop box clipped to the media box, inherited values included).
+    x0: f32,
+    y0: f32,
+    /// Crop box size, unrotated.
+    width: f32,
+    height: f32,
+    rotation: PdfPageRenderRotation,
+}
+
+impl PageFrame {
+    fn of(page: &PdfPage) -> Self {
+        // `bounding()` is FPDF_GetPageBoundingBox: the crop box clipped to the media box,
+        // including boxes inherited from the page tree, unrotated. `crop()` and `media()` read
+        // only the page dictionary itself.
+        let boundaries = page.boundaries();
+        let rect = boundaries
+            .bounding()
+            .or_else(|_| boundaries.media())
+            .map(|b| b.bounds)
+            .unwrap_or_else(|_| {
+                let (w, h) = (page.width().value, page.height().value);
+                match page.rotation() {
+                    Ok(PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270) => {
+                        PdfRect::new_from_values(0.0, 0.0, w, h)
+                    }
+                    _ => PdfRect::new_from_values(0.0, 0.0, h, w),
+                }
+            });
+        Self {
+            x0: rect.left().value,
+            y0: rect.bottom().value,
+            width: rect.right().value - rect.left().value,
+            height: rect.top().value - rect.bottom().value,
+            rotation: page.rotation().unwrap_or(PdfPageRenderRotation::None),
+        }
+    }
+
+    fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        let (u, v) = (x - self.x0, y - self.y0);
+        let (w, h) = (self.width, self.height);
+        match self.rotation {
+            PdfPageRenderRotation::None => (u, h - v),
+            PdfPageRenderRotation::Degrees90 => (v, u),
+            PdfPageRenderRotation::Degrees180 => (w - u, v),
+            PdfPageRenderRotation::Degrees270 => (h - v, w - u),
+        }
+    }
+
+    fn to_display(&self, r: &PdfRect) -> Rect {
+        let (ax, ay) = self.point(r.left().value, r.bottom().value);
+        let (bx, by) = self.point(r.right().value, r.top().value);
+        Rect {
+            left: ax.min(bx),
+            top: ay.min(by),
+            right: ax.max(bx),
+            bottom: ay.max(by),
+        }
+    }
+}
+
+/// Maps an error of a load function.
+fn open_error(err: PdfiumError) -> EngineError {
+    match err {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FileError) => {
+            EngineError::FileNotFound
+        }
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FormatError) => {
+            EngineError::InvalidPdf
+        }
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::PasswordError | PdfiumInternalError::SecurityError,
+        ) => EngineError::Password,
+        PdfiumError::IoError(_) => EngineError::FileNotFound,
+        other => engine_error(other),
+    }
+}
+
+fn engine_error(err: PdfiumError) -> EngineError {
+    EngineError::Engine(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::path::PathBuf;
+
+    use pdfium_render::prelude::{PdfPageObjectsCommon, PdfPagePaperSize, PdfPoints};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    /// Folder with the PDFium library: `AMISCARA_PDFIUM_DIR`, else the package that
+    /// `scripts/fetch-pdfium.sh` unpacks for this platform.
+    fn library_dir() -> Result<PathBuf, Box<dyn Error>> {
+        if let Some(dir) = std::env::var_os("AMISCARA_PDFIUM_DIR") {
+            return Ok(PathBuf::from(dir));
+        }
+        let package = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", _) => "mac-univ",
+            ("linux", "aarch64") => "linux-arm64",
+            ("linux", "x86_64") => "linux-x64",
+            (os, arch) => return Err(format!("no PDFium package for {os}/{arch}").into()),
+        };
+        Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor")
+            .join(format!("pdfium-{package}"))
+            .join("lib"))
+    }
+
+    fn engine() -> Result<PdfiumEngine, Box<dyn Error>> {
+        let library = Pdfium::pdfium_platform_library_name_at_path(&library_dir()?);
+        if !library.is_file() {
+            return Err(format!(
+                "PDFium missing at {}: run scripts/fetch-pdfium.sh or set AMISCARA_PDFIUM_DIR",
+                library.display()
+            )
+            .into());
+        }
+        Ok(PdfiumEngine::new(&library)?)
+    }
+
+    /// Test PDF: page 1 "Hallo Welt" (Helvetica 24, A4), page 2 "Welt",
+    /// page 3 like page 1 with `/Rotate 90`.
+    fn sample_pdf(engine: &PdfiumEngine) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut document = engine.pdfium.create_new_pdf()?;
+        let font = document.fonts_mut().helvetica();
+        for (text, rotation) in [
+            ("Hallo Welt", PdfPageRenderRotation::None),
+            ("Welt", PdfPageRenderRotation::None),
+            ("Hallo Welt", PdfPageRenderRotation::Degrees90),
+        ] {
+            let mut page = document
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::a4())?;
+            page.objects_mut().create_text_object(
+                PdfPoints::new(72.0),
+                PdfPoints::new(700.0),
+                text,
+                font,
+                PdfPoints::new(24.0),
+            )?;
+            page.set_rotation(rotation);
+        }
+        Ok(document.save_to_bytes()?)
+    }
+
+    fn open_sample() -> Result<(PdfiumEngine, DocumentId), Box<dyn Error>> {
+        let mut engine = engine()?;
+        let bytes = sample_pdf(&engine)?;
+        let id = engine.open_bytes(bytes, None)?;
+        Ok((engine, id))
+    }
+
+    fn full_page(
+        engine: &PdfiumEngine,
+        id: DocumentId,
+        page: u32,
+        scale: f32,
+    ) -> Result<Tile, Box<dyn Error>> {
+        let size = engine.page_size(id, page)?;
+        Ok(engine.render_tile(
+            id,
+            &TileRequest {
+                page,
+                x: 0,
+                y: 0,
+                width: (size.width * scale).round() as u32,
+                height: (size.height * scale).round() as u32,
+                scale,
+            },
+        )?)
+    }
+
+    fn pixel(tile: &Tile, x: u32, y: u32) -> &[u8] {
+        let start = (y as usize * tile.width as usize + x as usize) * 4;
+        &tile.rgba[start..start + 4]
+    }
+
+    fn assert_close(a: f32, b: f32) {
+        assert!((a - b).abs() < 0.5, "{a} != {b}");
+    }
+
+    #[test]
+    fn opens_and_reports_pages() -> TestResult {
+        let (engine, id) = open_sample()?;
+        assert_eq!(engine.page_count(id)?, 3);
+        let a4 = engine.page_size(id, 0)?;
+        assert_close(a4.width, 595.0);
+        assert_close(a4.height, 842.0);
+        let rotated = engine.page_size(id, 2)?;
+        assert_close(rotated.width, a4.height);
+        assert_close(rotated.height, a4.width);
+        Ok(())
+    }
+
+    #[test]
+    fn opens_file() -> TestResult {
+        let mut engine = engine()?;
+        let bytes = sample_pdf(&engine)?;
+        let dir = std::env::temp_dir().join(format!("annotate-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("sample.pdf");
+        std::fs::write(&path, bytes)?;
+        let id = engine.open_file(&path, None)?;
+        let count = engine.page_count(id)?;
+        engine.close(id)?;
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(count, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn neighbouring_tiles_match_full_render() -> TestResult {
+        let (engine, id) = open_sample()?;
+        let full = full_page(&engine, id, 0, 1.0)?;
+        let (top, width, height) = (100, 200, 100);
+        for left in [40, 240] {
+            let tile = engine.render_tile(
+                id,
+                &TileRequest {
+                    page: 0,
+                    x: left,
+                    y: top,
+                    width,
+                    height,
+                    scale: 1.0,
+                },
+            )?;
+            assert_eq!((tile.width, tile.height), (width, height));
+            assert_eq!(tile.rgba.len(), (width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    let a = pixel(&tile, x, y);
+                    let b = pixel(&full, left + x, top + y);
+                    for (ca, cb) in a.iter().zip(b) {
+                        assert!(
+                            ca.abs_diff(*cb) <= 2,
+                            "pixel ({}, {}) differs: {a:?} vs {b:?}",
+                            left + x,
+                            top + y
+                        );
+                    }
+                }
+            }
+        }
+        // The tiles cover the text, so they are not blank.
+        assert!(full.rgba.iter().any(|&c| c < 128));
+        Ok(())
+    }
+
+    #[test]
+    fn outside_the_page_is_white() -> TestResult {
+        let (engine, id) = open_sample()?;
+        let outside = engine.render_tile(
+            id,
+            &TileRequest {
+                page: 0,
+                x: 1000,
+                y: 2000,
+                width: 64,
+                height: 32,
+                scale: 1.0,
+            },
+        )?;
+        assert!(outside.rgba.iter().all(|&c| c == 255));
+
+        // Half on the page (595 x 842 px): the part beyond the right and bottom edges is white.
+        let edge = engine.render_tile(
+            id,
+            &TileRequest {
+                page: 0,
+                x: 545,
+                y: 792,
+                width: 100,
+                height: 100,
+                scale: 1.0,
+            },
+        )?;
+        for y in 0..100 {
+            for x in 0..100 {
+                if x >= 50 || y >= 50 {
+                    assert_eq!(pixel(&edge, x, y), [255, 255, 255, 255], "({x}, {y})");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand-written one-page PDF: `pages` and `page` are extra entries of the page tree
+    /// node and the page, `content` is the content stream. Font /F1 is Helvetica.
+    fn raw_pdf(pages: &str, page: &str, content: &str) -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>"),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R {page} >>"
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        pdf
+    }
+
+    /// Fails unless the box of the first character lies on the page and covers dark pixels
+    /// of the rendered page.
+    fn assert_first_char_drawn(
+        engine: &PdfiumEngine,
+        id: DocumentId,
+        page: u32,
+        expected: char,
+    ) -> TestResult {
+        let scale = 2.0;
+        let text = engine.page_text(id, page)?;
+        let first = text.chars.first().ok_or("page without text")?;
+        assert_eq!(first.ch, expected);
+        assert!(!first.generated);
+        let bounds = first.bounds.ok_or("first char has no box")?;
+        let size = engine.page_size(id, page)?;
+        assert!(
+            bounds.left >= 0.0
+                && bounds.right <= size.width
+                && bounds.top >= 0.0
+                && bounds.bottom <= size.height,
+            "page {page}: {bounds:?} outside {size:?}"
+        );
+        let tile = full_page(engine, id, page, scale)?;
+        let mut dark = 0;
+        let (x0, x1) = ((bounds.left * scale) as u32, (bounds.right * scale) as u32);
+        let (y0, y1) = ((bounds.top * scale) as u32, (bounds.bottom * scale) as u32);
+        for y in y0..y1.min(tile.height) {
+            for x in x0..x1.min(tile.width) {
+                if pixel(&tile, x, y)[..3].iter().all(|&c| c < 128) {
+                    dark += 1;
+                }
+            }
+        }
+        assert!(
+            dark > 20,
+            "page {page}: only {dark} dark pixels in the box of {expected}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn char_boxes_cover_the_glyphs() -> TestResult {
+        let (engine, id) = open_sample()?;
+        for page in [0, 2] {
+            assert_eq!(engine.page_text(id, page)?.text(), "Hallo Welt");
+            assert_first_char_drawn(&engine, id, page, 'H')?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn boxes_follow_every_rotation() -> TestResult {
+        let mut engine = engine()?;
+        let mut document = engine.pdfium.create_new_pdf()?;
+        let font = document.fonts_mut().helvetica();
+        let rotations = [
+            PdfPageRenderRotation::None,
+            PdfPageRenderRotation::Degrees90,
+            PdfPageRenderRotation::Degrees180,
+            PdfPageRenderRotation::Degrees270,
+        ];
+        for rotation in rotations {
+            let mut page = document
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::a4())?;
+            page.objects_mut().create_text_object(
+                PdfPoints::new(72.0),
+                PdfPoints::new(700.0),
+                "Hallo Welt",
+                font,
+                PdfPoints::new(24.0),
+            )?;
+            page.set_rotation(rotation);
+        }
+        let id = engine.open_bytes(document.save_to_bytes()?, None)?;
+        let upright = engine.page_text(id, 0)?.chars[0]
+            .bounds
+            .ok_or("H has no box")?;
+        let (w, h) = (595.0, 842.0);
+        for (page, _) in rotations.iter().enumerate() {
+            let page = page as u32;
+            assert_first_char_drawn(&engine, id, page, 'H')?;
+            let b = engine.page_text(id, page)?.chars[0]
+                .bounds
+                .ok_or("H has no box")?;
+            // Expected box: the upright box turned clockwise with the page.
+            let (left, top, right, bottom) = match page {
+                0 => (upright.left, upright.top, upright.right, upright.bottom),
+                1 => (
+                    h - upright.bottom,
+                    upright.left,
+                    h - upright.top,
+                    upright.right,
+                ),
+                2 => (
+                    w - upright.right,
+                    h - upright.bottom,
+                    w - upright.left,
+                    h - upright.top,
+                ),
+                _ => (
+                    upright.top,
+                    w - upright.right,
+                    upright.bottom,
+                    w - upright.left,
+                ),
+            };
+            assert_close(b.left, left);
+            assert_close(b.top, top);
+            assert_close(b.right, right);
+            assert_close(b.bottom, bottom);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn boxes_follow_inherited_and_clipped_page_boxes() -> TestResult {
+        let mut engine = engine()?;
+        let text = "BT /F1 24 Tf 172 800 Td (Hallo Welt) Tj ET";
+        for (pages, page) in [
+            // Media box inherited from the page tree, with an offset origin.
+            ("/MediaBox [100 100 695 942]", ""),
+            ("/MediaBox [100 100 695 942]", "/Rotate 90"),
+            ("/MediaBox [100 100 695 942]", "/Rotate 180"),
+            ("/MediaBox [100 100 695 942]", "/Rotate 270"),
+            // Crop box larger than the media box: clipped to the media box.
+            ("", "/MediaBox [100 100 695 942] /CropBox [0 0 795 1042]"),
+        ] {
+            let id = engine.open_bytes(raw_pdf(pages, page, text), None)?;
+            let size = engine.page_size(id, 0)?;
+            let turned = page.contains("90") || page.contains("270");
+            let (w, h) = if turned {
+                (842.0, 595.0)
+            } else {
+                (595.0, 842.0)
+            };
+            assert_close(size.width, w);
+            assert_close(size.height, h);
+            assert_first_char_drawn(&engine, id, 0, 'H')?;
+            if !page.contains("Rotate") {
+                // Unrotated: 72 pt from the left edge of the visible box.
+                let h_box = engine.page_text(id, 0)?.chars[0]
+                    .bounds
+                    .ok_or("H has no box")?;
+                assert_close(h_box.left, 72.0);
+            }
+            engine.close(id)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn searches_pages_and_document() -> TestResult {
+        let (engine, id) = open_sample()?;
+        let options = SearchOptions::default();
+
+        let first = engine.search_page(id, 0, "Welt", options)?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].page, first[0].char_start, first[0].char_count),
+            (0, 6, 4)
+        );
+        assert!(!first[0].rects.is_empty());
+
+        // The hit box covers the boxes of the matched characters.
+        let text = engine.page_text(id, 0)?;
+        let hit = first[0].rects[0];
+        for c in &text.chars[6..10] {
+            let b = c.bounds.ok_or("char without box")?;
+            let centre = (b.left + b.right) / 2.0;
+            assert!(centre >= hit.left && centre <= hit.right);
+        }
+
+        let hallo = engine.search_page(id, 0, "Hallo", options)?;
+        assert_eq!((hallo[0].char_start, hallo[0].char_count), (0, 5));
+        let across = engine.search_page(id, 0, "o W", options)?;
+        assert_eq!((across[0].char_start, across[0].char_count), (4, 3));
+
+        let second = engine.search_page(id, 1, "Welt", options)?;
+        assert_eq!(second.len(), 1);
+        assert_eq!((second[0].char_start, second[0].char_count), (0, 4));
+
+        let all = engine.search_document(id, "Welt", options)?;
+        let pages: Vec<u32> = all.iter().map(|h| h.page).collect();
+        assert_eq!(pages, [0, 1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn small_text_inside_a_hit_box_is_not_part_of_the_hit() -> TestResult {
+        let mut engine = engine()?;
+        let content = "BT /F1 48 Tf 72 700 Td (Ab) Tj /F1 8 Tf (cd) Tj ET \
+                       BT /F1 8 Tf 80 710 Td (xy) Tj ET";
+        let id = engine.open_bytes(raw_pdf("/MediaBox [0 0 595 842]", "", content), None)?;
+        let hits = engine.search_page(id, 0, "Ab", SearchOptions::default())?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].char_start, hits[0].char_count), (0, 2));
+
+        // Small "xy" inside the box of the large one; PDFium sorts it right behind: "Axyxy".
+        let content = "BT /F1 8 Tf 110 710 Td (xy) Tj ET BT /F1 48 Tf 72 700 Td (Axy) Tj ET";
+        let id = engine.open_bytes(raw_pdf("/MediaBox [0 0 595 842]", "", content), None)?;
+        assert_eq!(engine.page_text(id, 0)?.text(), "Axyxy");
+        let ranges = |query| -> Result<Vec<(u32, u32)>, EngineError> {
+            Ok(engine
+                .search_page(id, 0, query, SearchOptions::default())?
+                .iter()
+                .map(|h| (h.char_start, h.char_count))
+                .collect())
+        };
+        assert_eq!(ranges("Axy")?, [(0, 3)]);
+        assert_eq!(ranges("xy")?, [(1, 2), (3, 2)]);
+        Ok(())
+    }
+
+    #[test]
+    fn search_options_and_empty_query() -> TestResult {
+        let (engine, id) = open_sample()?;
+        let case = SearchOptions {
+            match_case: true,
+            whole_word: false,
+        };
+        assert!(engine.search_page(id, 0, "welt", case)?.is_empty());
+        assert_eq!(
+            engine
+                .search_page(id, 0, "welt", SearchOptions::default())?
+                .len(),
+            1
+        );
+        let word = SearchOptions {
+            match_case: false,
+            whole_word: true,
+        };
+        assert!(engine.search_page(id, 0, "Wel", word)?.is_empty());
+        assert_eq!(
+            engine
+                .search_page(id, 0, "Wel", SearchOptions::default())?
+                .len(),
+            1
+        );
+        assert!(
+            engine
+                .search_page(id, 0, "", SearchOptions::default())?
+                .is_empty()
+        );
+        assert!(
+            engine
+                .search_document(id, "", SearchOptions::default())?
+                .is_empty()
+        );
+        assert_eq!(
+            engine.search_page(id, 3, "", SearchOptions::default()),
+            Err(EngineError::PageOutOfRange)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reports_errors() -> TestResult {
+        let (mut engine, id) = open_sample()?;
+        assert_eq!(
+            engine.open_bytes(b"no pdf at all".to_vec(), None),
+            Err(EngineError::InvalidPdf)
+        );
+        assert_eq!(
+            engine.open_file(Path::new("/does/not/exist.pdf"), None),
+            Err(EngineError::FileNotFound)
+        );
+        assert_eq!(engine.page_size(id, 3), Err(EngineError::PageOutOfRange));
+        let zero = TileRequest {
+            page: 0,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 10,
+            scale: 1.0,
+        };
+        assert!(matches!(
+            engine.render_tile(id, &zero),
+            Err(EngineError::InvalidTile(_))
+        ));
+        for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, 65.0] {
+            let request = TileRequest {
+                width: 10,
+                scale,
+                ..zero
+            };
+            assert!(matches!(
+                engine.render_tile(id, &request),
+                Err(EngineError::InvalidTile(_))
+            ));
+        }
+
+        engine.close(id)?;
+        assert_eq!(engine.page_count(id), Err(EngineError::UnknownDocument));
+        assert_eq!(engine.close(id), Err(EngineError::UnknownDocument));
+        // Ids are not reused.
+        let bytes = sample_pdf(&engine)?;
+        assert_ne!(engine.open_bytes(bytes, None)?, id);
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_library_folder() {
+        let library = Pdfium::pdfium_platform_library_name_at_path("/no/such/folder");
+        assert!(matches!(
+            PdfiumEngine::new(&library),
+            Err(EngineError::LibraryNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn engine_is_object_safe_and_send() -> TestResult {
+        fn assert_send<T: Send>(_: &T) {}
+        let (engine, id) = open_sample()?;
+        let boxed: Box<dyn PdfEngine> = Box::new(engine);
+        assert_send(&boxed);
+        assert_eq!(boxed.page_count(id)?, 3);
+        Ok(())
+    }
+}

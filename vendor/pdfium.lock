@@ -5,3 +5,5 @@ tag chromium/8165
 asset pdfium-mac-univ.tgz 80d88c4bec1876e04448523b76d1a70ece00bbc33e15301419d4fb9d2f8cc895
 asset pdfium-ios-device-arm64.tgz 77329e61107846d7f3e68d458a28a65a92cf95fc449c86c9006f215e343800c8
 asset pdfium-ios-simulator-arm64.tgz 8bda624984d9e9b2e6a3aa83307b25807151aab1a2e801f11b35bef868986168
+asset pdfium-linux-arm64.tgz 338f5dcc907a20331812ae8ab01b16ff18966f4a247d790c8ad8fb49029d768b
+asset pdfium-linux-x64.tgz ba7865e16c0271daab75256790be06c26272190afe6e2a70eae0bb39bb99089c

@@ -6,7 +6,7 @@ usage() {
   cat <<USAGE
 Aufruf: ./setup.sh
 
-Prüft Rust und cargo-deny, lädt auf macOS PDFium (scripts/fetch-pdfium.sh),
+Prüft Rust und cargo-deny, lädt PDFium (scripts/fetch-pdfium.sh),
 baut den Workspace und startet die Tests.
 Läuft auf macOS und Linux.
 USAGE
@@ -41,9 +41,7 @@ if ! command -v cargo-deny >/dev/null 2>&1; then
   cargo install --locked cargo-deny
 fi
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  scripts/fetch-pdfium.sh
-fi
+scripts/fetch-pdfium.sh
 
 cargo build --workspace
 cargo test --workspace

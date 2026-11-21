@@ -1,3 +1,78 @@
 //! PDF engine abstraction for Amiscara Annotate.
 //!
-//! Wraps the rendering and text engine behind a trait so the core stays engine-neutral.
+//! [`PdfEngine`] wraps rendering, page text and search behind a trait so the core stays
+//! engine-neutral. The trait exchanges only plain data ([`types`]): no pointers, tiles as
+//! bytes. That keeps it usable across a process boundary, for example when rendering moves
+//! into a separate service later.
+//!
+//! [`PdfiumEngine`] implements it with PDFium through `pdfium-render`. This crate is the only
+//! one that knows PDFium.
+
+mod error;
+mod pdfium;
+pub mod types;
+
+use std::path::Path;
+
+pub use error::EngineError;
+pub use pdfium::PdfiumEngine;
+pub use types::{
+    DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+};
+
+/// A PDF engine: opens documents and answers page size, tiles, text and search.
+///
+/// Page indexes start at 0. Coordinates are points of the displayed page (see [`types`]).
+/// The trait is object safe, so callers can hold a `Box<dyn PdfEngine>`.
+pub trait PdfEngine: Send {
+    /// Opens a PDF file. `password` unlocks an encrypted document.
+    fn open_file(&mut self, path: &Path, password: Option<&str>)
+    -> Result<DocumentId, EngineError>;
+
+    /// Opens a PDF from memory. The engine keeps the bytes until `close`.
+    fn open_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<DocumentId, EngineError>;
+
+    /// Closes a document. Its id stays invalid afterwards.
+    fn close(&mut self, document: DocumentId) -> Result<(), EngineError>;
+
+    /// Number of pages.
+    fn page_count(&self, document: DocumentId) -> Result<u32, EngineError>;
+
+    /// Size of the displayed page in points.
+    fn page_size(&self, document: DocumentId, page: u32) -> Result<PageSize, EngineError>;
+
+    /// Renders a tile of a page with annotations and form fields. Pixels outside the page
+    /// are opaque white.
+    fn render_tile(&self, document: DocumentId, request: &TileRequest)
+    -> Result<Tile, EngineError>;
+
+    /// All characters of a page with their boxes.
+    fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError>;
+
+    /// Matches of `query` on one page, in reading order of the engine.
+    fn search_page(
+        &self,
+        document: DocumentId,
+        page: u32,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<Vec<SearchHit>, EngineError>;
+
+    /// Matches of `query` on all pages, page by page.
+    fn search_document(
+        &self,
+        document: DocumentId,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        let mut hits = Vec::new();
+        for page in 0..self.page_count(document)? {
+            hits.extend(self.search_page(document, page, query, options)?);
+        }
+        Ok(hits)
+    }
+}
