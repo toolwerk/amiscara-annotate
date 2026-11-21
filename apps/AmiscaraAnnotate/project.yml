@@ -1,0 +1,108 @@
+# Xcode-Projekt der App für Mac und iPad, erzeugt mit xcodegen (docs/app.md).
+# Das .xcodeproj bleibt aus Git: nach jeder Änderung hier `xcodegen generate`.
+name: AmiscaraAnnotate
+options:
+  bundleIdPrefix: net.staude
+  createIntermediateGroups: true
+  developmentLanguage: de
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  # Baut den Kern einmal, wenn das XCFramework fehlt (frischer Checkout).
+  postGenCommand: test -d Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 7N2W4T6UPV
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Das Skript des Kerns schreibt nach target/, was die Sandbox der Skripte verbieten würde.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_EMIT_LOC_STRINGS: YES
+    # Das XCFramework hat für den Simulator nur arm64.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+aggregateTargets:
+  AnnotateFFI:
+    buildScripts:
+      - name: Build annotate-ffi
+        script: |
+          if [ ! -d "$SRCROOT/../../vendor/pdfium.xcframework" ]; then
+            echo "error: vendor/pdfium.xcframework fehlt, zuerst scripts/fetch-pdfium.sh" >&2
+            exit 1
+          fi
+          if [ "$CONFIGURATION" = "Release" ]; then profile=release; else profile=debug; fi
+          "$SRCROOT/../../scripts/build-ffi.sh" "$profile"
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(SRCROOT)/Generated/AnnotateFFI.xcframework
+          - $(SRCROOT)/Generated/annotate_ffi.swift
+targets:
+  AmiscaraAnnotate:
+    type: application
+    platform: auto
+    # Nur iPad, das iPhone folgt mit V1.6 (TARGETED_DEVICE_FAMILY 2).
+    supportedDestinations: [macOS, iOS]
+    sources:
+      - path: AmiscaraAnnotate
+        excludes:
+          - "**/.DS_Store"
+          - "**/*.entitlements"
+      - path: Generated/annotate_ffi.swift
+        optional: true
+    dependencies:
+      - target: AnnotateFFI
+      - framework: Generated/AnnotateFFI.xcframework
+        embed: false
+      # PDFium lädt der Kern zur Laufzeit aus Frameworks/pdfium.framework;
+      # die App bettet es ein und signiert es mit ihrer Identität, sonst lädt
+      # es die gehärtete Laufzeit nicht.
+      - framework: ../../vendor/pdfium.xcframework
+        link: false
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate
+        PRODUCT_NAME: AmiscaraAnnotate
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Amiscara Annotate
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Frank Neumann-Staude"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
+          UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        ENABLE_PREVIEWS: YES
+        # Download-Version mit Developer ID, ohne Sandbox; die Sandbox kommt mit
+        # dem Mac App Store in V1.6.
+        "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": AmiscaraAnnotate/AmiscaraAnnotate-macOS.entitlements
+  AmiscaraAnnotateTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Reine Logik ohne Host-App: die Kachelaufteilung.
+    sources:
+      - path: Tests/AmiscaraAnnotateTests
+      - path: AmiscaraAnnotate/TileView/TileLayout.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  AmiscaraAnnotate:
+    build:
+      targets:
+        AmiscaraAnnotate: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AmiscaraAnnotateTests
+    archive:
+      config: Release
