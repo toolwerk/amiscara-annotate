@@ -18,12 +18,19 @@ MIN_ROWS = 5
 
 def read(path, fps):
     values = {mode: [] for mode in MODES}
-    with path.open(newline="", encoding="utf-8") as handle:
+    with path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         missing = {"modus", "bild", "abstand", "schritt"} - set(reader.fieldnames or [])
         if missing:
             raise ValueError(f"Spalten fehlen: {', '.join(sorted(missing))}")
         for number, row in enumerate(reader, start=2):
+            if row.get(None):
+                # Ein Komma als Dezimalzeichen ohne Anführungszeichen zerlegt die Zeile.
+                print(
+                    f"Zeile {number}: zu viele Felder (Komma als Dezimalzeichen? Punkt verwenden), übersprungen",
+                    file=sys.stderr,
+                )
+                continue
             mode = (row.get("modus") or "").strip().lower()
             if mode not in values:
                 print(f"Zeile {number}: unbekannter Modus {mode!r}, übersprungen", file=sys.stderr)
