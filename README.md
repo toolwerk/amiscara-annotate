@@ -28,7 +28,8 @@
 ## Setup
 
 - Rust über [rustup](https://rustup.rs), dazu `cargo install --locked cargo-deny`.
-- `./setup.sh` prüft die Werkzeuge, baut den Workspace und startet die Tests.
+- `./setup.sh` prüft die Werkzeuge, lädt auf dem Mac PDFium, baut den Workspace und startet die Tests.
+- `scripts/fetch-pdfium.sh` lädt PDFium in der Version aus `vendor/pdfium.lock`, prüft die Prüfsummen und baut `vendor/pdfium.xcframework` (macOS, iOS-Gerät, iOS-Simulator). `vendor/` bleibt aus Git, siehe `third_party/pdfium/README.md`.
 - `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, test, `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
 - `scripts/test-linux.sh` testet den Kern unter Linux in Docker (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64).
 - Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
