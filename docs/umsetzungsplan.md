@@ -308,7 +308,6 @@ Spike, alle Dateien lokal vorhanden.
 | Entscheidung | Bis |
 |---|---|
 | Mindestversionen macOS und iPadOS (Vorschlag: macOS 15, iPadOS 18) | vor M1 |
-| Repo-Ort (`toolwerk` öffentlich wie Edit oder `staude` privat bis V1) | vor M1 |
 | „Automatisch einbetten“ Standard an oder aus | vor M5 |
 | Mac App Store zusätzlich zum Download | vor V1.6 |
 | Gemeinsame KI-Crate mit Amiscara Edit | vor V1.3 |

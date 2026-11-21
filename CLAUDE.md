@@ -19,6 +19,8 @@ Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/date
 
 ## Öffentlichkeit
 
+Das Repo `toolwerk/amiscara-annotate` steht unter MIT und ist vorerst privat. Es wird öffentlich, sobald eine erste Version läuft (spätestens mit V1.6).
+
 Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateien, Issues, Kommentaren, PRs oder Commit-Messages. Bibliotheken, Engines und angebundene Dienste (PDFium, MuPDF, iCloud, Nextcloud, Anthropic, OpenAI, Ollama) dürfen als solche genannt werden.
 
 ## Arbeitsweise im Code
