@@ -1,0 +1,721 @@
+//! Render worker: one thread owns the [`PdfEngine`] and runs every engine call in turn.
+//!
+//! PDFium does not allow concurrent calls, while the app asks for tiles, thumbnails and text
+//! from many places at once. [`RenderWorker`] takes these requests from any thread, orders
+//! them by [`Priority`] (first in, first out within a priority) and returns a [`Ticket`] per
+//! request. Closing a document runs before every waiting request.
+//!
+//! - **Cancel:** [`Ticket::cancel`] or dropping a ticket before its result was taken. A
+//!   cancelled request never yields a result. If it is still waiting, the engine is not
+//!   called; if it is running, its result is discarded. A tile rendered for a cancelled
+//!   request still goes into the cache.
+//! - **Tiles:** pages are rendered in tiles of [`TILE_SIZE`] pixels ([`TileGrid`]).
+//! - **Cache:** rendered tiles stay in memory up to [`WorkerConfig::cache_bytes`], least
+//!   recently used first out. A cached tile is answered in the calling thread without a job.
+//! - **Stop:** [`RenderWorker::shutdown`] or dropping the worker ends waiting requests with
+//!   [`JobError::Stopped`], lets the running one finish and joins the thread.
+
+mod cache;
+mod queue;
+mod tiling;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub use cache::CacheUsage;
+pub use tiling::{TILE_SIZE, TileCoord, TileGrid, TileKey, TileRect};
+
+use crate::PdfEngine;
+use crate::error::EngineError;
+use crate::types::{self, PageSize, PageText, SearchHit, SearchOptions, Tile};
+use cache::TileCache;
+use queue::Queue;
+
+/// Name of the worker thread.
+pub const THREAD_NAME: &str = "annotate-render";
+
+/// Default size limit of the tile cache: 256 MiB.
+pub const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+/// Handle of a document opened through a [`RenderWorker`]. The worker never reuses an id.
+///
+/// Independent of the engine's [`types::DocumentId`]: the mapping lives only in the worker
+/// thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WorkerDocument(pub u64);
+
+/// Urgency of a request. Higher priorities overtake waiting lower ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Priority {
+    /// Tiles on screen, opening documents and page sizes. Highest.
+    Visible,
+    /// Page thumbnails.
+    Thumbnail,
+    /// Text for the index and for anchoring, search. Lowest, and the default.
+    #[default]
+    Background,
+}
+
+/// Rank in the queue: closing first, then by priority.
+const RANK_CLOSE: u8 = 4;
+
+impl Priority {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Visible => 3,
+            Self::Thumbnail => 2,
+            Self::Background => 1,
+        }
+    }
+}
+
+/// Settings of a [`RenderWorker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerConfig {
+    /// Size limit of the in-memory tile cache in bytes. `0` turns the cache off.
+    pub cache_bytes: usize,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            cache_bytes: DEFAULT_CACHE_BYTES,
+        }
+    }
+}
+
+/// Error of a worker request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobError {
+    /// The request was cancelled.
+    Cancelled,
+    /// The worker is stopped or stopped before the request ran.
+    Stopped,
+    /// No open document has this handle.
+    UnknownDocument,
+    /// The request is invalid (scale, column or row out of range).
+    InvalidRequest(String),
+    /// The engine reported an error.
+    Engine(EngineError),
+    /// The engine panicked during the call. The worker keeps running.
+    EnginePanicked,
+}
+
+impl fmt::Display for JobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("request cancelled"),
+            Self::Stopped => f.write_str("render worker stopped"),
+            Self::UnknownDocument => f.write_str("unknown document"),
+            Self::InvalidRequest(detail) => write!(f, "invalid request: {detail}"),
+            Self::Engine(err) => write!(f, "{err}"),
+            Self::EnginePanicked => f.write_str("PDF engine panicked"),
+        }
+    }
+}
+
+impl std::error::Error for JobError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Engine(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<EngineError> for JobError {
+    fn from(err: EngineError) -> Self {
+        Self::Engine(err)
+    }
+}
+
+/// Result slot shared by a [`Ticket`] and its job.
+struct Slot<T> {
+    state: Mutex<SlotState<T>>,
+    done: Condvar,
+    cancelled: AtomicBool,
+}
+
+enum SlotState<T> {
+    Pending,
+    Ready(Result<T, JobError>),
+    Taken,
+}
+
+impl<T> Slot<T> {
+    fn new(state: SlotState<T>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(state),
+            done: Condvar::new(),
+            cancelled: AtomicBool::new(false),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SlotState<T>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stores the result unless the slot already has one (for example `Cancelled`).
+    fn complete(&self, result: Result<T, JobError>) {
+        let mut state = self.lock();
+        if matches!(*state, SlotState::Pending) {
+            *state = SlotState::Ready(result);
+            drop(state);
+            self.done.notify_all();
+        }
+    }
+
+    /// Marks the job cancelled and replaces a result not yet taken by `Cancelled`.
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let mut state = self.lock();
+        if !matches!(*state, SlotState::Taken) {
+            *state = SlotState::Ready(Err(JobError::Cancelled));
+            drop(state);
+            self.done.notify_all();
+        }
+    }
+}
+
+/// Type-erased access to the slot of a queued job.
+trait Control {
+    fn is_cancelled(&self) -> bool;
+    fn fail(&self, err: JobError);
+}
+
+impl<T> Control for Slot<T> {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn fail(&self, err: JobError) {
+        self.complete(Err(err));
+    }
+}
+
+/// Pending result of a worker request.
+///
+/// Dropping a ticket whose result was not taken cancels the request.
+pub struct Ticket<T> {
+    slot: Arc<Slot<T>>,
+    taken: bool,
+}
+
+impl<T> Ticket<T> {
+    fn new(slot: Arc<Slot<T>>) -> Self {
+        Self { slot, taken: false }
+    }
+
+    fn ready(result: Result<T, JobError>) -> Self {
+        Self::new(Slot::new(SlotState::Ready(result)))
+    }
+
+    fn take(&mut self, state: &mut SlotState<T>) -> Option<Result<T, JobError>> {
+        match std::mem::replace(state, SlotState::Taken) {
+            SlotState::Ready(result) => {
+                self.taken = true;
+                Some(result)
+            }
+            SlotState::Pending => {
+                *state = SlotState::Pending;
+                None
+            }
+            SlotState::Taken => None,
+        }
+    }
+
+    /// Waits for the result.
+    pub fn wait(mut self) -> Result<T, JobError> {
+        let slot = Arc::clone(&self.slot);
+        let mut state = slot
+            .done
+            .wait_while(slot.lock(), |s| matches!(s, SlotState::Pending))
+            .unwrap_or_else(PoisonError::into_inner);
+        // The slot is no longer pending, so `take` yields the result. A result taken
+        // earlier through `wait_timeout` cannot be taken twice.
+        self.take(&mut state).unwrap_or(Err(JobError::Cancelled))
+    }
+
+    /// Waits up to `timeout` for the result. `None` if it is not there yet, and after the
+    /// result was taken by an earlier call.
+    pub fn wait_timeout(&mut self, timeout: Duration) -> Option<Result<T, JobError>> {
+        let slot = Arc::clone(&self.slot);
+        let (mut state, _) = slot
+            .done
+            .wait_timeout_while(slot.lock(), timeout, |s| matches!(s, SlotState::Pending))
+            .unwrap_or_else(PoisonError::into_inner);
+        self.take(&mut state)
+    }
+
+    /// Cancels the request. It yields `Cancelled` from now on.
+    pub fn cancel(&self) {
+        self.slot.cancel();
+    }
+}
+
+impl<T> Drop for Ticket<T> {
+    fn drop(&mut self) {
+        if !self.taken {
+            self.slot.cancel();
+        }
+    }
+}
+
+impl<T> fmt::Debug for Ticket<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ticket")
+            .field("taken", &self.taken)
+            .finish_non_exhaustive()
+    }
+}
+
+enum Source {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+enum Job {
+    Open {
+        source: Source,
+        password: Option<String>,
+        slot: Arc<Slot<WorkerDocument>>,
+    },
+    Close {
+        doc: WorkerDocument,
+        slot: Arc<Slot<()>>,
+    },
+    PageCount {
+        doc: WorkerDocument,
+        slot: Arc<Slot<u32>>,
+    },
+    PageSize {
+        doc: WorkerDocument,
+        page: u32,
+        slot: Arc<Slot<PageSize>>,
+    },
+    RenderTile {
+        key: TileKey,
+        slot: Arc<Slot<Arc<Tile>>>,
+    },
+    PageText {
+        doc: WorkerDocument,
+        page: u32,
+        slot: Arc<Slot<PageText>>,
+    },
+    SearchPage {
+        doc: WorkerDocument,
+        page: u32,
+        query: String,
+        options: SearchOptions,
+        slot: Arc<Slot<Vec<SearchHit>>>,
+    },
+    SearchDocument {
+        doc: WorkerDocument,
+        query: String,
+        options: SearchOptions,
+        slot: Arc<Slot<Vec<SearchHit>>>,
+    },
+}
+
+impl Job {
+    fn control(&self) -> &dyn Control {
+        match self {
+            Self::Open { slot, .. } => slot.as_ref(),
+            Self::Close { slot, .. } => slot.as_ref(),
+            Self::PageCount { slot, .. } => slot.as_ref(),
+            Self::PageSize { slot, .. } => slot.as_ref(),
+            Self::RenderTile { slot, .. } => slot.as_ref(),
+            Self::PageText { slot, .. } => slot.as_ref(),
+            Self::SearchPage { slot, .. } | Self::SearchDocument { slot, .. } => slot.as_ref(),
+        }
+    }
+
+    /// Document of a job that `close` cancels. `None` for opening and closing.
+    fn document(&self) -> Option<WorkerDocument> {
+        match self {
+            Self::Open { .. } | Self::Close { .. } => None,
+            Self::PageCount { doc, .. }
+            | Self::PageSize { doc, .. }
+            | Self::PageText { doc, .. }
+            | Self::SearchPage { doc, .. }
+            | Self::SearchDocument { doc, .. } => Some(*doc),
+            Self::RenderTile { key, .. } => Some(key.doc),
+        }
+    }
+}
+
+struct Shared {
+    queue: Queue<Job>,
+    cache: Mutex<TileCache>,
+}
+
+impl Shared {
+    fn cache(&self) -> MutexGuard<'_, TileCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stops the queue and ends every waiting job with `Stopped`.
+    fn stop(&self) {
+        for job in self.queue.stop() {
+            job.control().fail(JobError::Stopped);
+        }
+    }
+}
+
+/// Stops the queue when the worker thread ends, also by a panic outside an engine call.
+struct StopOnExit(Arc<Shared>);
+
+impl Drop for StopOnExit {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Serializes all calls to a [`PdfEngine`] on one thread. See the [module docs](self).
+///
+/// `Send + Sync`: share it with `Arc` to submit from several threads.
+pub struct RenderWorker {
+    shared: Arc<Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl fmt::Debug for RenderWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderWorker")
+            .field("stopped", &self.shared.queue.is_stopped())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderWorker {
+    /// Starts the worker thread and creates the engine there with `factory`, so the engine
+    /// never moves between threads. Returns once the engine exists. If the factory fails
+    /// or panics, no thread is left.
+    pub fn start<E, F>(factory: F, config: WorkerConfig) -> Result<Self, JobError>
+    where
+        E: PdfEngine + 'static,
+        F: FnOnce() -> Result<E, EngineError> + Send + 'static,
+    {
+        let shared = Arc::new(Shared {
+            queue: Queue::new(),
+            cache: Mutex::new(TileCache::new(config.cache_bytes)),
+        });
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), JobError>>(1);
+        let thread_shared = Arc::clone(&shared);
+        let handle = thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || {
+                let _stop = StopOnExit(Arc::clone(&thread_shared));
+                let engine = match catch_unwind(AssertUnwindSafe(factory)) {
+                    Ok(Ok(engine)) => engine,
+                    Ok(Err(err)) => {
+                        let _ = ready_tx.send(Err(JobError::Engine(err)));
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(JobError::EnginePanicked));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                run(engine, &thread_shared);
+            })
+            .map_err(|err| {
+                JobError::Engine(EngineError::Engine(format!(
+                    "cannot start {THREAD_NAME}: {err}"
+                )))
+            })?;
+        let ready = ready_rx.recv().unwrap_or(Err(JobError::EnginePanicked));
+        if let Err(err) = ready {
+            let _ = handle.join();
+            return Err(err);
+        }
+        Ok(Self {
+            shared,
+            thread: Mutex::new(Some(handle)),
+        })
+    }
+
+    fn submit<T>(&self, rank: u8, make: impl FnOnce(Arc<Slot<T>>) -> Job) -> Ticket<T> {
+        let slot = Slot::new(SlotState::Pending);
+        if let Err(job) = self.shared.queue.push(rank, make(Arc::clone(&slot))) {
+            job.control().fail(JobError::Stopped);
+        }
+        Ticket::new(slot)
+    }
+
+    /// Opens a PDF file (priority [`Priority::Visible`]).
+    pub fn open_file(
+        &self,
+        path: impl Into<PathBuf>,
+        password: Option<String>,
+    ) -> Ticket<WorkerDocument> {
+        let source = Source::File(path.into());
+        self.submit(Priority::Visible.rank(), |slot| Job::Open {
+            source,
+            password,
+            slot,
+        })
+    }
+
+    /// Opens a PDF from memory (priority [`Priority::Visible`]).
+    pub fn open_bytes(&self, bytes: Vec<u8>, password: Option<String>) -> Ticket<WorkerDocument> {
+        let source = Source::Bytes(bytes);
+        self.submit(Priority::Visible.rank(), |slot| Job::Open {
+            source,
+            password,
+            slot,
+        })
+    }
+
+    /// Closes a document before all waiting requests. Its waiting requests end with
+    /// [`JobError::Cancelled`] and its tiles leave the cache.
+    pub fn close(&self, doc: WorkerDocument) -> Ticket<()> {
+        for job in self
+            .shared
+            .queue
+            .remove_where(|job| job.document() == Some(doc))
+        {
+            job.control().fail(JobError::Cancelled);
+        }
+        self.shared.cache().remove_document(doc);
+        self.submit(RANK_CLOSE, |slot| Job::Close { doc, slot })
+    }
+
+    /// Number of pages (priority [`Priority::Visible`]).
+    pub fn page_count(&self, doc: WorkerDocument) -> Ticket<u32> {
+        self.submit(Priority::Visible.rank(), |slot| Job::PageCount {
+            doc,
+            slot,
+        })
+    }
+
+    /// Size of a displayed page in points (priority [`Priority::Visible`]).
+    pub fn page_size(&self, doc: WorkerDocument, page: u32) -> Ticket<PageSize> {
+        self.submit(Priority::Visible.rank(), |slot| Job::PageSize {
+            doc,
+            page,
+            slot,
+        })
+    }
+
+    /// Renders one tile of the [`TileGrid`]. A cached tile is answered at once without a
+    /// job. Invalid scale, column or row end with [`JobError::InvalidRequest`].
+    pub fn render_tile(&self, coord: TileCoord, priority: Priority) -> Ticket<Arc<Tile>> {
+        if self.shared.queue.is_stopped() {
+            return Ticket::ready(Err(JobError::Stopped));
+        }
+        let key = match coord.key() {
+            Ok(key) => key,
+            Err(err) => return Ticket::ready(Err(err)),
+        };
+        if let Some(tile) = self.shared.cache().get(&key) {
+            return Ticket::ready(Ok(tile));
+        }
+        self.submit(priority.rank(), |slot| Job::RenderTile { key, slot })
+    }
+
+    /// All characters of a page with their boxes.
+    pub fn page_text(
+        &self,
+        doc: WorkerDocument,
+        page: u32,
+        priority: Priority,
+    ) -> Ticket<PageText> {
+        self.submit(priority.rank(), |slot| Job::PageText { doc, page, slot })
+    }
+
+    /// Matches of `query` on one page.
+    pub fn search_page(
+        &self,
+        doc: WorkerDocument,
+        page: u32,
+        query: impl Into<String>,
+        options: SearchOptions,
+        priority: Priority,
+    ) -> Ticket<Vec<SearchHit>> {
+        let query = query.into();
+        self.submit(priority.rank(), |slot| Job::SearchPage {
+            doc,
+            page,
+            query,
+            options,
+            slot,
+        })
+    }
+
+    /// Matches of `query` on all pages, as one request.
+    pub fn search_document(
+        &self,
+        doc: WorkerDocument,
+        query: impl Into<String>,
+        options: SearchOptions,
+        priority: Priority,
+    ) -> Ticket<Vec<SearchHit>> {
+        let query = query.into();
+        self.submit(priority.rank(), |slot| Job::SearchDocument {
+            doc,
+            query,
+            options,
+            slot,
+        })
+    }
+
+    /// Current fill of the tile cache.
+    pub fn cache_usage(&self) -> CacheUsage {
+        self.shared.cache().usage()
+    }
+
+    /// Stops the worker: waiting requests end with [`JobError::Stopped`], the running one
+    /// finishes, the thread is joined. Later requests yield `Stopped` at once. Dropping the
+    /// worker does the same.
+    pub fn shutdown(&self) {
+        self.shared.stop();
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RenderWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Runs an engine call and turns a panic into [`JobError::EnginePanicked`].
+fn guarded<T>(call: impl FnOnce() -> Result<T, EngineError>) -> Result<T, JobError> {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(result) => result.map_err(JobError::Engine),
+        Err(_) => Err(JobError::EnginePanicked),
+    }
+}
+
+/// Loop of the worker thread. The engine and the document map never leave it.
+fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
+    let mut docs: HashMap<WorkerDocument, types::DocumentId> = HashMap::new();
+    let mut next_doc = 1u64;
+    while let Some(job) = shared.queue.pop() {
+        if job.control().is_cancelled() {
+            // The slot already holds `Cancelled`: no engine call.
+            continue;
+        }
+        match job {
+            Job::Open {
+                source,
+                password,
+                slot,
+            } => {
+                let result = guarded(|| match source {
+                    Source::File(path) => engine.open_file(&path, password.as_deref()),
+                    Source::Bytes(bytes) => engine.open_bytes(bytes, password.as_deref()),
+                })
+                .map(|id| {
+                    let doc = WorkerDocument(next_doc);
+                    next_doc += 1;
+                    docs.insert(doc, id);
+                    doc
+                });
+                slot.complete(result);
+            }
+            Job::Close { doc, slot } => {
+                let result = match docs.remove(&doc) {
+                    Some(id) => guarded(|| engine.close(id)),
+                    None => Err(JobError::UnknownDocument),
+                };
+                shared.cache().remove_document(doc);
+                slot.complete(result);
+            }
+            Job::PageCount { doc, slot } => {
+                let result = lookup(&docs, doc).and_then(|id| guarded(|| engine.page_count(id)));
+                slot.complete(result);
+            }
+            Job::PageSize { doc, page, slot } => {
+                let result =
+                    lookup(&docs, doc).and_then(|id| guarded(|| engine.page_size(id, page)));
+                slot.complete(result);
+            }
+            Job::RenderTile { key, slot } => {
+                let result = lookup(&docs, key.doc).and_then(|id| render(&engine, shared, id, key));
+                slot.complete(result);
+            }
+            Job::PageText { doc, page, slot } => {
+                let result =
+                    lookup(&docs, doc).and_then(|id| guarded(|| engine.page_text(id, page)));
+                slot.complete(result);
+            }
+            Job::SearchPage {
+                doc,
+                page,
+                query,
+                options,
+                slot,
+            } => {
+                let result = lookup(&docs, doc)
+                    .and_then(|id| guarded(|| engine.search_page(id, page, &query, options)));
+                slot.complete(result);
+            }
+            Job::SearchDocument {
+                doc,
+                query,
+                options,
+                slot,
+            } => {
+                let result = lookup(&docs, doc)
+                    .and_then(|id| guarded(|| engine.search_document(id, &query, options)));
+                slot.complete(result);
+            }
+        }
+    }
+}
+
+fn lookup(
+    docs: &HashMap<WorkerDocument, types::DocumentId>,
+    doc: WorkerDocument,
+) -> Result<types::DocumentId, JobError> {
+    docs.get(&doc).copied().ok_or(JobError::UnknownDocument)
+}
+
+/// Renders a tile and puts it into the cache, also if its request was cancelled meanwhile.
+fn render<E: PdfEngine>(
+    engine: &E,
+    shared: &Shared,
+    id: types::DocumentId,
+    key: TileKey,
+) -> Result<Arc<Tile>, JobError> {
+    // An equal request may have rendered the tile while this one waited.
+    if let Some(tile) = shared.cache().get(&key) {
+        return Ok(tile);
+    }
+    let scale = key.scale();
+    let size = guarded(|| engine.page_size(id, key.page))?;
+    let grid = TileGrid::new(size, scale)?;
+    let rect = grid.tile_rect(key.col, key.row).ok_or_else(|| {
+        JobError::InvalidRequest(format!(
+            "tile {}/{} outside the {}x{} grid",
+            key.col, key.row, grid.columns, grid.rows
+        ))
+    })?;
+    let request = types::TileRequest {
+        page: key.page,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        scale,
+    };
+    let tile = Arc::new(guarded(|| engine.render_tile(id, &request))?);
+    shared.cache().insert(key, Arc::clone(&tile));
+    Ok(tile)
+}
