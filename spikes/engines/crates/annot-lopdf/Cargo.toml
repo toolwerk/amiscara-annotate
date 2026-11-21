@@ -1,0 +1,11 @@
+[package]
+name = "annot-lopdf"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+lopdf = "0.47.0"
+
+[lints]
+workspace = true
