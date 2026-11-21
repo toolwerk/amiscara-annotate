@@ -70,6 +70,13 @@ struct TileLayout: Equatable, Sendable {
         contentHeight = pageSizes.isEmpty ? 0 : y
     }
 
+    /// Ob Kacheln aus `other` in diesem Layout passen: gleiche Render-Skala und, ist
+    /// sie begrenzt, auch gleiche Layout-Skala (sonst ändern sich die Rahmen).
+    func tilesMatch(_ other: TileLayout) -> Bool {
+        renderScale == other.renderScale
+            && (renderScale < Self.maxRenderScale || layoutScale == other.layoutScale)
+    }
+
     /// Auf Tausendstel gerundet, damit kleine Rechenfehler keine neue Generation auslösen.
     static func rounded(_ scale: CGFloat) -> CGFloat {
         (scale * 1000).rounded() / 1000

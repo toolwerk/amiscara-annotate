@@ -128,6 +128,20 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertEqual(right, layout.pageFrames[0].width, accuracy: 1e-6)
     }
 
+    /// Bei begrenzter Render-Skala passen Kacheln einer anderen Breite nicht mehr.
+    func testCappedLayoutsDoNotMatchAcrossWidths() {
+        let narrow = [CGSize(width: 20, height: 30)]
+        let small = TileLayout(pageSizes: narrow, width: 1000, displayScale: 2)
+        let large = TileLayout(pageSizes: narrow, width: 1400, displayScale: 2)
+        XCTAssertEqual(small.renderScale, large.renderScale)
+        XCTAssertFalse(large.tilesMatch(small))
+        XCTAssertTrue(small.tilesMatch(small))
+        let letter = [CGSize(width: 612, height: 792)]
+        XCTAssertTrue(
+            TileLayout(pageSizes: letter, width: 888.8, displayScale: 2)
+                .tilesMatch(TileLayout(pageSizes: letter, width: 888.8001, displayScale: 2)))
+    }
+
     /// Mit Bereich nur die berührten Kacheln, ohne die ganze Seite aufzuzählen.
     func testTilesWithinArea() {
         let huge = CGSize(width: 14_400, height: 14_400)

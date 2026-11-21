@@ -58,7 +58,7 @@ final class TiledDocumentLayer: TileJobSource {
             let next = TileLayout(pageSizes: document.pageSizes, width: width, displayScale: displayScale)
             layout = next
             if let tileLayout, tileLayout.displayScale == displayScale, !tiles.isEmpty {
-                if tileLayout.renderScale == next.renderScale {
+                if next.tilesMatch(tileLayout) {
                     // Zurück auf die Skala der Kacheln: geplantes Neurendern entfällt.
                     rescaleTask?.cancel()
                     rescaleTask = nil
@@ -103,8 +103,8 @@ final class TiledDocumentLayer: TileJobSource {
         guard let layout, let tileLayout else { return }
         let area = visible.insetBy(dx: 0, dy: -visible.height / 2)
         let shown = Set(layout.pages(in: area))
-        let pending = layout.renderScale != tileLayout.renderScale
-        let factor = tileLayout.renderScale > 0 ? layout.renderScale / tileLayout.renderScale : 1
+        let pending = !layout.tilesMatch(tileLayout)
+        let factor = tileLayout.layoutScale > 0 ? layout.layoutScale / tileLayout.layoutScale : 1
 
         if pending {
             // Bis zum neuen Rendern nichts anfordern und keine Kachel wegwerfen.

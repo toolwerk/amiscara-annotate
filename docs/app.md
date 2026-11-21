@@ -31,7 +31,7 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 
 - Rand und Abstand zwischen den Seiten 16 pt. Die breiteste Seite füllt die Fensterbreite abzüglich der Ränder (`layoutScale = (Breite - 32) / größte Seitenbreite`), schmalere Seiten stehen zentriert.
 - `renderScale = layoutScale * displayScale`, auf Tausendstel gerundet und höchstens 64 (Grenze des Kerns). Eine Seite hat `round(pt * renderScale)` Pixel und zerfällt in Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner. Der Rahmen einer Kachel in Punkten ist ihr Pixelausschnitt mal `layoutScale / renderScale`, ohne Begrenzung also Pixel durch `displayScale`. Für den Ausschnitt rechnet `TileLayout` nur die berührten Zeilen und Spalten einer Seite aus.
-- Seitenmaße aus dem Kern bringt `CoreBridge` auf 1 bis 14400 pt (Grenze des PDF-Formats), damit ein kaputtes PDF die Aufteilung nicht sprengt.
+- Ein unbrauchbares Seitenmaß aus dem Kern (nicht endlich, 0 oder negativ) macht `CoreBridge` zu 1 pt, die Seite bleibt dann weiß; gültige Maße bleiben unverändert, weil der Kern mit dem echten Maß rendert. Bleibt die begrenzte Render-Skala bei einer Größenänderung gleich, zählt die Layout-Skala als Änderung, damit die Kacheln neu gerahmt werden.
 - `wantedTiles(visible:)`: alle Kacheln im sichtbaren Rechteck und eine halbe Bildschirmhöhe darüber und darunter, die nächsten zur Mitte zuerst.
 - `currentPage(visible:)`: die Seite unter der Mitte des Ausschnitts, sonst die nächste. Daraus entsteht „Seite x von N“.
 
