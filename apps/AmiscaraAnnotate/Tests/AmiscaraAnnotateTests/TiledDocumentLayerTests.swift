@@ -238,8 +238,8 @@ final class TiledDocumentLayerTests: XCTestCase {
         var attempts = await renderer.calls.filter { $0.rect == target.pixels && $0.page == target.key.page }
         XCTAssertEqual(attempts.count, 1)
 
-        // Neue Generation (gleiches Raster): derselbe Aufruf wird wiederholt, die Kachel gelingt nicht
-        // mehr als Fehler, weil sie nur einmal scheitern soll.
+        // Neue Generation (gleiches Raster): dieselbe Kachel wird erneut angefordert und gelingt jetzt,
+        // weil der Fehler nur einmal auftritt.
         layer.setDocument(renderer)
         layer.update(width: width, displayScale: 1, visible: visible)
         await waitUntilIdle(layer)
