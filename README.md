@@ -31,7 +31,8 @@
 - `./setup.sh` prüft die Werkzeuge, lädt PDFium, baut den Workspace und startet die Tests.
 - `scripts/fetch-pdfium.sh` lädt PDFium in der Version aus `vendor/pdfium.lock` und prüft die Prüfsummen. Auf dem Mac baut es `vendor/pdfium.xcframework` (macOS, iOS-Gerät, iOS-Simulator) und entpackt zusätzlich die Linux-Pakete, unter Linux lädt es nur das Paket der eigenen Architektur. `vendor/` bleibt aus Git, siehe `third_party/pdfium/README.md`.
 - Die Tests von `annotate-engine` laufen mit echtem PDFium: Sie nehmen den Ordner aus `AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-<mac-univ|linux-arm64|linux-x64>/lib`. Fehlt die Bibliothek, schlagen sie mit einem Hinweis fehl.
-- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), test, `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
+- `scripts/fetch-corpus.sh` lädt die öffentlichen Test-PDFs aus `tests/corpus/corpus.lock` mit Prüfsummen nach `tests/corpus/pdf/` (nicht in Git). Die Engine wird damit gegen Referenzbilder und Text-Erwartungen geprüft, siehe `tests/corpus/README.md`.
+- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
 - `scripts/test-linux.sh` testet den Workspace unter Linux in Docker, die Engine-Tests mit dem Linux-PDFium aus `vendor/` (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64). Auf dem Mac lädt es PDFium vorher selbst.
 - Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
 
