@@ -21,6 +21,7 @@ dependencies = [
 name = "annotate-core"
 version = "0.1.0"
 dependencies = [
+ "annotate-engine",
  "annotate-model",
 ]
 
