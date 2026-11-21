@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, test, cargo deny.
+set -euo pipefail
+
+if [ "$#" -gt 0 ]; then
+  echo "check.sh: keine Argumente erwartet." >&2
+  exit 1
+fi
+
+case "$(uname -s)" in
+  Darwin | Linux) ;;
+  *) echo "check.sh läuft nur auf macOS und Linux." >&2; exit 1 ;;
+esac
+
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "check.sh: cargo fehlt. Installation: https://rustup.rs" >&2
+  exit 1
+fi
+if ! command -v cargo-deny >/dev/null 2>&1; then
+  echo "check.sh: cargo-deny fehlt. Installation: cargo install --locked cargo-deny" >&2
+  exit 1
+fi
+
+step() {
+  local name="$1"
+  shift
+  echo "==> $name"
+  local rc=0
+  "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "check.sh: Schritt \"$name\" fehlgeschlagen (Exit $rc)." >&2
+    exit "$rc"
+  fi
+}
+
+# Kein Workflow darf bei Push oder PR starten: gebaut wird lokal.
+check_workflows() {
+  local bad=0 f hit
+  shopt -s nullglob
+  for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+    hit=$(awk '
+      /^[[:space:]]*#/ { next }
+      /^jobs:/ { exit }
+      /(^|[^[:alnum:]_-])(push|pull_request|pull_request_target)([^[:alnum:]_-]|$)/ {
+        print FILENAME ":" FNR ": " $0
+      }
+    ' "$f")
+    if [ -n "$hit" ]; then
+      echo "$hit" >&2
+      bad=1
+    fi
+  done
+  shopt -u nullglob
+  if [ "$bad" -ne 0 ]; then
+    echo "Workflows dürfen nicht bei push oder pull_request starten." >&2
+  fi
+  return "$bad"
+}
+
+step "Workflows" check_workflows
+step "fmt" cargo fmt --all --check
+step "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+step "test" cargo test --workspace --locked
+step "deny" cargo deny --locked check
+
+echo "Alle Prüfungen bestanden."
