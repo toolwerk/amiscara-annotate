@@ -30,7 +30,7 @@ Wenn sich das Aussehen absichtlich ändert (zum Beispiel neue PDFium-Version):
 AMISCARA_CORPUS_BLESS=1 cargo test -p annotate-engine --test corpus corpus_render -- --ignored
 ```
 
-Die neuen Bilder auf dem Mac erzeugen, neben den PDFs in Vorschau ansehen und mit dem Grund der Änderung einchecken. Ohne `AMISCARA_CORPUS_BLESS=1` ist ein fehlendes Referenzbild ein Fehler.
+Die Referenzen stammen vom Mac. Rendert ein anderes System Seiten mit nicht eingebetteten Schriften anders, kann `Korpus` rot werden, ohne dass die Engine schlechter ist. Die neuen Bilder auf dem Mac erzeugen, neben den PDFs in Vorschau ansehen und mit dem Grund der Änderung einchecken. Ohne `AMISCARA_CORPUS_BLESS=1` ist ein fehlendes Referenzbild ein Fehler.
 
 ## Korpus ändern
 

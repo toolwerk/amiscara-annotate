@@ -75,6 +75,7 @@ for i in "${!files[@]}"; do
   [ -f "$file" ] && echo "$name: Prüfsumme weicht ab, lade neu"
   echo "$name: lade ${urls[$i]}"
   tmp=$(mktemp "$dest/.tmp.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
   if ! curl -fsSL --retry 3 -o "$tmp" "${urls[$i]}"; then
     rm -f "$tmp"
     die "$name: Download fehlgeschlagen."
@@ -85,6 +86,7 @@ for i in "${!files[@]}"; do
     die "$name: Prüfsumme falsch. erwartet $want, erhalten $got."
   fi
   mv "$tmp" "$file"
+  trap - EXIT
 done
 
 # Erzeugte Dateien (PDFKit und CoreText gibt es nur auf dem Mac).

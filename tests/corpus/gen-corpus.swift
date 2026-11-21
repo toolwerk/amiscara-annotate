@@ -1,4 +1,4 @@
-// Erzeugt zwei Testdateien fuer corpus/generated:
+// Erzeugt zwei Testdateien fuer <corpus-dir>/generated:
 //  - cjk.pdf: Japanisch, Chinesisch, Koreanisch (horizontal und vertikal) mit
 //    eingebetteten System-Schriften (CoreText -> PDF-Kontext)
 //  - annots_many.pdf: drei Seiten aus iso32000.pdf mit vielen Annotationstypen (PDFKit)
