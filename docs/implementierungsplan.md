@@ -21,7 +21,7 @@ Eintrag in `CHANGELOG.md`.
 
 ## M1 Fundament
 
-Fertig, wenn dieselbe App auf Mac und iPad das 756-seitige Testdokument öffnet und anzeigt, beide Spikes ein Ergebnis in `docs/spikes/` haben, die Tests des Korpus in `scripts/check.sh` laufen und `cargo test` auch unter Linux und Windows grün ist.
+Fertig, wenn dieselbe App auf Mac und iPad das 756-seitige Testdokument öffnet und anzeigt, beide Spikes ein Ergebnis in `docs/spikes/` haben, die Tests des Korpus in `scripts/check.sh` laufen und `cargo test` auch unter Linux grün ist.
 
 ### M1-01 (#1) Kern: Cargo-Workspace mit Lints und Prüfskript
 Typ: Task · Aufwand: klein · Kurzname: workspace-geruest · Abhängig: – · Bezug: umsetzungsplan 2.2, umsetzungsplan 2.3
@@ -30,7 +30,7 @@ Workspace (Edition 2024) mit den ersten Crates `annotate-model`, `annotate-engin
 
 - [ ] `cargo build` und `cargo test` laufen für den leeren Workspace
 - [ ] `scripts/check.sh` führt fmt, clippy mit `-D warnings`, test und `cargo deny check` aus
-- [ ] Weg für `cargo test` unter Linux und Windows ist beschrieben und einmal durchlaufen (ohne GitHub Actions)
+- [ ] Weg für `cargo test` unter Linux ist beschrieben und einmal durchlaufen (ohne GitHub Actions)
 
 ### M1-02 (#2) Engine: PDFium-Binärdateien für macOS und iOS einbinden
 Typ: Task · Aufwand: normal · Kurzname: pdfium-binaries · Abhängig: M1-01 · Bezug: umsetzungsplan 2.1
@@ -839,6 +839,13 @@ Datenschutzerklärung ergänzen (KI, WebDAV), Einreichung für iPad, iPhone und 
 ## V2.1 Desktop-Hülle
 
 Tauri-App für Windows und Linux mit Lesen, Annotieren, Sync und Export.
+
+### V2.1-00 Kern: cargo test unter Windows
+Typ: Task · Aufwand: klein · Kurzname: kern-windows · Abhängig: M1-01 · Bezug: umsetzungsplan 2.3
+
+Der Kern wird auf einem eigenen Windows-Runner oder Build-Rechner getestet, ohne Workflow bei Push oder PR.
+
+- [ ] `cargo test --workspace --locked` ist unter Windows grün
 
 ### V2.1-01 Engine: hayro als Renderer prüfen
 Typ: Task · Aufwand: normal · Kurzname: hayro-pruefen · Abhängig: V1.6-09 · Bezug: umsetzungsplan 2.1
