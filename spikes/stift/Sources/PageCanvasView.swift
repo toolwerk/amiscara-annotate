@@ -48,6 +48,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     func setDocument(_ document: CoreDocument?) {
         setZoomScale(1, animated: false)
+        applyInkScale()
         self.document = document
         tiled.setDocument(document)
         for overlay in overlays.values { overlay.removeFromSuperview() }
@@ -112,6 +113,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         if width != baseWidth, zoomScale != 1 {
             // Neue Breite (Drehen) nur bei Zoom 1 übernehmen, sonst stimmt der Rahmen nicht.
             setZoomScale(1, animated: false)
+            applyInkScale()
         }
         let height = TileLayout(pageSizes: document.pageSizes, width: width, displayScale: displayScale)
             .contentHeight
@@ -133,8 +135,10 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     /// Neue Breite: Zeichnungen über den Hin- und Rückweg auf die neue Skala bringen.
     private func rescaleDrawings(to scale: CGFloat) {
+        // Ohne Platz (Skala 0) bleibt die bisherige Skala, damit später richtig umgerechnet wird.
+        guard scale > 0 else { return }
         defer { drawingScale = scale }
-        guard drawingScale > 0, scale > 0, drawingScale != scale else { return }
+        guard drawingScale > 0, drawingScale != scale else { return }
         let old = drawingScale
         let next = drawings.mapValues { drawing in
             StrokeCodec.decode(
@@ -183,11 +187,18 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 final class PageOverlay: UIView {
     let canvas = PKCanvasView()
     private let grid = GridLayer()
-    private let canvasDelegate: CanvasDelegate
+    private var canvasDelegate: CanvasDelegate?
+    private var inkScale: CGFloat?
 
     init(began: @escaping () -> Void, ended: @escaping () -> Void, changed: @escaping (PKDrawing) -> Void) {
-        canvasDelegate = CanvasDelegate(began: began, ended: ended, changed: changed)
         super.init(frame: .zero)
+        // Vor jedem Strich die Skala erneut setzen: PencilKit legt intern neue Ansichten an.
+        canvasDelegate = CanvasDelegate(
+            began: { [weak self] in
+                self?.reapplyInkScale()
+                began()
+            },
+            ended: ended, changed: changed)
         clipsToBounds = true
         backgroundColor = .clear
         isOpaque = false
@@ -207,7 +218,12 @@ final class PageOverlay: UIView {
     }
 
     func setInkScale(_ scale: CGFloat) {
+        inkScale = scale
         Self.setScale(scale, on: canvas)
+    }
+
+    private func reapplyInkScale() {
+        if let inkScale { Self.setScale(inkScale, on: canvas) }
     }
 
     private static func setScale(_ scale: CGFloat, on view: UIView) {
