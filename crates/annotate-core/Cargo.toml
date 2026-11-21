@@ -1,0 +1,15 @@
+[package]
+name = "annotate-core"
+description = "Core logic of Amiscara Annotate: sync, anchoring, export and study logic"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+annotate-model.workspace = true
