@@ -252,15 +252,19 @@ impl PdfEngine for PdfiumEngine {
             )
             .map_err(engine_error)?;
 
-        let mut centres: Option<Vec<CharCentre>> = None;
+        let mut chars: Option<Vec<PageChar>> = None;
+        let mut cursor = 0;
         let mut hits = Vec::new();
         while let Some(segments) = search.find_next() {
             let boxes: Vec<PdfRect> = segments.iter().map(|s| s.bounds()).collect();
-            let centres = centres.get_or_insert_with(|| char_centres(&text));
-            let Some((char_start, char_count)) = hit_chars(&boxes, centres) else {
+            let chars = chars.get_or_insert_with(|| page_chars(&text));
+            let found = matched_chars(&boxes, chars, query, options.match_case, cursor)
+                .or_else(|| hit_chars(&boxes, chars));
+            let Some((char_start, char_count)) = found else {
                 // No drawn character lies in the hit boxes: no usable range, skip the hit.
                 continue;
             };
+            cursor = char_start as usize + 1;
             hits.push(SearchHit {
                 page: page_index,
                 char_start,
@@ -290,25 +294,68 @@ fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// A character of the page for matching search hits: `None` for generated characters and
-/// characters without a box, else the centre of its tight box in PDF page space.
-type CharCentre = Option<(f32, f32)>;
+/// A character of the page for matching search hits: the character and, for drawn
+/// characters with a box, the centre of its tight box in PDF page space.
+struct PageChar {
+    ch: char,
+    centre: Option<(f32, f32)>,
+}
 
-/// Centres of all characters, indexed by PDFium character index.
-fn char_centres(text: &PdfPageText) -> Vec<CharCentre> {
+/// All characters, indexed by PDFium character index.
+fn page_chars(text: &PdfPageText) -> Vec<PageChar> {
     text.chars()
         .iter()
         .map(|c| {
-            if c.is_generated().unwrap_or(false) {
-                return None;
+            let centre = if c.is_generated().unwrap_or(false) {
+                None
+            } else {
+                c.tight_bounds().ok().map(|r| {
+                    (
+                        (r.left().value + r.right().value) / 2.0,
+                        (r.bottom().value + r.top().value) / 2.0,
+                    )
+                })
+            };
+            PageChar {
+                ch: c.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER),
+                centre,
             }
-            let r = c.tight_bounds().ok()?;
-            Some((
-                (r.left().value + r.right().value) / 2.0,
-                (r.bottom().value + r.top().value) / 2.0,
-            ))
         })
         .collect()
+}
+
+/// Character range of a search hit, found by matching the query against the page text.
+///
+/// `pdfium-render` does not expose the start and length PDFium reports for a match, and the
+/// characters it lists for the hit boxes include one character too many. PDFium returns hits
+/// in text order and builds their boxes from the matched characters. So the range is the
+/// first occurrence of `query` at or after `cursor` whose drawn characters all lie in the
+/// hit boxes, and every box holds one of them. Occurrences elsewhere on the page, and small
+/// text that sorts in between, do not fit the boxes.
+fn matched_chars(
+    boxes: &[PdfRect],
+    chars: &[PageChar],
+    query: &str,
+    match_case: bool,
+    cursor: usize,
+) -> Option<(u32, u32)> {
+    let same = |a: char, b: char| a == b || (!match_case && a.to_lowercase().eq(b.to_lowercase()));
+    let query: Vec<char> = query.chars().collect();
+    let count = query.len();
+    if count == 0 || count > chars.len() {
+        return None;
+    }
+    let fits = |range: &[PageChar]| {
+        let centres: Vec<(f32, f32)> = range.iter().filter_map(|c| c.centre).collect();
+        !centres.is_empty()
+            && centres.iter().all(|c| boxes.iter().any(|r| inside(r, *c)))
+            && boxes.iter().all(|r| centres.iter().any(|c| inside(r, *c)))
+    };
+    let start = (cursor..=chars.len() - count).find(|&start| {
+        let range = &chars[start..start + count];
+        range.iter().zip(&query).all(|(c, q)| same(c.ch, *q)) && fits(range)
+    })?;
+    Some((u32::try_from(start).ok()?, u32::try_from(count).ok()?))
 }
 
 fn inside(r: &PdfRect, (x, y): (f32, f32)) -> bool {
@@ -318,10 +365,8 @@ fn inside(r: &PdfRect, (x, y): (f32, f32)) -> bool {
         && y <= r.top().value + HIT_TOLERANCE
 }
 
-/// Character range of a search hit. `pdfium-render` does not expose the start and length
-/// PDFium reports for a match, and the characters it lists for the hit boxes include one
-/// character too many. So the range is rebuilt from the boxes, which PDFium builds from the
-/// character boxes of the match:
+/// Fallback for [`matched_chars`], for matches whose text differs from the query (PDFium
+/// matches a space against a line break, for example). The range is rebuilt from the boxes:
 ///
 /// - start: the first drawn character whose centre lies in the first box,
 /// - then every following character as long as it is generated (a space or line break
@@ -331,17 +376,17 @@ fn inside(r: &PdfRect, (x, y): (f32, f32)) -> bool {
 /// Counting on from the start, instead of taking every character inside the boxes, keeps
 /// unrelated text that happens to lie inside a box (a small label over a large heading)
 /// out of the range.
-fn hit_chars(boxes: &[PdfRect], centres: &[CharCentre]) -> Option<(u32, u32)> {
+fn hit_chars(boxes: &[PdfRect], chars: &[PageChar]) -> Option<(u32, u32)> {
     let first_box = boxes.first()?;
     let in_boxes = |c: (f32, f32)| boxes.iter().any(|r| inside(r, c));
-    let first = centres
+    let first = chars
         .iter()
-        .position(|c| c.is_some_and(|c| inside(first_box, c)))?;
+        .position(|c| c.centre.is_some_and(|c| inside(first_box, c)))?;
     let mut last = first;
-    for (index, centre) in centres.iter().enumerate().skip(first + 1) {
-        match centre {
+    for (index, c) in chars.iter().enumerate().skip(first + 1) {
+        match c.centre {
             None => {}
-            Some(c) if in_boxes(*c) => last = index,
+            Some(c) if in_boxes(c) => last = index,
             Some(_) => break,
         }
     }
@@ -810,6 +855,20 @@ mod tests {
         let hits = engine.search_page(id, 0, "Ab", SearchOptions::default())?;
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].char_start, hits[0].char_count), (0, 2));
+
+        // Small "xy" inside the box of the large one; PDFium sorts it right behind: "Axyxy".
+        let content = "BT /F1 8 Tf 110 710 Td (xy) Tj ET BT /F1 48 Tf 72 700 Td (Axy) Tj ET";
+        let id = engine.open_bytes(raw_pdf("/MediaBox [0 0 595 842]", "", content), None)?;
+        assert_eq!(engine.page_text(id, 0)?.text(), "Axyxy");
+        let ranges = |query| -> Result<Vec<(u32, u32)>, EngineError> {
+            Ok(engine
+                .search_page(id, 0, query, SearchOptions::default())?
+                .iter()
+                .map(|h| (h.char_start, h.char_count))
+                .collect())
+        };
+        assert_eq!(ranges("Axy")?, [(0, 3)]);
+        assert_eq!(ranges("xy")?, [(1, 2), (3, 2)]);
         Ok(())
     }
 
