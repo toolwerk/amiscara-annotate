@@ -227,7 +227,8 @@ final class PageOverlay: UIView {
     }
 
     private static func setScale(_ scale: CGFloat, on view: UIView) {
-        view.contentScaleFactor = scale
+        // Nur bei neuem Wert, damit der Beginn eines Strichs keine Arbeit macht.
+        if view.contentScaleFactor != scale { view.contentScaleFactor = scale }
         for subview in view.subviews { setScale(scale, on: subview) }
     }
 }
