@@ -3,16 +3,8 @@
 import CoreGraphics
 import Foundation
 
-/// Fehler des Kerns, wie die App sie unterscheidet.
-enum CoreError: Error, Equatable, Sendable {
-    /// PDFium lässt sich nicht laden.
-    case engineUnavailable(String)
-    case fileNotReadable
-    case notAPDF
-    case passwordProtected
-    /// Jeder andere Fehler, mit dem Text des Kerns.
-    case other(String)
-
+extension CoreError {
+    /// Fehler eines Aufrufs des Kerns.
     init(_ error: any Error) {
         guard let error = error as? AnnotateError else {
             self = .other(String(describing: error))
@@ -87,7 +79,7 @@ final class CoreSession: Sendable {
 }
 
 /// Ein offenes Dokument. Wird es freigegeben, schließt der Kern es.
-final class CoreDocument: Sendable {
+final class CoreDocument: TileRenderer {
     private let document: AnnotateDocument
     /// Größe jeder Seite in Punkten, Index ab 0.
     let pageSizes: [CGSize]
