@@ -1,0 +1,120 @@
+# Erwartungen des Testkorpus, gelesen von crates/annotate-engine/tests/corpus.rs. Eine Zeile je Prüfung.
+#   pages <datei> <n>                  Seitenzahl
+#   size <datei> <seite> <b> <h>       Seitengröße in pt (Seiten ab 0, +-0,1)
+#   nonspace <datei> <n>               Zeichen ohne Leerraum im ganzen Dokument
+#   search <datei> <treffer> <text>    Trefferzahl im Dokument (Standardoptionen)
+#   contains <datei> <seite> <text>    Text steht auf der Seite (Leerraum wird ignoriert)
+#   render <datei> <seite> <scale>     Bildvergleich mit tests/corpus/reference/<name>_p<seite>.png
+# generated/* entsteht nur auf macOS (scripts/fetch-corpus.sh), ohne Bildvergleich.
+
+# Seitenzahl und erste Seite
+pages annots/annotation-button-widget.pdf 1
+pages annots/annotation-caret-ink.pdf 1
+pages annots/annotation-choice-widget.pdf 1
+pages annots/annotation-fileattachment.pdf 1
+pages annots/annotation-freetext.pdf 1
+pages annots/annotation-highlight.pdf 1
+pages annots/annotation-ink-without-appearance.pdf 1
+pages annots/annotation-line.pdf 1
+pages annots/annotation-link-text-popup.pdf 1
+pages annots/annotation-polyline-polygon.pdf 1
+pages annots/annotation-square-circle.pdf 1
+pages annots/annotation-squiggly.pdf 1
+pages annots/annotation-stamp.pdf 1
+pages annots/annotation-strikeout.pdf 1
+pages annots/annotation-text-widget.pdf 1
+pages annots/annotation-underline.pdf 1
+pages f1040.pdf 2
+pages fw9.pdf 6
+pages generated/annots_many.pdf 3
+pages generated/cjk.pdf 1
+pages iso32000.pdf 756
+pages scan_cu31924028972333.pdf 536
+pages tricky/ArabicCIDTrueType.pdf 1
+pages tricky/Type3WordSpacing.pdf 1
+pages tricky/alphatrans.pdf 1
+pages tricky/arial_unicode_ab_cidfont.pdf 1
+pages tricky/blendmode.pdf 1
+pages tricky/bug_jpx.pdf 1
+pages tricky/ccitt_EndOfBlock_false.pdf 1
+pages tricky/cid_cff.pdf 1
+pages tricky/issue18768_type3.pdf 1
+pages usgs_sf_north.pdf 1
+size annots/annotation-button-widget.pdf 0 612 792
+size annots/annotation-caret-ink.pdf 0 595.32 841.92
+size annots/annotation-choice-widget.pdf 0 612 792
+size annots/annotation-fileattachment.pdf 0 595.32 841.92
+size annots/annotation-freetext.pdf 0 595.32 841.92
+size annots/annotation-highlight.pdf 0 595.32 841.92
+size annots/annotation-ink-without-appearance.pdf 0 612 792
+size annots/annotation-line.pdf 0 595.32 841.92
+size annots/annotation-link-text-popup.pdf 0 595.32 841.92
+size annots/annotation-polyline-polygon.pdf 0 595.32 841.92
+size annots/annotation-square-circle.pdf 0 595.32 841.92
+size annots/annotation-squiggly.pdf 0 595.32 841.92
+size annots/annotation-stamp.pdf 0 595.32 841.92
+size annots/annotation-strikeout.pdf 0 595.32 841.92
+size annots/annotation-text-widget.pdf 0 612 792
+size annots/annotation-underline.pdf 0 595.32 841.92
+size f1040.pdf 0 612 792
+size fw9.pdf 0 611.976 791.968
+size generated/annots_many.pdf 0 595 842
+size generated/cjk.pdf 0 595 842
+size iso32000.pdf 0 595 842
+size scan_cu31924028972333.pdf 0 376.18793 573.8
+size tricky/ArabicCIDTrueType.pdf 0 595 842
+size tricky/Type3WordSpacing.pdf 0 300 80
+size tricky/alphatrans.pdf 0 595.28 841.89
+size tricky/arial_unicode_ab_cidfont.pdf 0 595 842
+size tricky/blendmode.pdf 0 595.28 841.89
+size tricky/bug_jpx.pdf 0 612 792
+size tricky/ccitt_EndOfBlock_false.pdf 0 595.2756 841.8898
+size tricky/cid_cff.pdf 0 756 561.6
+size tricky/issue18768_type3.pdf 0 612 792
+size usgs_sf_north.pdf 0 1728 2088
+
+# Text und Suche
+nonspace iso32000.pdf 1673659
+search iso32000.pdf 1241 annotation
+search scan_cu31924028972333.pdf 694 philosophy
+contains iso32000.pdf 0 First Edition
+contains scan_cu31924028972333.pdf 10 but I have tried also to bear in mind the need of relating
+contains generated/cjk.pdf 0 日本語のテキスト抽出テスト
+contains generated/cjk.pdf 0 中文文本提取测试
+contains generated/cjk.pdf 0 한국어 텍스트 추출 테스트
+contains generated/cjk.pdf 0 Latin mixed
+contains generated/cjk.pdf 0 縦書きの日本語テキストです。
+
+# Bildvergleich
+render annots/annotation-button-widget.pdf 0 1
+render annots/annotation-caret-ink.pdf 0 1
+render annots/annotation-choice-widget.pdf 0 1
+render annots/annotation-fileattachment.pdf 0 1
+render annots/annotation-freetext.pdf 0 1
+render annots/annotation-highlight.pdf 0 1
+render annots/annotation-ink-without-appearance.pdf 0 1
+render annots/annotation-line.pdf 0 1
+render annots/annotation-link-text-popup.pdf 0 1
+render annots/annotation-polyline-polygon.pdf 0 1
+render annots/annotation-square-circle.pdf 0 1
+render annots/annotation-squiggly.pdf 0 1
+render annots/annotation-stamp.pdf 0 1
+render annots/annotation-strikeout.pdf 0 1
+render annots/annotation-text-widget.pdf 0 1
+render annots/annotation-underline.pdf 0 1
+render tricky/ArabicCIDTrueType.pdf 0 1
+render tricky/Type3WordSpacing.pdf 0 1
+render tricky/alphatrans.pdf 0 1
+render tricky/arial_unicode_ab_cidfont.pdf 0 1
+render tricky/blendmode.pdf 0 1
+render tricky/bug_jpx.pdf 0 1
+render tricky/ccitt_EndOfBlock_false.pdf 0 1
+render tricky/cid_cff.pdf 0 1
+render tricky/issue18768_type3.pdf 0 1
+render f1040.pdf 0 1
+render fw9.pdf 0 1
+render iso32000.pdf 0 1
+render iso32000.pdf 10 1
+render iso32000.pdf 747 1
+render scan_cu31924028972333.pdf 10 1
+render usgs_sf_north.pdf 0 0.5
