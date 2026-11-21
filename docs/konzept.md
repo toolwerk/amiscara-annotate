@@ -97,7 +97,9 @@ Nextcloud nur lesen).
 ### 4.2 Agenten und KI
 
 Agenten greifen über den MCP-Server der Mac-App zu (Download-Version, siehe
-Umsetzungsplan V1.4), ab V2 auch der Desktop-App für Windows und Linux. Rechte
+Umsetzungsplan V1.4), ab V2 auch der Desktop-App für Windows und Linux. Die
+Version aus dem Mac App Store, die iPad- und die iPhone-App haben keinen
+MCP-Zugang, auch nicht über einen Mac im selben Netz. Rechte
 gelten je Bibliothek und liegen in den Einstellungen der App, nie im
 Bibliotheksordner. Ein Agent kann seine Rechte so nicht selbst erhöhen, und eine
 fremde Bibliothek bringt keine Rechte mit.
@@ -259,6 +261,13 @@ getestet, auf denen der Kern läuft.
 
 ## 10. Offene Fragen
 
-- Ob die iPad-App später auch einen MCP-Zugang bekommt (über die Mac-App im selben Netz).
-- Ob die Mac-App zusätzlich in den Mac App Store geht, und ob die Store-Version dann ohne MCP-Server auskommt.
-- Wie die Schnittstelle zu Amiscara Writer aussieht. Fest steht nur, dass es eine gibt. Denkbar sind zwei Richtungen: Auszüge und Notizen aus Annotate wandern mit Fundstelle als Quelle in Writer (Recherche, Almanach), und ein Druck-PDF aus Writer kommt mit Lektoratsanmerkungen aus Annotate zurück an die passende Szene. Als Weg bieten sich das offene Annotationsformat, das URL-Schema `amiscara-annotate://` und der MCP-Zugang an.
+- Wie die Schnittstelle zu Amiscara Writer im Einzelnen aussieht. Zuerst kommt der Rückweg des Lektorats: Ein Druck-PDF aus Writer wird in Annotate markiert und kommentiert, und die Anmerkungen landen an der passenden Szene im Manuskript. Dafür muss Writer Szenen im PDF kennzeichnen (zum Beispiel über benannte Ziele), und Annotate liefert die Annotationen mit dieser Kennung im offenen Format. Der umgekehrte Weg (Auszüge aus Quellen nach Writer) kommt später. Datenformat und Übergabe werden vor V1.4 festgelegt, zusammen mit dem Konzept von Writer.
+
+Entschieden am 2026-11-21:
+
+- Mindestversionen macOS 15 und iPadOS 18. Apple-Modelle auf dem Gerät nur dort, wo das System sie anbietet.
+- Die Mac-App gibt es als Download und zusätzlich im Mac App Store. Die Store-Version läuft in der Sandbox und hat keinen MCP-Server, keinen Befehl `amiscara-annotate` und kein Claude Code.
+- iPad und iPhone bekommen keinen MCP-Zugang.
+- „Automatisch einbetten“ ist standardmäßig aus.
+- Die KI-Schicht ist eine eigene Kopie aus Amiscara Edit, keine gemeinsame Crate.
+- Markierungen vom reMarkable werden in Annotate eingelesen (V1.6). Das bestehende Auswerte-Skript bleibt bis dahin eigenständig.

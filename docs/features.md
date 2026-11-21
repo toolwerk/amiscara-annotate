@@ -187,7 +187,7 @@ Ergebnis des Engine-Spikes: PDFium über `pdfium-render`, lopdf zum Schreiben.
 | Karteikarten und Quizfragen vorschlagen | V1 | Landen als Vorschläge, nichts entsteht ohne Annahme. Angenommenes bleibt als KI-erzeugt gekennzeichnet |
 | Markierungen vorschlagen („markiere Definitionen gelb“) | V1 | Als Vorschläge sichtbar, einzeln oder gesamt annehmen |
 | Aktionen als Markdown-Dateien (Prompt mit Front Matter) | V1 | Format wie bei Amiscara Edit |
-| Anbieter: Apple-Modelle auf dem Gerät, Ollama, LM Studio, API-Schlüssel (Anthropic, OpenAI), Sign in with ChatGPT | V1 | Gemeinsame Schnittstelle wie in Amiscara Edit, dem Markdown-Editor der Familie. Apple-Modelle nur, wo das Gerät sie anbietet (ab iPadOS und macOS 26) |
+| Anbieter: Apple-Modelle auf dem Gerät, Ollama, LM Studio, API-Schlüssel (Anthropic, OpenAI), Sign in with ChatGPT | V1 | Schnittstelle aus Amiscara Edit, dem Markdown-Editor der Familie, als eigene Kopie übernommen. Apple-Modelle nur, wo das Gerät sie anbietet (ab iPadOS und macOS 26) |
 | Claude über ein bestehendes Claude-Abo (Claude Code) | V1 | Nur Aufruf des vom Nutzer installierten, unveränderten Programms, nur als Build-Option, nie in Store-Builds, im Release aus bis zur Bestätigung durch Anthropic |
 | KI-Regel je Bibliothek: alle, nur lokal oder keine KI; „nur lokal“ und „keine KI“ sperren Agentenrechte | V1 | KI-Obergrenze als Vorgabe einer geteilten Bibliothek, nur einschränkend |
 | Zustimmung je Anbieter vor der ersten Weitergabe | V1 | Wer, welche Daten, wofür |
@@ -225,7 +225,7 @@ Ergebnis des Engine-Spikes: PDFium über `pdfium-render`, lopdf zum Schreiben.
 
 | Plattform | Stufe | Hülle |
 |---|---|---|
-| Mac (ab macOS 15) | MVP | SwiftUI, UniFFI, Developer ID, Sparkle, später Mac App Store |
+| Mac (ab macOS 15) | MVP | SwiftUI, UniFFI, Developer ID, Sparkle; ab V1.6 zusätzlich Mac App Store ohne MCP-Server, Befehl und Claude Code |
 | iPad (ab iPadOS 18) | MVP | SwiftUI, UniFFI, App Store |
 | iPhone | V1 | Gleiche App wie iPad, angepasste Oberfläche |
 | Windows 11 | V2 | Tauri 2, Svelte 5 |
@@ -247,4 +247,4 @@ Ergebnis des Engine-Spikes: PDFium über `pdfium-render`, lopdf zum Schreiben.
 
 ## Offene Fragen
 
-- Ob die Mac-App zusätzlich in den Mac App Store geht (Sandbox, Zugriff auf Bibliotheksordner nur über Security-Scoped Bookmarks, ohne MCP-Server).
+- Datenformat und Übergabe der Schnittstelle zu Amiscara Writer (zuerst Lektorat am Druck-PDF zurück an die Szene), siehe Konzept, Abschnitt 10.
