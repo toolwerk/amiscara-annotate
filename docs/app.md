@@ -30,7 +30,8 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 `TileLayout` (ohne AppKit und UIKit, getestet in `Tests/AmiscaraAnnotateTests`) legt die Seiten fortlaufend untereinander:
 
 - Rand und Abstand zwischen den Seiten 16 pt. Die breiteste Seite füllt die Fensterbreite abzüglich der Ränder (`layoutScale = (Breite - 32) / größte Seitenbreite`), schmalere Seiten stehen zentriert.
-- `renderScale = layoutScale * displayScale`, auf Tausendstel gerundet. Eine Seite hat `round(pt * renderScale)` Pixel und zerfällt in Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner. Der Rahmen einer Kachel in Punkten ist ihr Pixelausschnitt durch `displayScale`.
+- `renderScale = layoutScale * displayScale`, auf Tausendstel gerundet und höchstens 64 (Grenze des Kerns). Eine Seite hat `round(pt * renderScale)` Pixel und zerfällt in Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner. Der Rahmen einer Kachel in Punkten ist ihr Pixelausschnitt mal `layoutScale / renderScale`, ohne Begrenzung also Pixel durch `displayScale`. Für den Ausschnitt rechnet `TileLayout` nur die berührten Zeilen und Spalten einer Seite aus.
+- Seitenmaße aus dem Kern bringt `CoreBridge` auf 1 bis 14400 pt (Grenze des PDF-Formats), damit ein kaputtes PDF die Aufteilung nicht sprengt.
 - `wantedTiles(visible:)`: alle Kacheln im sichtbaren Rechteck und eine halbe Bildschirmhöhe darüber und darunter, die nächsten zur Mitte zuerst.
 - `currentPage(visible:)`: die Seite unter der Mitte des Ausschnitts, sonst die nächste. Daraus entsteht „Seite x von N“.
 

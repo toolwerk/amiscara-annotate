@@ -67,7 +67,8 @@ final class CoreSession: Sendable {
                 sizes.reserveCapacity(Int(document.pageCount()))
                 for page in 0..<document.pageCount() {
                     let size = try document.pageSize(page: page)
-                    sizes.append(CGSize(width: CGFloat(size.width), height: CGFloat(size.height)))
+                    sizes.append(
+                        CGSize(width: Self.sanitized(size.width), height: Self.sanitized(size.height)))
                 }
                 return .success(CoreDocument(document: document, pageSizes: sizes))
             } catch {
@@ -75,6 +76,13 @@ final class CoreSession: Sendable {
             }
         }.value
         return try result.get()
+    }
+
+    /// Seitenmaß auf 1 bis 14400 pt (Grenze des PDF-Formats) gebracht, damit ein
+    /// kaputtes PDF die Kachelaufteilung nicht sprengt.
+    private static func sanitized(_ value: Float) -> CGFloat {
+        guard value.isFinite, value >= 1 else { return 1 }
+        return CGFloat(min(value, 14_400))
     }
 }
 

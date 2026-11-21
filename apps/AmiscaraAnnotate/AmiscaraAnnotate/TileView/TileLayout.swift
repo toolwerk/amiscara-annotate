@@ -31,13 +31,16 @@ struct TileLayout: Equatable, Sendable {
     static let margin: CGFloat = 16
     /// Kantenlänge einer Kachel in Pixeln, wie der Render-Worker des Kerns.
     static let tilePixels = 512
+    /// Größte Render-Skala, die der Kern annimmt (MAX_SCALE in annotate-engine).
+    static let maxRenderScale: CGFloat = 64
 
     let pageSizes: [CGSize]
     let width: CGFloat
     let displayScale: CGFloat
     /// Punkte auf dem Bildschirm je Punkt der Seite.
     let layoutScale: CGFloat
-    /// Pixel je Punkt der Seite, auf Tausendstel gerundet; 0 ohne Platz oder Seiten.
+    /// Pixel je Punkt der Seite, auf Tausendstel gerundet und höchstens 64; 0 ohne
+    /// Platz oder Seiten.
     let renderScale: CGFloat
     /// Rahmen jeder Seite im Dokument, Ursprung oben links.
     let pageFrames: [CGRect]
@@ -52,7 +55,7 @@ struct TileLayout: Equatable, Sendable {
         let available = width - 2 * margin
         let scale: CGFloat = widest > 0 && available > 0 ? available / widest : 0
         layoutScale = scale
-        renderScale = Self.rounded(scale * displayScale)
+        renderScale = min(Self.rounded(scale * displayScale), Self.maxRenderScale)
 
         var frames: [CGRect] = []
         frames.reserveCapacity(pageSizes.count)
@@ -73,32 +76,61 @@ struct TileLayout: Equatable, Sendable {
     }
 
     /// Raster einer Seite von `pageSize` Punkten bei `renderScale` Pixeln je Punkt:
-    /// Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner.
+    /// Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner. Der Rahmen in
+    /// Punkten auf dem Bildschirm ist der Pixelausschnitt mal `layoutScale / renderScale`
+    /// (ohne Begrenzung der Render-Skala also Pixel durch Bildschirmskala). Mit `area`
+    /// (Punkte relativ zur Seite) nur die Zeilen und Spalten, die sie berühren können.
     static func tiles(
-        page: Int, pageSize: CGSize, renderScale: CGFloat, displayScale: CGFloat
+        page: Int, pageSize: CGSize, renderScale: CGFloat, layoutScale: CGFloat,
+        within area: CGRect? = nil
     ) -> [TileSpec] {
-        let pixelWidth = Int((pageSize.width * renderScale).rounded())
-        let pixelHeight = Int((pageSize.height * renderScale).rounded())
-        guard pixelWidth > 0, pixelHeight > 0, displayScale > 0 else { return [] }
+        let width = (pageSize.width * renderScale).rounded()
+        let height = (pageSize.height * renderScale).rounded()
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1, layoutScale > 0,
+            renderScale > 0, width <= CGFloat(Int32.max), height <= CGFloat(Int32.max)
+        else { return [] }
+        let pixelWidth = Int(width)
+        let pixelHeight = Int(height)
         let edge = tilePixels
+        let columns = (pixelWidth + edge - 1) / edge
+        let rows = (pixelHeight + edge - 1) / edge
+        let pointsPerPixel = layoutScale / renderScale
+        var columnRange = 0..<columns
+        var rowRange = 0..<rows
+        if let area {
+            guard let c = Self.range(area.minX, area.maxX, pointsPerPixel, columns),
+                let r = Self.range(area.minY, area.maxY, pointsPerPixel, rows)
+            else { return [] }
+            columnRange = c
+            rowRange = r
+        }
         var result: [TileSpec] = []
-        var row = 0
-        for y in stride(from: 0, to: pixelHeight, by: edge) {
-            var column = 0
-            for x in stride(from: 0, to: pixelWidth, by: edge) {
+        for row in rowRange {
+            for column in columnRange {
+                let x = column * edge
+                let y = row * edge
                 let pixels = TilePixelRect(
                     x: x, y: y, width: min(edge, pixelWidth - x), height: min(edge, pixelHeight - y))
                 let frame = CGRect(
-                    x: CGFloat(pixels.x) / displayScale, y: CGFloat(pixels.y) / displayScale,
-                    width: CGFloat(pixels.width) / displayScale,
-                    height: CGFloat(pixels.height) / displayScale)
+                    x: CGFloat(pixels.x) * pointsPerPixel, y: CGFloat(pixels.y) * pointsPerPixel,
+                    width: CGFloat(pixels.width) * pointsPerPixel,
+                    height: CGFloat(pixels.height) * pointsPerPixel)
                 result.append(
                     TileSpec(key: TileKey(page: page, column: column, row: row), pixels: pixels, frame: frame))
-                column += 1
             }
-            row += 1
         }
         return result
+    }
+
+    /// Kachelindizes zwischen `low` und `high` (Punkte), begrenzt auf `0..<count`.
+    private static func range(
+        _ low: CGFloat, _ high: CGFloat, _ pointsPerPixel: CGFloat, _ count: Int
+    ) -> Range<Int>? {
+        let edge = CGFloat(tilePixels) * pointsPerPixel
+        guard low.isFinite, high.isFinite, edge > 0, count > 0 else { return nil }
+        let first = max(0, min(CGFloat(count), (low / edge).rounded(.down)))
+        let last = max(0, min(CGFloat(count), (high / edge).rounded(.down) + 1))
+        return first < last ? Int(first)..<Int(last) : nil
     }
 
     /// Kacheln, die für `visible` gebraucht werden: alles im sichtbaren Rechteck und eine
@@ -112,7 +144,7 @@ struct TileLayout: Equatable, Sendable {
             let origin = pageFrames[page].origin
             for spec in Self.tiles(
                 page: page, pageSize: pageSizes[page], renderScale: renderScale,
-                displayScale: displayScale)
+                layoutScale: layoutScale, within: area.offsetBy(dx: -origin.x, dy: -origin.y))
             {
                 let frame = spec.frame.offsetBy(dx: origin.x, dy: origin.y)
                 guard frame.intersects(area) else { continue }

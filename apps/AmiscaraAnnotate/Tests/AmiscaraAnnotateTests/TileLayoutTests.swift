@@ -6,7 +6,7 @@ final class TileLayoutTests: XCTestCase {
 
     /// 612 x 792 pt bei 2,8 Pixeln je Punkt: 1714 x 2218 Pixel, 4 x 5 Kacheln.
     func testGridAtScale2_8() {
-        let tiles = TileLayout.tiles(page: 3, pageSize: letter, renderScale: 2.8, displayScale: 2)
+        let tiles = TileLayout.tiles(page: 3, pageSize: letter, renderScale: 2.8, layoutScale: 1.4)
         XCTAssertEqual(tiles.count, 20)
         XCTAssertEqual(Set(tiles.map(\.key.column)), [0, 1, 2, 3])
         XCTAssertEqual(Set(tiles.map(\.key.row)), [0, 1, 2, 3, 4])
@@ -14,17 +14,21 @@ final class TileLayoutTests: XCTestCase {
 
         let first = tiles.first { $0.key == TileKey(page: 3, column: 0, row: 0) }
         XCTAssertEqual(first?.pixels, TilePixelRect(x: 0, y: 0, width: 512, height: 512))
-        XCTAssertEqual(first?.frame, CGRect(x: 0, y: 0, width: 256, height: 256))
+        XCTAssertEqual(first?.frame.width ?? 0, 256, accuracy: 1e-9)
+        XCTAssertEqual(first?.frame.origin, .zero)
 
         let corner = tiles.first { $0.key == TileKey(page: 3, column: 3, row: 4) }
         XCTAssertEqual(corner?.pixels, TilePixelRect(x: 1536, y: 2048, width: 178, height: 170))
-        XCTAssertEqual(corner?.frame, CGRect(x: 768, y: 1024, width: 89, height: 85))
+        XCTAssertEqual(corner?.frame.minX ?? 0, 768, accuracy: 1e-9)
+        XCTAssertEqual(corner?.frame.minY ?? 0, 1024, accuracy: 1e-9)
+        XCTAssertEqual(corner?.frame.width ?? 0, 89, accuracy: 1e-9)
+        XCTAssertEqual(corner?.frame.height ?? 0, 85, accuracy: 1e-9)
     }
 
     /// Die Kacheln decken die Seite lückenlos und ohne Überlappung ab.
     func testTilesCoverPageWithoutGaps() {
         for scale in [0.5, 1.0, 2.8, 3.333, 7.1] as [CGFloat] {
-            let tiles = TileLayout.tiles(page: 0, pageSize: letter, renderScale: scale, displayScale: 2)
+            let tiles = TileLayout.tiles(page: 0, pageSize: letter, renderScale: scale, layoutScale: scale / 2)
             let width = Int((letter.width * scale).rounded())
             let height = Int((letter.height * scale).rounded())
             XCTAssertEqual(tiles.reduce(0) { $0 + $1.pixels.width * $1.pixels.height }, width * height)
@@ -85,7 +89,7 @@ final class TileLayoutTests: XCTestCase {
         }
         // Keine Kachel außerhalb des Vorlaufs fehlt.
         let all = (0..<pages.count).flatMap { page in
-            TileLayout.tiles(page: page, pageSize: letter, renderScale: 1, displayScale: 1)
+            TileLayout.tiles(page: page, pageSize: letter, renderScale: 1, layoutScale: 1)
                 .filter {
                     let origin = layout.pageFrames[page].origin
                     return $0.frame.offsetBy(dx: origin.x, dy: origin.y).intersects(area)
@@ -111,6 +115,38 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertEqual(layout.contentHeight, 0)
         XCTAssertTrue(layout.wantedTiles(visible: CGRect(x: 0, y: 0, width: 800, height: 600)).isEmpty)
         XCTAssertNil(layout.currentPage(visible: CGRect(x: 0, y: 0, width: 800, height: 600)))
+    }
+
+    /// Die Render-Skala bleibt unter dem Limit des Kerns, die Kacheln füllen die Seite trotzdem.
+    func testRenderScaleIsCapped() {
+        let narrow = CGSize(width: 20, height: 30)
+        let layout = TileLayout(pageSizes: [narrow], width: 3032, displayScale: 2)
+        XCTAssertEqual(layout.renderScale, TileLayout.maxRenderScale)
+        let tiles = TileLayout.tiles(
+            page: 0, pageSize: narrow, renderScale: layout.renderScale, layoutScale: layout.layoutScale)
+        let right = tiles.map(\.frame.maxX).max() ?? 0
+        XCTAssertEqual(right, layout.pageFrames[0].width, accuracy: 1e-6)
+    }
+
+    /// Mit Bereich nur die berührten Kacheln, ohne die ganze Seite aufzuzählen.
+    func testTilesWithinArea() {
+        let huge = CGSize(width: 14_400, height: 14_400)
+        let tiles = TileLayout.tiles(
+            page: 0, pageSize: huge, renderScale: 64, layoutScale: 32,
+            within: CGRect(x: 1000, y: 2000, width: 800, height: 600))
+        XCTAssertFalse(tiles.isEmpty)
+        XCTAssertLessThan(tiles.count, 30)
+        XCTAssertTrue(
+            TileLayout.tiles(
+                page: 0, pageSize: huge, renderScale: 64, layoutScale: 32,
+                within: CGRect(x: -500, y: -500, width: 100, height: 100)
+            ).isEmpty)
+    }
+
+    func testNoTilesForBrokenSizes() {
+        for size in [CGSize(width: CGFloat.nan, height: 10), CGSize(width: CGFloat.infinity, height: 10), CGSize(width: -5, height: 10)] {
+            XCTAssertTrue(TileLayout.tiles(page: 0, pageSize: size, renderScale: 2, layoutScale: 1).isEmpty)
+        }
     }
 
     func testNoTilesWithoutWidth() {
