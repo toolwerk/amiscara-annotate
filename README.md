@@ -16,6 +16,7 @@
 - [`docs/pruefbericht.md`](docs/pruefbericht.md): Prüfung von Version 0.1 zu Technik, Recht und Lektorat
 - [`docs/Amiscara-Annotate-Konzept.pdf`](docs/Amiscara-Annotate-Konzept.pdf): alles als ein PDF, gebaut mit `python3 tools/pdf/build.py`
 - [`spikes/engines/`](spikes/engines/README.md): Vergleich der PDF-Engines mit Messungen
+- [`docs/spikes/stift.md`](docs/spikes/stift.md): PencilKit über der Kachelansicht, Rückbau der Striche und Latenz; Versuchs-App in [`spikes/stift/`](spikes/stift/README.md)
 - `design/icon/`: App-Icon
 
 ## Aufbau
