@@ -3,7 +3,12 @@
 import CoreGraphics
 import Foundation
 
+/// Temp folder of this run, removed again on every exit.
+let dir = FileManager.default.temporaryDirectory
+    .appendingPathComponent("amiscara-annotate-ffi-smoke-\(ProcessInfo.processInfo.processIdentifier)")
+
 func fail(_ message: String) -> Never {
+    try? FileManager.default.removeItem(at: dir)
     FileHandle.standardError.write(Data("annotate-ffi: \(message)\n".utf8))
     exit(1)
 }
@@ -47,8 +52,6 @@ func pixel(of image: CGImage, x: Int, y: Int) -> [UInt8] {
     return Array(data[start..<start + 4])
 }
 
-let dir = FileManager.default.temporaryDirectory
-    .appendingPathComponent("amiscara-annotate-ffi-smoke-\(ProcessInfo.processInfo.processIdentifier)")
 do {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
