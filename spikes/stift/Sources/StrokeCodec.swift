@@ -11,7 +11,7 @@ import AppKit
 typealias SpikeColor = NSColor
 #endif
 
-/// Ein Kontrollpunkt eines Strichs, alle Werte, die PencilKit kennt.
+/// Ein Kontrollpunkt eines Strichs mit allen Werten von `PKStrokePoint`.
 struct SpikePoint: Codable, Equatable, Sendable {
     /// Lage in PDF-Punkten, Ursprung oben links auf der Seite.
     var x: Double
@@ -25,13 +25,19 @@ struct SpikePoint: Codable, Equatable, Sendable {
     var azimuth: Double
     var altitude: Double
     var opacity: Double
+    var secondaryScale: Double
 }
 
-/// Ein Strich: Art der Tinte (Kennung von PencilKit), Farbe als sRGB mit Alpha, Punkte.
+/// Ein Strich: Art der Tinte (Kennung von PencilKit), Farbe als sRGB mit Alpha, Punkte,
+/// dazu Zufallswert der Textur und Entstehungszeit. Die Maske des Radierers fehlt: Der
+/// Spike radiert nicht.
 struct SpikeStroke: Codable, Equatable, Sendable {
     var ink: String
     var color: [Double]
     var points: [SpikePoint]
+    var randomSeed: UInt32
+    /// Sekunden seit 1970.
+    var created: Double
 }
 
 /// Wie viel vom gespeicherten Strich beim Rückbau verwendet wird.
@@ -40,7 +46,8 @@ enum Fidelity: String, CaseIterable, Codable, Sendable, Identifiable {
     case full
     /// Ohne Neigung: Azimut 0, Höhe π/2.
     case noTilt
-    /// Nur Lage, Druck und Zeit wie im Datenkonzept: dazu mittlere Größe, Deckkraft 1.
+    /// Lage, Druck und Zeit wie im Datenkonzept, dazu eine Breite je Strich (mittlere
+    /// Größe), Deckkraft und Zweitskala 1.
     case minimal
 
     var id: String { rawValue }
@@ -71,11 +78,13 @@ enum StrokeCodec {
                     width: Double(point.size.width) * sx / scale,
                     height: Double(point.size.height) * sy / scale,
                     azimuth: Double(point.azimuth), altitude: Double(point.altitude),
-                    opacity: Double(point.opacity))
+                    opacity: Double(point.opacity),
+                    secondaryScale: Double(point.secondaryScale))
             }
             return SpikeStroke(
                 ink: stroke.ink.inkType.rawValue, color: components(of: stroke.ink.color),
-                points: points)
+                points: points, randomSeed: stroke.randomSeed,
+                created: stroke.path.creationDate.timeIntervalSince1970)
         }
     }
 
@@ -92,6 +101,7 @@ enum StrokeCodec {
                 var opacity = point.opacity
                 var azimuth = point.azimuth
                 var altitude = point.altitude
+                var secondary = point.secondaryScale
                 if fidelity != .full {
                     azimuth = 0
                     altitude = .pi / 2
@@ -99,17 +109,22 @@ enum StrokeCodec {
                 if fidelity == .minimal {
                     size = CGSize(width: meanWidth, height: meanHeight)
                     opacity = 1
+                    secondary = 1
                 }
                 return PKStrokePoint(
                     location: CGPoint(x: CGFloat(point.x) * scale, y: CGFloat(point.y) * scale),
                     timeOffset: point.t,
                     size: CGSize(width: size.width * scale, height: size.height * scale),
                     opacity: CGFloat(opacity), force: CGFloat(point.force),
-                    azimuth: CGFloat(azimuth), altitude: CGFloat(altitude))
+                    azimuth: CGFloat(azimuth), altitude: CGFloat(altitude),
+                    secondaryScale: CGFloat(secondary))
             }
             let ink = PKInk(
                 PKInk.InkType(rawValue: stroke.ink) ?? .pen, color: color(from: stroke.color))
-            return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date()))
+            let path = PKStrokePath(
+                controlPoints: points, creationDate: Date(timeIntervalSince1970: stroke.created))
+            return PKStroke(
+                ink: ink, path: path, transform: .identity, mask: nil, randomSeed: stroke.randomSeed)
         }
         return PKDrawing(strokes: result)
     }

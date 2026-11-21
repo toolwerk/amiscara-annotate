@@ -44,6 +44,18 @@ final class StrokeCodecTests: XCTestCase {
         }
     }
 
+    func testFullKeepsSeedAndCreationDate() throws {
+        let original = sample()
+        let rebuilt = StrokeCodec.decode(
+            StrokeCodec.encode(original, layoutScale: scale), layoutScale: scale, fidelity: .full)
+        let a = try XCTUnwrap(original.strokes.first)
+        let b = try XCTUnwrap(rebuilt.strokes.first)
+        XCTAssertEqual(a.randomSeed, b.randomSeed)
+        XCTAssertEqual(
+            a.path.creationDate.timeIntervalSince1970, b.path.creationDate.timeIntervalSince1970,
+            accuracy: 0.001)
+    }
+
     func testPointsAreStoredInPDFPoints() throws {
         let encoded = StrokeCodec.encode(sample(), layoutScale: scale)
         let first = try XCTUnwrap(encoded.first?.points.first)
