@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Lädt PDFium (bblanchon/pdfium-binaries) in der Version aus vendor/pdfium.lock,
-# prüft die Prüfsummen und baut vendor/pdfium.xcframework (macOS, iOS-Gerät, iOS-Simulator).
+# Lädt PDFium (bblanchon/pdfium-binaries) in der Version aus vendor/pdfium.lock und prüft die Prüfsummen.
+# macOS: alle Pakete, dazu vendor/pdfium.xcframework (macOS, iOS-Gerät, iOS-Simulator).
+# Linux: nur das Paket für die eigene Architektur, für die Tests der Engine.
 set -euo pipefail
 
 usage() {
   cat <<USAGE
 Aufruf: scripts/fetch-pdfium.sh
 
-Lädt die Pakete aus vendor/pdfium.lock nach vendor/download, prüft sha256,
-entpackt sie und baut vendor/pdfium.xcframework. Läuft nur auf macOS.
+Lädt die Pakete aus vendor/pdfium.lock nach vendor/download, prüft sha256
+und entpackt sie nach vendor/pdfium-<paket>. Auf macOS alle Pakete und dazu
+vendor/pdfium.xcframework, auf Linux nur pdfium-linux-<arm64|x64>.
 USAGE
 }
 
@@ -18,17 +20,43 @@ case "${1:-}" in
   *) usage >&2; exit 1 ;;
 esac
 
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "fetch-pdfium.sh läuft nur auf macOS." >&2
-  exit 1
-fi
+os=$(uname -s)
+case "$os" in
+  Darwin) tools="curl tar shasum xcodebuild install_name_tool codesign plutil diff cmp sed python3" ;;
+  Linux) tools="curl tar diff cmp sed" ;;
+  *)
+    echo "fetch-pdfium.sh läuft nur auf macOS und Linux." >&2
+    exit 1
+    ;;
+esac
 
-for tool in curl tar shasum xcodebuild install_name_tool codesign plutil diff python3; do
+for tool in $tools; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "fetch-pdfium.sh: $tool fehlt." >&2
     exit 1
   fi
 done
+
+if command -v shasum >/dev/null 2>&1; then
+  sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+elif command -v sha256sum >/dev/null 2>&1; then
+  sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+else
+  echo "fetch-pdfium.sh: shasum oder sha256sum fehlt." >&2
+  exit 1
+fi
+
+linux_pkg=""
+if [ "$os" = "Linux" ]; then
+  case "$(uname -m)" in
+    aarch64 | arm64) linux_pkg='linux-arm64' ;;
+    x86_64) linux_pkg='linux-x64' ;;
+    *)
+      echo "fetch-pdfium.sh: Architektur $(uname -m) wird nicht unterstützt." >&2
+      exit 1
+      ;;
+  esac
+fi
 
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -76,13 +104,18 @@ done <"$lock"
 [ "${#assets[@]}" -gt 0 ] || die "$lock: kein asset."
 
 build_no=${tag##*/}
-sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# Auf Linux nur das eigene Paket.
+wanted() { # <asset>
+  [ -z "$linux_pkg" ] || [ "$1" = "pdfium-$linux_pkg.tgz" ]
+}
 
 # --- Laden und prüfen ---
 mkdir -p "$download"
 for i in "${!assets[@]}"; do
   name=${assets[$i]}
   want=${sums[$i]}
+  wanted "$name" || continue
   file=$download/$name
   if [ -f "$file" ] && [ "$(sha_of "$file")" = "$want" ]; then
     echo "$name: vorhanden"
@@ -105,8 +138,21 @@ for i in "${!assets[@]}"; do
 done
 
 # --- Entpacken und prüfen ---
-rm -rf "$build"
-mkdir -p "$build"
+# Lizenztexte vergleichen: dieselben Dateien, Inhalt gleich nach Entfernen von "// " am Zeilenanfang
+# (die Linux-Pakete liefern den PDFium-Lizenztext ohne Kommentarzeichen).
+same_license_text() { # <a> <b>
+  cmp -s <(LC_ALL=C sed -E 's#^// ?##' "$1") <(LC_ALL=C sed -E 's#^// ?##' "$2")
+}
+same_licenses() { # <paket-dir>
+  local dir=$1 f
+  same_license_text "$dir/LICENSE" third_party/pdfium/LICENSE || return 1
+  [ -d "$dir/licenses" ] || return 1
+  [ "$(cd "$dir/licenses" && LC_ALL=C find . -type f | LC_ALL=C sort)" \
+    = "$(cd third_party/pdfium/licenses && LC_ALL=C find . -type f | LC_ALL=C sort)" ] || return 1
+  while IFS= read -r f; do
+    same_license_text "$dir/licenses/$f" "third_party/pdfium/licenses/$f" || return 1
+  done < <(cd "$dir/licenses" && LC_ALL=C find . -type f | LC_ALL=C sort)
+}
 extract() { # <suffix> <asset>
   local dir=$vendor/pdfium-$1
   rm -rf "$dir"
@@ -115,23 +161,35 @@ extract() { # <suffix> <asset>
   grep -qx "BUILD=$build_no" "$dir/VERSION" || die "$2: BUILD in VERSION passt nicht zu $tag."
   grep -qx 'pdf_enable_v8 = false' "$dir/args.gn" || die "$2: V8 ist nicht aus."
   grep -qx 'pdf_enable_xfa = false' "$dir/args.gn" || die "$2: XFA ist nicht aus."
-  if ! diff -q "$dir/LICENSE" third_party/pdfium/LICENSE >/dev/null \
-    || ! diff -rq "$dir/licenses" third_party/pdfium/licenses >/dev/null; then
-    die "$2: Lizenztexte weichen von third_party/pdfium ab. Kopie nachziehen, siehe third_party/pdfium/README.md."
-  fi
+  same_licenses "$dir" \
+    || die "$2: Lizenztexte weichen von third_party/pdfium ab. Kopie nachziehen, siehe third_party/pdfium/README.md."
 }
-mac= ; dev= ; sim=
+mac= ; dev= ; sim= ; linux=
 for i in "${!assets[@]}"; do
+  wanted "${assets[$i]}" || continue
   case "${assets[$i]}" in
     pdfium-mac-univ.tgz) extract mac-univ "${assets[$i]}"; mac=$vendor/pdfium-mac-univ ;;
     pdfium-ios-device-arm64.tgz) extract ios-device-arm64 "${assets[$i]}"; dev=$vendor/pdfium-ios-device-arm64 ;;
     pdfium-ios-simulator-arm64.tgz) extract ios-simulator-arm64 "${assets[$i]}"; sim=$vendor/pdfium-ios-simulator-arm64 ;;
+    pdfium-linux-arm64.tgz) extract linux-arm64 "${assets[$i]}"; [ "$linux_pkg" = linux-arm64 ] && linux=$vendor/pdfium-linux-arm64 ;;
+    pdfium-linux-x64.tgz) extract linux-x64 "${assets[$i]}"; [ "$linux_pkg" = linux-x64 ] && linux=$vendor/pdfium-linux-x64 ;;
     *) die "${assets[$i]}: unbekanntes Paket." ;;
   esac
 done
+
+if [ "$os" = "Linux" ]; then
+  [ -n "$linux" ] || die "$lock: pdfium-$linux_pkg.tgz erforderlich."
+  [ -f "$linux/lib/libpdfium.so" ] || die "pdfium-$linux_pkg.tgz: lib/libpdfium.so fehlt."
+  echo "PDFium: $tag ($linux_pkg)"
+  echo "Bibliothek: $linux/lib/libpdfium.so"
+  exit 0
+fi
+
 [ -n "$mac" ] && [ -n "$dev" ] && [ -n "$sim" ] || die "$lock: mac-univ, ios-device-arm64 und ios-simulator-arm64 erforderlich."
 
 # --- macOS-Framework aus der Dylib ---
+rm -rf "$build"
+mkdir -p "$build"
 version=$(awk -F= '/^(MAJOR|MINOR|BUILD|PATCH)=/ { v[$1] = $2 } END { print v["MAJOR"] "." v["MINOR"] "." v["BUILD"] }' "$mac/VERSION")
 fw=$build/macos/pdfium.framework
 mkdir -p "$fw/Versions/A/Resources"
