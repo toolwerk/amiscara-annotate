@@ -30,6 +30,7 @@ actor FakeRenderer: TileRenderer {
         for continuation in continuations { continuation.resume() }
     }
 
+    /// Lässt den nächsten gleichen Aufruf einmal scheitern.
     func fail(_ call: Call) { failing.append(call) }
 
     var waitingCount: Int { waiting.count }
@@ -38,11 +39,17 @@ actor FakeRenderer: TileRenderer {
         calls.append(Call(page: page, rect: rect, scale: scale))
         running += 1
         maxConcurrent = max(maxConcurrent, running)
+        // Suspension-Punkt, damit ein zweiter paralleler Aufruf sichtbar würde.
+        await Task.yield()
         if held {
             await withCheckedContinuation { waiting.append($0) }
         }
         running -= 1
-        if failing.contains(Call(page: page, rect: rect, scale: scale)) { throw .other("Testfehler") }
+        let call = Call(page: page, rect: rect, scale: scale)
+        if let index = failing.firstIndex(of: call) {
+            failing.remove(at: index)
+            throw .other("Testfehler")
+        }
         return Self.pixel
     }
 
@@ -95,8 +102,8 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, Set(wanted.map(\.key)))
         let calls = await renderer.calls
         XCTAssertEqual(calls.count, wanted.count)
-        XCTAssertEqual(calls.first?.page, wanted.first?.key.page)
-        XCTAssertEqual(calls.first?.rect, wanted.first?.pixels)
+        XCTAssertEqual(calls.map(\.page), wanted.map(\.key.page))
+        XCTAssertEqual(calls.map(\.rect), wanted.map(\.pixels))
         XCTAssertTrue(calls.allSatisfy { $0.scale == 1 })
         let concurrent = await renderer.maxConcurrent
         XCTAssertEqual(concurrent, 1)
@@ -133,15 +140,20 @@ final class TiledDocumentLayerTests: XCTestCase {
         let generation = layer.generation
 
         let new = FakeRenderer(pages: 10)
+        await new.hold()
         layer.setDocument(new)
         XCTAssertGreaterThan(layer.generation, generation)
+        layer.update(width: width, displayScale: 1, visible: visible)
+
+        // Das alte Ergebnis kommt an, während das neue Dokument schon dieselben Kacheln wünscht;
+        // die Warteschlange ruft das neue erst danach auf.
         await old.release()
-        await waitUntilIdle(layer)
+        await waitFor { await new.waitingCount == 1 }
         XCTAssertTrue(layer.renderedTiles.isEmpty)
         let oldCalls = await old.calls
         XCTAssertEqual(oldCalls.count, 1)
 
-        layer.update(width: width, displayScale: 1, visible: visible)
+        await new.release()
         await waitUntilIdle(layer)
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
@@ -226,11 +238,13 @@ final class TiledDocumentLayerTests: XCTestCase {
         var attempts = await renderer.calls.filter { $0.rect == target.pixels && $0.page == target.key.page }
         XCTAssertEqual(attempts.count, 1)
 
-        // Neue Bildschirmskala: neue Generation, neuer Versuch (andere Pixel, gleiche Kachel).
-        layer.update(width: width, displayScale: 2, visible: visible)
+        // Neue Generation (gleiches Raster): derselbe Aufruf wird wiederholt, die Kachel gelingt nicht
+        // mehr als Fehler, weil sie nur einmal scheitern soll.
+        layer.setDocument(renderer)
+        layer.update(width: width, displayScale: 1, visible: visible)
         await waitUntilIdle(layer)
-        attempts = await renderer.calls.filter { $0.page == target.key.page && $0.scale == 2 }
-        XCTAssertFalse(attempts.isEmpty)
+        attempts = await renderer.calls.filter { $0.rect == target.pixels && $0.page == target.key.page }
+        XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 }
