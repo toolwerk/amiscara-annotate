@@ -13,6 +13,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 - Trait `PdfEngine` in `annotate-engine` (öffnen, Seitengröße, Kachel als RGBA-Bytes, Text mit Zeichenboxen, Suche) und die Umsetzung `PdfiumEngine` mit `pdfium-render`, getestet mit echtem PDFium auf dem Mac und unter Linux (#3)
 - `RenderWorker` in `annotate-engine`: ein Thread führt alle Engine-Aufrufe aus, mit Vorrang (sichtbare Kacheln, Miniaturen, Hintergrund), Abbruch veralteter Anfragen, Kacheln von 512 Pixeln und einem Kachel-Cache im Arbeitsspeicher (Standard 256 MiB), beschrieben in `docs/engine.md` (#4)
 - Testkorpus: `scripts/fetch-corpus.sh` lädt die öffentlichen Test-PDFs des Engine-Spikes mit Prüfsummen (`tests/corpus/corpus.lock`), Referenzbilder und Text-Erwartungen in `tests/corpus/`, Korpustests in `annotate-engine` (Bildvergleich mit Toleranz, Seitenzahl, Text, Suche) als Schritt von `scripts/check.sh` (#5)
+- Sitzung in `annotate-core` (Dokument öffnen, Seitenzahl, Seitengröße, Kachel), `annotate-ffi` als UniFFI-Hülle ohne eigene Logik, `scripts/build-ffi.sh` für Swift-Bindings und `AnnotateFFI.xcframework` (macOS arm64 und x86_64, iOS-Gerät, iOS-Simulator) und `scripts/ffi-smoke.sh` als Swift-Probelauf, der eine Kachel als `CGImage` prüft; `scripts/check.sh` und `setup.sh` bauen das XCFramework auf dem Mac mit, `cargo deny` übergeht RUSTSEC-2026-0374 (basic-toml unmaintained, nur über `uniffi`) (#6)
 
 ### Changed
 

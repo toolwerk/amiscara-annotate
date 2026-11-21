@@ -23,16 +23,19 @@
 - Mac, iPad, iPhone: SwiftUI, Kern über UniFFI
 - Windows und Linux: Tauri 2 mit Svelte 5
 - Android: Kotlin mit Compose, Kern über UniFFI
-- `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik) und `annotate-ffi` (UniFFI-Hülle)
+- `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik mit der Sitzung, die Dokumente öffnet und Kacheln liefert), `annotate-ffi` (UniFFI-Hülle ohne eigene Logik) und `uniffi-bindgen` (Generator der Swift-Bindings)
+- `apps/AmiscaraAnnotate/`: Mac- und iPad-App; `Generated/` (nicht eingecheckt) enthält `AnnotateFFI.xcframework` und `annotate_ffi.swift` aus `scripts/build-ffi.sh`, `Tests/FFISmoke/` den Swift-Probelauf
 
 ## Setup
 
 - Rust über [rustup](https://rustup.rs), dazu `cargo install --locked cargo-deny`.
-- `./setup.sh` prüft die Werkzeuge, lädt PDFium, baut den Workspace und startet die Tests.
+- `./setup.sh` prüft die Werkzeuge, lädt PDFium, baut den Workspace und startet die Tests. Auf dem Mac installiert es die Rust-Ziele `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-apple-ios` und `aarch64-apple-ios-sim` und baut den Kern als XCFramework.
 - `scripts/fetch-pdfium.sh` lädt PDFium in der Version aus `vendor/pdfium.lock` und prüft die Prüfsummen. Auf dem Mac baut es `vendor/pdfium.xcframework` (macOS, iOS-Gerät, iOS-Simulator) und entpackt zusätzlich die Linux-Pakete, unter Linux lädt es nur das Paket der eigenen Architektur. `vendor/` bleibt aus Git, siehe `third_party/pdfium/README.md`.
 - Die Tests von `annotate-engine` laufen mit echtem PDFium: Sie nehmen den Ordner aus `AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-<mac-univ|linux-arm64|linux-x64>/lib`. Fehlt die Bibliothek, schlagen sie mit einem Hinweis fehl.
 - `scripts/fetch-corpus.sh` lädt die öffentlichen Test-PDFs aus `tests/corpus/corpus.lock` mit Prüfsummen nach `tests/corpus/pdf/` (nicht in Git). Die Engine wird damit gegen Referenzbilder und Text-Erwartungen geprüft, siehe `tests/corpus/README.md`.
-- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
+- `scripts/build-ffi.sh [debug|release]` (nur macOS, Standard `release`) baut `annotate-ffi` für macOS (arm64 und x86_64), iOS-Gerät und iOS-Simulator, erzeugt die Swift-Bindings und schreibt `apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework` samt `annotate_ffi.swift`. Ist nichts geändert, meldet es `unchanged`. PDFium steckt nicht darin: Die App bettet `vendor/pdfium.xcframework` selbst ein und übergibt der Sitzung (`AnnotateSession(pdfiumLibrary:)`) den Pfad der Bibliothek.
+- `scripts/ffi-smoke.sh` (nur macOS) baut den Swift-Probelauf gegen das XCFramework, öffnet ein PDF, holt eine Kachel als `CGImage` und erwartet die Ausgabe `annotate-ffi ok: <Version>`. PDFium kommt aus `AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-mac-univ/lib`.
+- `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), auf dem Mac `scripts/build-ffi.sh debug` und `scripts/ffi-smoke.sh` (braucht Xcode), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
 - `scripts/test-linux.sh` testet den Workspace unter Linux in Docker, die Engine-Tests mit dem Linux-PDFium aus `vendor/` (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64). Auf dem Mac lädt es PDFium vorher selbst.
 - Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
 

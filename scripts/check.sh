@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, test, Testkorpus, cargo deny.
+# Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
+# XCFramework und Swift-Probelauf, test, Testkorpus, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -22,6 +23,16 @@ fi
 if ! command -v cargo-deny >/dev/null 2>&1; then
   echo "check.sh: cargo-deny fehlt. Installation: cargo install --locked cargo-deny" >&2
   exit 1
+fi
+if [ "$(uname -s)" = "Darwin" ]; then
+  if ! xcodebuild -version >/dev/null 2>&1; then
+    echo "check.sh: xcodebuild läuft nicht. Xcode aus dem App Store installieren, bei installiertem Xcode: sudo xcode-select -s /Applications/Xcode.app" >&2
+    exit 1
+  fi
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "check.sh: swiftc fehlt. Installation: Xcode bzw. die Command Line Tools (xcode-select --install)." >&2
+    exit 1
+  fi
 fi
 
 step() {
@@ -66,6 +77,10 @@ step "fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
 # Die Engine-Tests brauchen PDFium (vendor/pdfium-<paket>/lib).
 step "PDFium" scripts/fetch-pdfium.sh
+if [ "$(uname -s)" = "Darwin" ]; then
+  step "Mac: Kern als XCFramework" scripts/build-ffi.sh debug
+  step "Mac: Probelauf Swift-Anbindung" scripts/ffi-smoke.sh
+fi
 step "test" cargo test --workspace --locked
 # Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
 step "Korpus laden" scripts/fetch-corpus.sh

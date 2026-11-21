@@ -7,7 +7,9 @@ usage() {
 Aufruf: ./setup.sh
 
 Prüft Rust und cargo-deny, lädt PDFium (scripts/fetch-pdfium.sh),
-baut den Workspace und startet die Tests.
+baut den Workspace und startet die Tests. Auf dem Mac installiert es die
+Rust-Ziele für macOS und iOS und baut den Kern als XCFramework
+(scripts/build-ffi.sh).
 Läuft auf macOS und Linux.
 USAGE
 }
@@ -33,6 +35,12 @@ fi
 
 if command -v rustup >/dev/null 2>&1; then
   rustup component add rustfmt clippy
+  if [ "$(uname -s)" = "Darwin" ]; then
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+  fi
+elif [ "$(uname -s)" = "Darwin" ]; then
+  echo "rustup fehlt. Auf dem Mac braucht der Build die Rust-Ziele für macOS und iOS: https://rustup.rs" >&2
+  exit 1
 else
   echo "Warnung: rustup fehlt, rustfmt und clippy müssen selbst vorhanden sein." >&2
 fi
@@ -45,4 +53,7 @@ scripts/fetch-pdfium.sh
 
 cargo build --workspace
 cargo test --workspace
+if [ "$(uname -s)" = "Darwin" ]; then
+  scripts/build-ffi.sh debug
+fi
 echo "Einrichtung fertig. Vor jedem PR: scripts/check.sh"

@@ -28,4 +28,6 @@ unknown-git = "deny"
 ignore = [
     # chrono kommt nur über pdfium-render (feste Abhängigkeit), ohne Ersatz.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, nur über pdfium-render; bei jedem Update von pdfium-render prüfen" },
+    # basic-toml kommt nur über uniffi_bindgen (askama, Template-Makros beim Bauen), ohne Ersatz.
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained, nur über uniffi (askama); bei jedem Update von uniffi prüfen" },
 ]
