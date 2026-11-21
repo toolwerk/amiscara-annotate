@@ -1,6 +1,6 @@
 //! In-memory tile cache: least recently used tiles leave first, bounded by bytes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{TileKey, WorkerDocument};
@@ -22,6 +22,8 @@ pub(crate) struct TileCache {
     entries: HashMap<TileKey, (Arc<Tile>, u64)>,
     /// Last use (tick) to key, oldest first.
     order: BTreeMap<u64, TileKey>,
+    /// Closed documents: their tiles are not stored again. Ids are never reused.
+    closed: HashSet<WorkerDocument>,
 }
 
 impl TileCache {
@@ -32,6 +34,7 @@ impl TileCache {
             tick: 0,
             entries: HashMap::new(),
             order: BTreeMap::new(),
+            closed: HashSet::new(),
         }
     }
 
@@ -54,7 +57,7 @@ impl TileCache {
     /// than the limit is not stored.
     pub(crate) fn insert(&mut self, key: TileKey, tile: Arc<Tile>) {
         let bytes = tile.rgba.len();
-        if self.limit == 0 || bytes > self.limit {
+        if self.limit == 0 || bytes > self.limit || self.closed.contains(&key.doc) {
             return;
         }
         self.remove(&key);
@@ -79,8 +82,9 @@ impl TileCache {
         }
     }
 
-    /// Removes all tiles of a document.
-    pub(crate) fn remove_document(&mut self, doc: WorkerDocument) {
+    /// Removes all tiles of a document and stores none of it from now on.
+    pub(crate) fn close_document(&mut self, doc: WorkerDocument) {
+        self.closed.insert(doc);
         let keys: Vec<_> = self
             .entries
             .keys()
@@ -157,12 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn remove_document_keeps_others() {
+    fn close_document_keeps_others() {
         let mut cache = TileCache::new(1000);
         cache.insert(key(1, 0), tile(10));
         cache.insert(key(2, 0), tile(10));
-        cache.remove_document(WorkerDocument(1));
+        cache.close_document(WorkerDocument(1));
         assert!(cache.get(&key(1, 0)).is_none());
+        cache.insert(key(1, 1), tile(10));
+        assert!(cache.get(&key(1, 1)).is_none(), "closed document");
         assert!(cache.get(&key(2, 0)).is_some());
         assert_eq!(cache.usage().bytes, 10);
     }

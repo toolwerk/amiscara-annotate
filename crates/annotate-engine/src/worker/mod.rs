@@ -140,7 +140,11 @@ struct Slot<T> {
     state: Mutex<SlotState<T>>,
     done: Condvar,
     cancelled: AtomicBool,
+    /// Releases a successful result that nobody will take (see [`Slot::set_discard`]).
+    discard: Mutex<Option<Discard<T>>>,
 }
+
+type Discard<T> = Box<dyn FnOnce(T) + Send>;
 
 enum SlotState<T> {
     Pending,
@@ -154,7 +158,27 @@ impl<T> Slot<T> {
             state: Mutex::new(state),
             done: Condvar::new(),
             cancelled: AtomicBool::new(false),
+            discard: Mutex::new(None),
         })
+    }
+
+    /// Sets what happens with a successful result that is dropped unseen: it arrived after
+    /// the cancel, or the cancel replaced it before it was taken.
+    fn set_discard(&self, discard: Discard<T>) {
+        *self.discard.lock().unwrap_or_else(PoisonError::into_inner) = Some(discard);
+    }
+
+    fn discard(&self, result: Result<T, JobError>) {
+        if let Ok(value) = result {
+            let discard = self
+                .discard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(discard) = discard {
+                discard(value);
+            }
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, SlotState<T>> {
@@ -168,6 +192,9 @@ impl<T> Slot<T> {
             *state = SlotState::Ready(result);
             drop(state);
             self.done.notify_all();
+        } else {
+            drop(state);
+            self.discard(result);
         }
     }
 
@@ -175,10 +202,14 @@ impl<T> Slot<T> {
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         let mut state = self.lock();
-        if !matches!(*state, SlotState::Taken) {
-            *state = SlotState::Ready(Err(JobError::Cancelled));
-            drop(state);
-            self.done.notify_all();
+        if matches!(*state, SlotState::Taken) {
+            return;
+        }
+        let old = std::mem::replace(&mut *state, SlotState::Ready(Err(JobError::Cancelled)));
+        drop(state);
+        self.done.notify_all();
+        if let SlotState::Ready(result) = old {
+            self.discard(result);
         }
     }
 }
@@ -466,11 +497,38 @@ impl RenderWorker {
     }
 
     fn submit<T>(&self, rank: u8, make: impl FnOnce(Arc<Slot<T>>) -> Job) -> Ticket<T> {
-        let slot = Slot::new(SlotState::Pending);
+        self.enqueue(Slot::new(SlotState::Pending), rank, make)
+    }
+
+    fn enqueue<T>(
+        &self,
+        slot: Arc<Slot<T>>,
+        rank: u8,
+        make: impl FnOnce(Arc<Slot<T>>) -> Job,
+    ) -> Ticket<T> {
         if let Err(job) = self.shared.queue.push(rank, make(Arc::clone(&slot))) {
             job.control().fail(JobError::Stopped);
         }
         Ticket::new(slot)
+    }
+
+    /// Slot of an open request. A document opened for a cancelled request is closed again,
+    /// because nobody knows its handle.
+    fn open_slot(&self) -> Arc<Slot<WorkerDocument>> {
+        let slot = Slot::new(SlotState::Pending);
+        let shared = Arc::downgrade(&self.shared);
+        slot.set_discard(Box::new(move |doc| {
+            if let Some(shared) = shared.upgrade() {
+                shared.cache().close_document(doc);
+                let close = Job::Close {
+                    doc,
+                    slot: Slot::new(SlotState::Pending),
+                };
+                // Stopped: the engine goes away with the worker anyway.
+                let _ = shared.queue.push(RANK_CLOSE, close);
+            }
+        }));
+        slot
     }
 
     /// Opens a PDF file (priority [`Priority::Visible`]).
@@ -480,20 +538,24 @@ impl RenderWorker {
         password: Option<String>,
     ) -> Ticket<WorkerDocument> {
         let source = Source::File(path.into());
-        self.submit(Priority::Visible.rank(), |slot| Job::Open {
-            source,
-            password,
-            slot,
+        self.enqueue(self.open_slot(), Priority::Visible.rank(), |slot| {
+            Job::Open {
+                source,
+                password,
+                slot,
+            }
         })
     }
 
     /// Opens a PDF from memory (priority [`Priority::Visible`]).
     pub fn open_bytes(&self, bytes: Vec<u8>, password: Option<String>) -> Ticket<WorkerDocument> {
         let source = Source::Bytes(bytes);
-        self.submit(Priority::Visible.rank(), |slot| Job::Open {
-            source,
-            password,
-            slot,
+        self.enqueue(self.open_slot(), Priority::Visible.rank(), |slot| {
+            Job::Open {
+                source,
+                password,
+                slot,
+            }
         })
     }
 
@@ -515,7 +577,7 @@ impl RenderWorker {
         if let Err(job) = pushed {
             job.control().fail(JobError::Stopped);
         }
-        self.shared.cache().remove_document(doc);
+        self.shared.cache().close_document(doc);
         Ticket::new(slot)
     }
 
@@ -635,8 +697,9 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
     let mut docs: HashMap<WorkerDocument, types::DocumentId> = HashMap::new();
     let mut next_doc = 1u64;
     while let Some(job) = shared.queue.pop() {
-        if job.control().is_cancelled() {
-            // The slot already holds `Cancelled`: no engine call.
+        // The slot already holds `Cancelled`: no engine call. Closing always runs, only
+        // its result is dropped.
+        if job.control().is_cancelled() && !matches!(job, Job::Close { .. }) {
             continue;
         }
         // Ends the job with `Stopped` if the worker panics outside an engine call. After a
@@ -665,7 +728,7 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
                     Some(id) => guarded(|| engine.close(id)),
                     None => Err(JobError::UnknownDocument),
                 };
-                shared.cache().remove_document(doc);
+                shared.cache().close_document(doc);
                 slot.complete(result);
             }
             Job::PageCount { doc, slot } => {
