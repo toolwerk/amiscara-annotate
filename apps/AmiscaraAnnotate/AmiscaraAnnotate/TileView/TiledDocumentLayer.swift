@@ -8,9 +8,9 @@ final class TiledDocumentLayer: TileJobSource {
     let root = CALayer()
 
     /// Verzögerung, nach der eine geänderte Breite neu gerendert wird.
-    static let rescaleDelay: Duration = .milliseconds(300)
+    var rescaleDelay: Duration = .milliseconds(300)
 
-    private var document: CoreDocument?
+    private var document: (any TileRenderer)?
     /// Steigt bei neuem Dokument, neuer Render-Skala oder neuer Bildschirmskala;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
@@ -33,7 +33,7 @@ final class TiledDocumentLayer: TileJobSource {
     }
 
     /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen.
-    func setDocument(_ document: CoreDocument?) {
+    func setDocument(_ document: (any TileRenderer)?) {
         self.document = document
         layout = nil
         tileLayout = nil
@@ -78,7 +78,8 @@ final class TiledDocumentLayer: TileJobSource {
     private func scheduleRescale() {
         rescaleTask?.cancel()
         rescaleTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.rescaleDelay)
+            guard let delay = self?.rescaleDelay else { return }
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let layout = self.layout else { return }
             self.commit(layout)
             self.apply()
@@ -137,6 +138,22 @@ final class TiledDocumentLayer: TileJobSource {
         }
         if !pending { queue.kick() }
     }
+
+    // MARK: Stand für Tests
+
+    /// Kacheln mit Bild.
+    var renderedTiles: Set<TileKey> { Set(tiles.keys) }
+    /// Ob ein Neurendern nach geänderter Breite aussteht.
+    var isRescalePending: Bool {
+        guard let layout, let tileLayout else { return false }
+        return !layout.tilesMatch(tileLayout)
+    }
+    /// Skalierung der vorhandenen Kacheln einer Seite, nil ohne Seitenebene.
+    func tileScale(page: Int) -> CGFloat? {
+        pages[page].map { $0.tiles.affineTransform().a }
+    }
+    /// Ob die Warteschlange gerade rendert.
+    var isRendering: Bool { queue.isRunning }
 
     private func makePage(_ index: Int) -> PageLayer {
         let page = PageLayer()

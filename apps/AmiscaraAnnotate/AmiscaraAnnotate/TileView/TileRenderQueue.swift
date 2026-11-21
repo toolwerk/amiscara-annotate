@@ -4,9 +4,18 @@
 import CoreGraphics
 import os
 
+/// Rendert Kacheln eines Dokuments; in der App `CoreDocument`, in den Tests eine Attrappe.
+protocol TileRenderer: AnyObject, Sendable {
+    /// Größe jeder Seite in Punkten, Index ab 0.
+    var pageSizes: [CGSize] { get }
+    /// Rendert eine Kachel außerhalb des Main Actors. `rect` in Pixeln der mit
+    /// `scale` (Pixel je Punkt) skalierten Seite.
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage
+}
+
 /// Eine Kachel, die gerendert werden soll.
 struct TileJob: Sendable {
-    let document: CoreDocument
+    let document: any TileRenderer
     let spec: TileSpec
     let renderScale: CGFloat
     let generation: Int
@@ -27,6 +36,9 @@ final class TileRenderQueue {
 
     private weak var source: (any TileJobSource)?
     private var running = false
+
+    /// Ob gerade eine Abarbeitung läuft.
+    var isRunning: Bool { running }
 
     init(source: any TileJobSource) {
         self.source = source
