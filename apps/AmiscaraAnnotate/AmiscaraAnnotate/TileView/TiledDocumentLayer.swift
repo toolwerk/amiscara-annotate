@@ -59,6 +59,9 @@ final class TiledDocumentLayer: TileJobSource {
             layout = next
             if let tileLayout, tileLayout.displayScale == displayScale, !tiles.isEmpty {
                 if tileLayout.renderScale == next.renderScale {
+                    // Zurück auf die Skala der Kacheln: geplantes Neurendern entfällt.
+                    rescaleTask?.cancel()
+                    rescaleTask = nil
                     self.tileLayout = next
                 } else {
                     // Breite geändert: alte Kacheln skaliert zeigen, neu erst nach einer Pause.

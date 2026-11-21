@@ -33,7 +33,9 @@ final class CanvasController {
         else { return }
         if let page = layout.currentPage(visible: visible), page != lastPage {
             lastPage = page
-            onPageChange(page)
+            // Nicht mitten im Update von SwiftUI den Zustand ändern.
+            let onPageChange = onPageChange
+            Task { onPageChange(page) }
         }
     }
 }
@@ -226,7 +228,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             canvas.frame = CGRect(origin: .zero, size: size)
             contentSize = size
             if oldHeight > 0 {
-                contentOffset.y = top / oldHeight * size.height - adjustedContentInset.top
+                let maxY = max(
+                    -adjustedContentInset.top,
+                    size.height + adjustedContentInset.bottom - bounds.height)
+                contentOffset.y = min(
+                    top / oldHeight * size.height - adjustedContentInset.top, maxY)
             }
         }
         controller.viewportChanged(width: width, displayScale: scale, visible: bounds)

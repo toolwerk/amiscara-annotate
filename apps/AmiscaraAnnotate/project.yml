@@ -65,7 +65,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate
-        PRODUCT_NAME: AmiscaraAnnotate
+        # Name der App im Menü des Mac (CFBundleName), das Modul bleibt ohne Leerzeichen.
+        PRODUCT_NAME: Amiscara Annotate
+        PRODUCT_MODULE_NAME: AmiscaraAnnotate
         TARGETED_DEVICE_FAMILY: "2"
         SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: YES

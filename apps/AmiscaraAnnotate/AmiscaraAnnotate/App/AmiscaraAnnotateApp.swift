@@ -17,7 +17,7 @@ struct OpenCommands: Commands {
     @FocusedValue(\.openPDF) private var openPDF
 
     var body: some Commands {
-        CommandGroup(replacing: .newItem) {
+        CommandGroup(after: .newItem) {
             Button("Öffnen…") { openPDF?() }
                 .keyboardShortcut("o")
                 .disabled(openPDF == nil)
