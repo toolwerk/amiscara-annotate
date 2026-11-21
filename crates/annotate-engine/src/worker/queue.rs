@@ -115,8 +115,34 @@ impl<J> Queue<J> {
     }
 
     /// Removes and returns all waiting jobs that match `pred`.
-    pub(crate) fn remove_where(&self, mut pred: impl FnMut(&J) -> bool) -> Vec<J> {
+    #[cfg(test)]
+    pub(crate) fn remove_where(&self, pred: impl FnMut(&J) -> bool) -> Vec<J> {
+        Self::remove_locked(&mut self.lock(), pred)
+    }
+
+    /// Removes all waiting jobs that match `pred` and adds `job`, under one lock, so no
+    /// matching job can slip in between. Returns the removed jobs and, if the queue is
+    /// stopped, `job` back.
+    pub(crate) fn push_removing(
+        &self,
+        rank: u8,
+        job: J,
+        pred: impl FnMut(&J) -> bool,
+    ) -> (Vec<J>, Result<(), J>) {
         let mut state = self.lock();
+        let removed = Self::remove_locked(&mut state, pred);
+        if state.stopped {
+            return (removed, Err(job));
+        }
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        state.heap.push(Entry { rank, seq, job });
+        drop(state);
+        self.ready.notify_one();
+        (removed, Ok(()))
+    }
+
+    fn remove_locked(state: &mut State<J>, mut pred: impl FnMut(&J) -> bool) -> Vec<J> {
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.heap)
             .into_vec()
             .into_iter()
@@ -147,6 +173,21 @@ mod tests {
         assert_eq!(queue.stop(), vec![1]);
         assert_eq!(queue.push(1, 2), Err(2));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn push_removing_is_one_step() {
+        let queue = Queue::new();
+        for n in 0..4 {
+            assert!(queue.push(1, n).is_ok());
+        }
+        let (removed, pushed) = queue.push_removing(4, 10, |n| n % 2 == 1);
+        assert_eq!(pushed, Ok(()));
+        assert_eq!(removed.len(), 2);
+        let rest: Vec<_> = (0..3).filter_map(|_| queue.pop()).collect();
+        assert_eq!(rest, vec![10, 0, 2]);
+        queue.stop();
+        assert_eq!(queue.push_removing(4, 11, |_| true), (vec![], Err(11)));
     }
 
     #[test]

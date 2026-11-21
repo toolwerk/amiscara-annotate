@@ -336,6 +336,20 @@ impl Job {
         }
     }
 
+    fn control_arc(&self) -> Arc<dyn Control> {
+        match self {
+            Self::Open { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::Close { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::PageCount { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::PageSize { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::RenderTile { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::PageText { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::SearchPage { slot, .. } | Self::SearchDocument { slot, .. } => {
+                Arc::clone(slot) as Arc<dyn Control>
+            }
+        }
+    }
+
     /// Document of a job that `close` cancels. `None` for opening and closing.
     fn document(&self) -> Option<WorkerDocument> {
         match self {
@@ -365,6 +379,15 @@ impl Shared {
         for job in self.queue.stop() {
             job.control().fail(JobError::Stopped);
         }
+    }
+}
+
+/// Fails a job with `Stopped` when dropped while its slot is still pending.
+struct FailOnDrop(Arc<dyn Control>);
+
+impl Drop for FailOnDrop {
+    fn drop(&mut self) {
+        self.0.fail(JobError::Stopped);
     }
 }
 
@@ -477,15 +500,23 @@ impl RenderWorker {
     /// Closes a document before all waiting requests. Its waiting requests end with
     /// [`JobError::Cancelled`] and its tiles leave the cache.
     pub fn close(&self, doc: WorkerDocument) -> Ticket<()> {
-        for job in self
+        let slot = Slot::new(SlotState::Pending);
+        let close = Job::Close {
+            doc,
+            slot: Arc::clone(&slot),
+        };
+        let (removed, pushed) = self
             .shared
             .queue
-            .remove_where(|job| job.document() == Some(doc))
-        {
+            .push_removing(RANK_CLOSE, close, |job| job.document() == Some(doc));
+        for job in removed {
             job.control().fail(JobError::Cancelled);
         }
+        if let Err(job) = pushed {
+            job.control().fail(JobError::Stopped);
+        }
         self.shared.cache().remove_document(doc);
-        self.submit(RANK_CLOSE, |slot| Job::Close { doc, slot })
+        Ticket::new(slot)
     }
 
     /// Number of pages (priority [`Priority::Visible`]).
@@ -577,12 +608,9 @@ impl RenderWorker {
     /// worker does the same.
     pub fn shutdown(&self) {
         self.shared.stop();
-        let handle = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(handle) = handle {
+        // Joined under the lock: a concurrent call returns only after the thread ended.
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = thread.take() {
             let _ = handle.join();
         }
     }
@@ -611,6 +639,9 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
             // The slot already holds `Cancelled`: no engine call.
             continue;
         }
+        // Ends the job with `Stopped` if the worker panics outside an engine call. After a
+        // normal completion the slot is no longer pending and this does nothing.
+        let _unfinished = FailOnDrop(job.control_arc());
         match job {
             Job::Open {
                 source,
