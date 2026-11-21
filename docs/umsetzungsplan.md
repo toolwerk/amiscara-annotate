@@ -311,6 +311,7 @@ Spike, alle Dateien lokal vorhanden.
 | „Automatisch einbetten“ Standard an oder aus | vor M5 |
 | Mac App Store zusätzlich zum Download | vor V1.6 |
 | Gemeinsame KI-Crate mit Amiscara Edit | vor V1.3 |
+| Schnittstelle zu Amiscara Writer (Richtung, Weg, Datenformat) | vor V1.4 |
 | hayro als Renderer prüfen (Textextraktion, CID) | vor V2.1 |
 
 ## 9. Risiken

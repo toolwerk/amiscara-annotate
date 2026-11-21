@@ -261,3 +261,4 @@ getestet, auf denen der Kern läuft.
 
 - Ob die iPad-App später auch einen MCP-Zugang bekommt (über die Mac-App im selben Netz).
 - Ob die Mac-App zusätzlich in den Mac App Store geht, und ob die Store-Version dann ohne MCP-Server auskommt.
+- Wie die Schnittstelle zu Amiscara Writer aussieht. Fest steht nur, dass es eine gibt. Denkbar sind zwei Richtungen: Auszüge und Notizen aus Annotate wandern mit Fundstelle als Quelle in Writer (Recherche, Almanach), und ein Druck-PDF aus Writer kommt mit Lektoratsanmerkungen aus Annotate zurück an die passende Szene. Als Weg bieten sich das offene Annotationsformat, das URL-Schema `amiscara-annotate://` und der MCP-Zugang an.
