@@ -1,0 +1,16 @@
+.DS_Store
+CLAUDE.local.md
+target/
+node_modules/
+*.xcodeproj/
+Generated/
+.tbd/
+/.worktrees/
+editor/dist/
+build-features.local
+spikes/engines/corpus/
+spikes/engines/vendor/
+spikes/engines/out/
+
+# Zwischenstände des PDF-Builds
+/tools/pdf/build/

@@ -1,0 +1,43 @@
+# Amiscara Annotate - Projektregeln
+
+## Plattform
+
+@../../_shared/platform-ios.md
+@../../_shared/platform-android.md
+
+## Zweck
+
+Kostenloser PDF-Leser zum Annotieren und Lernen für Mac, iPad, iPhone, Windows, Linux und Android. Annotationen liegen in einem offenen Format neben den PDFs und synchronisieren über den Bibliotheksordner, ohne Server. Rust-Kern, SwiftUI auf Apple über UniFFI, Tauri 2 mit Svelte 5 auf Windows und Linux, Kotlin mit Compose über UniFFI auf Android. Aufbau, Werkzeuge und Regeln wie bei Amiscara Edit und Amiscara Connect.
+
+Reihenfolge: Mac und iPad zuerst (MVP und V1), dann Windows und Linux (V2), zuletzt Android (V3). Kein Schritt vor V2 darf von der Desktop-Hülle abhängen, Kern, Datenformat und Sync bleiben trotzdem plattformneutral.
+
+Persönliche, nicht eingecheckte Ergänzungen gehören in `CLAUDE.local.md` (steht in `.gitignore`).
+
+## Stand
+
+Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/datenkonzept.md` und `docs/umsetzungsplan.md`, die Oberfläche in `docs/mockups/index.html`. Die Engine-Wahl stützt sich auf `spikes/engines/README.md`. Die Vault-Notiz `02 Projekte/Amiscara Annotate.md` ist Ursprung und Logbuch, inhaltlich wird im Repo weitergepflegt.
+
+## Öffentlichkeit
+
+Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateien, Issues, Kommentaren, PRs oder Commit-Messages. Bibliotheken, Engines und angebundene Dienste (PDFium, MuPDF, iCloud, Nextcloud, Anthropic, OpenAI, Ollama) dürfen als solche genannt werden.
+
+## Arbeitsweise im Code
+
+- Rust-Workspace, Edition 2024, Workspace-Lints (`unsafe_code = "forbid"`, `unwrap_used`, `dbg_macro`, `todo` verboten). Ausnahme nur in der Engine-Anbindung, begründet im Crate.
+- Logik im Kern und in den Fach-Crates, `annotate-ffi` ist nur die UniFFI-Hülle.
+- PDFs werden nur beim Einbetten, Ausfüllen und Seitenändern geschrieben, und dann inkrementell oder als neue Datei. Begleitdaten nur nach `docs/datenkonzept.md`: jedes Gerät hängt nur an seine eigenen Logdateien an.
+- Was KI oder Agenten anlegen, ist immer ein Vorschlag.
+- Xcode-Projekt nur über xcodegen (`project.yml`), `.xcodeproj` nicht einchecken.
+- Branch `feature/<n>-slug` oder `fix/<n>-slug`, PR mit `Closes #<n>`, Squash-Merge.
+- Commit-Messages auf Englisch. `CHANGELOG.md` nach Keep a Changelog, sobald Code entsteht.
+- Name und Kennungen: App „Amiscara Annotate“, Bundle-ID `net.staude.amiscara.annotate`, URL-Schema `amiscara-annotate://`, Befehl `amiscara-annotate`.
+- Texte ohne Gedankenstriche (—), stattdessen Bindestrich.
+
+## Setup & Start
+
+- Noch kein Code. Der Engine-Spike läuft mit `spikes/engines/run.sh` (siehe README dort).
+- Konzept-PDF: `python3 tools/pdf/build.py` (braucht pandoc, xelatex, Google Chrome, Pillow und die Schrift Roboto in `~/Library/Fonts`).
+
+## Deploy
+
+- Mac: Developer ID, Notarisierung, Sparkle; iPad und iPhone: App Store. Skripte nach den Projekt-Standards (`scripts/release.sh`, `scripts/bump-build.sh`), sobald die App existiert.

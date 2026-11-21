@@ -1,0 +1,28 @@
+# Amiscara Annotate
+
+**PDFs lesen, markieren und daraus lernen, auf Mac, iPad, iPhone, Windows, Linux und Android.** Annotationen liegen in einem offenen Format neben den PDFs und gleichen sich über den Ordner ab, in dem die PDFs ohnehin liegen: iCloud Drive, Nextcloud oder Syncthing. Kein Konto, kein Abo, kein Server. Markierungen gehen als Markdown mit Link zurück zur Stelle in die eigenen Notizen, Auszüge landen auf einer Leinwand und als Karteikarten in der Wiederholung.
+
+> Amiscara Annotate ist in der Konzeptphase. Es gibt noch keine lauffähige Version. Zuerst entstehen die Apps für Mac und iPad.
+
+## Inhalt
+
+- [`docs/konzept.md`](docs/konzept.md): Ziel, Begriffe, Abläufe, Stufen, Risiken
+- [`docs/features.md`](docs/features.md): Funktionsliste mit Stufen
+- [`docs/datenkonzept.md`](docs/datenkonzept.md): Dateiformat, Sync, Speicherorte, Sicherheit
+- [`docs/umsetzungsplan.md`](docs/umsetzungsplan.md): Meilensteine und Technik
+- [`docs/mockups/index.html`](docs/mockups/index.html): klickbare Mockups
+- [`docs/pruefbericht.md`](docs/pruefbericht.md): Prüfung von Version 0.1 zu Technik, Recht und Lektorat
+- [`docs/Amiscara-Annotate-Konzept.pdf`](docs/Amiscara-Annotate-Konzept.pdf): alles als ein PDF, gebaut mit `python3 tools/pdf/build.py`
+- [`spikes/engines/`](spikes/engines/README.md): Vergleich der PDF-Engines mit Messungen
+- `design/icon/`: App-Icon
+
+## Aufbau
+
+- Rust-Kern für Dokumente, Annotationen, Sync, Suche, Export, Lernen, KI und MCP-Server
+- Mac, iPad, iPhone: SwiftUI, Kern über UniFFI
+- Windows und Linux: Tauri 2 mit Svelte 5
+- Android: Kotlin mit Compose, Kern über UniFFI
+
+## Lizenz
+
+[MIT](LICENSE). Die PDF-Engine PDFium steht unter BSD-3, ihre Lizenztexte und die aller übrigen Bibliotheken liefert die App mit. Siehe [`docs/umsetzungsplan.md`](docs/umsetzungsplan.md), Abschnitt 2.2.
