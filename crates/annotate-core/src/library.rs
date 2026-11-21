@@ -113,6 +113,16 @@ pub struct LibrarySnapshot {
     pub logs: Vec<LogTail>,
 }
 
+/// What [`Library::append_line`] did.
+///
+/// The line is written whenever the call returns `Ok`. `snapshot` is `None` only when the
+/// refresh after the write failed; `refresh_error` then carries its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppendResult {
+    pub snapshot: Option<LibrarySnapshot>,
+    pub refresh_error: Option<String>,
+}
+
 /// What the core remembers about one log file between two refreshes.
 #[derive(Debug, Default)]
 struct LogState {
@@ -221,7 +231,12 @@ impl Library {
     /// `path` must be a log file, that is any path below [`LOG_FOLDER`]: nothing else in a library
     /// is a file that gets lines appended. `text` must not contain a line break: one call
     /// is one line.
-    pub fn append_line(&self, path: &str, text: &str) -> Result<LibrarySnapshot, FileError> {
+    ///
+    /// An `Err` means the line was **not** written. A failure of the refresh afterwards
+    /// does not take the write with it: the line is on the disk, and a caller who treated
+    /// it as not written would write it twice. It arrives as
+    /// [`AppendResult::refresh_error`] with no snapshot instead.
+    pub fn append_line(&self, path: &str, text: &str) -> Result<AppendResult, FileError> {
         if !is_log(path) {
             return Err(FileError::Io(format!(
                 "{path} is no log file: only a path below {LOG_FOLDER} takes lines"
@@ -236,7 +251,16 @@ impl Library {
         line.push_str(text);
         line.push('\n');
         self.files.append(path, line.as_bytes())?;
-        self.refresh()
+        Ok(match self.refresh() {
+            Ok(snapshot) => AppendResult {
+                snapshot: Some(snapshot),
+                refresh_error: None,
+            },
+            Err(err) => AppendResult {
+                snapshot: None,
+                refresh_error: Some(err.to_string()),
+            },
+        })
     }
 
     /// Asks the system to fetch the content of the file at `path`.
@@ -345,6 +369,8 @@ mod tests {
         read_errors: BTreeMap<String, FileError>,
         /// `start_download` fails for these paths.
         download_errors: BTreeSet<String>,
+        /// `list` fails with this error instead of listing.
+        list_error: Option<FileError>,
     }
 
     #[derive(Default)]
@@ -378,6 +404,9 @@ mod tests {
     impl LibraryFiles for FakeFiles {
         fn list(&self) -> Result<Vec<FileEntry>, FileError> {
             let fake = self.state.lock().expect("fake lock");
+            if let Some(err) = &fake.list_error {
+                return Err(err.clone());
+            }
             Ok(fake
                 .files
                 .iter()
@@ -782,7 +811,9 @@ mod tests {
         let (files, library) = library();
         let snapshot = library
             .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "erste Zeile")
-            .expect("append");
+            .expect("append")
+            .snapshot
+            .expect("snapshot");
         assert_eq!(
             files.content("Amiscara Annotate/log/geraet-a/spike.txt"),
             "erste Zeile\n"
@@ -793,7 +824,9 @@ mod tests {
 
         let second = library
             .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "zweite Zeile")
-            .expect("append");
+            .expect("append")
+            .snapshot
+            .expect("snapshot");
         assert_eq!(
             tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             ["erste Zeile", "zweite Zeile"]
@@ -806,7 +839,9 @@ mod tests {
         // Written, confirmed and therefore visible: an empty line must not vanish.
         let written = library
             .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "")
-            .expect("append");
+            .expect("append")
+            .snapshot
+            .expect("snapshot");
         assert_eq!(
             tail(&written, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             [""]
@@ -818,7 +853,9 @@ mod tests {
 
         let second = library
             .append_line("Amiscara Annotate/log/geraet-a/spike.txt", "danach")
-            .expect("append");
+            .expect("append")
+            .snapshot
+            .expect("snapshot");
         assert_eq!(
             tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").lines,
             ["", "danach"]
@@ -827,6 +864,29 @@ mod tests {
             tail(&second, "Amiscara Annotate/log/geraet-a/spike.txt").read_offset,
             8
         );
+    }
+
+    #[test]
+    fn a_written_line_stays_written_when_the_refresh_fails() {
+        let (files, library) = library();
+        let path = "Amiscara Annotate/log/geraet-a/spike.txt";
+        files.with(|fake| {
+            fake.list_error = Some(FileError::Io("Ordner weg".into()));
+        });
+        let result = library.append_line(path, "trotzdem").expect("line written");
+        // Geschrieben heißt geschrieben: Wer das als Fehler nähme, schriebe sie doppelt.
+        assert_eq!(files.content(path), "trotzdem\n");
+        assert!(result.snapshot.is_none());
+        assert_eq!(
+            result.refresh_error.as_deref(),
+            Some("file error: Ordner weg")
+        );
+
+        files.with(|fake| {
+            fake.list_error = None;
+        });
+        let snapshot = library.refresh().expect("refresh");
+        assert_eq!(tail(&snapshot, path).lines, ["trotzdem"]);
     }
 
     #[test]

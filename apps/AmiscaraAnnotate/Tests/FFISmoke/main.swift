@@ -191,7 +191,10 @@ func state(_ snapshot: LibrarySnapshot, _ path: String) -> FileState {
 do {
     let files = MemoryFiles()
     let library = AnnotateLibrary(files: files)
-    let written = try library.appendLine(path: probeLog, text: "erste Zeile")
+    let appended = try library.appendLine(path: probeLog, text: "erste Zeile")
+    guard appended.refreshError == nil, let written = appended.snapshot else {
+        fail("Anhängen ohne Abbild: \(appended.refreshError ?? "kein Grund")")
+    }
     guard tail(written, probeLog).lines == ["erste Zeile"] else {
         fail("Zeile fehlt: \(tail(written, probeLog).lines)")
     }

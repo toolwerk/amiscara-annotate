@@ -458,6 +458,35 @@ impl From<LibrarySnapshot> for annotate_core::LibrarySnapshot {
     }
 }
 
+/// What `append_line` did, mirrors `annotate_core::AppendResult`.
+///
+/// The line is written whenever the call returns without throwing. `snapshot` is `nil` only
+/// when the refresh after the write failed; `refreshError` then carries its text. A caller
+/// who treated that as "not written" would write the line twice.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppendResult {
+    pub snapshot: Option<LibrarySnapshot>,
+    pub refresh_error: Option<String>,
+}
+
+impl From<annotate_core::AppendResult> for AppendResult {
+    fn from(result: annotate_core::AppendResult) -> Self {
+        Self {
+            snapshot: result.snapshot.map(Into::into),
+            refresh_error: result.refresh_error,
+        }
+    }
+}
+
+impl From<AppendResult> for annotate_core::AppendResult {
+    fn from(result: AppendResult) -> Self {
+        Self {
+            snapshot: result.snapshot.map(Into::into),
+            refresh_error: result.refresh_error,
+        }
+    }
+}
+
 /// One library of the app, wraps `annotate_core::Library`.
 #[derive(uniffi::Object)]
 pub struct AnnotateLibrary {
@@ -480,11 +509,9 @@ impl AnnotateLibrary {
     }
 
     /// Appends `text` as one line to the log file at `path` and refreshes afterwards.
-    pub fn append_line(
-        &self,
-        path: String,
-        text: String,
-    ) -> Result<LibrarySnapshot, FileAccessError> {
+    ///
+    /// Throws only when the line was not written.
+    pub fn append_line(&self, path: String, text: String) -> Result<AppendResult, FileAccessError> {
         Ok(self.inner.append_line(&path, &text)?.into())
     }
 

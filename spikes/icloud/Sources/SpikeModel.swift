@@ -123,12 +123,35 @@ final class SpikeModel {
     }
 
     /// Hängt eine Zeile an die eigene Logdatei an: Zeit, Gerätename, laufende Nummer.
+    ///
+    /// Scheitert nur das Neueinlesen danach, steht die Zeile trotzdem. Das muss die
+    /// Oberfläche so sagen, sonst drückt man noch einmal und die Zeile steht doppelt.
     func appendLine() {
+        guard let library else { return }
         let number = nextNumber()
         let text = "\(Self.stamp(Date()))\t\(deviceName)\t\(number)"
         let path = logPath
-        run(reason: "Zeile \(number) angehängt") { library in
-            try library.appendLine(path: path, text: text)
+        let round = generation
+        running += 1
+        core.async { [weak self] in
+            let result = Result { try library.appendLine(path: path, text: text) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.running -= 1
+                guard self.generation == round else { return }
+                switch result {
+                case .success(let appended):
+                    if let snapshot = appended.snapshot {
+                        self.take(snapshot, reason: "Zeile \(number) angehängt")
+                    } else {
+                        let reason = appended.refreshError ?? "unbekannter Grund"
+                        self.status =
+                            "Zeile \(number) angehängt, Neueinlesen fehlgeschlagen: \(reason)"
+                    }
+                case .failure(let error):
+                    self.status = "Zeile \(number) nicht angehängt: \(error)"
+                }
+            }
         }
     }
 

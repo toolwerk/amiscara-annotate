@@ -24,23 +24,29 @@ final class FolderPresenter: NSObject, NSFilePresenter, @unchecked Sendable {
         operations.name = "net.staude.amiscara.annotate.spike-icloud.presenter"
         self.presentedItemOperationQueue = operations
         super.init()
+        queue.sync { registered = true }
         NSFileCoordinator.addFilePresenter(self)
-        registered = true
     }
 
     /// Meldet den Presenter ab. Danach kommen keine Änderungen mehr.
+    ///
+    /// Auch `registered` liegt auf der seriellen Queue, genau wie `pending`: Sonst könnte
+    /// ein Aufruf von einem anderen Thread `removeFilePresenter` doppelt oder gar nicht
+    /// auslösen.
     func stop() {
-        queue.sync {
+        let wasRegistered: Bool = queue.sync {
             pending?.cancel()
             pending = nil
-        }
-        if registered {
-            NSFileCoordinator.removeFilePresenter(self)
+            let was = registered
             registered = false
+            return was
         }
+        if wasRegistered { NSFileCoordinator.removeFilePresenter(self) }
     }
 
     deinit {
+        // In deinit hält niemand mehr eine Referenz, die Queue ist hier nicht mehr nötig
+        // und ein queue.sync aus deinit wäre riskant.
         if registered { NSFileCoordinator.removeFilePresenter(self) }
     }
 
