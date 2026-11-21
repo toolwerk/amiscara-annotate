@@ -8,7 +8,9 @@ der [Funktionsliste](features.md), Formate und Sync im
 [Datenkonzept](datenkonzept.md). Die Engine-Wahl stützt sich auf den
 [Engine-Spike](../spikes/engines/README.md). Die Kürzel hinter „Mockups“ sind
 die Ansichten in `docs/mockups/index.html`. Was die Prüfung von Version 0.1
-geändert hat, steht im [Prüfbericht](pruefbericht.md).
+geändert hat, steht im [Prüfbericht](pruefbericht.md). Die Arbeitspakete je
+Meilenstein stehen im [Implementierungsplan](implementierungsplan.md) und als
+Issues in den gleichnamigen GitHub-Meilensteinen.
 
 ## 1. Grundsätze
 
@@ -62,7 +64,7 @@ Ein Cargo-Workspace (Edition 2024) mit Workspace-Lints wie in Amiscara Edit.
 | `annotate-pdfwrite` | Einbetten mit `lopdf`: Appearance-Streams, `/NM`, Info-Wörterbuch, Zurücknehmen |
 | `annotate-export` | Markdown mit Vorlagen und Live-Export, W3C-JSON, XFDF (V1), Anki (V1) |
 | `annotate-learn` | Lernprojekte, Leinwand, Karteikarten, Planung mit `rs-fsrs` (V1) |
-| `annotate-ai` | KI-Anbieter hinter gemeinsamer Schnittstelle, Vorschläge (V1). Kandidat für eine gemeinsame Crate mit Amiscara Edit |
+| `annotate-ai` | KI-Anbieter hinter gemeinsamer Schnittstelle, Vorschläge (V1). Eigene Kopie aus Amiscara Edit, keine gemeinsame Crate |
 | `annotate-mcp` | MCP-Server mit `rmcp`, Rechte je Bibliothek, Protokoll (V1) |
 | `annotate-cli` | Befehl `amiscara-annotate`, spricht mit der laufenden App, stdio-Brücke für MCP (V1) |
 | `annotate-core` | Zusammenbau für die Hüllen: Sitzung, Ereignisse an die Oberfläche, Hintergrundaufgaben |
@@ -262,7 +264,9 @@ Mockups: `agenten`
 - Geteilte Bibliothek: Hinweis beim ersten Öffnen, Filter nach Autor, Kommentar-Threads, KI-Obergrenze
 - Alte Logs löschen und Inhalte endgültig gelöschter Objekte beim Verdichten entfernen
 - XFDF-Import und -Export, HTML-Zusammenfassung, nur annotierte Seiten
-- Datenschutzerklärung ergänzen (KI, WebDAV), App-Store-Einreichung mit Review-Notes, öffentliches Repo
+- Import vom reMarkable: Markierungen (mit markiertem Text) und Handschrift aus `.rmdoc` als Annotationen, Parser für das Format v6 in Rust
+- Mac App Store: zweiter Build in der Sandbox ohne MCP-Server, Befehl und Claude Code, Bibliothekszugriff über Security-Scoped Bookmarks
+- Datenschutzerklärung ergänzen (KI, WebDAV), App-Store-Einreichung (iPad, iPhone, Mac) mit Review-Notes, öffentliches Repo
 
 ## 6. V2 und V3
 
@@ -307,12 +311,10 @@ Spike, alle Dateien lokal vorhanden.
 
 | Entscheidung | Bis |
 |---|---|
-| Mindestversionen macOS und iPadOS (Vorschlag: macOS 15, iPadOS 18) | vor M1 |
-| „Automatisch einbetten“ Standard an oder aus | vor M5 |
-| Mac App Store zusätzlich zum Download | vor V1.6 |
-| Gemeinsame KI-Crate mit Amiscara Edit | vor V1.3 |
-| Schnittstelle zu Amiscara Writer (Richtung, Weg, Datenformat) | vor V1.4 |
+| Schnittstelle zu Amiscara Writer: Szenenkennung im PDF, Datenformat, Übergabe (zuerst Lektorat zurück an die Szene) | vor V1.4 |
 | hayro als Renderer prüfen (Textextraktion, CID) | vor V2.1 |
+
+Entschieden am 2026-11-21: macOS 15 und iPadOS 18 als Mindestversionen; Mac-App als Download und zusätzlich im Mac App Store (ohne MCP-Server, Befehl und Claude Code); kein MCP-Zugang für iPad und iPhone; „Automatisch einbetten“ standardmäßig aus; KI-Schicht als eigene Kopie aus Amiscara Edit; Import vom reMarkable in V1.6.
 
 ## 9. Risiken
 

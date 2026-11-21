@@ -15,7 +15,7 @@ Persönliche, nicht eingecheckte Ergänzungen gehören in `CLAUDE.local.md` (ste
 
 ## Stand
 
-Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/datenkonzept.md` und `docs/umsetzungsplan.md`, die Oberfläche in `docs/mockups/index.html`. Die Engine-Wahl stützt sich auf `spikes/engines/README.md`. Die Vault-Notiz `02 Projekte/Amiscara Annotate.md` ist Ursprung und Logbuch, inhaltlich wird im Repo weitergepflegt.
+Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/datenkonzept.md` und `docs/umsetzungsplan.md`, die Arbeitspakete stehen in `docs/implementierungsplan.md` und als Issues in den GitHub-Meilensteinen (Projekt `toolwerk/projects/4`, Issue-Workflow mit enon-tools), die Oberfläche in `docs/mockups/index.html`. Die Engine-Wahl stützt sich auf `spikes/engines/README.md`. Die Vault-Notiz `02 Projekte/Amiscara Annotate.md` ist Ursprung und Logbuch, inhaltlich wird im Repo weitergepflegt.
 
 ## Öffentlichkeit
 
@@ -42,4 +42,4 @@ Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateie
 
 ## Deploy
 
-- Mac: Developer ID, Notarisierung, Sparkle; iPad und iPhone: App Store. Skripte nach den Projekt-Standards (`scripts/release.sh`, `scripts/bump-build.sh`), sobald die App existiert.
+- Mac: Developer ID, Notarisierung, Sparkle; ab V1.6 zusätzlich Mac App Store (Sandbox, ohne MCP-Server, Befehl und Claude Code). iPad und iPhone: App Store. Mindestversionen macOS 15 und iPadOS 18. Skripte nach den Projekt-Standards (`scripts/release.sh`, `scripts/bump-build.sh`), sobald die App existiert.

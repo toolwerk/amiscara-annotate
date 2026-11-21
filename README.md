@@ -10,6 +10,7 @@
 - [`docs/features.md`](docs/features.md): Funktionsliste mit Stufen
 - [`docs/datenkonzept.md`](docs/datenkonzept.md): Dateiformat, Sync, Speicherorte, Sicherheit
 - [`docs/umsetzungsplan.md`](docs/umsetzungsplan.md): Meilensteine und Technik
+- [`docs/implementierungsplan.md`](docs/implementierungsplan.md): Arbeitspakete je Meilenstein, verknüpft mit den GitHub-Issues
 - [`docs/mockups/index.html`](docs/mockups/index.html): klickbare Mockups
 - [`docs/pruefbericht.md`](docs/pruefbericht.md): Prüfung von Version 0.1 zu Technik, Recht und Lektorat
 - [`docs/Amiscara-Annotate-Konzept.pdf`](docs/Amiscara-Annotate-Konzept.pdf): alles als ein PDF, gebaut mit `python3 tools/pdf/build.py`
