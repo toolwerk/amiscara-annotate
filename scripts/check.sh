@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
-# XCFramework und Swift-Probelauf, test, Testkorpus, cargo deny.
+# XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
+# Testkorpus, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -31,6 +32,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
   fi
   if ! command -v swiftc >/dev/null 2>&1; then
     echo "check.sh: swiftc fehlt. Installation: Xcode bzw. die Command Line Tools (xcode-select --install)." >&2
+    exit 1
+  fi
+  if ! command -v xcodegen >/dev/null 2>&1; then
+    echo "check.sh: xcodegen fehlt. Installation: brew install xcodegen" >&2
     exit 1
   fi
 fi
@@ -80,6 +85,13 @@ step "PDFium" scripts/fetch-pdfium.sh
 if [ "$(uname -s)" = "Darwin" ]; then
   step "Mac: Kern als XCFramework" scripts/build-ffi.sh debug
   step "Mac: Probelauf Swift-Anbindung" scripts/ffi-smoke.sh
+  APP_PROJECT=apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj
+  XCODE_DATA="${CARGO_TARGET_DIR:-target}/xcode"
+  step "Mac: Xcode-Projekt erzeugen" xcodegen generate --quiet --spec apps/AmiscaraAnnotate/project.yml
+  step "Mac: App testen" xcodebuild test -project "$APP_PROJECT" -scheme AmiscaraAnnotate \
+    -destination platform=macOS -derivedDataPath "$XCODE_DATA" -quiet
+  step "iPad: App bauen" xcodebuild build -project "$APP_PROJECT" -scheme AmiscaraAnnotate \
+    -destination "generic/platform=iOS Simulator" -derivedDataPath "$XCODE_DATA" -quiet
 fi
 step "test" cargo test --workspace --locked
 # Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
