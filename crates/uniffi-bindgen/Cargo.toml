@@ -1,0 +1,15 @@
+[package]
+name = "uniffi-bindgen"
+description = "Runs the UniFFI binding generator for annotate-ffi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }

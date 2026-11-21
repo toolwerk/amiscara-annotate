@@ -5,6 +5,7 @@ members = [
     "crates/annotate-engine",
     "crates/annotate-core",
     "crates/annotate-ffi",
+    "crates/uniffi-bindgen",
 ]
 
 [workspace.package]
@@ -27,3 +28,4 @@ todo = "deny"
 annotate-model = { path = "crates/annotate-model", version = "0.1.0" }
 annotate-engine = { path = "crates/annotate-engine", version = "0.1.0" }
 annotate-core = { path = "crates/annotate-core", version = "0.1.0" }
+uniffi = "0.32.2"
