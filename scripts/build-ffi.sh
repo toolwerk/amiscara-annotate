@@ -31,6 +31,15 @@ IOS_TARGET=aarch64-apple-ios
 SIM_TARGET=aarch64-apple-ios-sim
 TARGETS=("${MAC_TARGETS[@]}" "$IOS_TARGET" "$SIM_TARGET")
 
+if ! command -v rustup >/dev/null 2>&1; then
+  echo "build-ffi.sh: rustup fehlt. Installation: https://rustup.rs" >&2
+  exit 1
+fi
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "build-ffi.sh: Xcode fehlt (xcodebuild). Installation: Xcode aus dem App Store." >&2
+  exit 1
+fi
+
 INSTALLED="$(rustup target list --installed)"
 MISSING=()
 for t in "${TARGETS[@]}"; do
