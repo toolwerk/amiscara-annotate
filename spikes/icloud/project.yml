@@ -9,6 +9,8 @@ options:
   deploymentTarget:
     macOS: "15.0"
     iOS: "18.0"
+  # Baut den Kern einmal, wenn das XCFramework fehlt (frischer Checkout).
+  postGenCommand: test -d ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -29,8 +31,10 @@ targets:
         excludes:
           - "**/.DS_Store"
           - "**/*.entitlements"
-      # Der Kern kommt aus apps/AmiscaraAnnotate/Generated: zuerst scripts/build-ffi.sh debug.
+      # Der Kern kommt aus apps/AmiscaraAnnotate/Generated; fehlt er, baut ihn
+      # postGenCommand. `optional`, damit xcodegen vorher nicht abbricht.
       - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
+        optional: true
     dependencies:
       # Statische Bibliothek, deshalb nicht eingebettet. PDFium braucht der Spike nicht:
       # er öffnet kein PDF, sondern nur Dateien der Bibliothek.

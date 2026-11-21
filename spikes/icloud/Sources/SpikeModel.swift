@@ -36,6 +36,14 @@ final class SpikeModel {
     private var library: AnnotateLibrary?
     private var presenter: FolderPresenter?
     private var scoped: URL?
+    /// Zählt die gewählten Ordner. Ein Ergebnis aus einer älteren Runde wird verworfen,
+    /// sonst erschiene der Fehler des alten Ordners als Zustand des neuen.
+    private var generation = 0
+    /// Zeilen, die beim ersten Durchlauf nach der Wahl schon in der Bibliothek lagen.
+    /// Für sie gibt es keine Verzögerung: ihre Zeit liegt beliebig weit zurück und würde
+    /// Median und Maximum der Messung verderben.
+    private(set) var preexisting: Set<String> = []
+    private var measured = false
     /// Alle Zugriffe des Kerns laufen hier, einer nach dem anderen.
     private let core = DispatchQueue(label: "net.staude.amiscara.annotate.spike-icloud.core")
 
@@ -70,16 +78,19 @@ final class SpikeModel {
         }
         scoped = url
         folder = url
-        let files = ICloudFiles(root: url)
-        library = AnnotateLibrary(files: files)
-        presenter = FolderPresenter(folder: url) { [weak self] in
+        generation += 1
+        // Der Beobachter entsteht zuerst: Der Koordinator in ICloudFiles bekommt ihn, damit
+        // die eigenen Schreibvorgänge nicht als fremde Änderung zurückkommen.
+        let watcher = FolderPresenter(folder: url) { [weak self] in
             Task { @MainActor [weak self] in self?.refresh(reason: "Ordner geändert") }
         }
+        presenter = watcher
+        library = AnnotateLibrary(files: ICloudFiles(root: url, presenter: watcher))
         status = "Ordner \(url.lastPathComponent) gewählt."
         refresh(reason: "Ordner gewählt")
     }
 
-    /// Gibt Beobachter und Zugriff wieder frei.
+    /// Gibt Beobachter und Zugriff wieder frei und wirft weg, was zum alten Ordner gehört.
     func release() {
         presenter?.stop()
         presenter = nil
@@ -88,6 +99,13 @@ final class SpikeModel {
             scoped.stopAccessingSecurityScopedResource()
             self.scoped = nil
         }
+        folder = nil
+        snapshot = nil
+        delays = [:]
+        preexisting = []
+        measured = false
+        busy = false
+        generation += 1
     }
 
     /// Liest die Bibliothek neu ein.
@@ -108,6 +126,7 @@ final class SpikeModel {
     /// Stößt das Laden einer ausgelagerten Datei an.
     func download(path: String) {
         guard let library else { return }
+        let round = generation
         busy = true
         core.async { [weak self] in
             var message: String
@@ -118,9 +137,10 @@ final class SpikeModel {
                 message = "Laden von \(path) fehlgeschlagen: \(error)"
             }
             Task { @MainActor [weak self] in
-                self?.status = message
-                self?.busy = false
-                self?.refresh(reason: message)
+                guard let self, self.generation == round else { return }
+                self.status = message
+                self.busy = false
+                self.refresh(reason: message)
             }
         }
     }
@@ -130,11 +150,13 @@ final class SpikeModel {
         reason: String, call: @escaping @Sendable (AnnotateLibrary) throws -> LibrarySnapshot
     ) {
         guard let library else { return }
+        let round = generation
         busy = true
         core.async { [weak self] in
             let result = Result { try call(library) }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                // Gehört das Ergebnis noch zum gewählten Ordner? Sonst verwerfen.
+                guard let self, self.generation == round else { return }
                 self.busy = false
                 switch result {
                 case .success(let snapshot):
@@ -147,20 +169,29 @@ final class SpikeModel {
     }
 
     /// Übernimmt ein Abbild und merkt für jede neue Zeile ihre Verzögerung.
+    ///
+    /// Der erste Durchlauf nach der Wahl des Ordners misst nicht: Was dort schon lag, ist
+    /// beliebig alt. Nur Zeilen, die danach erscheinen, ergeben einen Messwert.
     private func take(_ snapshot: LibrarySnapshot, reason: String) {
         let now = Date()
         var seen: Set<String> = []
         for log in snapshot.logs {
             for line in log.lines {
                 seen.insert(line)
-                guard delays[line] == nil else { continue }
+                if !measured {
+                    preexisting.insert(line)
+                    continue
+                }
+                guard delays[line] == nil, !preexisting.contains(line) else { continue }
                 if let written = Self.time(inLine: line) {
                     delays[line] = Int((now.timeIntervalSince(written) * 1000).rounded())
                 }
             }
         }
+        measured = true
         // Zeilen, die aus dem Abbild gefallen sind, brauchen ihre Messung nicht mehr.
         delays = delays.filter { seen.contains($0.key) }
+        preexisting = preexisting.filter { seen.contains($0) }
         self.snapshot = snapshot
         status = reason
     }

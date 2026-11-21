@@ -153,8 +153,14 @@ impl Library {
     /// Lists the library and reads what came in since the last refresh.
     ///
     /// A log file that is not downloaded is asked for once; until it is local again its
-    /// state is [`FileState::Downloading`]. A log file that has vanished between listing and
-    /// reading drops out of the state, every other read failure is passed on.
+    /// state is [`FileState::Downloading`]. "Once" holds as long as the path stays in the
+    /// listing: a path that drops out of it and comes back is asked for anew. A log file
+    /// that has vanished between listing and reading drops out of the state, every other
+    /// read failure is passed on.
+    ///
+    /// Whether a log file has anything new is decided by the size the shell reports. A
+    /// shell that cannot tell the size must fail instead of reporting `0`, otherwise its
+    /// log counts as read to the end for good.
     pub fn refresh(&self) -> Result<LibrarySnapshot, FileError> {
         let mut listed = self.files.list()?;
         listed.sort_by(|a, b| a.path.cmp(&b.path));
@@ -200,8 +206,15 @@ impl Library {
 
     /// Appends `text` as one line to the log file at `path` and refreshes afterwards.
     ///
-    /// `text` must not contain a line break: one call is one line.
+    /// `path` must be a log file, that is any path below `log/`: nothing else in a library
+    /// is a file that gets lines appended. `text` must not contain a line break: one call
+    /// is one line.
     pub fn append_line(&self, path: &str, text: &str) -> Result<LibrarySnapshot, FileError> {
+        if !is_log(path) {
+            return Err(FileError::Io(format!(
+                "{path} is no log file: only a path below {LOG_FOLDER} takes lines"
+            )));
+        }
         if text.contains('\n') {
             return Err(FileError::Io(
                 "a log line must not contain a line break".into(),
@@ -259,10 +272,12 @@ impl Library {
                     Some(last) => &data[..=last],
                     None => return Ok(FileState::Local),
                 };
-                for line in complete.split(|byte| *byte == b'\n') {
-                    if line.is_empty() {
-                        continue;
-                    }
+                let mut parts = complete.split(|byte| *byte == b'\n');
+                // `complete` ends with a line break, so the last part is always empty and
+                // belongs to no line. Every other part is a line, an empty one included:
+                // a line that was written must not vanish from the snapshot.
+                parts.next_back();
+                for line in parts {
                     if log.lines.len() == TAIL_LINES {
                         log.lines.pop_front();
                     }
@@ -665,6 +680,38 @@ mod tests {
             tail(&second, "log/geraet-a/spike.txt").lines,
             ["erste Zeile", "zweite Zeile"]
         );
+    }
+
+    #[test]
+    fn an_empty_line_stays_in_the_snapshot() {
+        let (files, library) = library();
+        // Written, confirmed and therefore visible: an empty line must not vanish.
+        let written = library
+            .append_line("log/geraet-a/spike.txt", "")
+            .expect("append");
+        assert_eq!(tail(&written, "log/geraet-a/spike.txt").lines, [""]);
+        assert_eq!(files.content("log/geraet-a/spike.txt"), "\n");
+
+        let second = library
+            .append_line("log/geraet-a/spike.txt", "danach")
+            .expect("append");
+        assert_eq!(
+            tail(&second, "log/geraet-a/spike.txt").lines,
+            ["", "danach"]
+        );
+        assert_eq!(tail(&second, "log/geraet-a/spike.txt").read_offset, 8);
+    }
+
+    #[test]
+    fn only_a_log_file_takes_a_line() {
+        let (files, library) = library();
+        let err = library
+            .append_line("buch.pdf", "kein Log")
+            .expect_err("no log file");
+        assert!(matches!(err, FileError::Io(_)), "got {err:?}");
+        // Nothing was written to the PDF.
+        assert!(library.refresh().expect("refresh").files.is_empty());
+        assert!(files.downloads().is_empty());
     }
 
     #[test]

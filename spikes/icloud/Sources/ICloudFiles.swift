@@ -7,18 +7,24 @@ import Foundation
 /// Erfüllt `LibraryFiles` für einen Ordner in iCloud Drive.
 ///
 /// Der Kern ruft die Methoden unter seinem eigenen Lock auf, deshalb ruft hier nichts
-/// zurück in `AnnotateLibrary`.
+/// zurück in `AnnotateLibrary`. Ein Fehler wird nie verschluckt: Was sich nicht sicher
+/// feststellen lässt, kommt als `Io` zurück und steht in der Oberfläche. Für einen Spike,
+/// der messen soll, ist eine Fehlermeldung besser als eine lautlos falsche Zahl.
 final class ICloudFiles: LibraryFiles, @unchecked Sendable {
     /// Wurzel der Bibliothek, der vom Nutzer gewählte Ordner.
     let root: URL
-    private let coordinator = NSFileCoordinator(filePresenter: nil)
+    private let coordinator: NSFileCoordinator
 
     private static let keys: [URLResourceKey] = [
         .isDirectoryKey, .fileSizeKey, .nameKey, .ubiquitousItemDownloadingStatusKey,
     ]
 
-    init(root: URL) {
+    /// `presenter` ist der eigene Beobachter des Ordners. Er gehört dem Koordinator
+    /// übergeben, sonst meldet er auch die eigenen Schreibvorgänge als Änderung und
+    /// verfälscht die Frage, ob iCloud fremde Änderungen meldet.
+    init(root: URL, presenter: NSFilePresenter?) {
         self.root = root
+        self.coordinator = NSFileCoordinator(filePresenter: presenter)
     }
 
     /// Pfad relativ zur Wurzel, Teile mit `/`, zum URL im Ordner.
@@ -33,6 +39,20 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         guard name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > ".icloud".count + 1
         else { return nil }
         return String(name.dropFirst().dropLast(".icloud".count))
+    }
+
+    /// Name des Platzhalters, der auf dem Mac statt der ausgelagerten Datei liegt.
+    private static func placeholder(of url: URL) -> URL {
+        url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).icloud")
+    }
+
+    /// Ist ein Fehler ein „Datei gibt es nicht“?
+    private static func isMissing(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain {
+            return error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError
+        }
+        return error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)
     }
 
     func list() throws -> [FileEntry] {
@@ -59,10 +79,19 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
     /// macOS melden eine ausgelagerte Datei entweder so oder mit echtem Namen und dem
     /// Downloadstatus `notDownloaded`. Beides ergibt denselben Eintrag.
     private static func walk(folder: URL) throws -> [FileEntry] {
+        var walkError: FileAccessError?
         guard
             let enumerator = FileManager.default.enumerator(
                 at: folder, includingPropertiesForKeys: keys,
-                options: [.skipsPackageDescendants])
+                options: [.skipsPackageDescendants],
+                errorHandler: { url, error in
+                    // Ein Unterordner, der sich nicht lesen lässt, darf nicht lautlos
+                    // fehlen: sonst zeigt die Bibliothek zu wenig und niemand merkt es.
+                    if walkError == nil {
+                        walkError = .Io(detail: "\(url.lastPathComponent): \(error)")
+                    }
+                    return false
+                })
         else {
             throw FileAccessError.Io(detail: "Ordner lässt sich nicht auflisten")
         }
@@ -70,46 +99,86 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         // Je Pfad ein Eintrag: ein echter Name gewinnt gegen seinen Platzhalter.
         var found: [String: FileEntry] = [:]
         for case let url as URL in enumerator {
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            if values?.isDirectory == true { continue }
             let name = url.lastPathComponent
-            let placeholder = realName(ofPlaceholder: name)
-            if placeholder == nil, name.hasPrefix(".") { continue }
+            let placeholderName = realName(ofPlaceholder: name)
+            if placeholderName == nil, name.hasPrefix(".") { continue }
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: Set(keys))
+            } catch let error as NSError {
+                // Zwischendurch verschwunden: überspringen. Alles andere ist ein Fehler,
+                // denn ohne Werte wären Zustand und Größe geraten.
+                if isMissing(error) { continue }
+                throw FileAccessError.Io(detail: "\(name): \(error.localizedDescription)")
+            }
+            if values.isDirectory == true { continue }
             var parts = url.standardizedFileURL.pathComponents
             guard parts.count > rootParts.count else { continue }
-            if let real = placeholder {
+            if let real = placeholderName {
                 parts[parts.count - 1] = real
             }
             let path = parts.dropFirst(rootParts.count).joined(separator: "/")
-            let entry = Self.entry(path: path, values: values, isPlaceholder: placeholder != nil)
             if let existing = found[path], existing.state == .local { continue }
-            found[path] = entry
+            found[path] = try entry(
+                path: path, url: url, values: values, isPlaceholder: placeholderName != nil)
         }
+        if let walkError { throw walkError }
         return found.values.sorted { $0.path < $1.path }
     }
 
     /// Baut einen Eintrag: Größe und Zustand aus dem Downloadstatus.
-    private static func entry(path: String, values: URLResourceValues?, isPlaceholder: Bool)
-        -> FileEntry
-    {
+    private static func entry(
+        path: String, url: URL, values: URLResourceValues, isPlaceholder: Bool
+    ) throws -> FileEntry {
         let state: FileState
         if isPlaceholder {
             state = .notDownloaded
         } else {
-            switch values?.ubiquitousItemDownloadingStatus {
+            switch values.ubiquitousItemDownloadingStatus {
             case .some(.notDownloaded):
                 state = .notDownloaded
-            // Ohne Downloadstatus liegt die Datei nicht in iCloud: sie ist lokal.
+            // `.current` und `.downloaded` sind beide lesbar; `.downloaded` heißt nur, dass
+            // in der Cloud eine neuere Fassung liegt. Ohne Status liegt die Datei nicht in
+            // iCloud und ist damit lokal.
             default:
                 state = .local
             }
         }
-        let size = state == .local ? UInt64(max(values?.fileSize ?? 0, 0)) : 0
-        return FileEntry(path: path, size: size, state: state)
+        guard state == .local else { return FileEntry(path: path, size: 0, state: state) }
+        guard let size = try size(of: url, values: values) else {
+            throw FileAccessError.Io(detail: "\(path): Größe nicht feststellbar")
+        }
+        return FileEntry(path: path, size: size, state: .local)
+    }
+
+    /// Größe einer lokalen Datei. `nil` heißt: nicht feststellbar, also ein Fehler.
+    private static func size(of url: URL, values: URLResourceValues) throws -> UInt64? {
+        if let size = values.fileSize { return UInt64(max(size, 0)) }
+        // Manche Dateisysteme liefern fileSizeKey nicht; raten darf der Spike nicht.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let size = attributes?[.size] as? NSNumber else { return nil }
+        return size.uint64Value
+    }
+
+    /// Liegt von der Datei nur der Platzhalter da?
+    ///
+    /// Ein koordinierter Lesezugriff auf eine ausgelagerte Datei wartet, bis iCloud sie
+    /// geliefert hat, ohne Zeitgrenze und hier unter dem Lock des Kerns. Deshalb wird das
+    /// vorher geprüft und als `NotDownloaded` gemeldet: Der Kern stößt dann das Laden an
+    /// und fragt beim nächsten Durchlauf wieder.
+    private static func isEvicted(_ url: URL) -> Bool {
+        if let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
+            values.ubiquitousItemDownloadingStatus == .notDownloaded
+        {
+            return true
+        }
+        if FileManager.default.fileExists(atPath: url.path) { return false }
+        return FileManager.default.fileExists(atPath: placeholder(of: url).path)
     }
 
     func readFrom(path: String, offset: UInt64) throws -> Data {
         let target = url(for: path)
+        if Self.isEvicted(target) { throw FileAccessError.NotDownloaded }
         var result: Data?
         var readError: NSError?
         var coordinationError: NSError?
@@ -132,24 +201,24 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
 
     func append(path: String, data: Data) throws {
         let target = url(for: path)
-        let folder = target.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        } catch {
-            throw Self.accessError(error as NSError, path: path)
-        }
-        if !FileManager.default.fileExists(atPath: target.path) {
-            guard FileManager.default.createFile(atPath: target.path, contents: nil) else {
-                throw FileAccessError.Io(detail: "\(path) lässt sich nicht anlegen")
-            }
-        }
         var writeError: NSError?
         var coordinationError: NSError?
-        // .forMerging: eigene Zeilen anhängen, nichts von anderen überschreiben.
+        // .forMerging: eigene Zeilen anhängen, nichts von anderen überschreiben. Anlegen
+        // geschieht innerhalb der Koordination, damit zwei Geräte sich nicht überschneiden.
         coordinator.coordinate(
             writingItemAt: target, options: [.forMerging], error: &coordinationError
         ) { url in
             do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                        writeError = NSError(
+                            domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                            userInfo: [NSLocalizedDescriptionKey: "Datei lässt sich nicht anlegen"])
+                        return
+                    }
+                }
                 let handle = try FileHandle(forWritingTo: url)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
@@ -174,17 +243,13 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
 
     /// Bildet die Fehler des Dateisystems auf die drei Fälle des Kerns ab.
     private static func accessError(_ error: NSError, path: String) -> FileAccessError {
-        if error.domain == NSCocoaErrorDomain {
-            switch error.code {
-            case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
-                return .NotFound
-            case NSUbiquitousFileUnavailableError, NSUbiquitousFileNotUploadedDueToQuotaError:
-                return .NotDownloaded
-            default:
-                break
-            }
+        if error.domain == NSCocoaErrorDomain,
+            error.code == NSUbiquitousFileUnavailableError
+                || error.code == NSUbiquitousFileNotUploadedDueToQuotaError
+        {
+            return .NotDownloaded
         }
-        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) { return .NotFound }
+        if isMissing(error) { return .NotFound }
         return .Io(detail: "\(path): \(error.localizedDescription)")
     }
 }

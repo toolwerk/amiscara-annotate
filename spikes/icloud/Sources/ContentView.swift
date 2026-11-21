@@ -31,7 +31,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: phase) { _, new in
-            // Beim Wechsel in den Vordergrund neu einlesen (docs/datenkonzept.md, 6.7).
+            // Beim Wechsel in den Vordergrund neu einlesen (docs/datenkonzept.md, 6.4).
             if new == .active { model.refresh(reason: "Vordergrund") }
         }
     }
@@ -85,6 +85,12 @@ struct ContentView: View {
                     Text(line).font(.system(.footnote, design: .monospaced))
                     if let delay = model.delays[line] {
                         Text("Verzögerung \(delay) ms")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if model.preexisting.contains(line) {
+                        // Vor der Wahl des Ordners geschrieben: nicht gemessen, damit
+                        // Median und Maximum nur echte Messwerte enthalten.
+                        Text("beim Start vorhanden, nicht gemessen")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

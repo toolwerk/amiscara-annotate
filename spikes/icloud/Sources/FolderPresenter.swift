@@ -51,7 +51,11 @@ final class FolderPresenter: NSObject, NSFilePresenter, @unchecked Sendable {
             self.pending?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                self.queue.async { self.pending = nil }
+                // Läuft schon auf `queue`, und ein neueres Paket hätte dieses vorher
+                // abgebrochen: hier darf direkt zurückgesetzt werden. Über ein
+                // verschachteltes async käme das Zurücksetzen zu spät und löschte die
+                // Referenz auf ein neueres Paket, das dann nicht mehr abbrechbar wäre.
+                self.pending = nil
                 self.onChange()
             }
             self.pending = work

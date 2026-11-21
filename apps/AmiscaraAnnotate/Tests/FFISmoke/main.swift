@@ -108,13 +108,25 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
     private var evicted: Set<String> = []
     /// Pfade, deren Lesen mit `NotFound` fehlschlägt (Datei zwischen Auflisten und Lesen weg).
     private var vanished: Set<String> = []
+    /// Pfade, die ein `startDownload` nicht sofort lokal macht: so bleibt der Kern in der
+    /// Lage, in der er kein zweites Mal anfordern darf.
+    private var pendingDownload: Set<String> = []
     private(set) var downloads: [String] = []
 
     init(evicted: [String: Data] = [:]) {
         for (path, data) in evicted {
             contents[path] = data
             self.evicted.insert(path)
+            pendingDownload.insert(path)
         }
+    }
+
+    /// Lässt eine angeforderte Datei ankommen, als hätte iCloud sie geliefert.
+    func letArrive(_ path: String) {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        pendingDownload.remove(path)
+        evicted.remove(path)
     }
 
     /// Lässt das Lesen dieses Pfads mit `NotFound` fehlschlagen, wie eine Datei, die
@@ -157,7 +169,9 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         guardLock.lock()
         defer { guardLock.unlock() }
         downloads.append(path)
-        evicted.remove(path)
+        // Eine angeforderte Datei kommt erst mit letArrive, nicht schon hier: sonst wäre
+        // die Zusicherung "genau eine Anforderung" leer.
+        if !pendingDownload.contains(path) { evicted.remove(path) }
     }
 }
 
@@ -192,12 +206,21 @@ do {
         fail("ausgelagertes Log nicht als geladen werdend: \(state(first, "log/fremd/a.txt"))")
     }
     guard away.downloads == ["log/fremd/a.txt"] else { fail("Anforderungen \(away.downloads)") }
+    // Noch nicht da: der Kern darf kein zweites Mal anfordern.
     let second = try awayLibrary.refresh()
+    guard state(second, "log/fremd/a.txt") == .downloading else {
+        fail("nicht mehr als geladen werdend: \(state(second, "log/fremd/a.txt"))")
+    }
     guard away.downloads == ["log/fremd/a.txt"] else {
         fail("zweite Anforderung: \(away.downloads)")
     }
-    guard tail(second, "log/fremd/a.txt").lines == ["fremd"] else {
-        fail("Zeile nach dem Laden fehlt: \(tail(second, "log/fremd/a.txt").lines)")
+    away.letArrive("log/fremd/a.txt")
+    let third = try awayLibrary.refresh()
+    guard state(third, "log/fremd/a.txt") == .local else {
+        fail("nach dem Laden nicht lokal: \(state(third, "log/fremd/a.txt"))")
+    }
+    guard tail(third, "log/fremd/a.txt").lines == ["fremd"] else {
+        fail("Zeile nach dem Laden fehlt: \(tail(third, "log/fremd/a.txt").lines)")
     }
 
     // Ein in Swift geworfenes NotFound bricht den Durchlauf nicht ab.
