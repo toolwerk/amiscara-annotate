@@ -37,7 +37,7 @@ Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateie
 
 ## Setup & Start
 
-- `./setup.sh` richtet ein und baut (auf dem Mac mit `scripts/fetch-pdfium.sh`: PDFium aus `vendor/pdfium.lock`, XCFramework in `vendor/`, Update-Anleitung in `third_party/pdfium/README.md`), `scripts/check.sh` prüft vor jedem PR (fmt, clippy, test, `cargo deny`), `scripts/test-linux.sh` testet den Kern unter Linux per Docker.
+- `./setup.sh` richtet ein und baut (mit `scripts/fetch-pdfium.sh`: PDFium aus `vendor/pdfium.lock`, auf dem Mac XCFramework und Linux-Pakete in `vendor/`, unter Linux nur das eigene Paket, Update-Anleitung in `third_party/pdfium/README.md`), `scripts/check.sh` prüft vor jedem PR (fmt, clippy, PDFium laden, test, `cargo deny`), `scripts/test-linux.sh` testet den Workspace samt Engine-Tests unter Linux per Docker. Die Engine-Tests laufen mit echtem PDFium (`AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-<paket>/lib`).
 - Der Engine-Spike läuft mit `spikes/engines/run.sh` (siehe README dort).
 - Konzept-PDF: `python3 tools/pdf/build.py` (braucht pandoc, xelatex, Google Chrome, Pillow und die Schrift Roboto in `~/Library/Fonts`).
 
