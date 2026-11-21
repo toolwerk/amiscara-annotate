@@ -1,0 +1,407 @@
+# Amiscara Annotate: Datenkonzept
+
+Version 0.2, Stand 2026-11-21.
+
+Dieses Konzept beschreibt, welche Daten Amiscara Annotate speichert, in
+welchem Format, wo sie liegen, wie sie zwischen Geräten synchronisieren und wann
+sie wieder verschwinden. Es baut auf dem [fachlichen Konzept](konzept.md) und
+der [Funktionsliste](features.md) auf. Amiscara Annotate betreibt keinen Server
+und hat keine Konten. Alle Daten liegen auf den Geräten des Nutzers und in
+Ordnern, die er selbst wählt. Was die Prüfung von Version 0.1 geändert hat,
+steht im [Prüfbericht](pruefbericht.md).
+
+## 1. Grundsätze
+
+1. **PDFs werden nur in festen Fällen geschrieben:** beim Einbetten, beim Ausfüllen von Formularen, beim Bearbeiten von Seiten, beim Einfügen einer OCR-Textebene, beim Setzen eines Passworts und beim Schreiben eines Inhaltsverzeichnisses. Dann nur durch inkrementelles Speichern oder als neue Datei.
+2. **Offene Formate.** Annotationen sind W3C Web Annotations in JSON. Wer die App nicht mehr nutzt, kann seine Daten mit jedem JSON-Werkzeug lesen.
+3. **Ein Schreiber je Datei.** Jedes Gerät hängt seine Änderungen nur an seine eigenen Dateien an. Kein Gerät schreibt je in die Datei eines anderen, und keine Datei hat zwei Schreiber. Ein Dateisync erzeugt dadurch keine Konfliktkopien.
+4. **Der Kern kennt keine Plattformpfade und keine Plattform-APIs für Dateien.** Die Hülle übergibt die Ordner und stellt auf Apple-Geräten den Dateizugriff selbst bereit (Abschnitt 6.4).
+5. **Alles im Cache ist neu aufbaubar.** Was verloren gehen darf, liegt im Cache, sonst nirgends.
+
+## 2. Speicherorte
+
+| Ort | Inhalt | Synchronisiert |
+|---|---|---|
+| Bibliotheksordner, Unterordner `Amiscara Annotate/` | Begleitdaten aller Dokumente der Bibliothek, Lernprojekte, Bildausschnitte | über den Ordner (iCloud Drive, Nextcloud, Syncthing) oder ab V1 über den direkten WebDAV-Zugang der App |
+| Datenordner der App | Einstellungen, Liste der Bibliotheken, Gerätekennung, Begleitdaten von Einzeldokumenten, Agenten-Protokoll, Sicherungen | nein |
+| Cache der App | Seitenkacheln, Miniaturen, Volltextindex, semantischer Index, lokaler Stand | nein |
+| Schlüsselbund bzw. Secret Store | API-Schlüssel, PDF-Passwörter, Unterschriften, WebDAV-Zugänge | nein (iCloud-Schlüsselbund auf Wunsch) |
+
+| Art | Mac | iPad, iPhone | Windows | Linux | Android |
+|---|---|---|---|---|---|
+| Daten | `~/Library/Application Support/net.staude.amiscara.annotate/` | App-Container, `Application Support` | `%LOCALAPPDATA%\net.staude.amiscara.annotate\Data\` | `$XDG_DATA_HOME/net.staude.amiscara.annotate/` | interner App-Speicher `files/` |
+| Cache | `~/Library/Caches/net.staude.amiscara.annotate/` | App-Container, `Caches` | `%LOCALAPPDATA%\net.staude.amiscara.annotate\Cache\` | `$XDG_CACHE_HOME/net.staude.amiscara.annotate/` | `cache/` |
+| Konfiguration | im Datenordner, `settings.toml` | im Datenordner | im Datenordner | `$XDG_CONFIG_HOME/amiscara-annotate/settings.toml` | im Datenordner |
+
+Auf Apple-Geräten merkt sich die App Bibliotheksordner außerhalb ihres
+Containers über Security-Scoped Bookmarks, unter Android über das Storage
+Access Framework (persistente URI-Rechte).
+
+## 3. Aufbau einer Bibliothek
+
+```
+Bibliothek/
+├── Statistik/Skript Kapitel 1.pdf
+├── Statistik/Übungsblatt 3.pdf
+├── Fachartikel/....pdf
+└── Amiscara Annotate/
+    ├── library.json                     Kennung und Formatversion, nach dem Anlegen unveränderlich
+    ├── LIESMICH.txt                     kurze Erklärung, was der Ordner ist und dass er nicht gelöscht werden sollte
+    ├── devices/<geraet>.json            Plattform, Formatversion, zuletzt aktiv (Datum), nur das Gerät selbst schreibt
+    ├── log/<geraet>/<jjjj-mm>.jsonl     Änderungsdateien dieses Geräts, nur anhängen
+    ├── state/<geraet>.json.zst          verdichteter Stand dieses Geräts (Abschnitt 7)
+    └── assets/<sha256>.<ext>            Bildausschnitte, Stempel, Bilder auf Seiten
+```
+
+- **Der Ordner ist sichtbar.** Versteckte Ordner synchronisiert der Nextcloud-Client je nach Einstellung nicht, und die Dateien-App blendet sie aus. Ein sichtbarer Ordner synchronisiert mit jedem Dienst. Die App erkennt ihn an `library.json` und zeigt ihn in der Bibliothek nicht als Ordner mit Dokumenten an.
+- `library.json` entsteht beim Anlegen der Bibliothek und wird danach nie mehr geschrieben. Vorgaben der Bibliothek (Farbbedeutungen, KI-Obergrenze, Einbett-Gerät) stehen als Änderungen vom Typ `library` in den Logs.
+- `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen. Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
+- Die Logs sind nach Monat geteilt, damit keine einzelne Datei unbegrenzt wächst und Sync-Dienste nur kleine Dateien übertragen.
+- `assets/` ist inhaltsadressiert. Gleiche Bilder liegen nur einmal da, eine Datei wird nie geändert.
+- Eine Bibliothek in einer anderen Bibliothek ist nicht erlaubt. Die App prüft das beim Hinzufügen.
+
+## 4. Dokumente erkennen
+
+Begleitdaten hängen an einer **Dokument-Kennung** (UUIDv7), nicht am Pfad. Sie
+wird vergeben, sobald ein Dokument der Bibliothek zum ersten Mal Begleitdaten
+bekommt (Markierung, Lesestelle). Zu jeder Kennung merkt sich die App:
+
+| Feld | Zweck |
+|---|---|
+| Pfad relativ zur Bibliothek | schneller Normalfall |
+| PDF-Dokument-ID (`/ID` im Trailer, erster Teil) | bleibt bei Änderungen durch die meisten Programme gleich |
+| SHA-256 der Datei | erkennt die exakte Fassung, auch nach Umbenennen |
+| Größe und Seitenzahl | Vorfilter |
+| Text-Fingerabdruck | Hash über die ersten 2.000 Zeichen Text aus jeder der ersten drei Seiten; nur gültig, wenn mindestens 500 Zeichen Text gefunden wurden (sonst fehlt er, etwa bei Scans ohne Texterkennung) |
+| Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch, nur nach dem Einbetten) | sicherste Zuordnung |
+| Bekannte Fassungen | Liste der SHA-256 aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten) |
+
+Beim Öffnen sucht die App in dieser Reihenfolge: eingebettete Kennung, Pfad mit
+passendem Hash, Hash an anderem Ort (umbenannt), PDF-Dokument-ID,
+Text-Fingerabdruck.
+
+| Ergebnis | Bedeutung |
+|---|---|
+| **Bekannt** | Pfad oder Hash passt zu einer bekannten Fassung. Auch Fassungen, die die App selbst erzeugt hat, gelten als bekannt und lösen keine Neu-Verankerung aus. |
+| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7). Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht, und die App fragt nach. |
+| **Kopie** | Eine zweite Datei mit demselben Hash oder derselben eingebetteten Kennung, während das Original noch existiert. Sie bekommt zunächst keine Begleitdaten. Der Nutzer kann sie als eigenes Dokument übernehmen (neue Kennung, Annotationen werden kopiert) oder als Kopie ignorieren. Konfliktkopien von Sync-Diensten erscheinen hier. |
+| **Fehlt** | Die Datei ist an keinem Ort mehr zu finden. Die Begleitdaten bleiben. |
+
+**Doppelte Kennungen:** Öffnen zwei Geräte dasselbe neue PDF offline und
+annotieren es, entstehen zwei Kennungen für eine Datei. Beim Zusammenführen
+erkennt die App das am gleichen Hash und schreibt eine Änderung
+`document.alias`: Die kleinere Kennung gilt, die größere verweist auf sie.
+Annotationen bleiben an beiden Kennungen gültig. Die Regel ist deterministisch,
+deshalb kommen alle Geräte zum selben Ergebnis, auch wenn mehrere den Alias
+schreiben.
+
+## 5. Annotationen
+
+### 5.1 Format
+
+Jede Annotation ist eine W3C Web Annotation (Web Annotation Data Model) mit
+eigenen Feldern im Namensraum `aa:` für das, was der Standard nicht abdeckt.
+
+```json
+{
+  "@context": ["http://www.w3.org/ns/anno.jsonld",
+               {"aa": "https://staude.net/ns/amiscara-annotate/v1#"}],
+  "id": "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
+  "type": "Annotation",
+  "motivation": "highlighting",
+  "created": "2026-11-20T14:03:11Z",
+  "modified": "2026-11-20T14:05:42Z",
+  "creator": {"type": "Person", "name": "Frank", "aa:device": "urn:uuid:01937b00-…"},
+  "body": [
+    {"type": "TextualBody", "format": "text/markdown", "purpose": "commenting",
+     "value": "Gilt nur für **unabhängige** Stichproben."}
+  ],
+  "aa:tags": ["klausur"],
+  "target": {
+    "source": "urn:uuid:01937c1d-0000-7000-8000-000000000001",
+    "selector": [
+      {"type": "FragmentSelector", "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
+       "value": "page=12"},
+      {"type": "TextQuoteSelector", "exact": "Varianz der Differenz",
+       "prefix": "berechnet man die ", "suffix": " zweier Mittelwerte"}
+    ]
+  },
+  "aa:style": {"kind": "highlight", "color": "#FFD60A", "opacity": 0.4},
+  "aa:pdf": {"nm": "aa-01937c1e7a2b", "origin": "app"}
+}
+```
+
+- **Quellen-Kennung** ist die Dokument-Kennung aus Abschnitt 4.
+- **Tags** stehen in `aa:tags` als Menge, nicht als einzelne Einträge im `body`. Im W3C-Export werden sie zu `TextualBody` mit `purpose: tagging`.
+- **Notizen** sind Markdown. Beim Einbetten wird daraus Klartext (`/Contents`) und Rich Text (`/RC`).
+- **Herkunft:** Ist eine Annotation aus einem angenommenen Vorschlag entstanden, trägt sie `generator` (W3C) mit Anbieter oder Agent und Modell. Der Markdown-Export und das Einbetten kennzeichnen sie als KI-erzeugt.
+
+### 5.2 Anker
+
+Die genaue Lage einer Markierung hängt an der Fassung der Datei und an der
+Textextraktion der Engine. Sie steht deshalb nicht in der Annotation, sondern in
+eigenen Objekten vom Typ `anchor`, je Annotation und Fassung:
+
+| Feld | Inhalt |
+|---|---|
+| Annotation, Fassung (SHA-256) | wofür der Anker gilt |
+| Seite | Seitenindex in dieser Fassung |
+| Vierecke | in PDF-Punkten im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung), wie im PDF selbst |
+| Zeichenposition | Anfang und Ende im Seitentext |
+| Engine-Version | mit welcher PDFium-Version berechnet |
+| Quelle | `created` (beim Markieren) oder `reanchored` (Neu-Verankerung) |
+
+Angezeigt wird der Anker, der zur lokal vorhandenen Fassung passt. Fehlt er,
+berechnet das Gerät ihn aus Zitat und Kontext und schreibt ihn als neue
+Änderung. Ein Gerät, das die neue Fassung noch nicht hat, zeigt weiter die alten
+Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
+über alle Fassungen und Engine-Versionen.
+
+### 5.3 Arten
+
+| Art (`aa:style.kind`) | Motivation | Ziel | PDF-Gegenstück beim Einbetten |
+|---|---|---|---|
+| `highlight`, `underline`, `strikeout`, `squiggly` | highlighting | Text | `/Highlight`, `/Underline`, `/StrikeOut`, `/Squiggly` mit `/QuadPoints` |
+| `note` | commenting | Punkt | `/Text` |
+| `textbox` | commenting | Rechteck | `/FreeText` |
+| `ink` | commenting | Striche (`aa:ink`: Punkte mit Druck und Zeit, Delta-kodiert) | `/Ink` mit `/InkList` und Erscheinungsbild |
+| `line`, `arrow`, `rect`, `ellipse`, `polygon`, `cloud` | commenting | Geometrie | `/Line`, `/Square`, `/Circle`, `/Polygon` (Wolke über `/BE`) |
+| `stamp`, `image` | commenting | Rechteck, Bild in `assets/` | `/Stamp` mit Erscheinungsbild |
+| `bookmark` | bookmarking | Seite | Gliederungseintrag nur auf Wunsch |
+| `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |
+
+Freihand wird auf dem iPad mit PencilKit gezeichnet und als Punktfolge mit
+Druck gespeichert, nicht als `PKDrawing`. So bleibt sie auf allen Plattformen
+les- und bearbeitbar. Es gibt nur Stiftarten, die sich auf allen Plattformen
+und beim Einbetten gleich darstellen lassen: Stift, Marker, Füller. Texturen wie
+Bleistift oder Wasserfarbe gibt es nicht.
+
+### 5.4 Einbetten und Einlesen
+
+- **Ein Einbett-Gerät je Bibliothek.** Nur ein Gerät bettet ein, festgelegt als Vorgabe der Bibliothek (Änderung `library.embed_device`). Standard ist das Gerät, das die Bibliothek angelegt hat. Andere Geräte bieten „Als Kopie exportieren“ an oder bitten das Einbett-Gerät per Änderung `embed.request`, es beim nächsten Mal zu tun.
+- **„Automatisch einbetten“** ist standardmäßig aus. Eingeschaltet bettet das Einbett-Gerät ein, wenn ein Dokument geschlossen wird und seit 30 Sekunden niemand daran arbeitet.
+- Beim Einbetten schreibt die App jede Annotation als PDF-Annotation mit `/NM` = `aa:pdf.nm`, `/T` = Autor, `/M` = Änderungszeit, und hängt ein inkrementelles Update an. Das Info-Wörterbuch bekommt `/AmiscaraDocID`. Danach schreibt sie eine Änderung `document.version` mit altem und neuem SHA-256, damit alle Geräte die neue Fassung als bekannt behandeln.
+- Erneutes Einbetten ersetzt Annotationen mit gleichem `/NM` im nächsten Update. Gelöschte Annotationen werden aus `/Annots` entfernt.
+- „Einbettung zurücknehmen“ schneidet die eigenen Updates ab, solange danach niemand die Datei geändert hat. Sonst entfernt es die eigenen Annotationen in einem weiteren Update.
+- Ist die Datei gerade auf einem anderen Gerät geöffnet, merkt die App das am Austausch der Datei und lädt sie neu, ohne die Ansicht zu verlieren.
+- Beim ersten Öffnen eines PDFs mit fremden Annotationen übernimmt die App sie in die Begleitdaten (`aa:pdf.origin = "pdf"`, Bezug über `/NM` oder Objektnummer). Ändert der Nutzer sie, gilt beim Einbetten die Fassung der App.
+
+## 6. Änderungen und Sync
+
+### 6.1 Gerätekennung
+
+Jedes Gerät hat eine zufällige Kennung (UUIDv7) im Datenordner der App, in einer
+Datei, die von Sicherungen ausgeschlossen ist (`isExcludedFromBackup` auf
+Apple-Geräten). Ein wiederhergestelltes oder umgezogenes Gerät bekommt so eine
+neue Kennung und schreibt nie in das Log eines anderen.
+
+Als zweite Sicherung trägt jede Logzeile eine fortlaufende Nummer je Gerät.
+Findet ein Gerät in seinem eigenen Log Zeilen, die es nicht geschrieben hat
+(Lücke oder doppelte Nummer), legt es sofort eine neue Kennung an und schreibt
+ab dann dort weiter. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
+über die laufende App (Umsetzungsplan, V1.4).
+
+### 6.2 Logzeile
+
+Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung:
+
+```json
+{"v":1,"seq":4711,"op":"patch","t":"annotation","id":"urn:uuid:…","doc":"urn:uuid:…",
+ "hlc":[1763647542118,3,"01937b00-…"],"data":{…},"crc":"8f3a1c2e"}
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `v` | Formatversion der Zeile |
+| `seq` | fortlaufende Nummer je Gerät |
+| `op` | `put` (Objekt anlegen oder ganz setzen), `patch` (einzelne Felder), `del` (in den Papierkorb), `restore` (aus dem Papierkorb), `purge` (endgültig löschen), `add` und `remove` (Element einer Menge) |
+| `t` | Typ: `library`, `device`, `document`, `annotation`, `anchor`, `readpos`, `excerpt`, `project`, `node`, `edge`, `card`, `review`, `suggestion`, `embed` |
+| `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments |
+| `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden, Zähler, Gerätekennung. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr |
+| `crc` | CRC-32 der Zeile ohne dieses Feld |
+
+Zeilen mit einer Zeit mehr als 24 Stunden in der Zukunft (bezogen auf die Uhr
+des lesenden Geräts) werden nicht angewendet, sondern in Quarantäne gelegt
+(6.5). Eine falsch gestellte Uhr kann so keine Änderungen für immer gewinnen
+lassen.
+
+### 6.3 Zusammenführen
+
+Der Stand eines Objekts ergibt sich aus allen Zeilen aller Geräte, sortiert nach
+`hlc`. Jedes Feld führt seine eigene HLC.
+
+| Fall | Regel |
+|---|---|
+| `put` | setzt alle Felder mit der HLC dieser Zeile. Felder mit späterer HLC bleiben |
+| `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld) |
+| Mengen (`aa:tags`, Dokumente eines Lernprojekts) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen |
+| `del` gegen späteres `patch` | Das Objekt bleibt gelöscht, der `patch` ändert nur die Felder im Papierkorb |
+| `restore` | stellt ein gelöschtes Objekt wieder her, wenn seine HLC später als die des `del` ist |
+| `purge` | hinterlässt einen dauerhaften Grabstein (nur Kennung und HLC). Jede spätere oder frühere Zeile zu dieser Kennung wird ignoriert, auch von einem Gerät, das lange offline war |
+| Notiztext auf zwei Geräten zwischen zwei Abgleichen geändert | Die spätere Fassung gilt. Die ältere bleibt im Log und wird an der Notiz als „Andere Fassung“ angeboten, bis der Nutzer sie verwirft |
+| Position und Größe auf der Leinwand | ein Feld, nicht getrennt nach x und y |
+| Verbindung (`edge`), deren Element gelöscht ist | gilt als gelöscht, solange das Element gelöscht ist |
+| `review` | Ereignisse, keine Felder. Alle werden behalten, der Lernstand wird aus der Folge nach HLC berechnet |
+| `readpos` | gilt je Gerät; angezeigt wird die jüngste über alle Geräte |
+| `document.alias` | Die kleinere Dokument-Kennung gewinnt (Abschnitt 4) |
+
+Diese Regeln sind als Eigenschaftstests festgeschrieben: Zufällige
+Änderungsfolgen auf simulierten Geräten, in beliebiger Reihenfolge und mit
+Lücken angewendet, ergeben auf jedem Gerät denselben Stand.
+
+### 6.4 Dateizugriff
+
+Der Kern greift über ein Trait auf Dateien zu (anhängen, lesen ab Position,
+auflisten, beobachten, herunterladen anstoßen).
+
+- **Apple-Geräte:** Die Swift-Hülle implementiert das Trait (UniFFI Foreign Trait). Sie hängt Zeilen mit `NSFileCoordinator` an, beobachtet den Ordner mit `NSFilePresenter` und liest ihn beim Wechsel in den Vordergrund neu ein. In iCloud Drive sind Dateien auf dem iPad oft ausgelagert. Die Hülle fordert jede neue oder geänderte Logdatei mit `startDownloadingUbiquitousItem` an und meldet dem Kern, wenn sie da ist. `NSMetadataQuery` wird nicht verwendet, weil sie für vom Nutzer gewählte Ordner außerhalb des App-Containers nicht zuverlässig meldet.
+- **Windows, Linux, Android:** Der Kern nutzt Dateibeobachter und direkten Zugriff, unter Android über das Storage Access Framework, das die Kotlin-Hülle bereitstellt.
+- Jede Logzeile wird vor der Rückmeldung an die Oberfläche mit `fsync` auf die Platte gebracht.
+
+### 6.5 Lesen fremder Logs
+
+- Die App liest neue Zeilen ab der gemerkten Position. Die Position rückt nur bis vor die erste ungültige Zeile vor.
+- Eine Zeile ohne Zeilenende oder mit falscher Prüfsumme wird beim nächsten Durchlauf erneut gelesen (der Sync-Dienst hat die Datei vielleicht noch nicht fertig übertragen). Ist sie nach 24 Stunden noch ungültig, kommt sie in **Quarantäne**: Sie wird nicht angewendet, steht im Fehlerprotokoll und in den Einstellungen unter „Sync“, und die Zeilen danach werden gelesen.
+- Wird eine Datei kürzer als die gemerkte Position (Sync-Dienst hat eine ältere Fassung geliefert), liest die App sie ganz neu. Bereits angewendete Zeilen erkennt sie an `seq`.
+- Konfliktkopien von Logdateien (`… (Konflikt).jsonl`, `….sync-conflict-….jsonl`) werden gelesen. Findet ein Gerät eine Konfliktkopie seines eigenen Logs, übernimmt es fehlende Zeilen in sein Log und löscht die Kopie.
+
+### 6.6 Sync-Prüfung
+
+Jedes Gerät schreibt beim Start und einmal am Tag `devices/<geraet>.json` neu
+(nur das Datum, nicht die Uhrzeit). Sieht ein Gerät die Datei eines anderen,
+bekannten Geräts sieben Tage lang nicht aktualisiert, obwohl es selbst Änderungen
+dieses Geräts erwartet, zeigt die App einen Hinweis: „Das iPad hat seit sieben
+Tagen nichts geliefert. Prüfen Sie, ob der Ordner ‚Amiscara Annotate‘ dort
+synchronisiert wird.“ Geräte lassen sich in den Einstellungen entfernen.
+
+### 6.7 Lebenszyklus auf iPad und iPhone
+
+- Jede Änderung ist vor der Rückmeldung im Log (6.4). Beim Wechsel in den Hintergrund ist nichts zu sichern.
+- Beim Wechsel in den Hintergrund schließt die App laufende Schreibvorgänge (Einbetten, Live-Export) mit `beginBackgroundTask` ab. Was nicht fertig wird, bricht sauber ab und läuft beim nächsten Start erneut.
+- Zusammenführen, Volltextindex, Embeddings und Verdichten laufen im Vordergrund und, wenn das System es erlaubt, als `BGProcessingTask`. Beim Start holt die App nach, was fehlt.
+
+## 7. Verdichten und lokaler Stand
+
+- **Lokaler Stand:** Jedes Gerät hält den zusammengeführten Stand als Cache (SQLite im Cache-Ordner) mit der gelesenen Position je Log. Beim Start liest es nur neue Zeilen. Fehlt der Cache, baut es ihn aus den Logs neu.
+- **Verdichteter Stand:** Jedes Gerät schreibt gelegentlich `state/<geraet>.json.zst`: alle Objekte, wie dieses Gerät sie sieht, mit dem Vektor der gelesenen Positionen aller Logs. Ein neues Gerät startet vom jüngsten Stand und liest nur die Zeilen danach.
+- **Alte Logs löschen:** Ein Gerät löscht nur Monatsdateien aus seinem eigenen Ordner und nur, wenn jedes Gerät, das in den letzten 180 Tagen aktiv war, in seinem verdichteten Stand bestätigt, dass es sie gelesen hat. Geräte, die länger nicht aktiv waren, starten beim nächsten Mal vom verdichteten Stand.
+- **Endgültig gelöscht heißt:** Beim Verdichten entfernt jedes Gerät die Inhalte endgültig gelöschter Objekte aus seinen eigenen Logs (die betroffenen Monatsdateien werden ohne diese Inhalte neu geschrieben, nur der Grabstein bleibt), aus seinem verdichteten Stand und aus seinen Sicherungen. Ältere Versionen, die ein Sync-Dienst aufbewahrt (zum Beispiel der Versionsverlauf in Nextcloud), löscht die App nicht. So steht es auch in der Oberfläche.
+
+## 8. Lerndaten
+
+| Typ | Inhalt |
+|---|---|
+| `project` | Name, zugeordnete Dokumente (Menge), Einstellungen der Wiederholung (Tageslimit, Ziel-Behaltensquote) |
+| `excerpt` | Verweis auf eine Markierung oder einen Bildausschnitt (Seite, Rechteck, Datei in `assets/`), Text, Projekt |
+| `node` | Element auf der Leinwand: Auszug oder eigene Notiz, Position und Größe (ein Feld), Farbe, Gruppe |
+| `edge` | Verbindung zwischen zwei Elementen, optional mit Beschriftung |
+| `card` | Art (`qa`, `cloze`, `occlusion`), Vorderseite, Rückseite oder Lücken (Zeichenbereiche) oder verdeckte Rechtecke, Verweis auf Auszug, ausgesetzt ja oder nein |
+| `review` | Karteikarte, Zeitpunkt, Zeitzone des Geräts, Bewertung (1 bis 4), Dauer |
+
+- Lernprojekte sind Objekte in den Logs der Bibliothek, in der ihre Dokumente liegen. Dokumente aus mehreren Bibliotheken in einem Projekt sind nicht möglich.
+- Die Mindmap ist eine Leinwand mit Baum-Layout. Gespeichert werden nur Elemente, die der Nutzer selbst verschoben hat, die übrigen ordnet das Layout.
+- Planung der Wiederholung mit FSRS: Fälligkeit, Stabilität und Schwierigkeit berechnet die App aus den Bewertungen. Ein Lerntag beginnt um 4 Uhr in der Zeitzone, die mit der Bewertung gespeichert ist. Das Tageslimit gilt je Gerät; über mehrere Geräte offline kann es überschritten werden, das zeigt die Statistik an.
+
+## 9. Vorschläge von KI und Agenten
+
+Vorschläge sind eigene Objekte (`suggestion`) mit dem vorgeschlagenen Objekt,
+Quelle (Anbieter oder Agent, Modell), Zeitpunkt und Status (offen, angenommen,
+abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
+`generator` (5.1), der Vorschlag bleibt als angenommen stehen.
+
+- Vorschläge liegen in der Bibliothek, damit man auf dem iPad annehmen kann, was ein Agent am Mac vorgeschlagen hat.
+- Ein Agent darf höchstens 200 offene Vorschläge je Bibliothek haben und höchstens 500 je Stunde anlegen. Ein Vorschlag ist höchstens 20.000 Zeichen groß.
+- Abgelehnte Vorschläge werden nach 30 Tagen endgültig gelöscht.
+
+## 10. Datenordner der App
+
+| Datei | Inhalt |
+|---|---|
+| `device.json` | Gerätekennung, von Sicherungen ausgeschlossen (6.1) |
+| `settings.toml` | Einstellungen, Autorname, Werkzeuge, KI-Anbieter (ohne Schlüssel), Zustimmungen je KI-Anbieter, Regeln und Agentenrechte je Bibliothek (nach Bibliothek-Kennung und Pfad) |
+| `libraries.json` | bekannte Bibliotheken mit Kennung, Pfad und Bookmark |
+| `single/` | Begleitdaten von Einzeldokumenten, gleiche Struktur wie `Amiscara Annotate/` |
+| `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
+| `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
+| `backup/<jjjj-mm-tt>/` | tägliche Sicherung des zusammengeführten Stands aller Geräte, 14 Tage |
+
+Agentenrechte und KI-Regeln liegen hier und nicht in der Bibliothek. Eine
+fremde Bibliothek bringt so keine Rechte mit. Die KI-Obergrenze, die eine
+Bibliothek als Vorgabe trägt, kann die Regeln eines Geräts nur einschränken,
+nie erweitern.
+
+Die tägliche Sicherung schützt vor dem häufigsten echten Schaden: Ein Gerät
+löscht den Ordner `Amiscara Annotate/`, und der Sync-Dienst verteilt das
+Löschen auf alle anderen. Aus der Sicherung lässt sich die Bibliothek
+wiederherstellen.
+
+## 11. Cache
+
+| Inhalt | Aufbau | Grenze |
+|---|---|---|
+| Lokaler Stand | aus den Logs (7) | |
+| Seitenkacheln | beim Rendern | Standard 1 GB, älteste zuerst weg |
+| Miniaturen | beim ersten Anzeigen | ohne Grenze, klein |
+| Volltextindex | beim Hinzufügen und bei Änderungen, im Hintergrund, nur für Dateien, die auf dem Gerät vorhanden sind | |
+| Semantischer Index (Embeddings) | nur wenn KI eingerichtet, lokal berechnet | |
+| Extrahierter Seitentext | für Suche und Neu-Verankerung | |
+
+Auf iPad und iPhone lädt die App für den Index keine ausgelagerten PDFs aus
+iCloud herunter. Suchergebnisse zeigen an, wie viele Dokumente nicht durchsucht
+wurden, und bieten an, sie zu laden.
+
+## 12. Export
+
+- **Markdown:** Vorlage mit Platzhaltern (`{{title}}`, `{{authors}}`, `{{#annotations}}…{{/annotations}}`, `{{quote}}`, `{{note}}`, `{{page}}`, `{{color_meaning}}`, `{{tags}}`, `{{link}}`, `{{generator}}`). Standardvorlage mit Front Matter für Obsidian und mit Quellenangabe des Dokuments.
+- **Live-Export:** Die App schreibt nur den Bereich zwischen `<!-- amiscara-annotate:begin -->` und `<!-- amiscara-annotate:end -->` neu. Text außerhalb bleibt erhalten. Ein Exportziel gehört genau einem Gerät. Bedient ein zweites Gerät dasselbe Ziel (erkennbar an einer Kennung im verwalteten Bereich), warnt die App und schreibt nicht.
+- **Rücksprung-Link:** `amiscara-annotate://open?lib=<bibliothek>&doc=<dokument>&page=<n>&annot=<annotation>`. Kennt das Gerät die Bibliothek nicht, öffnet die App eine Erklärung statt eines Fehlers.
+- **XFDF, JSON:** XFDF für den Austausch mit anderen PDF-Programmen, JSON als W3C-Annotation-Collection.
+- **Rechte im PDF:** Verbietet ein PDF das Kopieren von Inhalt (Rechte-Flags, abgefragt mit `FPDF_GetDocPermissions`), exportiert die App Zitate daraus nicht, sendet keinen Text an KI-Anbieter und gibt über MCP keinen Text heraus. Lesen und Annotieren bleiben möglich, Notizen werden weiter exportiert.
+
+## 13. Datenflüsse nach außen
+
+| Fluss | Wann | Was |
+|---|---|---|
+| Sync | immer | nur über den vom Nutzer gewählten Ordner. Die App spricht selbst mit keinem Dienst, Ausnahme ist der direkte WebDAV-Zugang ab V1 mit den Zugangsdaten des Nutzers |
+| KI | nur wenn eingerichtet, erlaubt und je Anbieter zugestimmt | Frage und benötigter Text an den gewählten Anbieter, Anzeige vorher |
+| Metadaten | nur auf Klick | DOI an Crossref |
+| Updates | Mac außerhalb des Stores | Update-Prüfung über Sparkle beim Download-Server des Herausgebers, dabei fällt die IP-Adresse an; abschaltbar |
+| Fehlerberichte | nur auf ausdrücklichen Wunsch | als vorausgefüllte E-Mail mit Vorschau, kein eigener Dienst |
+
+Keine Telemetrie. Was der Herausgeber selbst verarbeitet (Download-Server,
+Update-Prüfung, Fehlerberichte per E-Mail), beschreibt die
+Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
+
+## 14. Sicherheit
+
+- **PDFs sind nicht vertrauenswürdig.** Gerendert wird mit der Engine im Kern, JavaScript in PDFs wird nie ausgeführt, Formularberechnungen nur in einer eingeschränkten Teilmenge ab V1. Auf dem Mac läuft das Rendern ab V1.5 in einem eigenen XPC-Dienst ohne Netz- und Dateizugriff. Das Trait der Engine ist von Anfang an so geschnitten, dass es über eine Prozessgrenze passt (keine Zeiger, Kacheln als Bytes).
+- **Bibliotheksordner sind nicht vertrauenswürdig** (geteilte Ordner). Logzeilen werden gegen ein Schema geprüft, Größen begrenzt (Zeile 1 MB, Notiz 100.000 Zeichen), Pfade in `assets/` nur als Hash-Name, nie mit `/` oder `..`.
+- **Text aus PDFs und Notizen kann Anweisungen an Agenten enthalten.** Agenten bekommen ihn als Daten gekennzeichnet, und alles, was ein Agent anlegt, ist ein Vorschlag.
+- **Geheimnisse** nur im Schlüsselbund bzw. Secret Store, nie in Bibliothek, Logs oder `settings.toml`.
+
+## 15. Aufbewahrung und Löschen
+
+| Daten | Frist |
+|---|---|
+| Gelöschte Annotationen, Auszüge, Karteikarten | 30 Tage im Papierkorb, dann `purge`; Inhalte verschwinden beim nächsten Verdichten aus den Dateien der App (7) |
+| Abgelehnte Vorschläge | 30 Tage |
+| Logs | bis zum Verdichten (7) |
+| Agenten-Protokoll | 90 Tage |
+| Sicherungen im Datenordner | 14 Tage |
+| Begleitdaten eines Dokuments, dessen Datei fehlt | bleiben, bis der Nutzer sie im Bereich „Fehlende Dokumente“ löscht |
+| Bibliothek entfernen | löscht nur den Eintrag in der App; „Begleitdaten löschen“ entfernt zusätzlich den Ordner `Amiscara Annotate/` nach Rückfrage |
+
+## 16. Formatversion
+
+`library.json` trägt die Formatversion der Bibliothek, jede Logzeile ihre
+eigene. Neue Felder sind immer optional, ältere Apps ignorieren unbekannte
+Felder und Typen und lassen sie beim Weiterschreiben unberührt. Eine neue
+Hauptversion des Formats gibt es nur mit Migration, und eine ältere App, die
+eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen. Das
+Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
+läuft.
+
+## 17. Offene Punkte
+
+- Startzeit bei großen Bibliotheken messen (M4): reicht der lokale Stand, oder braucht es zusätzlich ein Verzeichnis der Dokumente?
+- Größe der Logs bei viel Freihand: ob die Delta-Kodierung reicht.
