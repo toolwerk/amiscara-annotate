@@ -274,6 +274,63 @@ fn close_runs_before_waiting_jobs_and_cancels_its_own() {
     );
 }
 
+#[test]
+fn dropped_close_ticket_still_closes() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let other = open(&worker);
+    drop(worker.close(doc));
+    settle(&worker, other);
+    assert_eq!(probe.count("close:"), 1);
+    assert_eq!(
+        worker.page_count(doc).wait(),
+        Err(JobError::UnknownDocument)
+    );
+    assert_eq!(
+        worker
+            .render_tile(coord(doc, 0, 1.0, 0, 0), Priority::Visible)
+            .wait(),
+        Err(JobError::UnknownDocument)
+    );
+}
+
+#[test]
+fn cancelled_open_closes_the_document_again() {
+    let (worker, probe) = start();
+    let other = open(&worker);
+
+    // Cancelled while the engine opens.
+    probe.close_gate();
+    let before = probe.started();
+    let opening = worker.open_bytes(Vec::new(), None);
+    probe.wait_started(before + 1);
+    opening.cancel();
+    probe.open_gate();
+    assert_eq!(opening.wait(), Err(JobError::Cancelled));
+    settle(&worker, other);
+    assert_eq!(probe.count("close:"), 1);
+
+    // Finished, but dropped before the result was taken.
+    let opened = worker.open_bytes(Vec::new(), None);
+    settle(&worker, other);
+    drop(opened);
+    settle(&worker, other);
+    assert_eq!(probe.count("close:"), 2);
+
+    // Cancelled before it ran: the engine never opened it.
+    let blocker = hold(&worker, &probe, other);
+    drop(worker.open_bytes(Vec::new(), None));
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    settle(&worker, other);
+    assert_eq!(
+        probe.count("open"),
+        3,
+        "one open per document plus none for the last"
+    );
+    assert_eq!(probe.count("close:"), 2);
+}
+
 // (b)
 #[test]
 fn cancel_before_start_skips_the_engine() {
@@ -503,6 +560,12 @@ fn tile_grid_edges() {
     // Rounded like the engine: 612.06 px are 612 px, 612.6 px are 613 px.
     assert_eq!(TileGrid::new(PAGE, 1.0001).expect("grid").width, 612);
     assert_eq!(TileGrid::new(PAGE, 1.001).expect("grid").width, 613);
+    // f32 like the engine: 500 * 1.333 rounds to 667 in f32 (666.5), to 666 in f64.
+    let narrow = PageSize {
+        width: 500.0,
+        height: 500.0,
+    };
+    assert_eq!(TileGrid::new(narrow, 1.333).expect("grid").width, 667);
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(matches!(
             TileGrid::new(PAGE, scale),

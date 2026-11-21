@@ -28,6 +28,9 @@ Eine abgebrochene Anfrage liefert nie ein Ergebnis, nur `JobError::Cancelled`. A
 
 - Wartet die Anfrage noch, ruft der Worker die Engine für sie nicht auf.
 - Läuft sie schon, verwirft der Worker das Ergebnis. Eine so gerenderte Kachel kommt trotzdem in den Cache, weil sie beim Zurückscrollen gleich wieder gebraucht wird.
+- Schließen läuft auch dann, wenn sein Ticket fallen gelassen wird; nur das Ergebnis entfällt.
+- Ein Dokument, das für ein abgebrochenes Öffnen geöffnet wurde, schließt der Worker wieder, weil niemand seine Kennung kennt.
+- Nach `close` kommen keine Kacheln des Dokuments mehr in den Cache, auch nicht von einer Kachel, die gerade noch gerendert wird.
 
 ### Kacheln
 

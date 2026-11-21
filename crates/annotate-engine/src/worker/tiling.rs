@@ -119,7 +119,8 @@ impl TileGrid {
 }
 
 fn pixels(points: f32, scale: f32) -> Result<u32, JobError> {
-    let px = (f64::from(points) * f64::from(scale)).round();
+    // In f32 like `PdfiumEngine::render_tile`, so the grid covers exactly the rendered page.
+    let px = f64::from((points * scale).round());
     if !px.is_finite() || px < 0.0 || px > f64::from(u32::MAX) {
         return Err(JobError::InvalidRequest(format!(
             "page of {points} pt at scale {scale} out of range"
