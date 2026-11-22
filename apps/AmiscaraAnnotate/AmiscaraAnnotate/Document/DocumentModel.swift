@@ -145,8 +145,9 @@ final class DocumentModel {
 
     /// Meldung der Kachelansicht: Lesestelle (Seite oben im Ausschnitt, Oberkante in ihr).
     /// Gespeichert wird `saveDelay` nach der letzten Meldung.
-    func positionChanged(page: Int, offset: CGFloat) {
-        guard document != nil else { return }
+    /// Eine späte Meldung eines vorigen Dokuments (`from`) zählt nicht.
+    func positionChanged(page: Int, offset: CGFloat, from document: CoreDocument) {
+        guard document === self.document else { return }
         if let started = openStarted {
             openStarted = nil
             let elapsed = started.duration(to: .now).components
@@ -179,7 +180,11 @@ final class DocumentModel {
     private func save(wait: Bool = false) {
         guard let readingStore, document != nil, let path = filePath else { return }
         let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
-        if let lastSaved, lastSaved.path == path, lastSaved.place == place { return }
+        if let lastSaved, lastSaved.path == path, lastSaved.place == place {
+            // Schon angestoßen, vielleicht aber noch nicht geschrieben.
+            if wait { readingStore.waitForPendingSaves() }
+            return
+        }
         lastSaved = (path, place)
         readingStore.save(place, for: path, wait: wait)
     }

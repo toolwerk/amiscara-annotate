@@ -71,7 +71,9 @@ struct ContentView: View {
                 style: theme.tileStyle,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
                 onUserZoom: { zoom in model.userZoomed(zoom) },
-                onPositionChange: { page, offset in model.positionChanged(page: page, offset: offset) }
+                onPositionChange: { page, offset in
+                    model.positionChanged(page: page, offset: offset, from: document)
+                }
             )
             .ignoresSafeArea(edges: .bottom)
         } else {

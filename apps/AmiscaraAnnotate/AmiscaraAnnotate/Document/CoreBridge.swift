@@ -3,6 +3,9 @@
 import CoreGraphics
 import Foundation
 import os
+#if os(macOS)
+import AppKit
+#endif
 
 extension CoreError {
     /// Fehler eines Aufrufs des Kerns.
@@ -161,6 +164,19 @@ final class CoreReadingStore: Sendable {
 
     private init() {
         store = AnnotateReadingStore(dataFolder: Self.dataFolder.path)
+        #if os(macOS)
+        // Auch Fenster, die schon zu sind, haben vielleicht noch Speichern angestoßen:
+        // beim Beenden wartet die App darauf.
+        let queue = queue
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in queue.sync {} }
+        #endif
+    }
+
+    /// Wartet, bis alles angestoßene Speichern geschrieben ist.
+    func waitForPendingSaves() {
+        queue.sync {}
     }
 
     /// Mac: `Application Support/<Bundle-ID>`, iPad: `Application Support` im Container.
