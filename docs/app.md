@@ -19,23 +19,33 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 |---|---|
 | `App/` | Einstieg, Fenster, der Befehl „Öffnen…“ (⌘O) und das Menü „Darstellung“ für das Fenster im Vordergrund |
 | `Views/` | `ContentView`: Leerzustand mit „PDF öffnen“, Dateidialog, Titel und „Seite x von N · Zoom“, Knöpfe „Darstellung“ und „Erscheinungsbild“, Fehlermeldungen; `PageTheme` und `ThemeStore` für das Erscheinungsbild |
-| `Document/` | `CoreBridge.swift`, die einzige Datei mit den erzeugten Typen aus `annotate_ffi.swift`; `DocumentModel` mit dem Zustand eines Fensters (Dokument, Ansicht, Zoom, Seite) |
-| `TileView/` | Kachelansicht: `ViewSettings`, `TileLayout`, `TileStyle`, `TiledDocumentLayer`, `TileRenderQueue`, `CanvasController`, `DocumentCanvas` |
+| `Document/` | `CoreBridge.swift`, die einzige Datei mit den erzeugten Typen aus `annotate_ffi.swift`, mit `CoreReadingStore` für die Lesestellen; `DocumentModel` mit dem Zustand eines Fensters (Dokument, Ansicht, Zoom, Seite, Lesestelle) |
+| `TileView/` | Kachelansicht: `ViewSettings`, `ReadingPlace`, `TileLayout`, `TileStyle`, `TiledDocumentLayer`, `TileRenderQueue`, `CanvasController`, `DocumentCanvas` |
 
 - **Sitzung:** Eine `AnnotateSession` für die ganze App (`CoreSession.shared`), PDFium wird also einmal geladen. Startet sie nicht, zeigt jedes Fenster den Fehler statt „PDF öffnen“.
 - **Öffnen:** `CoreSession.open(url:)` läuft außerhalb des Main Actors und liest die Größen aller Seiten. Den Security-Scoped-Zugriff auf die Datei hält `DocumentModel`, bis ein anderes Dokument kommt oder das Fenster schließt, weil PDFium beim Rendern nachliest. Scheitert das Öffnen, erscheint eine Meldung (ein PDF mit Passwort: „noch nicht unterstützt“), das bisherige Dokument bleibt.
 
 ## Ansicht und Zoom
 
-`ViewSettings` hält je Fenster Ansicht, Deckblatt und Zoom; je Dokument gemerkt werden sie mit #15.
+`ViewSettings` hält Ansicht, Deckblatt und Zoom eines Fensters; mit der Lesestelle werden sie je Dokument gemerkt (unten).
 
 - **Ansichten:** fortlaufend (alle Seiten untereinander, gescrollt), Einzelseite und Doppelseite. Einzel- und Doppelseite blättern: eine Seite oder ein Paar füllt das Fenster. Die Doppelseite zeigt mit „Deckblatt einzeln“ (Standard) erst Seite 1 allein, dann 2|3, 4|5 …, ohne 1|2, 3|4 …; eine übrige letzte Seite steht allein.
 - **Zoom:** Bildschirmpunkte je PDF-Punkt, 1 = 100 %, von 10 % bis 800 %. `fitWidth` (die breiteste Zeile samt Rand füllt die Breite), `fitPage` (die aktuelle Zeile passt ganz ins Fenster, fortlaufend jede Zeile) und `free` (Geste, Vergrößern und Verkleinern über die Stufen 10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800 %, Originalgröße = 100 %). Seitenbreite und ganze Seite folgen jeder Größenänderung des Fensters, ein freier Zoom bleibt.
-- **Wechsel der Ansicht:** Die Seite bleibt (auch über eine Doppelseite hinweg: Seite 3, Doppelseite 2|3, zurück auf Seite 3), fortlaufend bleibt sie die aktuelle, solange sie zu sehen ist, der Zoom geht auf den Standard der Ansicht (fortlaufend Seitenbreite, Einzel- und Doppelseite ganze Seite). Ein neues Dokument behält die Ansicht und setzt den Zoom ebenso zurück.
+- **Wechsel der Ansicht:** Die Seite bleibt (auch über eine Doppelseite hinweg: Seite 3, Doppelseite 2|3, zurück auf Seite 3), fortlaufend bleibt sie die aktuelle, solange sie zu sehen ist, der Zoom geht auf den Standard der Ansicht (fortlaufend Seitenbreite, Einzel- und Doppelseite ganze Seite). Ein neues Dokument ohne gemerkte Lesestelle behält die Ansicht und setzt den Zoom ebenso zurück, mit Lesestelle gelten deren Ansicht und Zoom.
 - **Menü „Darstellung“** in der Menüleiste (nach den Einträgen der Werkzeugleiste) und als Knopf in der Werkzeugleiste: Fortlaufend ⌘1, Einzelseite ⌘2, Doppelseite ⌘3, Deckblatt einzeln (nur bei Doppelseite), Vergrößern ⌘+, Verkleinern ⌘−, Originalgröße ⌘0, Seitenbreite, Ganze Seite. Ohne Dokument ist es aus. Die Kürzel hängen nur am Menü der Menüleiste, damit sie nicht doppelt belegt sind.
 - **Anzeige:** „Seite x von N · 125 %“ als Untertitel des Fensters (Mac) bzw. als Zeile unter dem Titel (iPad); geblättert ist es die erste Seite der Zeile.
 - **Blättern auf dem Mac:** ← → Bild auf/ab, Leertaste und ⇧Leertaste blättern eine Zeile; dafür nimmt die Scroll-Ansicht nach dem Öffnen den Fokus. Die Scrollgeste scrollt erst in der Seite und blättert erst, wenn in ihrer Richtung kein Platz mehr ist: das Trackpad einmal je Geste ab 40 pt, der Schwung danach zählt nicht; das Mausrad höchstens alle 0,25 s. Rückwärts per senkrechter Scrollgeste landet die Ansicht am unteren Rand der vorigen Zeile, sonst oben. Ein Klick in die Seite oder daneben gibt der Scroll-Ansicht den Fokus zurück.
 - **Blättern auf dem iPad:** Wischen nach links oder rechts, wenn der Inhalt in die Breite passt, und dieselben Tasten wie auf dem Mac (`UIKeyCommand`).
+
+### Lesestelle
+
+Jedes Dokument öffnet dort, wo zuletzt gelesen wurde: gleiche Seite, gleiche Stelle in der Seite, gleiche Ansicht samt Deckblatt und gleicher Zoom. Ohne gemerkte Stelle öffnet es wie bisher auf Seite 1, mit der Ansicht des Fensters und deren Standardzoom.
+
+- **Ablage:** `annotate_core::ReadingStore` liest und schreibt `reading.json` im Datenordner der App (Mac `~/Library/Application Support/net.staude.amiscara.annotate/`, iPad `Application Support` im Container; `docs/datenkonzept.md`, Abschnitte 2 und 10), in der App über `CoreReadingStore.shared`. Die Datei wird einmal gelesen, das Lesen danach kommt aus dem Speicher; geschrieben wird über eine temporäre Datei, die umbenannt wird, nacheinander auf einer eigenen Warteschlange außerhalb des Main Actors. Fehler stehen nur im Log (Kategorie `reading`). Eine fehlende oder kaputte Datei gibt eine leere Ablage, die das nächste Speichern überschreibt; eine Datei mit neuerer Version bleibt unberührt.
+- **Schlüssel:** der Pfad der Datei (`DocumentModel.filePath`), wie beim Erscheinungsbild „Nur für dieses Dokument“; nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1. Mit der Dokument-Kennung aus #25 zieht die Lesestelle dorthin um, der Abgleich über Geräte folgt mit #40.
+- **Stelle:** die Seite an der Oberkante des Ausschnitts (geblättert die erste der Zeile) und die Oberkante in ihr in Höhen der Seite (0 bis 1). `CanvasController` meldet sie über `onPositionChange` bei neuer Seite oder einer Änderung ab 0,005; `DocumentModel` speichert sie samt `settings` eine Sekunde nach der letzten Meldung oder Änderung der Ansicht, sofort beim Öffnen eines anderen Dokuments, beim Schließen des Fensters und wenn die Szene nicht mehr aktiv ist (`scenePhase`).
+- **Öffnen:** `DocumentModel.open` holt die Stelle, klemmt sie mit `ReadingPlace.clamped(pageCount:)` (weniger Seiten als gemerkt: die letzte; ein freier Zoom in den Grenzen) und gibt sie als `start` an die Kachelansicht. `CanvasController.setDocument(_:settings:start:)` baut die Zeile der Seite, `DocumentCanvas` scrollt mit `CanvasAnchor.position` dorthin (Mac in Punkten der Clip-View, iPad mal Zoom unter den Leisten, beide auf das Dokument begrenzt). Hat die Scroll-Ansicht noch keine Größe, wendet der erste `refresh` mit Größe die Stelle an; bis dahin meldet die Kachelansicht keine Stelle. Ein Wechsel der Ansicht oder Blättern vorher verwirft sie.
+- **Zeit:** Das Log `reading` zeigt „Lesestelle nach N ms“ vom Beginn des Öffnens bis zur ersten gemeldeten Stelle, also bis die Seite an der Lesestelle steht.
 
 ## Darstellung
 
@@ -87,10 +97,10 @@ Reihenfolge der Warteschlange: Vorschauen der sichtbaren Seiten, sichtbare Kache
 
 ## Grenzen
 
-- Ansicht und Zoom gelten je Fenster, je Dokument gemerkt werden sie mit #15. Horizontal fortlaufend kommt mit #122.
+- Die Lesestelle hängt am Pfad der Datei und bleibt auf diesem Gerät (#25, #40). Horizontal fortlaufend kommt mit #122.
 - Die Sitzung ruft die Engine noch direkt auf; den Render-Worker mit Vorrang, echtem Abbruch und Kachel-Cache schließt #113 an. Bis dahin rendert die App eine Kachel, die sie schon einmal hatte, beim Zurückzoomen und Zurückscrollen neu; die Vorschau deckt die Seite so lange ab.
 - Kein Passwort-Dialog, keine Bibliothek, kein Annotieren.
 
 ## Prüfung
 
-`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange, das Vorab-Rendern der Nachbarzeilen, den Wechsel des Stils und das Merken des Erscheinungsbilds ab. Anzeige, Gesten und Blättern auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
+`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange, das Vorab-Rendern der Nachbarzeilen, den Wechsel des Stils, das Merken des Erscheinungsbilds und Start und Meldung der Lesestelle samt `ReadingPlace.clamped` ab; die Ablage der Lesestellen testet `annotate-core`, den Weg über die Swift-Anbindung `scripts/ffi-smoke.sh`. Anzeige, Gesten und Blättern auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
