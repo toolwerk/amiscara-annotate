@@ -25,6 +25,9 @@ const MAX_SCALE: f32 = 64.0;
 const HIT_TOLERANCE: f32 = 0.01;
 /// Deepest nesting of form XObjects searched for images.
 const MAX_FORM_DEPTH: usize = 16;
+/// Most image boxes reported per page; a page with more is not searched further, so a
+/// crafted PDF cannot make the night mode slow. Images beyond it are inverted.
+const MAX_IMAGE_BOXES: usize = 1024;
 
 /// PDFium is initialised once per process. Every engine shares this instance.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
@@ -216,6 +219,9 @@ impl PdfEngine for PdfiumEngine {
         };
         let mut boxes = Vec::new();
         for object in page.objects().iter() {
+            if boxes.len() >= MAX_IMAGE_BOXES {
+                break;
+            }
             collect_images(&object, &mut Vec::new(), &mut boxes);
         }
         Ok(boxes
@@ -319,8 +325,12 @@ fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
 ///
 /// Objects inside a form XObject report their bounds in the space of the form. `forms`
 /// holds the matrices of the enclosing forms, outermost first; they map the corners into
-/// page space. Objects whose bounds PDFium cannot tell are skipped.
+/// page space. Objects whose bounds PDFium cannot tell are skipped, and at most
+/// [`MAX_IMAGE_BOXES`] are collected.
 fn collect_images(object: &PdfPageObject, forms: &mut Vec<PdfMatrix>, boxes: &mut Vec<PdfRect>) {
+    if boxes.len() >= MAX_IMAGE_BOXES {
+        return;
+    }
     match object.object_type() {
         PdfPageObjectType::Image => {
             if let Ok(bounds) = object.bounds() {
@@ -340,6 +350,9 @@ fn collect_images(object: &PdfPageObject, forms: &mut Vec<PdfMatrix>, boxes: &mu
             };
             forms.push(matrix);
             for child in form.iter() {
+                if boxes.len() >= MAX_IMAGE_BOXES {
+                    break;
+                }
                 collect_images(&child, forms, boxes);
             }
             forms.pop();

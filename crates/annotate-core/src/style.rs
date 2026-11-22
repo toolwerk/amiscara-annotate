@@ -63,13 +63,27 @@ pub fn apply(
         }
         PageStyle::Night => {
             let kept = kept_areas(tile, request, page, images);
+            // One mask per tile instead of testing every area at every pixel: the cost is
+            // the pixels plus the kept areas, however many images the page has.
             let width = tile.width as usize;
-            for (index, px) in tile.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = ((index % width) as u32, (index / width) as u32);
-                if kept.iter().any(|area| area.contains(x, y)) {
-                    continue;
+            let mut mask = vec![
+                false;
+                if kept.is_empty() {
+                    0
+                } else {
+                    tile.rgba.len() / 4
                 }
-                night(px);
+            ];
+            for area in &kept {
+                for y in area.y0..area.y1 {
+                    let row = y as usize * width;
+                    mask[row + area.x0 as usize..row + area.x1 as usize].fill(true);
+                }
+            }
+            for (index, px) in tile.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if !mask.get(index).copied().unwrap_or(false) {
+                    night(px);
+                }
             }
         }
     }
@@ -95,12 +109,6 @@ struct Area {
     y0: u32,
     x1: u32,
     y1: u32,
-}
-
-impl Area {
-    fn contains(&self, x: u32, y: u32) -> bool {
-        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
-    }
 }
 
 /// Areas of the tile that night mode leaves unchanged: every image box scaled to the tile,
