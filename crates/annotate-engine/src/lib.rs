@@ -1,6 +1,6 @@
 //! PDF engine abstraction for Amiscara Annotate.
 //!
-//! [`PdfEngine`] wraps rendering, page text and search behind a trait so the core stays
+//! [`PdfEngine`] wraps rendering, image boxes, page text and search behind a trait so the core stays
 //! engine-neutral. The trait exchanges only plain data ([`types`]): no pointers, tiles as
 //! bytes. That keeps it usable across a process boundary, for example when rendering moves
 //! into a separate service later.
@@ -56,6 +56,12 @@ pub trait PdfEngine: Send {
     /// are opaque white.
     fn render_tile(&self, document: DocumentId, request: &TileRequest)
     -> Result<Tile, EngineError>;
+
+    /// Boxes of the images on a page, in points of the displayed page and clipped to it.
+    ///
+    /// Covers image objects on the page and inside form XObjects, each as the rectangle
+    /// enclosing its transformed corners. Empty boxes are left out.
+    fn image_rects(&self, document: DocumentId, page: u32) -> Result<Vec<Rect>, EngineError>;
 
     /// All characters of a page with their boxes.
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError>;
