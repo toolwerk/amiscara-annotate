@@ -46,8 +46,9 @@ final class CanvasController {
     /// Erste Seite der aktuellen Zeile.
     var currentPage: Int { spreads.indices.contains(row) ? spreads[row].first ?? 0 : 0 }
 
-    /// Neues Dokument mit `settings`; false, wenn es dasselbe ist.
-    func setDocument(_ document: any TileRenderer, settings: ViewSettings) -> Bool {
+    /// Neues Dokument mit `settings`, die Zeile mit `page` (begrenzt auf das Dokument) wird
+    /// die aktuelle; false, wenn es dasselbe ist.
+    func setDocument(_ document: any TileRenderer, settings: ViewSettings, page: Int = 0) -> Bool {
         guard document !== self.document else { return false }
         self.document = document
         self.settings = settings
@@ -56,7 +57,7 @@ final class CanvasController {
         gestureZoom = nil
         row = 0
         tiled.setDocument(document)
-        rebuild(keeping: 0)
+        rebuild(keeping: min(max(page, 0), max(document.pageSizes.count - 1, 0)))
         return true
     }
 

@@ -30,6 +30,30 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.tiled.style, .sepia)
     }
 
+    /// Ein neues Dokument beginnt an der Seite des Tabs, begrenzt auf das Dokument;
+    /// geblättert ist es die Zeile mit der Seite.
+    func testNewDocumentStartsAtPage() {
+        let continuous = CanvasController()
+        XCTAssertTrue(continuous.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), page: 6))
+        XCTAssertEqual(continuous.currentPage, 6)
+        XCTAssertEqual(continuous.currentRowFrame?.minY, 16 + 6 * 808)
+
+        let paged = CanvasController()
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 10), settings: settings(.twoPages), page: 4))
+        XCTAssertEqual(paged.layout?.spreads, [[3, 4]])
+        XCTAssertEqual(paged.currentPage, 3)
+
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 3), settings: settings(.singlePage), page: 99))
+        XCTAssertEqual(paged.currentPage, 2)
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 3), settings: settings(.singlePage), page: -5))
+        XCTAssertEqual(paged.currentPage, 0)
+        // Dasselbe Dokument springt nicht.
+        let document = FakeRenderer(pages: 10)
+        XCTAssertTrue(continuous.setDocument(document, settings: ViewSettings(), page: 2))
+        XCTAssertFalse(continuous.setDocument(document, settings: ViewSettings(), page: 8))
+        XCTAssertEqual(continuous.currentPage, 2)
+    }
+
     /// Der Wechsel der Ansicht behält die Seite, auch über eine Doppelseite hinweg.
     func testModeChangeKeepsPage() {
         let controller = controller()

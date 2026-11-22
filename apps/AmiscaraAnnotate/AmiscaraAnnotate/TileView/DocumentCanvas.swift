@@ -10,8 +10,14 @@ struct DocumentCanvas: NSViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
     let style: TileStyle
+    /// Seite, an der ein neues Dokument beginnt; danach ohne Wirkung.
+    var startPage = 0
+    /// Ob die Hälfte die aktive ist: dann nimmt sie den Fokus für die Tasten zum Blättern.
+    var isActive = true
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Klick oder Tippen in die Ansicht, macht die Hälfte zur aktiven.
+    var onActivate: () -> Void = {}
 
     func makeCoordinator() -> CanvasController { CanvasController() }
 
@@ -24,7 +30,9 @@ struct DocumentCanvas: NSViewRepresentable {
     func updateNSView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style)
+        view.onActivate = onActivate
+        view.isActive = isActive
+        view.show(document, settings: settings, style: style, startPage: startPage)
     }
 }
 
@@ -44,6 +52,11 @@ final class CanvasScrollView: NSScrollView {
     private var gestureFlipped = false
     private var ignoreMomentum = false
     private var lastWheelFlip: TimeInterval = 0
+    var onActivate: () -> Void = {}
+    /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
+    var isActive = true {
+        didSet { if isActive, !oldValue { window?.makeFirstResponder(self) } }
+    }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -78,14 +91,15 @@ final class CanvasScrollView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen und Farben aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+    /// Dokument, Einstellungen und Farben aus SwiftUI; `startPage` gilt nur für ein
+    /// neues Dokument.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, startPage: Int) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
-        if controller.setDocument(document, settings: settings) {
+        if controller.setDocument(document, settings: settings, page: startPage) {
             relayout(anchor: .top)
-            window?.makeFirstResponder(self)
+            if isActive { window?.makeFirstResponder(self) }
             return
         }
         switch controller.apply(settings) {
@@ -98,8 +112,14 @@ final class CanvasScrollView: NSScrollView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Ohne Fokus kommen die Tasten zum Blättern nicht an.
-        window?.makeFirstResponder(self)
+        if isActive { window?.makeFirstResponder(self) }
         refresh()
+    }
+
+    /// Klicks in die Seite und daneben kommen über die Responder-Kette hier an.
+    override func mouseDown(with event: NSEvent) {
+        onActivate()
+        super.mouseDown(with: event)
     }
 
     @objc private func viewportDidChange(_ note: Notification) {
@@ -319,8 +339,14 @@ struct DocumentCanvas: UIViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
     let style: TileStyle
+    /// Seite, an der ein neues Dokument beginnt; danach ohne Wirkung.
+    var startPage = 0
+    /// Ob die Hälfte die aktive ist: dann nimmt sie den Fokus für die Tasten zum Blättern.
+    var isActive = true
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Klick oder Tippen in die Ansicht, macht die Hälfte zur aktiven.
+    var onActivate: () -> Void = {}
 
     func makeCoordinator() -> CanvasController { CanvasController() }
 
@@ -333,7 +359,9 @@ struct DocumentCanvas: UIViewRepresentable {
     func updateUIView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style)
+        view.onActivate = onActivate
+        view.isActive = isActive
+        view.show(document, settings: settings, style: style, startPage: startPage)
     }
 }
 
@@ -343,6 +371,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private let swipeGate = SwipeGate()
     private var refreshing = false
     private var liveZoom = false
+    var onActivate: () -> Void = {}
+    /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
+    var isActive = true {
+        didSet { if isActive, !oldValue, window != nil { becomeFirstResponder() } }
+    }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -365,19 +398,26 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
+        // Tippen macht die Hälfte zur aktiven, ohne Scrollen und Wischen zu stören.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.cancelsTouchesInView = false
+        addGestureRecognizer(tap)
     }
+
+    @objc private func tapped() { onActivate() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen und Farben aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+    /// Dokument, Einstellungen und Farben aus SwiftUI; `startPage` gilt nur für ein
+    /// neues Dokument.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, startPage: Int) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
-        if controller.setDocument(document, settings: settings) {
+        if controller.setDocument(document, settings: settings, page: startPage) {
             relayout(anchor: .top)
-            if window != nil { becomeFirstResponder() }
+            if isActive, window != nil { becomeFirstResponder() }
             return
         }
         switch controller.apply(settings) {
@@ -390,7 +430,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // Ohne Fokus kommen die Tasten zum Blättern nicht an.
-        if window != nil { becomeFirstResponder() }
+        if isActive, window != nil { becomeFirstResponder() }
     }
 
     override func layoutSubviews() {
