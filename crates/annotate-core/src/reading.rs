@@ -129,8 +129,8 @@ struct Header {
 #[derive(Debug)]
 struct State {
     documents: BTreeMap<String, Entry>,
-    /// The file has a newer format: nothing is written.
-    read_only: bool,
+    /// Why nothing is written: the file has a newer format or could not be read.
+    blocked: Option<ReadingError>,
 }
 
 /// The reading positions of this device, read once and written after every change.
@@ -142,27 +142,32 @@ pub struct ReadingStore {
 
 impl ReadingStore {
     /// Reads [`READING_FILE`] in `dir`. Never fails: a missing or broken file gives an empty
-    /// store that the next save overwrites; a newer format gives an empty store that never
-    /// writes.
+    /// store that the next save overwrites; a newer format or a file that exists but cannot
+    /// be read gives an empty store that never writes, so the file is not lost.
     pub fn open(dir: &Path) -> Self {
-        let (documents, read_only) = match fs::read(dir.join(READING_FILE)) {
+        let (documents, blocked) = match fs::read(dir.join(READING_FILE)) {
             Ok(bytes) => Self::parse(&bytes),
-            Err(_) => (BTreeMap::new(), false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (BTreeMap::new(), None),
+            Err(err) => (
+                BTreeMap::new(),
+                Some(ReadingError::Io(format!(
+                    "{READING_FILE} not readable: {err}"
+                ))),
+            ),
         };
         Self {
             dir: dir.to_path_buf(),
-            state: Mutex::new(State {
-                documents,
-                read_only,
-            }),
+            state: Mutex::new(State { documents, blocked }),
         }
     }
 
-    fn parse(bytes: &[u8]) -> (BTreeMap<String, Entry>, bool) {
+    fn parse(bytes: &[u8]) -> (BTreeMap<String, Entry>, Option<ReadingError>) {
         match serde_json::from_slice::<Header>(bytes) {
-            Ok(header) if header.version > READING_VERSION => return (BTreeMap::new(), true),
+            Ok(header) if header.version > READING_VERSION => {
+                return (BTreeMap::new(), Some(ReadingError::NewerFormat));
+            }
             Ok(_) => {}
-            Err(_) => return (BTreeMap::new(), false),
+            Err(_) => return (BTreeMap::new(), None),
         }
         match serde_json::from_slice::<ReadingFile>(bytes) {
             Ok(file) if file.version == READING_VERSION => (
@@ -173,9 +178,9 @@ impl ReadingStore {
                         (key, Entry { position, ..entry })
                     })
                     .collect(),
-                false,
+                None,
             ),
-            _ => (BTreeMap::new(), false),
+            _ => (BTreeMap::new(), None),
         }
     }
 
@@ -209,8 +214,8 @@ impl ReadingStore {
                 None => break,
             };
         }
-        if state.read_only {
-            return Err(ReadingError::NewerFormat);
+        if let Some(blocked) = &state.blocked {
+            return Err(blocked.clone());
         }
         self.write(&state.documents)
     }
@@ -336,6 +341,33 @@ mod tests {
         assert_eq!(store.position("/a.pdf"), Some(position(3, 0.1)));
         let after = fs::read_to_string(&file).map_err(|err| ReadingError::Io(err.to_string()))?;
         assert_eq!(after, newer);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_file_stays_untouched() -> Result<(), ReadingError> {
+        use std::os::unix::fs::PermissionsExt;
+        let io = |err: std::io::Error| ReadingError::Io(err.to_string());
+        let dir = TempDir::new("unreadable");
+        fs::create_dir_all(&dir.0).map_err(io)?;
+        let file = dir.0.join(READING_FILE);
+        let saved = r#"{"version":1,"documents":{}}"#;
+        fs::write(&file, saved).map_err(io)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(io)?;
+        // As root the file stays readable; then there is nothing to test.
+        if fs::read(&file).is_ok() {
+            return Ok(());
+        }
+
+        let store = ReadingStore::open(&dir.0);
+        assert!(matches!(
+            store.set_position("/a.pdf", position(3, 0.1)),
+            Err(ReadingError::Io(_))
+        ));
+        assert_eq!(store.position("/a.pdf"), Some(position(3, 0.1)));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).map_err(io)?;
+        assert_eq!(fs::read_to_string(&file).map_err(io)?, saved);
         Ok(())
     }
 
