@@ -87,6 +87,8 @@ private struct TabItem: View {
             }
             .buttonStyle(.borderless)
             .opacity(isActive || hovering ? 1 : 0)
+            // Unsichtbar nimmt er keine Klicks, sonst schlösse ein Tippen ohne Hover den Tab.
+            .allowsHitTesting(isActive || hovering)
             .help("Tab schließen")
         }
         .padding(.leading, 10)

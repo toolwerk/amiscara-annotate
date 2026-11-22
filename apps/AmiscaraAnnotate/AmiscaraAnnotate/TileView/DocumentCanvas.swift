@@ -54,7 +54,9 @@ final class CanvasScrollView: NSScrollView {
     private var lastWheelFlip: TimeInterval = 0
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
-    var isActive = true {
+    /// Beginnt inaktiv, damit eine neue inaktive Hälfte beim Einhängen keinen Fokus nimmt;
+    /// `DocumentCanvas` setzt den Wert vor dem Einhängen.
+    var isActive = false {
         didSet {
             guard isActive != oldValue else { return }
             if isActive {
@@ -381,7 +383,9 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private var liveZoom = false
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
-    var isActive = true {
+    /// Beginnt inaktiv, damit eine neue inaktive Hälfte beim Einhängen keinen Fokus nimmt;
+    /// `DocumentCanvas` setzt den Wert vor dem Einhängen.
+    var isActive = false {
         didSet {
             guard isActive != oldValue else { return }
             if isActive {
