@@ -100,7 +100,8 @@ final class DocumentModel {
         self.settings = settings
         var stale = false
         // Ohne Dialog und ohne Einbinden fehlender Laufwerke, sonst hängt das Fenster.
-        // Ohne Lesezeichen (es ließ sich nicht anlegen) bleibt der Pfad.
+        // Ohne Lesezeichen (es ließ sich nicht anlegen) bleibt der Pfad. Gespeichert wird
+        // so eine Hälfte nicht, aber Teilen und „Tab in neuem Fenster“ geben sie weiter.
         let resolved =
             stored.bookmark.isEmpty
             ? URL(fileURLWithPath: stored.path)
