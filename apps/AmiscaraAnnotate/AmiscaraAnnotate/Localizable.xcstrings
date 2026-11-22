@@ -4,10 +4,16 @@
     "Amiscara Annotate" : {
       "shouldTranslate" : false
     },
+    "Darstellung" : {
+
+    },
     "Das PDF lässt sich nicht öffnen" : {
 
     },
     "Das PDF lässt sich nicht öffnen: %@" : {
+
+    },
+    "Deckblatt einzeln" : {
 
     },
     "Die Datei ist kein lesbares PDF." : {
@@ -17,6 +23,18 @@
 
     },
     "Die PDF-Engine lässt sich nicht laden: %@" : {
+
+    },
+    "Doppelseite" : {
+
+    },
+    "Einzelseite" : {
+
+    },
+    "Fortlaufend" : {
+
+    },
+    "Ganze Seite" : {
 
     },
     "Kein PDF geöffnet" : {
@@ -29,6 +47,9 @@
 
     },
     "Öffnen…" : {
+
+    },
+    "Originalgröße" : {
 
     },
     "PDF öffnen" : {
@@ -44,6 +65,15 @@
 
     },
     "Seite %lld von %lld" : {
+
+    },
+    "Seitenbreite" : {
+
+    },
+    "Vergrößern" : {
+
+    },
+    "Verkleinern" : {
 
     }
   },

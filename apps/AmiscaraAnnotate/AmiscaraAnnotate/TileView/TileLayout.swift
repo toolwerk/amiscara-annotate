@@ -1,4 +1,4 @@
-// Aufteilung eines Dokuments in Seiten und Kacheln, ohne AppKit und UIKit,
+// Aufteilung eines Dokuments in Zeilen, Seiten und Kacheln, ohne AppKit und UIKit,
 // damit die Tests sie ohne App prüfen können (docs/app.md).
 import CoreGraphics
 import Foundation
@@ -18,90 +18,155 @@ struct TileKey: Hashable, Sendable {
     var row: Int
 }
 
-/// Eine Kachel mit Pixelausschnitt und Rahmen in Punkten, relativ zur Seite.
+/// Eine Kachel mit Pixelausschnitt und Rahmen in PDF-Punkten, relativ zur Seite.
 struct TileSpec: Hashable, Sendable {
     var key: TileKey
     var pixels: TilePixelRect
     var frame: CGRect
 }
 
-/// Seiten fortlaufend untereinander, so breit wie das Fenster, zentriert.
+/// Zeilen untereinander, in einer Zeile eine oder zwei Seiten nebeneinander. Alle
+/// Koordinaten sind PDF-Punkte, den Zoom übernimmt die Scroll-Ansicht.
 struct TileLayout: Equatable, Sendable {
-    /// Rand um das Dokument und Abstand zwischen den Seiten in Punkten.
+    /// Rand um das Dokument und Abstand zwischen Zeilen und Seiten in Punkten.
     static let margin: CGFloat = 16
     /// Kantenlänge einer Kachel in Pixeln, wie der Render-Worker des Kerns.
     static let tilePixels = 512
     /// Größte Render-Skala, die der Kern annimmt (MAX_SCALE in annotate-engine).
     static let maxRenderScale: CGFloat = 64
+    /// Längere Kante einer Vorschau in Pixeln.
+    static let previewPixels: CGFloat = 512
 
     let pageSizes: [CGSize]
-    let width: CGFloat
-    let displayScale: CGFloat
-    /// Punkte auf dem Bildschirm je Punkt der Seite.
-    let layoutScale: CGFloat
-    /// Pixel je Punkt der Seite, auf Tausendstel gerundet und höchstens 64; 0 ohne
-    /// Platz oder Seiten.
-    let renderScale: CGFloat
-    /// Rahmen jeder Seite im Dokument, Ursprung oben links.
-    let pageFrames: [CGRect]
-    let contentHeight: CGFloat
+    /// Seiten je Zeile, Zeilen von oben nach unten.
+    let spreads: [[Int]]
+    /// Rahmen jeder Seite des Layouts im Dokument, Ursprung oben links.
+    let pageFrames: [Int: CGRect]
+    /// Rahmen jeder Zeile (umschließt ihre Seiten), nach y sortiert.
+    let rows: [CGRect]
+    /// Größe des Dokuments samt Rand; leer ohne Zeilen.
+    let contentSize: CGSize
 
-    init(pageSizes: [CGSize], width: CGFloat, displayScale: CGFloat) {
+    /// Seitenpaare einer Ansicht: fortlaufend und Einzelseite je Seite eine Zeile,
+    /// Doppelseite mit Deckblatt `[0], [1, 2], …`, ohne `[0, 1], [2, 3], …`, eine
+    /// übrige Seite steht allein.
+    static func spreads(pageCount: Int, mode: ViewMode, coverAlone: Bool) -> [[Int]] {
+        guard pageCount > 0 else { return [] }
+        guard mode == .twoPages else { return (0..<pageCount).map { [$0] } }
+        var result: [[Int]] = []
+        var page = 0
+        if coverAlone {
+            result.append([0])
+            page = 1
+        }
+        while page < pageCount {
+            result.append(page + 1 < pageCount ? [page, page + 1] : [page])
+            page += 2
+        }
+        return result
+    }
+
+    /// Ordnet `spreads` (Seitenindizes in `pageSizes`) untereinander an: Seiten einer
+    /// Zeile nebeneinander und vertikal zentriert, jede Zeile zentriert in der Breite
+    /// der breitesten Zeile plus Rand.
+    init(pageSizes: [CGSize], spreads: [[Int]]) {
         self.pageSizes = pageSizes
-        self.width = width
-        self.displayScale = displayScale
+        let spreads = spreads.map { $0.filter { pageSizes.indices.contains($0) } }.filter { !$0.isEmpty }
+        self.spreads = spreads
         let margin = Self.margin
-        let widest = pageSizes.map(\.width).max() ?? 0
-        let available = width - 2 * margin
-        let scale: CGFloat = widest > 0 && available > 0 ? available / widest : 0
-        layoutScale = scale
-        renderScale = min(Self.rounded(scale * displayScale), Self.maxRenderScale)
-
-        var frames: [CGRect] = []
-        frames.reserveCapacity(pageSizes.count)
+        let rowSizes = spreads.map { row -> CGSize in
+            let sizes = row.map { Self.usable(pageSizes[$0]) }
+            let width = sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * margin
+            return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
+        }
+        let contentWidth = (rowSizes.map(\.width).max() ?? 0) + 2 * margin
+        var frames: [Int: CGRect] = [:]
+        var rows: [CGRect] = []
+        rows.reserveCapacity(spreads.count)
         var y = margin
-        for size in pageSizes {
-            let pageWidth = size.width * scale
-            let pageHeight = size.height * scale
-            frames.append(CGRect(x: (width - pageWidth) / 2, y: y, width: pageWidth, height: pageHeight))
-            y += pageHeight + margin
+        for (row, size) in zip(spreads, rowSizes) {
+            var x = (contentWidth - size.width) / 2
+            rows.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            for page in row {
+                let pageSize = Self.usable(pageSizes[page])
+                frames[page] = CGRect(
+                    x: x, y: y + (size.height - pageSize.height) / 2,
+                    width: pageSize.width, height: pageSize.height)
+                x += pageSize.width + margin
+            }
+            y += size.height + margin
         }
         pageFrames = frames
-        contentHeight = pageSizes.isEmpty ? 0 : y
+        self.rows = rows
+        contentSize = spreads.isEmpty ? .zero : CGSize(width: contentWidth, height: y)
     }
 
-    /// Ob Kacheln aus `other` in diesem Layout passen: gleiche Render-Skala und, ist
-    /// sie begrenzt, auch gleiche Layout-Skala (sonst ändern sich die Rahmen).
-    func tilesMatch(_ other: TileLayout) -> Bool {
-        renderScale == other.renderScale
-            && (renderScale < Self.maxRenderScale || layoutScale == other.layoutScale)
+    /// Seitenmaß für das Layout: nicht endliche oder negative Werte zählen als 0.
+    private static func usable(_ size: CGSize) -> CGSize {
+        CGSize(
+            width: size.width.isFinite ? max(0, size.width) : 0,
+            height: size.height.isFinite ? max(0, size.height) : 0)
     }
+
+    // MARK: Skalen
 
     /// Auf Tausendstel gerundet, damit kleine Rechenfehler keine neue Generation auslösen.
     static func rounded(_ scale: CGFloat) -> CGFloat {
         (scale * 1000).rounded() / 1000
     }
 
+    /// Pixel je PDF-Punkt bei `zoom` und `displayScale`, auf Tausendstel gerundet und
+    /// höchstens 64; 0 bei unbrauchbaren Werten.
+    static func renderScale(zoom: CGFloat, displayScale: CGFloat) -> CGFloat {
+        let scale = zoom * displayScale
+        guard scale.isFinite, scale > 0 else { return 0 }
+        return min(rounded(scale), maxRenderScale)
+    }
+
+    /// Skala einer Vorschau: die längere Kante hat höchstens 512 Pixel (abgerundet auf
+    /// Tausendstel, höchstens 64); 0 bei unbrauchbarem Maß.
+    static func previewScale(pageSize: CGSize) -> CGFloat {
+        let longer = max(pageSize.width, pageSize.height)
+        guard longer.isFinite, longer > 0 else { return 0 }
+        return min((previewPixels / longer * 1000).rounded(.down) / 1000, maxRenderScale)
+    }
+
+    /// Zoom, bei dem die breiteste Zeile samt Rand die Breite von `viewport` füllt.
+    func fitWidthZoom(viewport: CGSize) -> CGFloat {
+        guard contentSize.width > 0, viewport.width > 0 else { return 1 }
+        return ViewSettings.clamp(viewport.width / contentSize.width)
+    }
+
+    /// Zoom, bei dem Zeile `row` samt Rand ganz in `viewport` passt.
+    func fitPageZoom(viewport: CGSize, row: Int) -> CGFloat {
+        guard rows.indices.contains(row), viewport.width > 0, viewport.height > 0 else { return 1 }
+        let frame = rows[row]
+        let width = frame.width + 2 * Self.margin
+        let height = frame.height + 2 * Self.margin
+        guard width > 0, height > 0 else { return 1 }
+        return ViewSettings.clamp(min(viewport.width / width, viewport.height / height))
+    }
+
+    // MARK: Kacheln
+
     /// Raster einer Seite von `pageSize` Punkten bei `renderScale` Pixeln je Punkt:
-    /// Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner. Der Rahmen in
-    /// Punkten auf dem Bildschirm ist der Pixelausschnitt mal `layoutScale / renderScale`
-    /// (ohne Begrenzung der Render-Skala also Pixel durch Bildschirmskala). Mit `area`
-    /// (Punkte relativ zur Seite) nur die Zeilen und Spalten, die sie berühren können.
+    /// Kacheln von 512 Pixeln, am rechten und unteren Rand kleiner, Rahmen in Punkten
+    /// der Seite (Pixel durch `renderScale`). Mit `area` (Punkte relativ zur Seite) nur
+    /// die Zeilen und Spalten, die sie berühren können.
     static func tiles(
-        page: Int, pageSize: CGSize, renderScale: CGFloat, layoutScale: CGFloat,
-        within area: CGRect? = nil
+        page: Int, pageSize: CGSize, renderScale: CGFloat, within area: CGRect? = nil
     ) -> [TileSpec] {
         let width = (pageSize.width * renderScale).rounded()
         let height = (pageSize.height * renderScale).rounded()
-        guard width.isFinite, height.isFinite, width >= 1, height >= 1, layoutScale > 0,
-            renderScale > 0, width <= CGFloat(Int32.max), height <= CGFloat(Int32.max)
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1, renderScale > 0,
+            width <= CGFloat(Int32.max), height <= CGFloat(Int32.max)
         else { return [] }
         let pixelWidth = Int(width)
         let pixelHeight = Int(height)
         let edge = tilePixels
         let columns = (pixelWidth + edge - 1) / edge
         let rows = (pixelHeight + edge - 1) / edge
-        let pointsPerPixel = layoutScale / renderScale
+        let pointsPerPixel = 1 / renderScale
         var columnRange = 0..<columns
         var rowRange = 0..<rows
         if let area {
@@ -129,6 +194,20 @@ struct TileLayout: Equatable, Sendable {
         return result
     }
 
+    /// Die ganze Seite in einem Bild bei `previewScale(pageSize:)`; nil bei unbrauchbarem Maß.
+    static func preview(page: Int, pageSize: CGSize) -> (spec: TileSpec, scale: CGFloat)? {
+        let scale = previewScale(pageSize: pageSize)
+        guard scale > 0 else { return nil }
+        let width = (pageSize.width * scale).rounded()
+        let height = (pageSize.height * scale).rounded()
+        guard width >= 1, height >= 1 else { return nil }
+        let spec = TileSpec(
+            key: TileKey(page: page, column: -1, row: -1),
+            pixels: TilePixelRect(x: 0, y: 0, width: Int(width), height: Int(height)),
+            frame: CGRect(origin: .zero, size: pageSize))
+        return (spec, scale)
+    }
+
     /// Kachelindizes zwischen `low` und `high` (Punkte), begrenzt auf `0..<count`.
     private static func range(
         _ low: CGFloat, _ high: CGFloat, _ pointsPerPixel: CGFloat, _ count: Int
@@ -140,18 +219,18 @@ struct TileLayout: Equatable, Sendable {
         return first < last ? Int(first)..<Int(last) : nil
     }
 
-    /// Kacheln, die für `visible` gebraucht werden: alles im sichtbaren Rechteck und eine
-    /// halbe Höhe davor und danach, die nächsten zur Mitte zuerst.
-    func wantedTiles(visible: CGRect) -> [TileSpec] {
+    /// Kacheln bei `renderScale`, die für `visible` gebraucht werden: alles im sichtbaren
+    /// Rechteck und eine halbe Höhe davor und danach, die nächsten zur Mitte zuerst.
+    func wantedTiles(visible: CGRect, renderScale: CGFloat) -> [TileSpec] {
         guard renderScale > 0, !visible.isEmpty else { return [] }
         let area = visible.insetBy(dx: 0, dy: -visible.height / 2)
         let center = CGPoint(x: visible.midX, y: visible.midY)
         var wanted: [(distance: CGFloat, spec: TileSpec)] = []
         for page in pages(in: area) {
-            let origin = pageFrames[page].origin
+            guard let origin = pageFrames[page]?.origin else { continue }
             for spec in Self.tiles(
                 page: page, pageSize: pageSizes[page], renderScale: renderScale,
-                layoutScale: layoutScale, within: area.offsetBy(dx: -origin.x, dy: -origin.y))
+                within: area.offsetBy(dx: -origin.x, dy: -origin.y))
             {
                 let frame = spec.frame.offsetBy(dx: origin.x, dy: origin.y)
                 guard frame.intersects(area) else { continue }
@@ -168,45 +247,58 @@ struct TileLayout: Equatable, Sendable {
         }.map(\.spec)
     }
 
+    // MARK: Seiten und Zeilen
+
     /// Seiten, deren Rahmen `area` schneidet, in Reihenfolge.
     func pages(in area: CGRect) -> [Int] {
-        let first = firstPage(endingBelow: area.minY)
         var result: [Int] = []
-        var page = first
-        while page < pageFrames.count, pageFrames[page].minY < area.maxY {
-            if pageFrames[page].intersects(area) { result.append(page) }
-            page += 1
+        var row = firstRow(endingBelow: area.minY)
+        while row < rows.count, rows[row].minY < area.maxY {
+            for page in spreads[row] where pageFrames[page]?.intersects(area) == true {
+                result.append(page)
+            }
+            row += 1
         }
         return result
     }
 
-    /// Seite unter der Mitte von `visible`, sonst die nächste; nil ohne Seiten.
-    func currentPage(visible: CGRect) -> Int? {
-        guard !pageFrames.isEmpty else { return nil }
+    /// Zeile unter der Mitte von `visible`, sonst die nächste; nil ohne Zeilen.
+    func currentRow(visible: CGRect) -> Int? {
+        guard !rows.isEmpty else { return nil }
         let y = visible.midY
         var best = 0
         var bestDistance = CGFloat.greatestFiniteMagnitude
-        let start = max(0, firstPage(endingBelow: y) - 1)
-        for page in start..<min(pageFrames.count, start + 3) {
-            let frame = pageFrames[page]
-            if frame.minY <= y, y <= frame.maxY { return page }
+        let start = max(0, firstRow(endingBelow: y) - 1)
+        for row in start..<min(rows.count, start + 3) {
+            let frame = rows[row]
+            if frame.minY <= y, y <= frame.maxY { return row }
             let distance = min(abs(frame.minY - y), abs(frame.maxY - y))
             if distance < bestDistance {
                 bestDistance = distance
-                best = page
+                best = row
             }
         }
         return best
     }
 
-    /// Erste Seite, deren Unterkante unter `y` liegt (binäre Suche, die Seiten stehen
-    /// nach y sortiert); `pageFrames.count`, wenn es keine gibt.
-    private func firstPage(endingBelow y: CGFloat) -> Int {
+    /// Erste Seite der Zeile unter der Mitte von `visible`; nil ohne Seiten.
+    func currentPage(visible: CGRect) -> Int? {
+        currentRow(visible: visible).flatMap { spreads[$0].first }
+    }
+
+    /// Zeile, die `page` enthält; nil, wenn die Seite nicht im Layout steht.
+    func row(of page: Int) -> Int? {
+        spreads.firstIndex { $0.contains(page) }
+    }
+
+    /// Erste Zeile, deren Unterkante unter `y` liegt (binäre Suche, die Zeilen stehen
+    /// nach y sortiert); `rows.count`, wenn es keine gibt.
+    private func firstRow(endingBelow y: CGFloat) -> Int {
         var low = 0
-        var high = pageFrames.count
+        var high = rows.count
         while low < high {
             let mid = (low + high) / 2
-            if pageFrames[mid].maxY <= y { low = mid + 1 } else { high = mid }
+            if rows[mid].maxY <= y { low = mid + 1 } else { high = mid }
         }
         return low
     }

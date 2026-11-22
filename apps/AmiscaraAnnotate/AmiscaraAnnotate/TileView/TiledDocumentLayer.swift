@@ -1,43 +1,64 @@
-// Ebenen der Kachelansicht: je Seite ein weißer CALayer, darin je Kachel eine
-// Unterebene mit dem Bild aus dem Kern (docs/app.md).
+// Ebenen der Kachelansicht: je Seite ein weißer CALayer, darin von unten nach oben
+// die Vorschau, die Kacheln der vorigen Skala und die aktuellen Kacheln (docs/app.md).
 import QuartzCore
 
 @MainActor
 final class TiledDocumentLayer: TileJobSource {
-    /// Wurzel aller Seiten, Ursprung oben links, so groß wie das Dokument.
+    /// Wurzel aller Seiten, Ursprung oben links, so groß wie das Dokument in PDF-Punkten.
     let root = CALayer()
 
-    /// Verzögerung, nach der eine geänderte Breite neu gerendert wird.
+    /// Verzögerung, nach der ein geänderter Zoom scharf neu gerendert wird.
     var rescaleDelay: Duration = .milliseconds(300)
+    /// Vorschauen, die im Speicher bleiben (je höchstens 512 Pixel lang).
+    static let previewLimit = 40
 
     private var document: (any TileRenderer)?
-    /// Steigt bei neuem Dokument, neuer Render-Skala oder neuer Bildschirmskala;
-    /// Kacheln einer alten Generation werden verworfen.
+    /// Steigt bei neuem Dokument und bei jedem Wechsel der Render-Skala; Kacheln einer
+    /// alten Generation werden verworfen.
     private(set) var generation = 0
     /// Rahmen der Seiten, wie gerade angezeigt.
     private(set) var layout: TileLayout?
-    /// Layout, in dessen Skala die vorhandenen Kacheln gerendert sind.
-    private var tileLayout: TileLayout?
+    /// Pixel je Punkt der vorhandenen Kacheln; 0 vor der ersten Kachel.
+    private(set) var tileScale: CGFloat = 0
+    /// Render-Skala, die Zoom und Bildschirm verlangen.
+    private var targetScale: CGFloat = 0
+    private var displayScale: CGFloat = 0
     private var visible: CGRect = .zero
+    private var prefetch: [Int] = []
+    private var liveZoom = false
     private var pages: [Int: PageLayer] = [:]
     private var tiles: [TileKey: CALayer] = [:]
-    private var wanted: [TileSpec] = []
+    private var wanted: [Wish] = []
     private var wantedKeys: Set<TileKey> = []
+    private var wantedByPage: [Int: Set<TileKey>] = [:]
     /// Kacheln, die in dieser Generation gescheitert sind; kein neuer Versuch.
     private var failed: Set<TileKey> = []
+    /// Vorschauen je Seite, die zuletzt gebrauchten am Ende von `previewOrder`.
+    private var previews: [Int: CGImage] = [:]
+    private var previewOrder: [Int] = []
+    /// Seiten, deren Vorschau gescheitert ist; sie bleiben weiß, kein neuer Versuch.
+    private var failedPreviews: Set<Int> = []
     private var rescaleTask: Task<Void, Never>?
     private lazy var queue = TileRenderQueue(source: self)
+
+    /// Ein Eintrag der Warteschlange: Vorschau einer Seite oder eine Kachel.
+    private enum Wish {
+        case preview(Int)
+        case tile(TileSpec)
+    }
 
     init() {
         root.actions = Self.noAnimations
     }
 
-    /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen.
+    /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen und Vorschauen.
     func setDocument(_ document: (any TileRenderer)?) {
         self.document = document
         layout = nil
-        tileLayout = nil
+        tileScale = 0
+        targetScale = 0
         rescaleTask?.cancel()
+        rescaleTask = nil
         generation += 1
         withoutAnimation {
             for page in pages.values { page.layer.removeFromSuperlayer() }
@@ -46,33 +67,53 @@ final class TiledDocumentLayer: TileJobSource {
         tiles = [:]
         wanted = []
         wantedKeys = []
+        wantedByPage = [:]
         failed = []
+        previews = [:]
+        previewOrder = []
+        failedPreviews = []
+        prefetch = []
     }
 
-    /// Neue Breite, Bildschirmskala oder sichtbarer Ausschnitt; gibt das Layout zurück.
-    @discardableResult
-    func update(width: CGFloat, displayScale: CGFloat, visible: CGRect) -> TileLayout? {
-        guard let document else { return nil }
+    /// Neues Layout, neuer Zoom (Bildschirmpunkte je PDF-Punkt) oder neuer Ausschnitt
+    /// (`visible` in Punkten des Dokuments). `prefetch` sind Seiten außerhalb des
+    /// Layouts, die beim Blättern als Nächstes kommen. Während `liveZoom` (Geste läuft)
+    /// werden bei neuer Skala keine Kacheln angefordert.
+    func update(
+        layout: TileLayout, displayScale: CGFloat, zoom: CGFloat, visible: CGRect,
+        prefetch: [Int] = [], liveZoom: Bool = false
+    ) {
+        guard document != nil else { return }
+        self.layout = layout
         self.visible = visible
-        if layout?.width != width || layout?.displayScale != displayScale {
-            let next = TileLayout(pageSizes: document.pageSizes, width: width, displayScale: displayScale)
-            layout = next
-            if let tileLayout, tileLayout.displayScale == displayScale, !tiles.isEmpty {
-                if next.tilesMatch(tileLayout) {
-                    // Zurück auf die Skala der Kacheln: geplantes Neurendern entfällt.
-                    rescaleTask?.cancel()
-                    rescaleTask = nil
-                    self.tileLayout = next
-                } else {
-                    // Breite geändert: alte Kacheln skaliert zeigen, neu erst nach einer Pause.
-                    scheduleRescale()
-                }
-            } else {
-                commit(next)
-            }
+        self.prefetch = prefetch
+        self.liveZoom = liveZoom
+        let target = TileLayout.renderScale(zoom: zoom, displayScale: displayScale)
+        let screenChanged = displayScale != self.displayScale
+        self.displayScale = displayScale
+        targetScale = target
+        if target == tileScale {
+            // Zurück auf die Skala der Kacheln: geplantes Neurendern entfällt.
+            rescaleTask?.cancel()
+            rescaleTask = nil
+        } else if tileScale == 0 || screenChanged {
+            commit(target)
+        } else if liveZoom {
+            // Während der Geste nur vergrößert zeigen, scharf erst nach dem Loslassen.
+            rescaleTask?.cancel()
+            rescaleTask = nil
+        } else {
+            scheduleRescale()
         }
         apply()
-        return layout
+    }
+
+    /// Die Zoom-Geste ist zu Ende: sofort in der neuen Skala rendern.
+    func zoomSettled() {
+        liveZoom = false
+        guard targetScale != tileScale, targetScale > 0 else { return }
+        commit(targetScale)
+        apply()
     }
 
     private func scheduleRescale() {
@@ -80,53 +121,103 @@ final class TiledDocumentLayer: TileJobSource {
         rescaleTask = Task { [weak self] in
             guard let delay = self?.rescaleDelay else { return }
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self, let layout = self.layout else { return }
-            self.commit(layout)
+            guard !Task.isCancelled, let self, !self.liveZoom, self.targetScale != self.tileScale
+            else { return }
+            self.commit(self.targetScale)
             self.apply()
         }
     }
 
-    /// Neue Generation: alle Kacheln weg, ab jetzt wird in der Skala von `layout` gerendert.
-    private func commit(_ layout: TileLayout) {
+    /// Neue Generation in `scale`: die Kacheln jeder Seite wandern in deren Ebene der
+    /// vorigen Skala und bleiben dort, bis die neuen sie abdecken.
+    private func commit(_ scale: CGFloat) {
         rescaleTask?.cancel()
         rescaleTask = nil
         generation += 1
-        tileLayout = layout
+        tileScale = scale
         failed = []
         withoutAnimation {
-            for tile in tiles.values { tile.removeFromSuperlayer() }
+            for page in pages.values { page.retireTiles() }
         }
         tiles = [:]
     }
 
-    /// Bringt Seiten- und Kachelebenen auf den Stand von Layout und Ausschnitt.
+    /// Bringt Seiten, Vorschauen und Kacheln auf den Stand von Layout und Ausschnitt.
     private func apply() {
-        guard let layout, let tileLayout else { return }
-        let area = visible.insetBy(dx: 0, dy: -visible.height / 2)
-        let shown = Set(layout.pages(in: area))
-        let pending = !layout.tilesMatch(tileLayout)
-        let factor = tileLayout.layoutScale > 0 ? layout.layoutScale / tileLayout.layoutScale : 1
+        guard let layout, let document else { return }
+        let pending = targetScale != tileScale
+        let sizes = document.pageSizes
+        let ordered = layout.spreads.flatMap { $0 }
+        let visiblePages = layout.pages(in: visible)
+        // Vorschauen eine Fensterhöhe voraus, mindestens zwei Seiten je Richtung.
+        var lookahead = layout.pages(in: visible.insetBy(dx: 0, dy: -visible.height))
+        if let first = lookahead.first, let last = lookahead.last,
+            let low = ordered.firstIndex(of: first), let high = ordered.firstIndex(of: last)
+        {
+            let extended = ordered[max(0, low - 2)...min(ordered.count - 1, high + 2)]
+            lookahead = Array(extended)
+        }
+        let outside = prefetch.filter { sizes.indices.contains($0) && layout.pageFrames[$0] == nil }
+        let keep = Set(lookahead).union(outside)
 
-        if pending {
-            // Bis zum neuen Rendern nichts anfordern und keine Kachel wegwerfen.
-            wanted = []
-            wantedKeys = []
+        var wishes: [Wish] = []
+        wishes += visiblePages.filter(needsPreview).map(Wish.preview)
+        var nearTiles: [TileSpec] = []
+        var farTiles: [TileSpec] = []
+        var outsideTiles: [TileSpec] = []
+        if !pending, tileScale > 0 {
+            for spec in layout.wantedTiles(visible: visible, renderScale: tileScale) {
+                let origin = layout.pageFrames[spec.key.page]?.origin ?? .zero
+                if spec.frame.offsetBy(dx: origin.x, dy: origin.y).intersects(visible) {
+                    nearTiles.append(spec)
+                } else {
+                    farTiles.append(spec)
+                }
+            }
+            // Nachbarzeilen: ein Fenster groß am oberen Rand, in der aktuellen Skala.
+            let top = CGRect(origin: .zero, size: visible.size)
+            for page in outside {
+                outsideTiles += TileLayout.tiles(
+                    page: page, pageSize: sizes[page], renderScale: tileScale, within: top)
+            }
+        }
+        wishes += nearTiles.map(Wish.tile)
+        let visibleSet = Set(visiblePages)
+        wishes += (lookahead.filter { !visibleSet.contains($0) } + outside)
+            .filter(needsPreview).map(Wish.preview)
+        wishes += farTiles.map(Wish.tile)
+        wishes += outsideTiles.map(Wish.tile)
+
+        if !pending {
+            wanted = wishes
+            let specs = nearTiles + farTiles + outsideTiles
+            wantedKeys = Set(specs.map(\.key))
+            wantedByPage = Dictionary(grouping: specs.map(\.key), by: \.page).mapValues(Set.init)
         } else {
-            wanted = layout.wantedTiles(visible: visible)
-            wantedKeys = Set(wanted.map(\.key))
+            // Bis zum neuen Rendern keine Kachel anfordern und keine wegwerfen.
+            wanted = wishes
         }
 
         withoutAnimation {
-            root.frame = CGRect(x: 0, y: 0, width: layout.width, height: layout.contentHeight)
-            for (index, page) in pages where !shown.contains(index) {
+            root.frame = CGRect(origin: .zero, size: layout.contentSize)
+            for (index, page) in pages where !keep.contains(index) {
                 page.layer.removeFromSuperlayer()
                 pages[index] = nil
                 for key in page.tileKeys { tiles[key] = nil }
             }
-            for index in shown {
-                let page = pages[index] ?? makePage(index)
-                page.layer.frame = layout.pageFrames[index]
-                page.tiles.setAffineTransform(CGAffineTransform(scaleX: factor, y: factor))
+            for index in keep {
+                let page = pages[index] ?? makePage(index, size: sizes[index])
+                if let frame = layout.pageFrames[index] {
+                    if page.layer.superlayer !== root { root.addSublayer(page.layer) }
+                    page.layer.frame = frame
+                } else {
+                    // Seite einer Nachbarzeile: vorbereitet, aber nicht eingehängt.
+                    page.layer.removeFromSuperlayer()
+                }
+                if let image = previews[index] {
+                    touchPreview(index)
+                    if page.preview.contents == nil { page.preview.contents = image }
+                }
             }
             if !pending {
                 for (key, tile) in tiles where !wantedKeys.contains(key) {
@@ -134,30 +225,65 @@ final class TiledDocumentLayer: TileJobSource {
                     tiles[key] = nil
                     pages[key.page]?.tileKeys.remove(key)
                 }
+                for index in pages.keys { dropStaleIfCovered(index) }
             }
         }
-        if !pending { queue.kick() }
+        queue.kick()
+    }
+
+    /// Entfernt die Kacheln der vorigen Skala, sobald alle gewünschten da (oder
+    /// gescheitert) sind.
+    private func dropStaleIfCovered(_ index: Int) {
+        guard targetScale == tileScale, let page = pages[index], page.hasStale else { return }
+        let missing = (wantedByPage[index] ?? []).subtracting(page.tileKeys)
+        if missing.isSubset(of: failed) { page.dropStale() }
+    }
+
+    /// Ob die Seite noch eine Vorschau braucht: keine im Speicher, keine an der Ebene
+    /// (nach dem Verdrängen aus dem Speicher) und nicht gescheitert.
+    private func needsPreview(_ index: Int) -> Bool {
+        previews[index] == nil && pages[index]?.preview.contents == nil
+            && !failedPreviews.contains(index)
+    }
+
+    // MARK: Vorschauen
+
+    private func touchPreview(_ index: Int) {
+        if let position = previewOrder.lastIndex(of: index) { previewOrder.remove(at: position) }
+        previewOrder.append(index)
+    }
+
+    private func storePreview(_ image: CGImage, page index: Int) {
+        previews[index] = image
+        touchPreview(index)
+        while previewOrder.count > Self.previewLimit {
+            let oldest = previewOrder.removeFirst()
+            previews[oldest] = nil
+        }
     }
 
     // MARK: Stand für Tests
 
-    /// Kacheln mit Bild.
+    /// Kacheln mit Bild in der aktuellen Skala.
     var renderedTiles: Set<TileKey> { Set(tiles.keys) }
-    /// Ob ein Neurendern nach geänderter Breite aussteht.
-    var isRescalePending: Bool {
-        guard let layout, let tileLayout else { return false }
-        return !layout.tilesMatch(tileLayout)
-    }
-    /// Skalierung der vorhandenen Kacheln einer Seite, nil ohne Seitenebene.
-    func tileScale(page: Int) -> CGFloat? {
-        pages[page].map { $0.tiles.affineTransform().a }
+    /// Seiten mit Vorschau im Speicher.
+    var cachedPreviews: Set<Int> { Set(previews.keys) }
+    /// Ob ein Neurendern nach geändertem Zoom aussteht.
+    var isRescalePending: Bool { targetScale != tileScale }
+    /// Ob die Seite eine Ebene mit Kacheln der vorigen Skala hat.
+    func hasStaleTiles(page: Int) -> Bool { pages[page]?.hasStale ?? false }
+    /// Ob die Seite ihre Vorschau zeigt.
+    func showsPreview(page: Int) -> Bool { pages[page]?.preview.contents != nil }
+    /// Ob es für die Seite eine Ebene gibt und ob sie im Dokument hängt.
+    func pageState(_ page: Int) -> (exists: Bool, attached: Bool) {
+        guard let layer = pages[page]?.layer else { return (false, false) }
+        return (true, layer.superlayer === root)
     }
     /// Ob die Warteschlange gerade rendert.
     var isRendering: Bool { queue.isRunning }
 
-    private func makePage(_ index: Int) -> PageLayer {
-        let page = PageLayer()
-        root.addSublayer(page.layer)
+    private func makePage(_ index: Int, size: CGSize) -> PageLayer {
+        let page = PageLayer(size: size)
         pages[index] = page
         return page
     }
@@ -165,17 +291,39 @@ final class TiledDocumentLayer: TileJobSource {
     // MARK: TileJobSource
 
     func nextTileJob() -> TileJob? {
-        guard let document, let tileLayout else { return nil }
-        guard let spec = wanted.first(where: { tiles[$0.key] == nil && !failed.contains($0.key) })
-        else { return nil }
-        return TileJob(
-            document: document, spec: spec, renderScale: tileLayout.renderScale, generation: generation)
+        guard let document else { return nil }
+        for wish in wanted {
+            switch wish {
+            case .preview(let index):
+                guard pages[index] != nil, needsPreview(index) else { continue }
+                guard let preview = TileLayout.preview(page: index, pageSize: document.pageSizes[index])
+                else {
+                    failedPreviews.insert(index)
+                    continue
+                }
+                return TileJob(
+                    document: document, spec: preview.spec, renderScale: preview.scale,
+                    generation: generation, isPreview: true)
+            case .tile(let spec):
+                guard tileScale > 0, pages[spec.key.page] != nil, tiles[spec.key] == nil,
+                    !failed.contains(spec.key)
+                else { continue }
+                return TileJob(
+                    document: document, spec: spec, renderScale: tileScale, generation: generation,
+                    isPreview: false)
+            }
+        }
+        return nil
     }
 
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob) {
+        if job.isPreview {
+            deliverPreview(result, for: job)
+            return
+        }
         let key = job.spec.key
-        guard job.generation == generation, wantedKeys.contains(key), tiles[key] == nil,
-            let page = pages[key.page], let tileLayout
+        guard job.generation == generation, job.renderScale == tileScale, wantedKeys.contains(key),
+            tiles[key] == nil, let page = pages[key.page]
         else { return }
         switch result {
         case .success(let image):
@@ -183,16 +331,35 @@ final class TiledDocumentLayer: TileJobSource {
             tile.actions = Self.noAnimations
             withoutAnimation {
                 tile.frame = job.spec.frame
-                tile.contentsScale = tileLayout.displayScale
+                tile.contentsScale = job.renderScale
                 tile.contents = image
                 page.tiles.addSublayer(tile)
+                tiles[key] = tile
+                page.tileKeys.insert(key)
+                dropStaleIfCovered(key.page)
             }
-            tiles[key] = tile
-            page.tileKeys.insert(key)
         case .failure(let error):
             failed.insert(key)
             TileRenderQueue.logger.error(
                 "Kachel \(key.page)/\(key.column)/\(key.row) gescheitert: \(String(describing: error), privacy: .public)"
+            )
+            dropStaleIfCovered(key.page)
+        }
+    }
+
+    private func deliverPreview(_ result: Result<CGImage, CoreError>, for job: TileJob) {
+        let index = job.spec.key.page
+        guard let document, job.document === document, needsPreview(index) else { return }
+        switch result {
+        case .success(let image):
+            storePreview(image, page: index)
+            if let page = pages[index] {
+                withoutAnimation { page.preview.contents = image }
+            }
+        case .failure(let error):
+            failedPreviews.insert(index)
+            TileRenderQueue.logger.error(
+                "Vorschau der Seite \(index) gescheitert: \(String(describing: error), privacy: .public)"
             )
         }
     }
@@ -214,21 +381,52 @@ final class TiledDocumentLayer: TileJobSource {
     }
 }
 
-/// Eine weiße Seite mit einer Ebene für die Kacheln, deren Ursprung oben links
-/// liegt, damit die Skalierung beim Ändern der Breite dort ansetzt.
+/// Eine weiße Seite in PDF-Punkten mit drei Ebenen übereinander: die Vorschau, die
+/// Kacheln der vorigen Skala (`stale`) und die aktuellen Kacheln.
 @MainActor
 private final class PageLayer {
     let layer = CALayer()
-    let tiles = CALayer()
+    let preview = CALayer()
+    private(set) var tiles = CALayer()
+    private var stale: CALayer?
     var tileKeys: Set<TileKey> = []
 
-    init() {
+    var hasStale: Bool { stale != nil }
+
+    init(size: CGSize) {
         layer.backgroundColor = CGColor(gray: 1, alpha: 1)
         layer.masksToBounds = true
         layer.actions = TiledDocumentLayer.noAnimations
-        tiles.anchorPoint = .zero
-        tiles.position = .zero
-        tiles.actions = TiledDocumentLayer.noAnimations
+        layer.bounds = CGRect(origin: .zero, size: size)
+        preview.actions = TiledDocumentLayer.noAnimations
+        preview.frame = layer.bounds
+        layer.addSublayer(preview)
+        Self.configure(tiles, size: size)
         layer.addSublayer(tiles)
+    }
+
+    /// Neue Skala: vorhandene Kacheln werden die Ebene der vorigen Skala; ohne Kacheln
+    /// bleibt die bisherige stehen.
+    func retireTiles() {
+        guard !tileKeys.isEmpty else { return }
+        stale?.removeFromSuperlayer()
+        stale = tiles
+        let next = CALayer()
+        Self.configure(next, size: layer.bounds.size)
+        layer.insertSublayer(next, above: tiles)
+        tiles = next
+        tileKeys = []
+    }
+
+    func dropStale() {
+        stale?.removeFromSuperlayer()
+        stale = nil
+    }
+
+    private static func configure(_ container: CALayer, size: CGSize) {
+        container.actions = TiledDocumentLayer.noAnimations
+        container.anchorPoint = .zero
+        container.position = .zero
+        container.bounds = CGRect(origin: .zero, size: size)
     }
 }
