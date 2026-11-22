@@ -9,6 +9,7 @@ import AppKit
 struct DocumentCanvas: NSViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
+    let style: TileStyle
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
 
@@ -23,7 +24,7 @@ struct DocumentCanvas: NSViewRepresentable {
     func updateNSView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings)
+        view.show(document, settings: settings, style: style)
     }
 }
 
@@ -77,8 +78,11 @@ final class CanvasScrollView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument und Einstellungen aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings) {
+    /// Dokument, Einstellungen und Farben aus SwiftUI.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+        if controller.setStyle(style) {
+            backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
+        }
         if controller.setDocument(document, settings: settings) {
             relayout(anchor: .top)
             window?.makeFirstResponder(self)
@@ -314,6 +318,7 @@ import UIKit
 struct DocumentCanvas: UIViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
+    let style: TileStyle
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
 
@@ -328,7 +333,7 @@ struct DocumentCanvas: UIViewRepresentable {
     func updateUIView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings)
+        view.show(document, settings: settings, style: style)
     }
 }
 
@@ -365,8 +370,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument und Einstellungen aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings) {
+    /// Dokument, Einstellungen und Farben aus SwiftUI.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+        if controller.setStyle(style) {
+            backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
+        }
         if controller.setDocument(document, settings: settings) {
             relayout(anchor: .top)
             if window != nil { becomeFirstResponder() }

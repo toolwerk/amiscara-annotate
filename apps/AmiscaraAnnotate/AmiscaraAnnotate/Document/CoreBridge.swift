@@ -89,18 +89,41 @@ final class CoreDocument: TileRenderer {
         self.pageSizes = pageSizes
     }
 
-    /// Rendert eine Kachel außerhalb des Main Actors. `rect` in Pixeln der mit
-    /// `scale` (Pixel je Punkt) skalierten Seite.
+    /// Rendert eine Kachel außerhalb des Main Actors, eingefärbt in `style`. `rect` in
+    /// Pixeln der mit `scale` (Pixel je Punkt) skalierten Seite.
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle)
+        async throws(CoreError) -> CGImage
+    {
+        try await render(page: page, rect: rect, scale: scale, style: Self.pageStyle(style))
+    }
+
+    /// Wie oben in den Farben des PDFs; der Stift-Spike rendert mit seiner eigenen Kopie
+    /// der Kachelansicht nur so.
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {
+        try await render(page: page, rect: rect, scale: scale, style: .normal)
+    }
+
+    private static func pageStyle(_ style: TileStyle) -> PageStyle {
+        switch style {
+        case .normal: .normal
+        case .sepia: .sepia
+        case .night: .night
+        }
+    }
+
+    private func render(page: Int, rect: TilePixelRect, scale: Double, style: PageStyle)
+        async throws(CoreError) -> CGImage
+    {
         let document = document
         let result = await Task.detached(priority: .userInitiated) {
             () -> Result<CGImage, CoreError> in
             do {
-                let tile = try document.renderTile(
+                let tile = try document.renderTileStyled(
                     request: TileRequest(
                         page: UInt32(page), x: UInt32(rect.x), y: UInt32(rect.y),
                         width: UInt32(rect.width), height: UInt32(rect.height),
-                        scale: Float(scale)))
+                        scale: Float(scale)),
+                    style: style)
                 return Self.image(of: tile).map(Result.success)
                     ?? .failure(.other("Kachel ergibt kein Bild"))
             } catch {
