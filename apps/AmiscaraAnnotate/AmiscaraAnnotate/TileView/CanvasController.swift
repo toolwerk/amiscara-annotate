@@ -11,6 +11,11 @@ final class CanvasController {
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
     var onUserZoom: (CGFloat) -> Void = { _ in }
+    /// Lesestelle: Seite oben im Ausschnitt und Oberkante des Ausschnitts in ihr (in
+    /// Höhen der Seite), gemeldet außerhalb des Updates von SwiftUI.
+    var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
+    /// Kleinste Änderung der Stelle in der Seite, die gemeldet wird.
+    static let positionStep: CGFloat = 0.005
 
     private(set) var settings = ViewSettings()
     /// Layout der Ansicht: fortlaufend alle Zeilen, geblättert nur die aktuelle.
@@ -31,6 +36,11 @@ final class CanvasController {
     private var lastZoom: CGFloat?
     /// Zoom einer Geste, den das Modell noch nicht gemeldet hat, und der Zoom davor.
     private var gestureZoom: (before: ZoomMode, zoom: ZoomMode)?
+    /// Lesestelle, an die das neue Dokument noch gescrollt werden muss; solange sie
+    /// aussteht, wird keine Stelle gemeldet.
+    private(set) var pendingStart: (page: Int, offset: CGFloat)?
+    /// Zuletzt gemeldete Lesestelle.
+    private(set) var reportedPosition: (page: Int, offset: CGFloat)?
 
     /// Ergebnis neuer Einstellungen für die Scroll-Ansicht.
     enum Change {
@@ -46,18 +56,46 @@ final class CanvasController {
     /// Erste Seite der aktuellen Zeile.
     var currentPage: Int { spreads.indices.contains(row) ? spreads[row].first ?? 0 : 0 }
 
-    /// Neues Dokument mit `settings`; false, wenn es dasselbe ist.
-    func setDocument(_ document: any TileRenderer, settings: ViewSettings) -> Bool {
+    /// Neues Dokument mit `settings`, mit `start` an einer gemerkten Lesestelle; false,
+    /// wenn es dasselbe ist. Die Scroll-Ansicht scrollt dann mit `.position` dorthin.
+    func setDocument(
+        _ document: any TileRenderer, settings: ViewSettings,
+        start: (page: Int, offset: CGFloat)? = nil
+    ) -> Bool {
         guard document !== self.document else { return false }
         self.document = document
         self.settings = settings
         lastPage = nil
         lastZoom = nil
         gestureZoom = nil
+        reportedPosition = nil
         row = 0
         tiled.setDocument(document)
-        rebuild(keeping: 0)
+        rebuild(keeping: start?.page ?? 0)
+        pendingStart = start
         return true
+    }
+
+    /// Wohin die Scroll-Ansicht nach `setDocument` scrollt: zur Lesestelle oder nach oben.
+    var startAnchor: CanvasAnchor {
+        pendingStart.map { .position(page: $0.page, offset: $0.offset) } ?? .top
+    }
+
+    /// Oberkante des Ausschnitts in Punkten des Dokuments für die Stelle `offset` (in
+    /// Höhen der Seite) in `page`; bei 0 mit dem Rand darüber wie `.top`. nil, wenn die
+    /// Seite nicht im Layout steht.
+    func top(page: Int, offset: CGFloat) -> CGFloat? {
+        guard let frame = layout?.pageFrames[page] else { return nil }
+        guard offset > 0 else { return frame.minY - TileLayout.margin }
+        return frame.minY + min(offset, 1) * frame.height
+    }
+
+    /// Die Scroll-Ansicht steht an der Lesestelle: ab jetzt wird die Stelle gemeldet.
+    /// Die Zeile folgt danach wieder der Mitte des Ausschnitts wie vor dem Schließen.
+    func startApplied() {
+        guard pendingStart != nil else { return }
+        pendingStart = nil
+        holdAnchor = false
     }
 
     /// Neue Farben der Seiten; false, wenn sie gleich bleiben. Die Kacheln werden neu
@@ -91,6 +129,8 @@ final class CanvasController {
         let page = currentPage
         settings = next
         guard layoutChanged else { return .zoom }
+        // Neu angeordnet gilt die Lesestelle nicht mehr, die Seite bleibt.
+        pendingStart = nil
         rebuild(keeping: spreads.indices.contains(row) && spreads[row].contains(anchorPage) ? anchorPage : page)
         return .layout
     }
@@ -137,14 +177,20 @@ final class CanvasController {
         let next = min(max(row + delta, 0), spreads.count - 1)
         guard next != row else { return false }
         row = next
+        pendingStart = nil
         rebuild(keeping: currentPage)
         return true
     }
 
-    /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
-    func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
+    /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt. Die
+    /// Lesestelle rechnet mit der Oberkante `visible.minY + topInset`, damit sie dieselbe
+    /// ist, an die die Scroll-Ansicht mit `.position` scrollt.
+    func viewportChanged(
+        displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool, topInset: CGFloat = 0
+    ) {
         guard let layout else { return }
-        if !isPaged, let current = layout.currentRow(visible: visible), current != row {
+        // Bis die Lesestelle angewandt ist, bleibt ihre Zeile die aktuelle.
+        if !isPaged, pendingStart == nil, let current = layout.currentRow(visible: visible), current != row {
             if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
                 // Die Zeile der Ankerseite ist noch zu sehen: sie bleibt.
             } else {
@@ -156,6 +202,7 @@ final class CanvasController {
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
             prefetch: neighbors(), liveZoom: liveZoom)
+        reportPosition(layout: layout, top: visible.minY + topInset, x: visible.minX)
         let page = currentPage
         guard page != lastPage || zoom != lastZoom else { return }
         lastPage = page
@@ -163,6 +210,23 @@ final class CanvasController {
         // Nicht mitten im Update von SwiftUI den Zustand ändern.
         let onViewChange = onViewChange
         Task { onViewChange(page, zoom) }
+    }
+
+    /// Meldet die Lesestelle: die Seite an der Oberkante des Ausschnitts (geblättert die
+    /// erste der Zeile) und die Oberkante in ihr, bei neuer Seite oder einer Änderung ab
+    /// `positionStep`.
+    private func reportPosition(layout: TileLayout, top: CGFloat, x: CGFloat) {
+        guard pendingStart == nil,
+            let page = layout.currentPage(visible: CGRect(x: x, y: top, width: 0, height: 0)),
+            let frame = layout.pageFrames[page], frame.height > 0
+        else { return }
+        let offset = min(max((top - frame.minY) / frame.height, 0), 1)
+        if let last = reportedPosition, last.page == page, abs(last.offset - offset) <= Self.positionStep {
+            return
+        }
+        reportedPosition = (page: page, offset: offset)
+        let onPositionChange = onPositionChange
+        Task { onPositionChange(page, offset) }
     }
 
     /// Die Zoom-Geste ist zu Ende.
@@ -201,4 +265,6 @@ enum CanvasAnchor {
     case top
     /// Unterkante der aktuellen Zeile (rückwärts geblättert per Scrollgeste).
     case bottom
+    /// Gemerkte Lesestelle: Oberkante des Ausschnitts `offset` Seitenhöhen in `page`.
+    case position(page: Int, offset: CGFloat)
 }
