@@ -16,6 +16,11 @@ final class CanvasController {
     private(set) var settings = ViewSettings()
     /// Layout der Ansicht: fortlaufend alle Zeilen, geblättert nur die aktuelle.
     private(set) var layout: TileLayout?
+    /// Alle Zeilen; daraus kommen die Fit-Zooms, damit sie beim Blättern gleich bleiben
+    /// und die vorab gerenderten Nachbarseiten in der richtigen Skala vorliegen.
+    private var fullLayout: TileLayout?
+    /// Seite, die beim Wechsel der Ansicht bleibt (etwa Seite 3 aus 2|3).
+    private var anchorPage = 0
     /// Aktuelle Zeile in `spreads`.
     private(set) var row = 0
     private var spreads: [[Int]] = []
@@ -57,16 +62,16 @@ final class CanvasController {
         let page = currentPage
         settings = next
         guard layoutChanged else { return .zoom }
-        rebuild(keeping: page)
+        rebuild(keeping: spreads.indices.contains(row) && spreads[row].contains(anchorPage) ? anchorPage : page)
         return .layout
     }
 
     /// Zoom, den die Einstellung bei `viewport` (sichtbare Fläche in Bildschirmpunkten) verlangt.
     func targetZoom(viewport: CGSize) -> CGFloat? {
-        guard let layout else { return nil }
+        guard let layout = fullLayout else { return nil }
         switch settings.zoom {
         case .fitWidth: return layout.fitWidthZoom(viewport: viewport)
-        case .fitPage: return layout.fitPageZoom(viewport: viewport, row: isPaged ? 0 : row)
+        case .fitPage: return layout.fitPageZoom(viewport: viewport)
         case .free(let zoom): return ViewSettings.clamp(zoom)
         }
     }
@@ -104,7 +109,10 @@ final class CanvasController {
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
-        if !isPaged, let current = layout.currentRow(visible: visible) { row = current }
+        if !isPaged, let current = layout.currentRow(visible: visible), current != row {
+            row = current
+            anchorPage = currentPage
+        }
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
             prefetch: neighbors(), liveZoom: liveZoom)
@@ -135,10 +143,13 @@ final class CanvasController {
         spreads = TileLayout.spreads(
             pageCount: sizes.count, mode: settings.mode, coverAlone: settings.coverAlone)
         row = spreads.firstIndex { $0.contains(page) } ?? 0
+        anchorPage = page
+        let full = TileLayout(pageSizes: sizes, spreads: spreads)
+        fullLayout = full
         if isPaged, spreads.indices.contains(row) {
             layout = TileLayout(pageSizes: sizes, spreads: [spreads[row]])
         } else {
-            layout = TileLayout(pageSizes: sizes, spreads: spreads)
+            layout = full
         }
     }
 }
@@ -373,12 +384,12 @@ final class CanvasScrollView: NSScrollView {
             guard abs(gestureDistance) >= Self.flipDistance else { return }
             gestureFlipped = true
             ignoreMomentum = true
-            flip(by: forward ? 1 : -1, anchor: forward ? .top : .bottom)
+            flip(by: forward ? 1 : -1, anchor: forward || !vertical ? .top : .bottom)
         } else {
             let now = ProcessInfo.processInfo.systemUptime
             guard now - lastWheelFlip >= Self.wheelInterval else { return }
             lastWheelFlip = now
-            flip(by: forward ? 1 : -1, anchor: forward ? .top : .bottom)
+            flip(by: forward ? 1 : -1, anchor: forward || !vertical ? .top : .bottom)
         }
     }
 
@@ -440,6 +451,13 @@ final class CanvasDocumentView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         onBackingChange()
+    }
+
+    /// Ein Klick in die Seite gibt der Scroll-Ansicht den Fokus zurück, für die Tasten
+    /// zum Blättern.
+    override func mouseDown(with event: NSEvent) {
+        if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
+        super.mouseDown(with: event)
     }
 }
 

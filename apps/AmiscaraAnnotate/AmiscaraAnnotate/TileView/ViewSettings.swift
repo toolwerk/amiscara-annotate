@@ -18,7 +18,7 @@ enum ViewMode: String, CaseIterable, Sendable {
 enum ZoomMode: Equatable, Sendable {
     /// Die breiteste Zeile füllt die Fensterbreite.
     case fitWidth
-    /// Die aktuelle Zeile passt ganz ins Fenster.
+    /// Jede Zeile passt ganz ins Fenster (gerechnet mit der breitesten und der höchsten).
     case fitPage
     /// Fester Wert aus Geste, Menü oder Tastatur.
     case free(CGFloat)

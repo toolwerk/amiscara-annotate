@@ -164,15 +164,21 @@ final class TileLayoutTests: XCTestCase {
         let layout = continuous([letter, letter])
         XCTAssertEqual(layout.fitWidthZoom(viewport: CGSize(width: 1288, height: 500)), 2, accuracy: 1e-9)
         // Ganze Seite: die Höhe begrenzt (824 pt mit Rand).
-        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 2000, height: 412), row: 1), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 2000, height: 412)), 0.5, accuracy: 1e-9)
         // Die Breite begrenzt.
-        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 322, height: 5000), row: 0), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 322, height: 5000)), 0.5, accuracy: 1e-9)
+        // Gemischte Zeilen: die breiteste und die höchste zählen, für jede Zeile gleich.
+        let mixed = TileLayout(
+            pageSizes: [CGSize(width: 792, height: 612), letter, letter], spreads: [[0], [1, 2]])
+        XCTAssertEqual(
+            mixed.fitPageZoom(viewport: CGSize(width: 1272, height: 10_000)), 1, accuracy: 1e-9)
+        XCTAssertEqual(mixed.fitPageZoom(viewport: CGSize(width: 10_000, height: 412)), 0.5, accuracy: 1e-9)
         // In den Grenzen des Zooms.
         XCTAssertEqual(layout.fitWidthZoom(viewport: CGSize(width: 10, height: 10)), 0.1)
         XCTAssertEqual(layout.fitWidthZoom(viewport: CGSize(width: 99_999, height: 10)), 8)
         // Ohne Platz oder Zeile: 1.
         XCTAssertEqual(layout.fitWidthZoom(viewport: .zero), 1)
-        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 500, height: 500), row: 9), 1)
+        XCTAssertEqual(continuous([]).fitPageZoom(viewport: CGSize(width: 500, height: 500)), 1)
     }
 
     // MARK: Ausschnitt

@@ -137,12 +137,12 @@ struct TileLayout: Equatable, Sendable {
         return ViewSettings.clamp(viewport.width / contentSize.width)
     }
 
-    /// Zoom, bei dem Zeile `row` samt Rand ganz in `viewport` passt.
-    func fitPageZoom(viewport: CGSize, row: Int) -> CGFloat {
-        guard rows.indices.contains(row), viewport.width > 0, viewport.height > 0 else { return 1 }
-        let frame = rows[row]
-        let width = frame.width + 2 * Self.margin
-        let height = frame.height + 2 * Self.margin
+    /// Zoom, bei dem jede Zeile samt Rand ganz in `viewport` passt (breiteste und höchste
+    /// Zeile), damit der Zoom beim Scrollen und Blättern gleich bleibt.
+    func fitPageZoom(viewport: CGSize) -> CGFloat {
+        guard !rows.isEmpty, viewport.width > 0, viewport.height > 0 else { return 1 }
+        let width = (rows.map(\.width).max() ?? 0) + 2 * Self.margin
+        let height = (rows.map(\.height).max() ?? 0) + 2 * Self.margin
         guard width > 0, height > 0 else { return 1 }
         return ViewSettings.clamp(min(viewport.width / width, viewport.height / height))
     }
