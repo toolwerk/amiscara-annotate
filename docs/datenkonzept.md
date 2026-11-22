@@ -164,14 +164,18 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | `highlight`, `underline`, `strikeout`, `squiggly` | highlighting | Text | `/Highlight`, `/Underline`, `/StrikeOut`, `/Squiggly` mit `/QuadPoints` |
 | `note` | commenting | Punkt | `/Text` |
 | `textbox` | commenting | Rechteck | `/FreeText` |
-| `ink` | commenting | Striche (`aa:ink`: Punkte mit Druck und Zeit, Delta-kodiert) | `/Ink` mit `/InkList` und Erscheinungsbild |
+| `ink` | commenting | Striche (`aa:ink`: Punkte mit Druck und Zeit, Delta-kodiert, dazu eine Breite je Strich in PDF-Punkten) | `/Ink` mit `/InkList` und Erscheinungsbild |
 | `line`, `arrow`, `rect`, `ellipse`, `polygon`, `cloud` | commenting | Geometrie | `/Line`, `/Square`, `/Circle`, `/Polygon` (Wolke über `/BE`) |
 | `stamp`, `image` | commenting | Rechteck, Bild in `assets/` | `/Stamp` mit Erscheinungsbild |
 | `bookmark` | bookmarking | Seite | Gliederungseintrag nur auf Wunsch |
 | `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |
 
 Freihand wird auf dem iPad mit PencilKit gezeichnet und als Punktfolge mit
-Druck gespeichert, nicht als `PKDrawing`. So bleibt sie auf allen Plattformen
+Druck und einer Breite je Strich gespeichert, nicht als `PKDrawing`. Für den
+Stift reicht das nach dem Stift-Spike (`docs/spikes/stift.md`): Dort sahen Striche
+mit gemittelter Größe der Spitze nach dem Laden gleich aus. Die Freihand (#29)
+bestätigt das im endgültigen Format und legt fest, ob Marker und Füller zusätzlich
+Neigung, Breite oder Deckkraft je Punkt brauchen. So bleibt sie auf allen Plattformen
 les- und bearbeitbar. Es gibt nur Stiftarten, die sich auf allen Plattformen
 und beim Einbetten gleich darstellen lassen: Stift, Marker, Füller. Texturen wie
 Bleistift oder Wasserfarbe gibt es nicht.

@@ -18,6 +18,7 @@
 - [`docs/spikes/icloud.md`](docs/spikes/icloud.md): Spike zur Bibliothek in iCloud Drive, Ergebnis und Empfehlung für M4
 - [`spikes/engines/`](spikes/engines/README.md): Vergleich der PDF-Engines mit Messungen
 - [`spikes/icloud/`](spikes/icloud/README.md): Versuchs-App zum iCloud-Spike für Mac und iPad
+- [`docs/spikes/stift.md`](docs/spikes/stift.md): PencilKit über der Kachelansicht, Rückbau der Striche und Latenz; Versuchs-App in [`spikes/stift/`](spikes/stift/README.md)
 - `design/icon/`: App-Icon
 
 ## Aufbau

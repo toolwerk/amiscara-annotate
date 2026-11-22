@@ -268,6 +268,8 @@ Nach dem Ergebnis des Stift-Spikes: PencilKit auf dem iPad, Maus und Trackpad au
 
 - [ ] Freihand auf dem iPad mit Stift, auf dem Mac mit Maus
 - [ ] Gespeicherte Striche sehen nach dem Neuladen gleich aus
+- [ ] Mehrlatenz der Freihand über den Kacheln gegenüber einer reinen PencilKit-Fläche per Zeitlupe gemessen (`spikes/stift/tools/latency.py`), höchstens 5 ms, sonst Ausweg nach `docs/spikes/stift.md` umgesetzt
+- [ ] Format für Marker und Füller festgelegt (ob Neigung, Breite oder Deckkraft je Punkt nötig sind), `docs/datenkonzept.md` 5.3 nachgezogen
 
 ### M3-10 (#30) App: Werkzeugleiste, Palette und Rückgängig
 Typ: Feature · Aufwand: normal · Kurzname: werkzeugleiste · Abhängig: M3-07 · Bezug: features, konzept 7

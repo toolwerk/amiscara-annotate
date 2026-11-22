@@ -1,0 +1,106 @@
+# Versuchs-App des Stift-Spikes (#9) für das iPad, erzeugt mit xcodegen.
+# Nutzt die Kachelansicht der App unverändert mit (Pfade nach apps/AmiscaraAnnotate),
+# läuft nicht in scripts/check.sh. Das .xcodeproj bleibt aus Git.
+name: StiftSpike
+options:
+  bundleIdPrefix: net.staude
+  createIntermediateGroups: true
+  developmentLanguage: de
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  # Baut den Kern einmal, wenn das XCFramework der App fehlt (frischer Checkout).
+  postGenCommand: test -d ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 7N2W4T6UPV
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Das Skript des Kerns schreibt nach target/, was die Sandbox der Skripte verbieten würde.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # Das XCFramework hat für den Simulator nur arm64.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+aggregateTargets:
+  AnnotateFFI:
+    buildScripts:
+      - name: Build annotate-ffi
+        script: |
+          if [ ! -d "$SRCROOT/../../vendor/pdfium.xcframework" ]; then
+            echo "error: vendor/pdfium.xcframework fehlt, zuerst scripts/fetch-pdfium.sh" >&2
+            exit 1
+          fi
+          if [ "$CONFIGURATION" = "Release" ]; then profile=release; else profile=debug; fi
+          "$SRCROOT/../../scripts/build-ffi.sh" "$profile"
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(SRCROOT)/../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework
+          - $(SRCROOT)/../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
+targets:
+  StiftSpike:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - "**/.DS_Store"
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileLayout.swift
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileRenderQueue.swift
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreBridge.swift
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreError.swift
+      - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
+        optional: true
+    dependencies:
+      - target: AnnotateFFI
+      - framework: ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework
+        embed: false
+      # PDFium lädt der Kern zur Laufzeit aus Frameworks/pdfium.framework.
+      - framework: ../../vendor/pdfium.xcframework
+        link: false
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.spike-stift
+        PRODUCT_NAME: StiftSpike
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Stift-Spike
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
+          UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+  StrokeCodecTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Reine Logik ohne Host-App: Hin- und Rückweg der Striche, Zählen verpasster Bilder.
+    sources:
+      - path: Tests
+      - path: Sources/StrokeCodec.swift
+      - path: Sources/FrameGap.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.spike-stift.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  StiftSpike:
+    build:
+      targets:
+        StiftSpike: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  StrokeCodecTests:
+    build:
+      targets:
+        StrokeCodecTests: [test]
+    test:
+      config: Debug
+      targets:
+        - StrokeCodecTests
