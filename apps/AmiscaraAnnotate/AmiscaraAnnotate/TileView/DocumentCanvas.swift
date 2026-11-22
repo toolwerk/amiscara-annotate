@@ -21,6 +21,9 @@ final class CanvasController {
     private var fullLayout: TileLayout?
     /// Seite, die beim Wechsel der Ansicht bleibt (etwa Seite 3 aus 2|3).
     private var anchorPage = 0
+    /// Fortlaufend nach dem Anordnen: die Zeile der Ankerseite bleibt die aktuelle,
+    /// solange sie zu sehen ist (bei niedrigen Seiten liegt die Mitte sonst schon tiefer).
+    private var holdAnchor = false
     /// Aktuelle Zeile in `spreads`.
     private(set) var row = 0
     private var spreads: [[Int]] = []
@@ -68,9 +71,12 @@ final class CanvasController {
 
     /// Zoom, den die Einstellung bei `viewport` (sichtbare Fläche in Bildschirmpunkten) verlangt.
     func targetZoom(viewport: CGSize) -> CGFloat? {
-        guard let layout = fullLayout else { return nil }
+        guard let layout, let fullLayout else { return nil }
         switch settings.zoom {
-        case .fitWidth: return layout.fitWidthZoom(viewport: viewport)
+        // Seitenbreite über alle Zeilen, damit das Deckblatt nicht doppelt so groß wird.
+        case .fitWidth: return fullLayout.fitWidthZoom(viewport: viewport)
+        // Ganze Seite geblättert für die aktuelle Zeile, fortlaufend über alle (sonst
+        // pumpt der Zoom beim Scrollen über verschieden große Seiten).
         case .fitPage: return layout.fitPageZoom(viewport: viewport)
         case .free(let zoom): return ViewSettings.clamp(zoom)
         }
@@ -110,8 +116,13 @@ final class CanvasController {
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
         if !isPaged, let current = layout.currentRow(visible: visible), current != row {
-            row = current
-            anchorPage = currentPage
+            if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
+                // Die Zeile der Ankerseite ist noch zu sehen: sie bleibt.
+            } else {
+                holdAnchor = false
+                row = current
+                anchorPage = currentPage
+            }
         }
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
@@ -144,6 +155,7 @@ final class CanvasController {
             pageCount: sizes.count, mode: settings.mode, coverAlone: settings.coverAlone)
         row = spreads.firstIndex { $0.contains(page) } ?? 0
         anchorPage = page
+        holdAnchor = !isPaged
         let full = TileLayout(pageSizes: sizes, spreads: spreads)
         fullLayout = full
         if isPaged, spreads.indices.contains(row) {
@@ -411,6 +423,12 @@ final class CanvasScrollView: NSScrollView {
 
 /// Clip-View, die ein Dokument zentriert, das kleiner ist als der sichtbare Bereich.
 final class CenteringClipView: NSClipView {
+    /// Ein Klick neben die Seite gibt der Scroll-Ansicht den Fokus zurück.
+    override func mouseDown(with event: NSEvent) {
+        if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
+        super.mouseDown(with: event)
+    }
+
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var rect = super.constrainBoundsRect(proposedBounds)
         guard let document = documentView?.frame else { return rect }
@@ -522,6 +540,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     func show(_ document: CoreDocument, settings: ViewSettings) {
         if controller.setDocument(document, settings: settings) {
             relayout(anchor: .top)
+            if window != nil { becomeFirstResponder() }
             return
         }
         switch controller.apply(settings) {

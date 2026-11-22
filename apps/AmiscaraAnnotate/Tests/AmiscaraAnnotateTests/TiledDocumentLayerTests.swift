@@ -293,6 +293,27 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 
+    /// Scrollen bei ausstehender Skala schiebt das Neurendern nicht auf.
+    func testScrollingDoesNotPostponeRescale() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.rescaleDelay = .milliseconds(80)
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+
+        layer.update(layout: layout, displayScale: 1, zoom: 2, visible: visible)
+        for step in 1...6 {
+            try? await Task.sleep(for: .milliseconds(25))
+            layer.update(
+                layout: layout, displayScale: 1, zoom: 2,
+                visible: visible.offsetBy(dx: 0, dy: CGFloat(step)))
+        }
+        XCTAssertFalse(layer.isRescalePending)
+        XCTAssertEqual(layer.tileScale, 2)
+    }
+
     /// Zurück auf den alten Zoom vor Ablauf der Pause: kein Neurendern.
     func testZoomBackBeforeDelayKeepsTiles() async {
         let renderer = FakeRenderer(pages: 10)

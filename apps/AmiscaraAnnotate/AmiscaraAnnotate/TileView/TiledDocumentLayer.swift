@@ -39,6 +39,8 @@ final class TiledDocumentLayer: TileJobSource {
     /// Seiten, deren Vorschau gescheitert ist; sie bleiben weiß, kein neuer Versuch.
     private var failedPreviews: Set<Int> = []
     private var rescaleTask: Task<Void, Never>?
+    /// Skala, auf die `rescaleTask` wartet; Scrollen allein startet die Pause nicht neu.
+    private var scheduledScale: CGFloat?
     private lazy var queue = TileRenderQueue(source: self)
 
     /// Ein Eintrag der Warteschlange: Vorschau einer Seite oder eine Kachel.
@@ -59,6 +61,7 @@ final class TiledDocumentLayer: TileJobSource {
         targetScale = 0
         rescaleTask?.cancel()
         rescaleTask = nil
+        scheduledScale = nil
         generation += 1
         withoutAnimation {
             for page in pages.values { page.layer.removeFromSuperlayer() }
@@ -96,13 +99,15 @@ final class TiledDocumentLayer: TileJobSource {
             // Zurück auf die Skala der Kacheln: geplantes Neurendern entfällt.
             rescaleTask?.cancel()
             rescaleTask = nil
+            scheduledScale = nil
         } else if tileScale == 0 || screenChanged {
             commit(target)
         } else if liveZoom {
             // Während der Geste nur vergrößert zeigen, scharf erst nach dem Loslassen.
             rescaleTask?.cancel()
             rescaleTask = nil
-        } else {
+            scheduledScale = nil
+        } else if scheduledScale != target {
             scheduleRescale()
         }
         apply()
@@ -118,11 +123,13 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func scheduleRescale() {
         rescaleTask?.cancel()
+        scheduledScale = targetScale
         rescaleTask = Task { [weak self] in
             guard let delay = self?.rescaleDelay else { return }
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self, !self.liveZoom, self.targetScale != self.tileScale
-            else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledScale = nil
+            guard !self.liveZoom, self.targetScale != self.tileScale else { return }
             self.commit(self.targetScale)
             self.apply()
         }
@@ -133,6 +140,7 @@ final class TiledDocumentLayer: TileJobSource {
     private func commit(_ scale: CGFloat) {
         rescaleTask?.cancel()
         rescaleTask = nil
+        scheduledScale = nil
         generation += 1
         tileScale = scale
         failed = []
@@ -412,14 +420,15 @@ private final class PageLayer {
     }
 
     /// Neue Skala: vorhandene Kacheln werden die Ebene der vorigen Skala. Ohne Kacheln
-    /// bleibt die bisherige stehen, ebenso, wenn es sie noch gibt: Dann haben die
-    /// aktuellen Kacheln die Seite noch nicht abgedeckt und fallen weg.
+    /// bleibt die bisherige stehen. Gibt es sie noch (die aktuellen Kacheln hatten die
+    /// Seite noch nicht abgedeckt), bleibt die Ebene, die mehr Fläche deckt.
     func retireTiles(next: CGFloat) {
         defer { scale = next }
         guard !tileKeys.isEmpty else { return }
-        if stale != nil {
+        if let stale, Self.area(of: stale) > Self.area(of: tiles) {
             tiles.removeFromSuperlayer()
         } else {
+            stale?.removeFromSuperlayer()
             stale = tiles
             staleScale = scale
         }
@@ -434,6 +443,11 @@ private final class PageLayer {
         stale?.removeFromSuperlayer()
         stale = nil
         staleScale = nil
+    }
+
+    /// Fläche der Kacheln einer Ebene in Punkten der Seite.
+    private static func area(of container: CALayer) -> CGFloat {
+        (container.sublayers ?? []).reduce(0) { $0 + $1.frame.width * $1.frame.height }
     }
 
     private static func configure(_ container: CALayer, size: CGSize) {
