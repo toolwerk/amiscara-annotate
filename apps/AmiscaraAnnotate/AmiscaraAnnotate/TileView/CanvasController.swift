@@ -202,7 +202,7 @@ final class CanvasController {
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
             prefetch: neighbors(), liveZoom: liveZoom)
-        reportPosition(layout: layout, top: visible.minY + topInset, x: visible.minX)
+        reportPosition(layout: layout, top: visible.minY + topInset)
         let page = currentPage
         guard page != lastPage || zoom != lastZoom else { return }
         lastPage = page
@@ -215,9 +215,9 @@ final class CanvasController {
     /// Meldet die Lesestelle: die Seite an der Oberkante des Ausschnitts (geblättert die
     /// erste der Zeile) und die Oberkante in ihr, bei neuer Seite oder einer Änderung ab
     /// `positionStep`.
-    private func reportPosition(layout: TileLayout, top: CGFloat, x: CGFloat) {
+    private func reportPosition(layout: TileLayout, top: CGFloat) {
         guard pendingStart == nil,
-            let page = layout.currentPage(visible: CGRect(x: x, y: top, width: 0, height: 0)),
+            let page = layout.page(at: top),
             let frame = layout.pageFrames[page], frame.height > 0
         else { return }
         let offset = min(max((top - frame.minY) / frame.height, 0), 1)

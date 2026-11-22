@@ -178,6 +178,18 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.currentPage, 7)
     }
 
+    /// Steht die Oberkante an der Unterkante einer Seite oder im Abstand darunter (so
+    /// scrollt `.top`), zählt die nächste Seite mit Stelle 0.
+    func testTopAtGapReportsNextPage() {
+        let controller = controller()
+        for y: CGFloat in [4 * 808, 4 * 808 + 8] {
+            controller.viewportChanged(
+                displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: y, width: 644, height: 400), liveZoom: false)
+            XCTAssertEqual(controller.reportedPosition?.page, 4, "y \(y)")
+            XCTAssertEqual(controller.reportedPosition?.offset, 0, "y \(y)")
+        }
+    }
+
     /// Mit Abstand oberhalb der Scroll-Ansicht (Leisten auf dem iPad) zählt die Oberkante
     /// darunter.
     func testTopInsetMovesReportedTop() {

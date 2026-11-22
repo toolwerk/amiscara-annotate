@@ -291,6 +291,13 @@ struct TileLayout: Equatable, Sendable {
         spreads.firstIndex { $0.contains(page) }
     }
 
+    /// Erste Seite der Zeile an der Höhe `y`: die Zeile, in der `y` liegt, in einem
+    /// Abstand und an der Unterkante einer Zeile die nächste, unter der letzten die letzte.
+    func page(at y: CGFloat) -> Int? {
+        guard !rows.isEmpty else { return nil }
+        return spreads[min(firstRow(endingBelow: y), rows.count - 1)].first
+    }
+
     /// Erste Zeile, deren Unterkante unter `y` liegt (binäre Suche, die Zeilen stehen
     /// nach y sortiert); `rows.count`, wenn es keine gibt.
     private func firstRow(endingBelow y: CGFloat) -> Int {
