@@ -55,7 +55,15 @@ final class CanvasScrollView: NSScrollView {
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
     var isActive = true {
-        didSet { if isActive, !oldValue { window?.makeFirstResponder(self) } }
+        didSet {
+            guard isActive != oldValue else { return }
+            if isActive {
+                window?.makeFirstResponder(self)
+            } else if window?.firstResponder === self {
+                // Die Tasten gehören der aktiven Hälfte, auch wenn sie keine Ansicht hat.
+                window?.makeFirstResponder(nil)
+            }
+        }
     }
 
     init(controller: CanvasController) {
@@ -374,7 +382,15 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
     var isActive = true {
-        didSet { if isActive, !oldValue, window != nil { becomeFirstResponder() } }
+        didSet {
+            guard isActive != oldValue else { return }
+            if isActive {
+                if window != nil { becomeFirstResponder() }
+            } else if isFirstResponder {
+                // Die Tasten gehören der aktiven Hälfte, auch wenn sie keine Ansicht hat.
+                resignFirstResponder()
+            }
+        }
     }
 
     init(controller: CanvasController) {

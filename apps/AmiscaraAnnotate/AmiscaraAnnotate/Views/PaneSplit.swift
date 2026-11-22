@@ -14,7 +14,8 @@ struct PaneSplit: View {
     let themes: ThemeStore
     let onImport: (ImportTarget) -> Void
 
-    /// Breite der Fläche, an der die Trennlinie greift.
+    /// Breite der Fläche, an der die Trennlinie greift; sie liegt zwischen den Hälften,
+    /// nicht über ihnen, weil AppKit und UIKit dort die Klicks bekommen.
     private static let handle: CGFloat = 8
 
     var body: some View {
@@ -22,7 +23,7 @@ struct PaneSplit: View {
             GeometryReader { proxy in
                 let sideBySide = tab.axis == .sideBySide
                 let total = sideBySide ? proxy.size.width : proxy.size.height
-                let first = max(0, (total - 1) * tab.fraction)
+                let first = max(0, (total - Self.handle) * tab.fraction)
                 let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                 layout {
                     pane(tab.panes[0], index: 0)
@@ -48,22 +49,19 @@ struct PaneSplit: View {
         Rectangle()
             .fill(.separator)
             .frame(width: sideBySide ? 1 : nil, height: sideBySide ? nil : 1)
-            .overlay {
-                Color.clear
-                    .frame(width: sideBySide ? Self.handle : nil, height: sideBySide ? nil : Self.handle)
-                    .contentShape(Rectangle())
-                    #if os(macOS)
-                    .pointerStyle(sideBySide ? .columnResize : .rowResize)
-                    #endif
-                    .gesture(
-                        DragGesture(coordinateSpace: .named(PaneSplit.space))
-                            .onChanged { value in
-                                guard total > 0 else { return }
-                                let position = sideBySide ? value.location.x : value.location.y
-                                window.setFraction(Double(position / total))
-                            })
-            }
-            .zIndex(1)
+            .frame(width: sideBySide ? Self.handle : nil, height: sideBySide ? nil : Self.handle)
+            .background(.bar)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .pointerStyle(sideBySide ? .columnResize : .rowResize)
+            #endif
+            .gesture(
+                DragGesture(coordinateSpace: .named(PaneSplit.space))
+                    .onChanged { value in
+                        guard total > Self.handle else { return }
+                        let position = (sideBySide ? value.location.x : value.location.y) - Self.handle / 2
+                        window.setFraction(Double(position / (total - Self.handle)))
+                    })
             .accessibilityHidden(true)
     }
 
@@ -158,14 +156,20 @@ private struct PaneView: View {
         } else if let missing = model?.missingFile {
             ContentUnavailableView {
                 Label("Datei nicht gefunden: \(missing)", systemImage: "questionmark.folder")
+            } description: {
+                if let reason = model?.missingReason { Text(reason) }
             } actions: {
                 Button("PDF öffnen") { onImport(.pane(pane.id)) }
                     .buttonStyle(.borderedProminent)
             }
+            .contentShape(Rectangle())
             .onTapGesture { window.activate(pane.id) }
         } else if pane.file != nil {
             // Wird gerade wiederhergestellt.
             ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { window.activate(pane.id) }
         } else {
             ContentUnavailableView {
                 Label("Kein PDF geöffnet", systemImage: "doc")
@@ -173,6 +177,8 @@ private struct PaneView: View {
                 Button("PDF öffnen") { onImport(showsHeader ? .pane(pane.id) : .window) }
                     .buttonStyle(.borderedProminent)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { window.activate(pane.id) }
         }
     }
 }
