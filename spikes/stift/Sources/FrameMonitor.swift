@@ -59,8 +59,8 @@ final class FrameMonitor {
         var current = running[mode] ?? FrameStats()
         current.frames += 1
         let interval = link.targetTimestamp - link.timestamp
-        if let last, interval > 0, link.timestamp - last > 1.5 * interval {
-            current.missed += 1
+        if let last, interval > 0 {
+            current.missed += FrameGap.missed(gap: link.timestamp - last, interval: interval)
         }
         last = link.timestamp
         running[mode] = current

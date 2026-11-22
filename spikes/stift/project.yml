@@ -78,10 +78,11 @@ targets:
   StrokeCodecTests:
     type: bundle.unit-test
     platform: macOS
-    # Reine Logik ohne Host-App: Hin- und Rückweg der Striche.
+    # Reine Logik ohne Host-App: Hin- und Rückweg der Striche, Zählen verpasster Bilder.
     sources:
       - path: Tests
       - path: Sources/StrokeCodec.swift
+      - path: Sources/FrameGap.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.spike-stift.tests
