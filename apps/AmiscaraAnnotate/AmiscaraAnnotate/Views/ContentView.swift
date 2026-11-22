@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var model = DocumentModel()
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
     private var theme: PageTheme { themes.theme(for: model.filePath) }
@@ -33,6 +34,10 @@ struct ContentView: View {
             .focusedSceneValue(\.viewCommands, viewActions)
             .preferredColorScheme(theme.colorScheme)
             .onDisappear { model.close() }
+            // Lesestelle sichern, bevor die App in den Hintergrund geht oder beendet wird.
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { model.flush() }
+            }
     }
 
     private var window: some View {
@@ -55,9 +60,11 @@ struct ContentView: View {
             }
         } else if let document = model.document {
             DocumentCanvas(
-                document: document, settings: model.settings, style: theme.tileStyle,
+                document: document, settings: model.settings, start: model.start,
+                style: theme.tileStyle,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
-                onUserZoom: { zoom in model.userZoomed(zoom) }
+                onUserZoom: { zoom in model.userZoomed(zoom) },
+                onPositionChange: { page, offset in model.positionChanged(page: page, offset: offset) }
             )
             .ignoresSafeArea(edges: .bottom)
         } else {
