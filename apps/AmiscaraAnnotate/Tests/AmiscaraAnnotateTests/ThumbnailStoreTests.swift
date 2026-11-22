@@ -82,7 +82,10 @@ final class ThumbnailStoreTests: XCTestCase {
         await waitUntilIdle(queue)
         XCTAssertTrue(store.images.isEmpty)
 
-        store.request(0)
+        // Die alte Zelle verschwindet erst nach der Anfrage der neuen: das zählt nicht.
+        store.request(0, of: second)
+        store.release(0, of: first)
+        store.request(1, of: first)
         await waitUntilIdle(queue)
         XCTAssertEqual(Set(store.images.keys), [0])
         let calls = await second.calls

@@ -81,11 +81,11 @@ private struct ThumbnailList: View {
                         .id(page)
                         .onAppear {
                             visible.pages.insert(page)
-                            store.request(page)
+                            store.request(page, of: document)
                         }
                         .onDisappear {
                             visible.pages.remove(page)
-                            store.release(page)
+                            store.release(page, of: document)
                         }
                     }
                 }

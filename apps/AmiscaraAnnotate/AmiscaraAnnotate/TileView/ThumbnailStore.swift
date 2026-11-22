@@ -51,9 +51,12 @@ final class ThumbnailStore: TileJobSource {
     }
 
     /// Die Zelle der Seite ist zu sehen: Miniatur rendern, falls keine da ist. Die zuletzt
-    /// angefragte Seite kommt zuerst dran.
-    func request(_ page: Int) {
-        guard let document, document.pageSizes.indices.contains(page) else { return }
+    /// angefragte Seite kommt zuerst dran. `document` ist das Dokument der Zelle; gehört
+    /// sie zu einem anderen als dem aktuellen, zählt die Anfrage nicht.
+    func request(_ page: Int, of document: (any TileRenderer)? = nil) {
+        guard let current = self.document, document.map({ $0 === current }) ?? true,
+            current.pageSizes.indices.contains(page)
+        else { return }
         requested.removeAll { $0 == page }
         requested.append(page)
         if images[page] != nil { touch(page) }
@@ -61,7 +64,10 @@ final class ThumbnailStore: TileJobSource {
     }
 
     /// Die Zelle der Seite ist nicht mehr zu sehen; ein fertiges Bild bleibt im Speicher.
-    func release(_ page: Int) {
+    /// Die Zelle eines alten Dokuments gibt nichts frei: SwiftUI meldet ihr Verschwinden
+    /// oft erst, wenn die Zellen des neuen schon angefragt haben.
+    func release(_ page: Int, of document: (any TileRenderer)? = nil) {
+        guard let current = self.document, document.map({ $0 === current }) ?? true else { return }
         requested.removeAll { $0 == page }
     }
 
