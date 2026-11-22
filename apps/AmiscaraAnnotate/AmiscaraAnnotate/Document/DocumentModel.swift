@@ -1,4 +1,6 @@
-// Zustand eines Fensters: das offene Dokument, die aktuelle Seite und Fehler.
+// Zustand eines Fensters: das offene Dokument, Ansicht und Zoom, die aktuelle Seite
+// und Fehler.
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -9,6 +11,10 @@ final class DocumentModel {
     private(set) var fileName: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
+    /// Ansicht und Zoom des Fensters; je Dokument gemerkt werden sie mit #15.
+    var settings = ViewSettings()
+    /// Zoom, wie gerade angezeigt (Bildschirmpunkte je PDF-Punkt).
+    private(set) var zoom: CGFloat = 1
     /// Meldung zum letzten gescheiterten Öffnen; das bisherige Dokument bleibt.
     var openError: String?
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
@@ -50,11 +56,56 @@ final class DocumentModel {
             self.document = document
             fileName = url.lastPathComponent
             currentPage = 0
+            // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
+            settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
         } catch {
             if accessing { url.stopAccessingSecurityScopedResource() }
             guard attempt == opening else { return }
             openError = Self.message(for: error)
         }
+    }
+
+    // MARK: Ansicht und Zoom
+
+    func setMode(_ mode: ViewMode) {
+        settings.setMode(mode)
+    }
+
+    func setCoverAlone(_ coverAlone: Bool) {
+        settings.coverAlone = coverAlone
+    }
+
+    func zoomIn() {
+        settings.zoom = .free(ViewSettings.zoomIn(from: zoom))
+    }
+
+    func zoomOut() {
+        settings.zoom = .free(ViewSettings.zoomOut(from: zoom))
+    }
+
+    /// Originalgröße: 100 %, ein PDF-Punkt je Bildschirmpunkt.
+    func actualSize() {
+        settings.zoom = .free(1)
+    }
+
+    func fitWidth() {
+        settings.zoom = .fitWidth
+    }
+
+    func fitPage() {
+        settings.zoom = .fitPage
+    }
+
+    /// Meldung der Kachelansicht: aktuelle Seite und angezeigter Zoom.
+    func viewChanged(page: Int, zoom: CGFloat) {
+        currentPage = page
+        self.zoom = zoom
+    }
+
+    /// Eine Geste hat den Zoom gesetzt.
+    func userZoomed(_ zoom: CGFloat) {
+        settings.zoom = .free(zoom)
+        self.zoom = zoom
     }
 
     /// Fenster schließt: Dokument und Dateizugriff freigeben.

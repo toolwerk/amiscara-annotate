@@ -8,6 +8,7 @@ struct AmiscaraAnnotateApp: App {
         }
         .commands {
             OpenCommands()
+            ViewCommands()
         }
     }
 }
@@ -25,6 +26,18 @@ struct OpenCommands: Commands {
     }
 }
 
+/// Menü „Darstellung“: Ansicht und Zoom des Fensters im Vordergrund, ohne Dokument aus.
+struct ViewCommands: Commands {
+    @FocusedValue(\.viewCommands) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            ViewMenuItems(actions: actions, shortcuts: true)
+            Divider()
+        }
+    }
+}
+
 /// Zeigt den Dateidialog des Fensters im Vordergrund.
 struct OpenPDFAction {
     let action: () -> Void
@@ -33,4 +46,5 @@ struct OpenPDFAction {
 
 extension FocusedValues {
     @Entry var openPDF: OpenPDFAction?
+    @Entry var viewCommands: ViewActions?
 }

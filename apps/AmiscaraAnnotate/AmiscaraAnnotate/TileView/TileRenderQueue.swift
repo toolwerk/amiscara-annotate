@@ -13,18 +13,20 @@ protocol TileRenderer: AnyObject, Sendable {
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage
 }
 
-/// Eine Kachel, die gerendert werden soll.
+/// Eine Kachel oder Vorschau, die gerendert werden soll.
 struct TileJob: Sendable {
     let document: any TileRenderer
     let spec: TileSpec
     let renderScale: CGFloat
     let generation: Int
+    /// Vorschau der ganzen Seite statt einer Kachel; gilt über Generationen hinweg.
+    let isPreview: Bool
 }
 
 /// Liefert der Warteschlange die nächste Kachel und nimmt das Ergebnis an.
 @MainActor
 protocol TileJobSource: AnyObject {
-    /// Erste noch gewünschte Kachel ohne Bild, nil wenn nichts zu tun ist.
+    /// Erste noch gewünschte Vorschau oder Kachel ohne Bild, nil wenn nichts zu tun ist.
     func nextTileJob() -> TileJob?
     /// Ergebnis einer Kachel; die Quelle prüft Generation und Wunsch selbst.
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob)

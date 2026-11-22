@@ -64,9 +64,15 @@ actor FakeRenderer: TileRenderer {
 
 @MainActor
 final class TiledDocumentLayerTests: XCTestCase {
-    /// 644 pt bei Skala 1: Seiten 612 x 792, je 2 x 2 Kacheln, Seite i ab 16 + i * 808.
-    private let width: CGFloat = 644
+    /// Zoom 1 bei Skala 1: Seiten 612 x 792, je 2 x 2 Kacheln, Seite i ab 16 + i * 808.
     private let visible = CGRect(x: 0, y: 16 + 3 * 808, width: 644, height: 400)
+    private let previewScale = Double(TileLayout.previewScale(pageSize: CGSize(width: 612, height: 792)))
+
+    private func continuous(_ renderer: FakeRenderer) -> TileLayout {
+        TileLayout(
+            pageSizes: renderer.pageSizes,
+            spreads: TileLayout.spreads(pageCount: renderer.pageSizes.count, mode: .continuous, coverAlone: true))
+    }
 
     private func waitUntilIdle(_ layer: TiledDocumentLayer, file: StaticString = #filePath, line: UInt = #line) async {
         for _ in 0..<2000 {
@@ -86,25 +92,53 @@ final class TiledDocumentLayerTests: XCTestCase {
     }
 
     private func wantedKeys(_ layer: TiledDocumentLayer, _ visible: CGRect) -> Set<TileKey> {
-        Set(layer.layout?.wantedTiles(visible: visible).map(\.key) ?? [])
+        Set(layer.layout?.wantedTiles(visible: visible, renderScale: layer.tileScale).map(\.key) ?? [])
     }
 
-    /// Alle gewünschten Kacheln kommen, die nächste zur Mitte zuerst, nie zwei gleichzeitig.
-    func testRendersWantedTilesCenterFirstOneAtATime() async {
+    /// Aufrufe für Kacheln, ohne Vorschauen.
+    private func tileCalls(_ renderer: FakeRenderer) async -> [FakeRenderer.Call] {
+        await renderer.calls.filter { $0.scale != previewScale }
+    }
+
+    /// Vorschau der sichtbaren Seite zuerst, dann die sichtbaren Kacheln, dann die
+    /// Vorschauen im Vorlauf, dann die Kacheln im Vorlauf; nie zwei Aufrufe gleichzeitig.
+    func testPreviewBeforeTilesCenterFirstOneAtATime() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer()
         layer.setDocument(renderer)
-        let layout = layer.update(width: width, displayScale: 1, visible: visible)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
 
-        let wanted = layout?.wantedTiles(visible: visible) ?? []
+        let wanted = layout.wantedTiles(visible: visible, renderScale: 1)
         XCTAssertFalse(wanted.isEmpty)
         XCTAssertEqual(layer.renderedTiles, Set(wanted.map(\.key)))
         let calls = await renderer.calls
-        XCTAssertEqual(calls.count, wanted.count)
-        XCTAssertEqual(calls.map(\.page), wanted.map(\.key.page))
-        XCTAssertEqual(calls.map(\.rect), wanted.map(\.pixels))
-        XCTAssertTrue(calls.allSatisfy { $0.scale == 1 })
+        XCTAssertEqual(calls.first?.page, 3)
+        XCTAssertEqual(calls.first?.scale, previewScale)
+        XCTAssertEqual(calls.first?.rect, TilePixelRect(x: 0, y: 0, width: 395, height: 512))
+
+        let tiles = await tileCalls(renderer)
+        XCTAssertEqual(tiles.count, wanted.count)
+        XCTAssertTrue(tiles.allSatisfy { $0.scale == 1 })
+        XCTAssertEqual(Set(tiles.map(\.rect)), Set(wanted.map(\.pixels)))
+        // Reihenfolge: Vorschau (sichtbar), sichtbare Kacheln, Vorschauen im Vorlauf, Kacheln im Vorlauf.
+        let near = Set(
+            wanted.filter {
+                let origin = layout.pageFrames[$0.key.page]?.origin ?? .zero
+                return $0.frame.offsetBy(dx: origin.x, dy: origin.y).intersects(visible)
+            }.map { "\($0.key.page)/\($0.pixels.x)/\($0.pixels.y)" })
+        let kinds = calls.map { call -> String in
+            if call.scale == previewScale { return "Vorschau" }
+            return near.contains("\(call.page)/\(call.rect.x)/\(call.rect.y)") ? "sichtbar" : "Vorlauf"
+        }
+        let runs = kinds.reduce(into: [String]()) { runs, kind in
+            if runs.last != kind { runs.append(kind) }
+        }
+        XCTAssertEqual(runs, ["Vorschau", "sichtbar", "Vorschau", "Vorlauf"])
+        // Vorschauen eine Fensterhöhe voraus und mindestens zwei Seiten je Richtung.
+        XCTAssertEqual(layer.cachedPreviews, [0, 1, 2, 3, 4, 5])
+        XCTAssertTrue(layer.showsPreview(page: 3))
         let concurrent = await renderer.maxConcurrent
         XCTAssertEqual(concurrent, 1)
     }
@@ -113,29 +147,34 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// kommt nur noch, was am neuen Ort gebraucht wird.
     func testTileScrolledAwayDuringRenderIsDropped() async {
         let renderer = FakeRenderer(pages: 10)
-        await renderer.hold()
         let layer = TiledDocumentLayer()
         layer.setDocument(renderer)
-        layer.update(width: width, displayScale: 1, visible: visible)
-        await waitFor { await renderer.waitingCount == 1 }
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        let before = await renderer.calls.count
 
         let far = CGRect(x: 0, y: 16 + 8 * 808, width: 644, height: 400)
-        layer.update(width: width, displayScale: 1, visible: far)
+        await renderer.hold()
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 900))
+        await waitFor { await renderer.waitingCount == 1 }
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: far)
         await renderer.release()
         await waitUntilIdle(layer)
 
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, far))
-        let pages = Set(await renderer.calls.dropFirst().map(\.page))
-        XCTAssertTrue(pages.isSubset(of: Set(wantedKeys(layer, far).map(\.page))))
+        let later = await renderer.calls.dropFirst(before + 1).filter { $0.scale == 1 }
+        XCTAssertTrue(Set(later.map(\.page)).isSubset(of: Set(wantedKeys(layer, far).map(\.page))))
     }
 
-    /// Ein neues Dokument hebt die Generation; das Ergebnis des alten kommt nicht an.
+    /// Ein neues Dokument hebt die Generation und leert die Vorschauen; das Ergebnis des
+    /// alten kommt nicht an.
     func testNewDocumentDiscardsOldResult() async {
         let old = FakeRenderer(pages: 10)
         await old.hold()
         let layer = TiledDocumentLayer()
         layer.setDocument(old)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        layer.update(layout: continuous(old), displayScale: 1, zoom: 1, visible: visible)
         await waitFor { await old.waitingCount == 1 }
         let generation = layer.generation
 
@@ -143,13 +182,14 @@ final class TiledDocumentLayerTests: XCTestCase {
         await new.hold()
         layer.setDocument(new)
         XCTAssertGreaterThan(layer.generation, generation)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        layer.update(layout: continuous(new), displayScale: 1, zoom: 1, visible: visible)
 
-        // Das alte Ergebnis kommt an, während das neue Dokument schon dieselben Kacheln wünscht;
-        // die Warteschlange ruft das neue erst danach auf.
+        // Das alte Ergebnis (die Vorschau) kommt an, während das neue Dokument dieselbe
+        // wünscht; die Warteschlange ruft das neue erst danach auf.
         await old.release()
         await waitFor { await new.waitingCount == 1 }
         XCTAssertTrue(layer.renderedTiles.isEmpty)
+        XCTAssertTrue(layer.cachedPreviews.isEmpty)
         let oldCalls = await old.calls
         XCTAssertEqual(oldCalls.count, 1)
 
@@ -158,55 +198,137 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 
-    /// Neue Breite: alte Kacheln bleiben skaliert stehen, nichts wird angefordert; nach der
-    /// Pause steigt die Generation und es wird in der neuen Skala gerendert.
-    func testWidthChangeScalesOldTilesThenRerenders() async {
+    /// Neuer Zoom: die alten Kacheln bleiben, nichts wird angefordert; nach der Pause
+    /// steigt die Generation und es wird in der neuen Skala gerendert.
+    func testZoomChangeKeepsOldTilesThenRerenders() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer()
         layer.rescaleDelay = .milliseconds(50)
         layer.setDocument(renderer)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
         let before = layer.renderedTiles
         let generation = layer.generation
-        let callsBefore = await renderer.calls.count
+        let callsBefore = await tileCalls(renderer).count
 
-        // Breite 950: Layout-Skala 1,5.
-        let wide = CGRect(x: 0, y: visible.minY * 1.5, width: 950, height: 400)
-        layer.update(width: 950, displayScale: 1, visible: wide)
+        // Zoom 1,5: derselbe Mittelpunkt, zwei Drittel der Fläche.
+        let zoomed = visible.insetBy(dx: 644 / 6, dy: 400 / 6)
+        layer.update(layout: layout, displayScale: 1, zoom: 1.5, visible: zoomed)
         XCTAssertTrue(layer.isRescalePending)
         XCTAssertEqual(layer.renderedTiles, before)
-        XCTAssertEqual(layer.tileScale(page: 3) ?? 0, 1.5, accuracy: 1e-9)
         XCTAssertEqual(layer.generation, generation)
         await waitUntilIdle(layer)
-        let callsPending = await renderer.calls.count
+        let callsPending = await tileCalls(renderer).count
         XCTAssertEqual(callsPending, callsBefore)
 
         await waitFor { !layer.isRescalePending }
         await waitUntilIdle(layer)
         XCTAssertEqual(layer.generation, generation + 1)
-        XCTAssertEqual(layer.tileScale(page: 3) ?? 0, 1, accuracy: 1e-9)
-        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, wide))
+        XCTAssertEqual(layer.tileScale, 1.5)
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, zoomed))
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
         let lastScale = await renderer.calls.last?.scale
         XCTAssertEqual(lastScale, 1.5)
     }
 
-    /// Zurück auf die alte Breite vor Ablauf der Pause: kein Neurendern.
-    func testWidthBackBeforeDelayKeepsTiles() async {
+    /// Die Kacheln der vorigen Skala bleiben unter den neuen, bis diese die Seite abdecken.
+    func testStaleTilesStayUntilCovered() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
+
+        await renderer.hold()
+        layer.update(layout: layout, displayScale: 1, zoom: 2, visible: visible, liveZoom: true)
+        layer.zoomSettled()
+        await waitFor { await renderer.waitingCount == 1 }
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+        XCTAssertTrue(layer.renderedTiles.isEmpty)
+
+        // Nach einer Kachel ist die Seite noch nicht abgedeckt.
+        await renderer.release()
+        await renderer.hold()
+        await waitFor { await renderer.waitingCount == 1 }
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+        XCTAssertFalse(layer.renderedTiles.isEmpty)
+
+        await renderer.release()
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
+    /// Zweiter Zoom, bevor die Seite in der ersten neuen Skala abgedeckt ist: die
+    /// vollständige Ebene der vorigen Skala bleibt, die angefangene fällt weg.
+    func testSecondZoomKeepsCompleteStaleLayer() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+
+        await renderer.hold()
+        layer.update(layout: layout, displayScale: 1, zoom: 2, visible: visible, liveZoom: true)
+        layer.zoomSettled()
+        await waitFor { await renderer.waitingCount == 1 }
+        await renderer.release()
+        await renderer.hold()
+        await waitFor { await renderer.waitingCount == 1 }
+        XCTAssertFalse(layer.renderedTiles.isEmpty)
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+
+        layer.update(layout: layout, displayScale: 1, zoom: 3, visible: visible, liveZoom: true)
+        layer.zoomSettled()
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+        XCTAssertTrue(layer.renderedTiles.isEmpty)
+        XCTAssertEqual(layer.staleTileScale(page: 3), 1)
+        await renderer.release()
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
+    /// Scrollen bei ausstehender Skala schiebt das Neurendern nicht auf.
+    func testScrollingDoesNotPostponeRescale() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.rescaleDelay = .milliseconds(80)
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+
+        layer.update(layout: layout, displayScale: 1, zoom: 2, visible: visible)
+        for step in 1...6 {
+            try? await Task.sleep(for: .milliseconds(25))
+            layer.update(
+                layout: layout, displayScale: 1, zoom: 2,
+                visible: visible.offsetBy(dx: 0, dy: CGFloat(step)))
+        }
+        XCTAssertFalse(layer.isRescalePending)
+        XCTAssertEqual(layer.tileScale, 2)
+    }
+
+    /// Zurück auf den alten Zoom vor Ablauf der Pause: kein Neurendern.
+    func testZoomBackBeforeDelayKeepsTiles() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer()
         layer.rescaleDelay = .milliseconds(100)
         layer.setDocument(renderer)
-        // Oben im Dokument: bei beiden Breiten liegt nur Seite 0 im Vorlauf.
-        let visible = CGRect(x: 0, y: 16, width: 644, height: 400)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
         let generation = layer.generation
         let calls = await renderer.calls.count
 
-        layer.update(width: 950, displayScale: 1, visible: visible)
+        layer.update(layout: layout, displayScale: 1, zoom: 1.5, visible: visible)
         XCTAssertTrue(layer.isRescalePending)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         XCTAssertFalse(layer.isRescalePending)
         try? await Task.sleep(for: .milliseconds(200))
         await waitUntilIdle(layer)
@@ -217,33 +339,139 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 
+    /// Während der Zoom-Geste wird nichts angefordert, auch nicht nach der Pause; erst
+    /// nach dem Loslassen in der neuen Skala.
+    func testLiveZoomRequestsNothingUntilSettled() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.rescaleDelay = .milliseconds(20)
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        let generation = layer.generation
+        let calls = await renderer.calls.count
+
+        for zoom in [1.2, 1.6, 2] as [CGFloat] {
+            layer.update(layout: layout, displayScale: 1, zoom: zoom, visible: visible, liveZoom: true)
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        await waitUntilIdle(layer)
+        let during = await renderer.calls.count
+        XCTAssertEqual(during, calls)
+        XCTAssertTrue(layer.isRescalePending)
+        XCTAssertEqual(layer.generation, generation)
+
+        layer.zoomSettled()
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.generation, generation + 1)
+        let scales = Set(await tileCalls(renderer).dropFirst(calls).map(\.scale))
+        XCTAssertEqual(scales, [2])
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
+    /// Geblättert: die Seite der Nachbarzeile wird vorab gerendert, hängt aber nicht im
+    /// Dokument; nach dem Blättern hängt sie mit ihren Kacheln, ohne neuen Aufruf.
+    func testPrefetchRendersNeighborPage() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let sizes = renderer.pageSizes
+        let row = TileLayout(pageSizes: sizes, spreads: [[3]])
+        let whole = CGRect(origin: .zero, size: row.contentSize)
+        layer.update(layout: row, displayScale: 1, zoom: 1, visible: whole, prefetch: [2, 4])
+        await waitUntilIdle(layer)
+
+        XCTAssertEqual(layer.pageState(4).exists, true)
+        XCTAssertEqual(layer.pageState(4).attached, false)
+        XCTAssertEqual(layer.pageState(3).attached, true)
+        XCTAssertTrue(layer.cachedPreviews.isSuperset(of: [2, 3, 4]))
+        let neighbor = Set(TileLayout.tiles(page: 4, pageSize: sizes[4], renderScale: 1).map(\.key))
+        XCTAssertTrue(neighbor.isSubset(of: layer.renderedTiles))
+        let calls = await renderer.calls.count
+
+        let next = TileLayout(pageSizes: sizes, spreads: [[4]])
+        layer.update(layout: next, displayScale: 1, zoom: 1, visible: whole, prefetch: [3, 5])
+        XCTAssertEqual(layer.pageState(4).attached, true)
+        XCTAssertEqual(layer.pageState(3).attached, false)
+        XCTAssertTrue(neighbor.isSubset(of: layer.renderedTiles))
+        await waitUntilIdle(layer)
+        let after = await renderer.calls.dropFirst(calls)
+        XCTAssertFalse(after.contains { $0.page == 4 })
+        XCTAssertTrue(after.contains { $0.page == 5 })
+    }
+
+    /// Höchstens 40 Vorschauen im Speicher, die zuletzt gebrauchten bleiben.
+    func testPreviewCacheKeepsMostRecent() async {
+        let renderer = FakeRenderer(pages: 60)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        for page in 0..<60 {
+            let visible = CGRect(x: 0, y: 16 + CGFloat(page) * 808, width: 644, height: 400)
+            layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+            await waitUntilIdle(layer)
+            XCTAssertLessThanOrEqual(layer.cachedPreviews.count, TiledDocumentLayer.previewLimit)
+        }
+        XCTAssertEqual(layer.cachedPreviews.count, TiledDocumentLayer.previewLimit)
+        XCTAssertTrue(layer.cachedPreviews.contains(59))
+        XCTAssertFalse(layer.cachedPreviews.contains(0))
+        // Jede Vorschau wurde genau einmal gerendert.
+        let previews = await renderer.calls.filter { $0.scale == previewScale }.map(\.page)
+        XCTAssertEqual(previews.count, Set(previews).count)
+    }
+
+    /// Eine gescheiterte Vorschau bleibt weiß und wird nicht wiederholt.
+    func testFailedPreviewIsNotRetried() async {
+        let renderer = FakeRenderer(pages: 10)
+        await renderer.fail(
+            FakeRenderer.Call(page: 3, rect: TilePixelRect(x: 0, y: 0, width: 395, height: 512), scale: previewScale))
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.showsPreview(page: 3))
+        XCTAssertFalse(layer.cachedPreviews.contains(3))
+
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 1))
+        await waitUntilIdle(layer)
+        let attempts = await renderer.calls.filter { $0.page == 3 && $0.scale == previewScale }
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible.offsetBy(dx: 0, dy: 1)))
+    }
+
     /// Eine gescheiterte Kachel bleibt leer und wird in derselben Generation nicht
     /// wiederholt, in der nächsten schon.
     func testFailedTileIsNotRetriedInSameGeneration() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer()
         layer.setDocument(renderer)
-        let layout = TileLayout(pageSizes: renderer.pageSizes, width: width, displayScale: 1)
-        guard let target = layout.wantedTiles(visible: visible).first else {
+        let layout = continuous(renderer)
+        guard let target = layout.wantedTiles(visible: visible, renderScale: 1).first else {
             return XCTFail("keine Kachel")
         }
         await renderer.fail(FakeRenderer.Call(page: target.key.page, rect: target.pixels, scale: 1))
-        layer.update(width: width, displayScale: 1, visible: visible)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
         XCTAssertFalse(layer.renderedTiles.contains(target.key))
 
         // Kleiner Scroll: dieselbe Generation, die Kachel bleibt gewünscht.
-        layer.update(width: width, displayScale: 1, visible: visible.offsetBy(dx: 0, dy: 1))
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 1))
         await waitUntilIdle(layer)
-        var attempts = await renderer.calls.filter { $0.rect == target.pixels && $0.page == target.key.page }
+        var attempts = await renderer.calls.filter {
+            $0.rect == target.pixels && $0.page == target.key.page && $0.scale == 1
+        }
         XCTAssertEqual(attempts.count, 1)
 
         // Neue Generation (gleiches Raster): dieselbe Kachel wird erneut angefordert und gelingt jetzt,
         // weil der Fehler nur einmal auftritt.
         layer.setDocument(renderer)
-        layer.update(width: width, displayScale: 1, visible: visible)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
-        attempts = await renderer.calls.filter { $0.rect == target.pixels && $0.page == target.key.page }
+        attempts = await renderer.calls.filter {
+            $0.rect == target.pixels && $0.page == target.key.page && $0.scale == 1
+        }
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
