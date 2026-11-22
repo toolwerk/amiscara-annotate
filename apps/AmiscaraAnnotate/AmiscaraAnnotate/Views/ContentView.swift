@@ -68,8 +68,8 @@ struct ContentView: View {
     /// „Seite x von N · 125 %“, nil ohne Dokument.
     private var pageLabel: String? {
         guard model.pageCount > 0 else { return nil }
-        let page = String(localized: "Seite \(model.currentPage + 1) von \(model.pageCount)")
-        return "\(page) · \(Int((model.zoom * 100).rounded())) %"
+        let percent = Int((model.zoom * 100).rounded())
+        return String(localized: "Seite \(model.currentPage + 1) von \(model.pageCount) · \(percent) %")
     }
 
     /// Befehle des Menüs „Darstellung“, nil ohne Dokument.

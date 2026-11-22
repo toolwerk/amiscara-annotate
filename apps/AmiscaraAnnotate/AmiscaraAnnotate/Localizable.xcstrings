@@ -64,7 +64,7 @@
     "PDFs mit Passwort werden noch nicht unterstützt." : {
 
     },
-    "Seite %lld von %lld" : {
+    "Seite %lld von %lld · %lld %%" : {
 
     },
     "Seitenbreite" : {
