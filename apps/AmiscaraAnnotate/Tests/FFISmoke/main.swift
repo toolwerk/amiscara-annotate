@@ -65,6 +65,8 @@ do {
     guard abs(size.width - 200) < 0.5, abs(size.height - 100) < 0.5 else {
         fail("Seitengröße \(size.width) x \(size.height) statt 200 x 100")
     }
+    let outline = try document.outline()
+    guard outline.isEmpty else { fail("Gliederung mit \(outline.count) Einträgen statt leer") }
 
     let tile = try document.renderTile(
         request: TileRequest(page: 0, x: 0, y: 0, width: 200, height: 100, scale: 1))
