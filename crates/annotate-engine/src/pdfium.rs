@@ -32,6 +32,10 @@ const MAX_IMAGE_BOXES: usize = 1024;
 /// Most link annotations read per page, so a crafted PDF cannot make a click slow.
 const MAX_PAGE_LINKS: usize = 1024;
 
+/// Frame and size of each target page read during one `page_links` call, `None` if the
+/// page cannot be loaded.
+type TargetFrames = HashMap<u32, Option<(PageFrame, PageSize)>>;
+
 /// PDFium is initialised once per process. Every engine shares this instance.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 /// Serialises binding, so two engines created at the same time bind the library once.
@@ -107,10 +111,16 @@ impl PdfiumEngine {
     ///
     /// The action decides first: PDFium also reports a destination for a link to another
     /// file (`/GoToR`), which would otherwise jump inside this document.
-    fn link_target(&self, document: DocumentId, link: &PdfLink, pages: u32) -> Option<LinkTarget> {
+    fn link_target(
+        &self,
+        document: DocumentId,
+        link: &PdfLink,
+        pages: u32,
+        frames: &mut TargetFrames,
+    ) -> Option<LinkTarget> {
         match link.action() {
             Some(PdfAction::LocalDestination(action)) => {
-                self.page_target(document, &action.destination().ok()?, pages)
+                self.page_target(document, &action.destination().ok()?, pages, frames)
             }
             Some(PdfAction::Uri(action)) => {
                 let uri = action.uri().ok()?;
@@ -118,23 +128,44 @@ impl PdfiumEngine {
                 (!uri.is_empty()).then(|| LinkTarget::Uri(uri.to_owned()))
             }
             Some(_) => None,
-            None => self.page_target(document, &link.destination()?, pages),
+            None => self.page_target(document, &link.destination()?, pages, frames),
         }
     }
 
     /// Page and top left point of a destination in the document (see [`LinkTarget::Page`]).
     ///
-    /// The zoom of the destination is never used: the zoom the reader chose stays.
+    /// The zoom of the destination is never used: the zoom the reader chose stays. `frames`
+    /// keeps the frame of each target page, so a page is loaded once per call.
     fn page_target(
         &self,
         document: DocumentId,
         destination: &PdfDestination,
         pages: u32,
+        frames: &mut TargetFrames,
     ) -> Option<LinkTarget> {
         let page = u32::try_from(destination.page_index().ok()?).ok()?;
         if page >= pages {
             return None;
         }
+        let frame = frames
+            .entry(page)
+            .or_insert_with(|| {
+                self.page(document, page).ok().map(|target| {
+                    let size = PageSize {
+                        width: target.width().value,
+                        height: target.height().value,
+                    };
+                    (PageFrame::of(&target), size)
+                })
+            })
+            .as_ref();
+        let Some((frame, size)) = frame else {
+            return Some(LinkTarget::Page {
+                page,
+                left: None,
+                top: None,
+            });
+        };
         let (x, y) = match destination.view_settings() {
             Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(x, y, _)) => (x, y),
             Ok(
@@ -146,21 +177,19 @@ impl PdfiumEngine {
                 | PdfDestinationViewSettings::FitBoundsVerticallyToWindow(x),
             ) => (x, None),
             Ok(PdfDestinationViewSettings::FitPageToRectangle(rect)) => {
-                (Some(rect.left()), Some(rect.top()))
+                // Top left of the displayed rectangle: on a turned page another corner of
+                // the PDF rectangle.
+                let shown = frame.to_display(&rect);
+                let on_page = |v: f32, max: f32| v.is_finite().then(|| v.clamp(0.0, max));
+                return Some(LinkTarget::Page {
+                    page,
+                    left: on_page(shown.left, size.width),
+                    top: on_page(shown.top, size.height),
+                });
             }
             _ => (None, None),
         };
-        let (left, top) = match self.page(document, page) {
-            Ok(target) => PageFrame::of(&target).anchor(
-                x.map(|p| p.value),
-                y.map(|p| p.value),
-                PageSize {
-                    width: target.width().value,
-                    height: target.height().value,
-                },
-            ),
-            Err(_) => (None, None),
-        };
+        let (left, top) = frame.anchor(x.map(|p| p.value), y.map(|p| p.value), *size);
         Some(LinkTarget::Page { page, left, top })
     }
 }
@@ -302,6 +331,7 @@ impl PdfEngine for PdfiumEngine {
             height: page.height().value,
         };
         let mut links = Vec::new();
+        let mut frames = TargetFrames::new();
         for link in page.links().iter().take(MAX_PAGE_LINKS) {
             let Some(rect) = link
                 .rect()
@@ -310,7 +340,7 @@ impl PdfEngine for PdfiumEngine {
             else {
                 continue;
             };
-            if let Some(target) = self.link_target(document, &link, pages) {
+            if let Some(target) = self.link_target(document, &link, pages, &mut frames) {
                 links.push(PageLink { rect, target });
             }
         }
@@ -1095,10 +1125,10 @@ mod tests {
                     top: None
                 },
                 &LinkTarget::Uri("https://example.org/norm".into()),
-                // FitR 10 20 60 70 on the turned page: top left corner (10, 70).
+                // FitR 10 20 60 70 on the turned page: displayed x 20..70, y 10..60.
                 &LinkTarget::Page {
                     page: 1,
-                    left: Some(70.0),
+                    left: Some(20.0),
                     top: Some(10.0)
                 },
             ]
