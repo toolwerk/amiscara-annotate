@@ -237,4 +237,24 @@ do {
     fail("Bibliothek: \(error)")
 }
 
+// --- Lesestellen im Datenordner der App ---
+
+do {
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("amiscara-annotate-ffi-smoke-reading-\(ProcessInfo.processInfo.processIdentifier)")
+    try? FileManager.default.removeItem(at: folder)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = AnnotateReadingStore(dataFolder: folder.path)
+    guard store.position(path: "/probe.pdf") == nil else { fail("Lesestelle ohne Datei") }
+    let saved = ReadingPosition(
+        page: 39, offset: 0.5, view: .twoPages, coverAlone: false, zoom: .free(zoom: 1.5))
+    try store.setPosition(path: "/probe.pdf", position: saved)
+    let again = AnnotateReadingStore(dataFolder: folder.path)
+    guard again.position(path: "/probe.pdf") == saved else {
+        fail("Lesestelle \(String(describing: again.position(path: "/probe.pdf"))) statt \(saved)")
+    }
+} catch {
+    fail("Lesestelle: \(error)")
+}
+
 print("annotate-ffi ok: \(version)")
