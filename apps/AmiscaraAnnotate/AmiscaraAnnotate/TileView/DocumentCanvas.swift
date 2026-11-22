@@ -164,6 +164,11 @@ final class CanvasScrollView: NSScrollView {
 
     @objc private func viewportDidChange(_ note: Notification) {
         refresh()
+        // Scrollen oder ein Sprung schiebt anderes unter den Zeiger: Zeiger neu bestimmen.
+        if let window, window.isKeyWindow {
+            let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if canvas.visibleRect.contains(point) { hovered(at: point) }
+        }
     }
 
     @objc private func liveMagnifyWillStart(_ note: Notification) {
@@ -411,6 +416,9 @@ final class CanvasDocumentView: NSView {
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = event.clickCount == 1 ? convert(event.locationInWindow, from: nil) : nil
         if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
+        // Ein einfacher Klick bleibt hier, damit kein Responder darüber das Loslassen
+        // abfängt; den Fokus hat die Scroll-Ansicht schon.
+        guard mouseDownPoint == nil else { return }
         super.mouseDown(with: event)
     }
 
