@@ -38,7 +38,8 @@ final class TiledDocumentLayer: TileJobSource {
     /// Vorschauen je Seite, die zuletzt gebrauchten am Ende von `previewOrder`.
     private var previews: [Int: CGImage] = [:]
     private var previewOrder: [Int] = []
-    /// Seiten, deren Vorschau gescheitert ist; sie bleiben weiß, kein neuer Versuch.
+    /// Seiten, deren Vorschau gescheitert ist; sie zeigen ihr Papier, kein neuer Versuch
+    /// bis zum nächsten Stil.
     private var failedPreviews: Set<Int> = []
     private var rescaleTask: Task<Void, Never>?
     /// Skala, auf die `rescaleTask` wartet; Scrollen allein startet die Pause nicht neu.
