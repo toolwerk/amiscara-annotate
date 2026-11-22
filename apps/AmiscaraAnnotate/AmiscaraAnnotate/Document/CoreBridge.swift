@@ -173,23 +173,26 @@ final class CoreReadingStore: Sendable {
         #endif
     }
 
-    /// Gemerkte Stelle des Dokuments am Pfad `path`, aus dem Speicher des Kerns.
+    /// Gemerkte Stelle des Dokuments am Pfad `path`, aus dem Speicher des Kerns; wartet
+    /// auf vorher angestoßenes Speichern, damit keine ältere Stelle kommt.
     func position(for path: String) -> ReadingPlace? {
-        store.position(path: path).map(Self.position)
+        let store = store
+        return queue.sync { store.position(path: path) }.map(Self.position)
     }
 
-    /// Merkt die Stelle und schreibt die Datei außerhalb des Main Actors; ein Fehler steht
-    /// nur im Log.
-    func save(_ position: ReadingPlace, for path: String) {
+    /// Merkt die Stelle und schreibt die Datei außerhalb des Main Actors, mit `wait`
+    /// bis sie geschrieben ist (beim Beenden der App); ein Fehler steht nur im Log.
+    func save(_ position: ReadingPlace, for path: String, wait: Bool = false) {
         let store = store
         let record = Self.record(position)
-        queue.async {
+        let work: @Sendable () -> Void = {
             do {
                 try store.setPosition(path: path, position: record)
             } catch {
                 Self.logger.error("Lesestelle nicht gespeichert: \(String(describing: error), privacy: .public)")
             }
         }
+        if wait { queue.sync(execute: work) } else { queue.async(execute: work) }
     }
 
     private static func position(_ record: ReadingPosition) -> ReadingPlace {

@@ -34,10 +34,17 @@ struct ContentView: View {
             .focusedSceneValue(\.viewCommands, viewActions)
             .preferredColorScheme(theme.colorScheme)
             .onDisappear { model.close() }
-            // Lesestelle sichern, bevor die App in den Hintergrund geht oder beendet wird.
+            // Lesestelle sichern, bevor die App in den Hintergrund geht.
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { model.flush() }
             }
+            #if os(macOS)
+            // Beim Beenden mit ⌘Q kommen weder onDisappear noch scenePhase zuverlässig:
+            // die Stelle wird geschrieben, bevor der Prozess endet.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                model.flush(wait: true)
+            }
+            #endif
     }
 
     private var window: some View {

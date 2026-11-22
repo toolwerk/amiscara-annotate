@@ -157,11 +157,12 @@ final class DocumentModel {
         scheduleSave()
     }
 
-    /// Speichert die Lesestelle sofort, etwa wenn die App in den Hintergrund geht.
-    func flush() {
+    /// Speichert die Lesestelle sofort, etwa wenn die App in den Hintergrund geht; mit
+    /// `wait` steht sie danach in der Datei (beim Beenden der App).
+    func flush(wait: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
-        save()
+        save(wait: wait)
     }
 
     private func scheduleSave() {
@@ -175,12 +176,12 @@ final class DocumentModel {
         }
     }
 
-    private func save() {
+    private func save(wait: Bool = false) {
         guard let readingStore, document != nil, let path = filePath else { return }
         let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
         if let lastSaved, lastSaved.path == path, lastSaved.place == place { return }
         lastSaved = (path, place)
-        readingStore.save(place, for: path)
+        readingStore.save(place, for: path, wait: wait)
     }
 
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "reading")
