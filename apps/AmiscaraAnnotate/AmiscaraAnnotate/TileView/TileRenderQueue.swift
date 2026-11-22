@@ -8,9 +8,10 @@ import os
 protocol TileRenderer: AnyObject, Sendable {
     /// Größe jeder Seite in Punkten, Index ab 0.
     var pageSizes: [CGSize] { get }
-    /// Rendert eine Kachel außerhalb des Main Actors. `rect` in Pixeln der mit
-    /// `scale` (Pixel je Punkt) skalierten Seite.
-    func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage
+    /// Rendert eine Kachel außerhalb des Main Actors, eingefärbt in `style`. `rect` in
+    /// Pixeln der mit `scale` (Pixel je Punkt) skalierten Seite.
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle)
+        async throws(CoreError) -> CGImage
 }
 
 /// Eine Kachel oder Vorschau, die gerendert werden soll.
@@ -19,6 +20,7 @@ struct TileJob: Sendable {
     let spec: TileSpec
     let renderScale: CGFloat
     let generation: Int
+    let style: TileStyle
     /// Vorschau der ganzen Seite statt einer Kachel; gilt über Generationen hinweg.
     let isPreview: Bool
 }
@@ -62,7 +64,7 @@ final class TileRenderQueue {
                 result = .success(
                     try await job.document.renderTile(
                         page: job.spec.key.page, rect: job.spec.pixels,
-                        scale: Double(job.renderScale)))
+                        scale: Double(job.renderScale), style: job.style))
             } catch {
                 result = .failure(error)
             }

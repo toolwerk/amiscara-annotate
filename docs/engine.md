@@ -1,6 +1,6 @@
 # PDF-Engine
 
-Die Crate `annotate-engine` kapselt die PDF-Engine. Das Trait `PdfEngine` tauscht nur eigene Daten aus (Seitengröße, Kachel als RGBA-Bytes, Text mit Zeichenboxen, Suchtreffer), `PdfiumEngine` setzt es mit PDFium um. Keine andere Crate kennt PDFium.
+Die Crate `annotate-engine` kapselt die PDF-Engine. Das Trait `PdfEngine` tauscht nur eigene Daten aus (Seitengröße, Kachel als RGBA-Bytes, Text mit Zeichenboxen, Suchtreffer), `PdfiumEngine` setzt es mit PDFium um. Keine andere Crate kennt PDFium. `image_rects` liefert die Bildflächen einer Seite in Punkten der angezeigten Seite, auch Bilder in Form-XObjects (über deren Matrix in den Raum der Seite gebracht), auf die Seite beschnitten und höchstens 1024 auf der Seite; der Nachtmodus spart sie aus (`docs/app.md`, Abschnitt „Darstellung“).
 
 ## Render-Worker
 

@@ -4,6 +4,7 @@
 
 pub mod library;
 pub mod session;
+pub mod style;
 
 pub use annotate_engine::{EngineError, PageSize, Tile, TileRequest};
 pub use library::{
@@ -11,6 +12,7 @@ pub use library::{
     LibrarySnapshot, LogTail,
 };
 pub use session::{Document, Session};
+pub use style::PageStyle;
 
 /// Version of the core.
 pub fn version() -> &'static str {

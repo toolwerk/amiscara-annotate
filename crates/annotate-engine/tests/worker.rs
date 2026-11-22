@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use annotate_engine::worker::{CacheUsage, TILE_SIZE, TileRect};
 use annotate_engine::{
-    DocumentId, EngineError, JobError, PageSize, PageText, PdfEngine, Priority, RenderWorker,
+    DocumentId, EngineError, JobError, PageSize, PageText, PdfEngine, Priority, Rect, RenderWorker,
     SearchHit, SearchOptions, Tile, TileCoord, TileGrid, TileRequest, WorkerConfig, WorkerDocument,
 };
 
@@ -138,6 +138,10 @@ impl PdfEngine for TestEngine {
             height: request.height,
             rgba: vec![255; request.width as usize * request.height as usize * 4],
         })
+    }
+
+    fn image_rects(&self, _: DocumentId, _: u32) -> Result<Vec<Rect>, EngineError> {
+        Ok(vec![])
     }
 
     fn page_text(&self, _: DocumentId, page: u32) -> Result<PageText, EngineError> {

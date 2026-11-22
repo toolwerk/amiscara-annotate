@@ -4,7 +4,11 @@ import UniformTypeIdentifiers
 /// Ein Fenster: leer mit „PDF öffnen“ oder das Dokument als Kachelansicht.
 struct ContentView: View {
     @State private var model = DocumentModel()
+    @State private var themes = ThemeStore.shared
     @State private var showImporter = false
+
+    /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
+    private var theme: PageTheme { themes.theme(for: model.filePath) }
 
     var body: some View {
         NavigationStack { window }
@@ -27,6 +31,7 @@ struct ContentView: View {
                 \.openPDF, model.sessionError == nil ? OpenPDFAction { showImporter = true } : nil
             )
             .focusedSceneValue(\.viewCommands, viewActions)
+            .preferredColorScheme(theme.colorScheme)
             .onDisappear { model.close() }
     }
 
@@ -50,7 +55,7 @@ struct ContentView: View {
             }
         } else if let document = model.document {
             DocumentCanvas(
-                document: document, settings: model.settings,
+                document: document, settings: model.settings, style: theme.tileStyle,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
                 onUserZoom: { zoom in model.userZoomed(zoom) }
             )
@@ -107,6 +112,22 @@ struct ContentView: View {
             .disabled(viewActions == nil)
         }
         ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Picker("Erscheinungsbild", selection: themeSelection) {
+                    ForEach(PageTheme.allCases, id: \.self) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
+                Toggle("Nur für dieses Dokument", isOn: documentOnly)
+                    .disabled(model.filePath == nil)
+            } label: {
+                Label("Erscheinungsbild", systemImage: "circle.lefthalf.filled")
+            }
+            .help("Erscheinungsbild")
+        }
+        ToolbarItem(placement: .primaryAction) {
             Button {
                 showImporter = true
             } label: {
@@ -115,6 +136,41 @@ struct ContentView: View {
             .help("PDF öffnen (⌘O)")
             .disabled(model.sessionError != nil)
         }
+    }
+}
+
+extension ContentView {
+    /// Auswahl im Menü: ändert die Ausnahme des Dokuments, wenn es eine hat, sonst das
+    /// globale Erscheinungsbild.
+    fileprivate var themeSelection: Binding<PageTheme> {
+        let themes = themes
+        let path = model.filePath
+        return Binding(
+            get: { themes.theme(for: path) },
+            set: { theme in
+                if let path, themes.hasOverride(path) {
+                    themes.setOverride(theme, for: path)
+                } else {
+                    themes.setGlobal(theme)
+                }
+            })
+    }
+
+    /// „Nur für dieses Dokument“: an legt die Ausnahme mit dem aktuellen Erscheinungsbild
+    /// an, aus entfernt sie.
+    fileprivate var documentOnly: Binding<Bool> {
+        let themes = themes
+        let path = model.filePath
+        return Binding(
+            get: { themes.hasOverride(path) },
+            set: { on in
+                guard let path else { return }
+                if on {
+                    themes.setOverride(themes.theme(for: path), for: path)
+                } else {
+                    themes.removeOverride(path)
+                }
+            })
     }
 }
 

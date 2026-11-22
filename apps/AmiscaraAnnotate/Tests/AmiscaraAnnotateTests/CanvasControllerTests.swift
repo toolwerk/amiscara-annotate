@@ -18,6 +18,18 @@ final class CanvasControllerTests: XCTestCase {
         CGRect(x: 0, y: 16 + CGFloat(page) * 808, width: 644, height: height)
     }
 
+    /// Ein neuer Stil geht an die Ebenen, derselbe noch einmal nicht; ein neues Dokument
+    /// behält ihn.
+    func testStyleReachesLayersAndSurvivesNewDocument() {
+        let controller = controller()
+        XCTAssertFalse(controller.setStyle(.normal))
+        XCTAssertTrue(controller.setStyle(.sepia))
+        XCTAssertFalse(controller.setStyle(.sepia))
+        XCTAssertEqual(controller.tiled.style, .sepia)
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 2), settings: ViewSettings()))
+        XCTAssertEqual(controller.tiled.style, .sepia)
+    }
+
     /// Der Wechsel der Ansicht behält die Seite, auch über eine Doppelseite hinweg.
     func testModeChangeKeepsPage() {
         let controller = controller()

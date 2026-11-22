@@ -7,6 +7,7 @@ actor FakeRenderer: TileRenderer {
         var page: Int
         var rect: TilePixelRect
         var scale: Double
+        var style: TileStyle = .normal
     }
 
     nonisolated let pageSizes: [CGSize]
@@ -35,8 +36,10 @@ actor FakeRenderer: TileRenderer {
 
     var waitingCount: Int { waiting.count }
 
-    func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {
-        calls.append(Call(page: page, rect: rect, scale: scale))
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle)
+        async throws(CoreError) -> CGImage
+    {
+        calls.append(Call(page: page, rect: rect, scale: scale, style: style))
         running += 1
         maxConcurrent = max(maxConcurrent, running)
         // Suspension-Punkt, damit ein zweiter paralleler Aufruf sichtbar würde.
@@ -45,7 +48,7 @@ actor FakeRenderer: TileRenderer {
             await withCheckedContinuation { waiting.append($0) }
         }
         running -= 1
-        let call = Call(page: page, rect: rect, scale: scale)
+        let call = Call(page: page, rect: rect, scale: scale, style: style)
         if let index = failing.firstIndex(of: call) {
             failing.remove(at: index)
             throw .other("Testfehler")
@@ -474,5 +477,105 @@ final class TiledDocumentLayerTests: XCTestCase {
         }
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
+    // MARK: Stil
+
+    /// Neuer Stil ohne neues Dokument: alles wird im neuen Stil neu angefordert, die alten
+    /// Kacheln und die alte Vorschau bleiben stehen, bis die neuen da sind.
+    func testStyleChangeRerendersAndKeepsOldLayersUntilCovered() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        let wanted = wantedKeys(layer, visible)
+        let generation = layer.generation
+        let before = await renderer.calls.count
+
+        await renderer.hold()
+        layer.setStyle(.night)
+        XCTAssertEqual(layer.generation, generation + 1)
+        XCTAssertEqual(layer.pageColor(page: 3), TileStyle.night.pageColor)
+        await waitFor { await renderer.waitingCount == 1 }
+        // Bis die neuen kommen: alte Kacheln als Ebene darunter, alte Vorschau an der Seite.
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+        XCTAssertTrue(layer.renderedTiles.isEmpty)
+        XCTAssertTrue(layer.showsPreview(page: 3))
+        XCTAssertFalse(layer.showsCurrentPreview(page: 3))
+
+        await renderer.release()
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.renderedTiles, wanted)
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
+        XCTAssertTrue(layer.showsCurrentPreview(page: 3))
+        let after = await renderer.calls.dropFirst(before)
+        XCTAssertTrue(after.allSatisfy { $0.style == .night })
+        XCTAssertEqual(after.first?.page, 3)
+        XCTAssertEqual(after.first?.scale, previewScale)
+        XCTAssertEqual(after.filter { $0.scale == 1 }.count, wanted.count)
+    }
+
+    /// Derselbe Stil noch einmal fordert nichts an.
+    func testSameStyleRequestsNothing() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        layer.setStyle(.sepia)
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        let generation = layer.generation
+        let before = await renderer.calls
+        XCTAssertTrue(before.allSatisfy { $0.style == .sepia })
+
+        layer.setStyle(.sepia)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.generation, generation)
+        let after = await renderer.calls
+        XCTAssertEqual(after, before)
+    }
+
+    /// Eine Vorschau im alten Stil, die nach dem Wechsel ankommt, wird verworfen und im
+    /// neuen Stil neu angefordert.
+    func testPreviewOfOldStyleIsDropped() async {
+        let renderer = FakeRenderer(pages: 10)
+        await renderer.hold()
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 1 }
+
+        layer.setStyle(.night)
+        await renderer.release()
+        await waitUntilIdle(layer)
+        let calls = await renderer.calls
+        guard calls.count >= 2 else { return XCTFail("nur \(calls.count) Aufrufe") }
+        XCTAssertEqual(calls[0].style, .normal)
+        XCTAssertEqual(calls[1].style, .night)
+        XCTAssertEqual(calls[1].page, 3)
+        XCTAssertEqual(calls[1].scale, previewScale)
+        XCTAssertTrue(layer.showsCurrentPreview(page: 3))
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
+    /// Scheitert nach dem Wechsel die neue Vorschau, fällt die alte weg, statt im alten
+    /// Stil stehen zu bleiben.
+    func testFailedPreviewAfterStyleChangeDropsOldPreview() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertTrue(layer.showsPreview(page: 3))
+
+        await renderer.fail(
+            FakeRenderer.Call(
+                page: 3, rect: TilePixelRect(x: 0, y: 0, width: 395, height: 512), scale: previewScale,
+                style: .night))
+        layer.setStyle(.night)
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.showsPreview(page: 3))
+        XCTAssertTrue(layer.showsCurrentPreview(page: 4))
     }
 }

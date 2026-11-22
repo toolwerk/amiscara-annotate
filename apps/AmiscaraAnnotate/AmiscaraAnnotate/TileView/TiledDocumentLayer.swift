@@ -1,4 +1,4 @@
-// Ebenen der Kachelansicht: je Seite ein weißer CALayer, darin von unten nach oben
+// Ebenen der Kachelansicht: je Seite ein CALayer in der Farbe des Papiers, darin von unten nach oben
 // die Vorschau, die Kacheln der vorigen Skala und die aktuellen Kacheln (docs/app.md).
 import QuartzCore
 
@@ -13,8 +13,10 @@ final class TiledDocumentLayer: TileJobSource {
     static let previewLimit = 40
 
     private var document: (any TileRenderer)?
-    /// Steigt bei neuem Dokument und bei jedem Wechsel der Render-Skala; Kacheln einer
-    /// alten Generation werden verworfen.
+    /// Farben der Seiten; bleibt beim Wechsel des Dokuments.
+    private(set) var style: TileStyle = .normal
+    /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
+    /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
     /// Rahmen der Seiten, wie gerade angezeigt.
     private(set) var layout: TileLayout?
@@ -36,7 +38,8 @@ final class TiledDocumentLayer: TileJobSource {
     /// Vorschauen je Seite, die zuletzt gebrauchten am Ende von `previewOrder`.
     private var previews: [Int: CGImage] = [:]
     private var previewOrder: [Int] = []
-    /// Seiten, deren Vorschau gescheitert ist; sie bleiben weiß, kein neuer Versuch.
+    /// Seiten, deren Vorschau gescheitert ist; sie zeigen ihr Papier, kein neuer Versuch
+    /// bis zum nächsten Stil.
     private var failedPreviews: Set<Int> = []
     private var rescaleTask: Task<Void, Never>?
     /// Skala, auf die `rescaleTask` wartet; Scrollen allein startet die Pause nicht neu.
@@ -135,6 +138,28 @@ final class TiledDocumentLayer: TileJobSource {
         }
     }
 
+    /// Anderer Stil: alles wird neu gerendert, ohne das Dokument neu zu öffnen. Bis die
+    /// neuen Kacheln eine Seite abdecken, bleiben die alten als Ebene der vorigen Skala
+    /// stehen und die alte Vorschau an der Seite, es blitzt also nichts leer auf.
+    func setStyle(_ style: TileStyle) {
+        guard style != self.style else { return }
+        self.style = style
+        generation += 1
+        failed = []
+        previews = [:]
+        previewOrder = []
+        failedPreviews = []
+        withoutAnimation {
+            for page in pages.values {
+                page.retireTiles(next: tileScale)
+                page.previewIsCurrent = false
+                page.layer.backgroundColor = style.pageColor
+            }
+        }
+        tiles = [:]
+        apply()
+    }
+
     /// Neue Generation in `scale`: die Kacheln jeder Seite wandern in deren Ebene der
     /// vorigen Skala und bleiben dort, bis die neuen sie abdecken.
     private func commit(_ scale: CGFloat) {
@@ -224,7 +249,10 @@ final class TiledDocumentLayer: TileJobSource {
                 }
                 if let image = previews[index] {
                     touchPreview(index)
-                    if page.preview.contents == nil { page.preview.contents = image }
+                    if page.preview.contents == nil || !page.previewIsCurrent {
+                        page.preview.contents = image
+                        page.previewIsCurrent = true
+                    }
                 }
             }
             if !pending {
@@ -247,11 +275,11 @@ final class TiledDocumentLayer: TileJobSource {
         if missing.isSubset(of: failed) { page.dropStale() }
     }
 
-    /// Ob die Seite noch eine Vorschau braucht: keine im Speicher, keine an der Ebene
-    /// (nach dem Verdrängen aus dem Speicher) und nicht gescheitert.
+    /// Ob die Seite noch eine Vorschau braucht: keine im Speicher, keine im aktuellen
+    /// Stil an der Ebene (nach dem Verdrängen aus dem Speicher) und nicht gescheitert.
     private func needsPreview(_ index: Int) -> Bool {
-        previews[index] == nil && pages[index]?.preview.contents == nil
-            && !failedPreviews.contains(index)
+        let shown = pages[index].map { $0.preview.contents != nil && $0.previewIsCurrent } ?? false
+        return previews[index] == nil && !shown && !failedPreviews.contains(index)
     }
 
     // MARK: Vorschauen
@@ -284,6 +312,12 @@ final class TiledDocumentLayer: TileJobSource {
     func staleTileScale(page: Int) -> CGFloat? { pages[page]?.staleScale }
     /// Ob die Seite ihre Vorschau zeigt.
     func showsPreview(page: Int) -> Bool { pages[page]?.preview.contents != nil }
+    /// Ob die Vorschau an der Seite im aktuellen Stil gerendert ist.
+    func showsCurrentPreview(page: Int) -> Bool {
+        pages[page].map { $0.preview.contents != nil && $0.previewIsCurrent } ?? false
+    }
+    /// Grund der Seite, nil ohne Ebene.
+    func pageColor(page: Int) -> CGColor? { pages[page]?.layer.backgroundColor }
     /// Ob es für die Seite eine Ebene gibt und ob sie im Dokument hängt.
     func pageState(_ page: Int) -> (exists: Bool, attached: Bool) {
         guard let layer = pages[page]?.layer else { return (false, false) }
@@ -294,6 +328,7 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func makePage(_ index: Int, size: CGSize) -> PageLayer {
         let page = PageLayer(size: size)
+        page.layer.backgroundColor = style.pageColor
         page.scale = tileScale
         pages[index] = page
         return page
@@ -314,14 +349,14 @@ final class TiledDocumentLayer: TileJobSource {
                 }
                 return TileJob(
                     document: document, spec: preview.spec, renderScale: preview.scale,
-                    generation: generation, isPreview: true)
+                    generation: generation, style: style, isPreview: true)
             case .tile(let spec):
                 guard tileScale > 0, pages[spec.key.page] != nil, tiles[spec.key] == nil,
                     !failed.contains(spec.key)
                 else { continue }
                 return TileJob(
                     document: document, spec: spec, renderScale: tileScale, generation: generation,
-                    isPreview: false)
+                    style: style, isPreview: false)
             }
         }
         return nil
@@ -360,15 +395,26 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func deliverPreview(_ result: Result<CGImage, CoreError>, for job: TileJob) {
         let index = job.spec.key.page
-        guard let document, job.document === document, needsPreview(index) else { return }
+        guard let document, job.document === document, job.style == style, needsPreview(index)
+        else { return }
         switch result {
         case .success(let image):
             storePreview(image, page: index)
             if let page = pages[index] {
-                withoutAnimation { page.preview.contents = image }
+                withoutAnimation {
+                    page.preview.contents = image
+                    page.previewIsCurrent = true
+                }
             }
         case .failure(let error):
             failedPreviews.insert(index)
+            // Eine Vorschau im alten Stil bleibt nicht stehen: die Seite zeigt ihr Papier.
+            if let page = pages[index], !page.previewIsCurrent {
+                withoutAnimation {
+                    page.preview.contents = nil
+                    page.previewIsCurrent = true
+                }
+            }
             TileRenderQueue.logger.error(
                 "Vorschau der Seite \(index) gescheitert: \(String(describing: error), privacy: .public)"
             )
@@ -392,7 +438,7 @@ final class TiledDocumentLayer: TileJobSource {
     }
 }
 
-/// Eine weiße Seite in PDF-Punkten mit drei Ebenen übereinander: die Vorschau, die
+/// Eine Seite in PDF-Punkten mit drei Ebenen übereinander: die Vorschau, die
 /// Kacheln der vorigen Skala (`stale`) und die aktuellen Kacheln.
 @MainActor
 private final class PageLayer {
@@ -401,6 +447,9 @@ private final class PageLayer {
     private(set) var tiles = CALayer()
     private var stale: CALayer?
     var tileKeys: Set<TileKey> = []
+    /// Ob `preview` im aktuellen Stil gerendert ist; nach einem Wechsel bleibt die alte
+    /// Vorschau stehen, bis die neue kommt.
+    var previewIsCurrent = true
     /// Skala der aktuellen Kacheln und der Ebene der vorigen Skala.
     var scale: CGFloat = 0
     private(set) var staleScale: CGFloat?
@@ -408,7 +457,6 @@ private final class PageLayer {
     var hasStale: Bool { stale != nil }
 
     init(size: CGSize) {
-        layer.backgroundColor = CGColor(gray: 1, alpha: 1)
         layer.masksToBounds = true
         layer.actions = TiledDocumentLayer.noAnimations
         layer.bounds = CGRect(origin: .zero, size: size)

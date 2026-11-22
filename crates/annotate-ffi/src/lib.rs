@@ -107,6 +107,37 @@ impl From<Tile> for annotate_core::Tile {
     }
 }
 
+/// How a page is coloured, mirrors `annotate_core::PageStyle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PageStyle {
+    /// Colours of the PDF.
+    Normal,
+    /// Warm paper, images tinted too.
+    Sepia,
+    /// Dark page with light text, images unchanged.
+    Night,
+}
+
+impl From<annotate_core::PageStyle> for PageStyle {
+    fn from(style: annotate_core::PageStyle) -> Self {
+        match style {
+            annotate_core::PageStyle::Normal => Self::Normal,
+            annotate_core::PageStyle::Sepia => Self::Sepia,
+            annotate_core::PageStyle::Night => Self::Night,
+        }
+    }
+}
+
+impl From<PageStyle> for annotate_core::PageStyle {
+    fn from(style: PageStyle) -> Self {
+        match style {
+            PageStyle::Normal => Self::Normal,
+            PageStyle::Sepia => Self::Sepia,
+            PageStyle::Night => Self::Night,
+        }
+    }
+}
+
 /// Error of a session or document, mirrors `annotate_core::EngineError`.
 ///
 /// Flat: in Swift every case carries `message`, the text of the core error (`Display`).
@@ -219,6 +250,18 @@ impl AnnotateDocument {
     /// Renders a tile of a page as RGBA pixels.
     pub fn render_tile(&self, request: TileRequest) -> Result<Tile, AnnotateError> {
         Ok(self.inner.render_tile(&request.into())?.into())
+    }
+
+    /// Renders a tile of a page as RGBA pixels, coloured in `style`.
+    pub fn render_tile_styled(
+        &self,
+        request: TileRequest,
+        style: PageStyle,
+    ) -> Result<Tile, AnnotateError> {
+        Ok(self
+            .inner
+            .render_tile_styled(&request.into(), style.into())?
+            .into())
     }
 }
 

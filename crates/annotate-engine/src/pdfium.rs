@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::{
-    PdfBitmap, PdfBitmapFormat, PdfColor, PdfDocument, PdfPage, PdfPageRenderRotation, PdfPageText,
-    PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError, PdfiumInternalError,
+    PdfBitmap, PdfBitmapFormat, PdfColor, PdfDocument, PdfMatrix, PdfPage, PdfPageObject,
+    PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, PdfPageRenderRotation,
+    PdfPageText, PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError,
+    PdfiumInternalError,
 };
 
 use crate::PdfEngine;
@@ -21,6 +23,11 @@ const MAX_TILE_EDGE: u32 = 4096;
 const MAX_SCALE: f32 = 64.0;
 /// Tolerance in points when matching characters to the boxes of a search hit.
 const HIT_TOLERANCE: f32 = 0.01;
+/// Deepest nesting of form XObjects searched for images.
+const MAX_FORM_DEPTH: usize = 16;
+/// Most image boxes reported per page; a page with more is not searched further, so a
+/// crafted PDF cannot make the night mode slow. Images beyond it are inverted.
+const MAX_IMAGE_BOXES: usize = 1024;
 
 /// PDFium is initialised once per process. Every engine shares this instance.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
@@ -203,6 +210,24 @@ impl PdfEngine for PdfiumEngine {
         Ok(tile)
     }
 
+    fn image_rects(&self, document: DocumentId, page: u32) -> Result<Vec<Rect>, EngineError> {
+        let page = self.page(document, page)?;
+        let frame = PageFrame::of(&page);
+        let size = PageSize {
+            width: page.width().value,
+            height: page.height().value,
+        };
+        let display = |r: &PdfRect| clip_to_page(frame.to_display(r), size);
+        let mut boxes = Vec::new();
+        for object in page.objects().iter() {
+            if boxes.len() >= MAX_IMAGE_BOXES {
+                break;
+            }
+            collect_images(&object, &mut Vec::new(), &display, &mut boxes);
+        }
+        Ok(boxes)
+    }
+
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError> {
         let page = self.page(document, page)?;
         let frame = PageFrame::of(&page);
@@ -292,6 +317,63 @@ fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
         )));
     }
     Ok(())
+}
+
+/// Adds the boxes of the images in `object` to `boxes`, mapped by `display` from PDF page
+/// space to the displayed page; boxes `display` drops (outside the page) do not count.
+///
+/// Objects inside a form XObject report their bounds in the space of the form. `forms`
+/// holds the matrices of the enclosing forms, outermost first; they map the corners into
+/// page space. Objects whose bounds PDFium cannot tell are skipped, and at most
+/// [`MAX_IMAGE_BOXES`] on the page are collected.
+fn collect_images(
+    object: &PdfPageObject,
+    forms: &mut Vec<PdfMatrix>,
+    display: &dyn Fn(&PdfRect) -> Option<Rect>,
+    boxes: &mut Vec<Rect>,
+) {
+    if boxes.len() >= MAX_IMAGE_BOXES {
+        return;
+    }
+    match object.object_type() {
+        PdfPageObjectType::Image => {
+            if let Ok(bounds) = object.bounds() {
+                let quad = forms
+                    .iter()
+                    .rev()
+                    .fold(bounds, |quad, matrix| quad.transform(*matrix));
+                boxes.extend(display(&quad.to_rect()));
+            }
+        }
+        PdfPageObjectType::XObjectForm if forms.len() < MAX_FORM_DEPTH => {
+            let Some(form) = object.as_x_object_form_object() else {
+                return;
+            };
+            let Ok(matrix) = form.matrix() else {
+                return;
+            };
+            forms.push(matrix);
+            for child in form.iter() {
+                if boxes.len() >= MAX_IMAGE_BOXES {
+                    break;
+                }
+                collect_images(&child, forms, display, boxes);
+            }
+            forms.pop();
+        }
+        _ => {}
+    }
+}
+
+/// `rect` clipped to the displayed page, `None` if nothing of it is left.
+fn clip_to_page(rect: Rect, page: PageSize) -> Option<Rect> {
+    let clipped = Rect {
+        left: rect.left.max(0.0),
+        top: rect.top.max(0.0),
+        right: rect.right.min(page.width),
+        bottom: rect.bottom.min(page.height),
+    };
+    (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(clipped)
 }
 
 /// A character of the page for matching search hits: the character and, for drawn
@@ -690,18 +772,27 @@ mod tests {
     /// Hand-written one-page PDF: `pages` and `page` are extra entries of the page tree
     /// node and the page, `content` is the content stream. Font /F1 is Helvetica.
     fn raw_pdf(pages: &str, page: &str, content: &str) -> Vec<u8> {
-        let objects = [
+        pdf_of(&[
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>"),
             format!(
                 "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R {page} >>"
             ),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-            format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ),
-        ];
+            stream("", content),
+        ])
+    }
+
+    /// A stream object with extra dictionary entries `entries`.
+    fn stream(entries: &str, data: &str) -> String {
+        format!(
+            "<< /Length {} {entries} >>\nstream\n{data}\nendstream",
+            data.len() + 1
+        )
+    }
+
+    /// PDF from its objects, numbered from 1; object 1 is the catalog.
+    fn pdf_of(objects: &[String]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, object) in objects.iter().enumerate() {
@@ -721,6 +812,116 @@ mod tests {
             .bytes(),
         );
         pdf
+    }
+
+    /// Page of 200 x 100 points with image /Im1 (2 x 2 RGB) and form /Fm1, which draws
+    /// /Im1 again. `form_matrix` is the /Matrix of the form, `content` the page content.
+    fn image_pdf(form_matrix: &str, form_content: &str, content: &str) -> Vec<u8> {
+        image_pdf_on(
+            "/MediaBox [0 0 200 100]",
+            form_matrix,
+            form_content,
+            content,
+        )
+    }
+
+    /// Like [`image_pdf`], `page` are the box and rotation entries of the page.
+    fn image_pdf_on(page: &str, form_matrix: &str, form_content: &str, content: &str) -> Vec<u8> {
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R {page} \
+                 /Resources << /XObject << /Im1 4 0 R /Fm1 6 0 R >> >> /Contents 5 0 R >>"
+            ),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8 /Filter /ASCIIHexDecode",
+                "FF0000 00FF00 0000FF FFFFFF>",
+            ),
+            stream("", content),
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 200 100] /Matrix [{form_matrix}] \
+                     /Resources << /XObject << /Im1 4 0 R >> >>"
+                ),
+                form_content,
+            ),
+        ])
+    }
+
+    fn assert_rect(actual: &Rect, expected: [f32; 4]) {
+        let values = [actual.left, actual.top, actual.right, actual.bottom];
+        assert!(
+            values
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() <= 0.5),
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn image_boxes_on_the_page_and_clipped() -> TestResult {
+        let mut engine = engine()?;
+        let bytes = image_pdf(
+            "1 0 0 1 0 0",
+            "",
+            "q 40 0 0 20 30 50 cm /Im1 Do Q q 40 0 0 20 180 0 cm /Im1 Do Q",
+        );
+        let id = engine.open_bytes(bytes, None)?;
+        let boxes = engine.image_rects(id, 0)?;
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        assert_rect(&boxes[0], [30.0, 30.0, 70.0, 50.0]);
+        // Half outside the page: clipped to its right edge.
+        assert_rect(&boxes[1], [180.0, 80.0, 200.0, 100.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn image_boxes_inside_a_form_use_its_matrix() -> TestResult {
+        let mut engine = engine()?;
+        // Form space to page: first the /Matrix (100 to the right), then the scale 0.5.
+        let bytes = image_pdf(
+            "1 0 0 1 100 0",
+            "q 20 0 0 10 0 0 cm /Im1 Do Q",
+            "q 0.5 0 0 0.5 0 0 cm /Fm1 Do Q",
+        );
+        let id = engine.open_bytes(bytes, None)?;
+        let boxes = engine.image_rects(id, 0)?;
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_rect(&boxes[0], [50.0, 95.0, 60.0, 100.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn image_boxes_follow_rotation_and_shifted_media_box() -> TestResult {
+        let mut engine = engine()?;
+        // Media box from (50, 20), rotated by 90 degrees: displayed 100 x 200 points.
+        // The image covers x 80..120, y 70..90 in PDF space, so u 30..70 and v 50..70
+        // from the box origin, displayed at x = v, y = u.
+        let bytes = image_pdf_on(
+            "/MediaBox [50 20 250 120] /Rotate 90",
+            "1 0 0 1 0 0",
+            "",
+            "q 40 0 0 20 80 70 cm /Im1 Do Q",
+        );
+        let id = engine.open_bytes(bytes, None)?;
+        let size = engine.page_size(id, 0)?;
+        assert_close(size.width, 100.0);
+        assert_close(size.height, 200.0);
+        let boxes = engine.image_rects(id, 0)?;
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_rect(&boxes[0], [50.0, 30.0, 70.0, 70.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn page_without_images_has_no_image_boxes() -> TestResult {
+        let (engine, id) = open_sample()?;
+        assert!(engine.image_rects(id, 0)?.is_empty());
+        assert_eq!(engine.image_rects(id, 3), Err(EngineError::PageOutOfRange));
+        Ok(())
     }
 
     /// Fails unless the box of the first character lies on the page and covers dark pixels

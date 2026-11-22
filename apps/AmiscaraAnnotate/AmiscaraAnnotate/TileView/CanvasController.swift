@@ -60,6 +60,15 @@ final class CanvasController {
         return true
     }
 
+    /// Neue Farben der Seiten; false, wenn sie gleich bleiben. Die Kacheln werden neu
+    /// gerendert, Layout und Ausschnitt bleiben.
+    @discardableResult
+    func setStyle(_ style: TileStyle) -> Bool {
+        guard style != tiled.style else { return false }
+        tiled.setStyle(style)
+        return true
+    }
+
     /// Übernimmt Einstellungen aus dem Modell.
     func apply(_ next: ViewSettings) -> Change {
         var next = next

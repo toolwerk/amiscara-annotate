@@ -18,9 +18,9 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 | Ordner | Inhalt |
 |---|---|
 | `App/` | Einstieg, Fenster, der Befehl „Öffnen…“ (⌘O) und das Menü „Darstellung“ für das Fenster im Vordergrund |
-| `Views/` | `ContentView`: Leerzustand mit „PDF öffnen“, Dateidialog, Titel und „Seite x von N · Zoom“, Knopf „Darstellung“, Fehlermeldungen |
+| `Views/` | `ContentView`: Leerzustand mit „PDF öffnen“, Dateidialog, Titel und „Seite x von N · Zoom“, Knöpfe „Darstellung“ und „Erscheinungsbild“, Fehlermeldungen; `PageTheme` und `ThemeStore` für das Erscheinungsbild |
 | `Document/` | `CoreBridge.swift`, die einzige Datei mit den erzeugten Typen aus `annotate_ffi.swift`; `DocumentModel` mit dem Zustand eines Fensters (Dokument, Ansicht, Zoom, Seite) |
-| `TileView/` | Kachelansicht: `ViewSettings`, `TileLayout`, `TiledDocumentLayer`, `TileRenderQueue`, `CanvasController`, `DocumentCanvas` |
+| `TileView/` | Kachelansicht: `ViewSettings`, `TileLayout`, `TileStyle`, `TiledDocumentLayer`, `TileRenderQueue`, `CanvasController`, `DocumentCanvas` |
 
 - **Sitzung:** Eine `AnnotateSession` für die ganze App (`CoreSession.shared`), PDFium wird also einmal geladen. Startet sie nicht, zeigt jedes Fenster den Fehler statt „PDF öffnen“.
 - **Öffnen:** `CoreSession.open(url:)` läuft außerhalb des Main Actors und liest die Größen aller Seiten. Den Security-Scoped-Zugriff auf die Datei hält `DocumentModel`, bis ein anderes Dokument kommt oder das Fenster schließt, weil PDFium beim Rendern nachliest. Scheitert das Öffnen, erscheint eine Meldung (ein PDF mit Passwort: „noch nicht unterstützt“), das bisherige Dokument bleibt.
@@ -37,6 +37,23 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 - **Blättern auf dem Mac:** ← → Bild auf/ab, Leertaste und ⇧Leertaste blättern eine Zeile; dafür nimmt die Scroll-Ansicht nach dem Öffnen den Fokus. Die Scrollgeste scrollt erst in der Seite und blättert erst, wenn in ihrer Richtung kein Platz mehr ist: das Trackpad einmal je Geste ab 40 pt, der Schwung danach zählt nicht; das Mausrad höchstens alle 0,25 s. Rückwärts per senkrechter Scrollgeste landet die Ansicht am unteren Rand der vorigen Zeile, sonst oben. Ein Klick in die Seite oder daneben gibt der Scroll-Ansicht den Fokus zurück.
 - **Blättern auf dem iPad:** Wischen nach links oder rechts, wenn der Inhalt in die Breite passt, und dieselben Tasten wie auf dem Mac (`UIKeyCommand`).
 
+## Darstellung
+
+Fünf Erscheinungsbilder (`PageTheme`) bestimmen Oberfläche und Seitenfarben:
+
+| Erscheinungsbild | Oberfläche | Seiten (`TileStyle`) |
+|---|---|---|
+| Wie System (Standard) | wie das System | in ihren Farben |
+| Hell | hell | in ihren Farben |
+| Sepia | hell, Hintergrund um die Seiten `#E8DCC2` | warm getönt: Weiß wird `#F4ECD8`, Schwarz `#433422`, Bilder ebenso |
+| Dunkel | dunkel | in ihren Farben, also weiß |
+| Nacht | dunkel | dunkel mit heller Schrift, Bilder unverändert |
+
+- **Menü „Erscheinungsbild“** in der Werkzeugleiste, neben „Darstellung“: die fünf zur Wahl und „Nur für dieses Dokument“ (ohne Dokument aus). An legt eine Ausnahme mit dem aktuellen Erscheinungsbild an, aus entfernt sie; die Wahl ändert die Ausnahme, wenn das Dokument eine hat, sonst das globale. Die Oberfläche setzt `preferredColorScheme`.
+- **Merken:** `ThemeStore` legt das globale Erscheinungsbild (`pageTheme`) und die Ausnahmen (`pageThemeByDocument`, Pfad der Datei auf den Namen) in `UserDefaults`, bis sie mit den Einstellungen der App (#50) umziehen. Die Ausnahme hängt am Pfad der Datei (`DocumentModel.filePath`): nach Umbenennen oder Verschieben gilt wieder das globale. Unbekannte Werte fallen weg.
+- **Farben im Kern:** Die Seiten färbt `annotate_core::style` beim Rendern jeder Kachel ein (`render_tile_styled`), nicht ein Filter der Ebenen, den es auf dem iPad nicht gibt. Nacht kehrt die Helligkeit um und behält den Farbton (je Kanal `c + 255 − max − min`, dann in 30 bis 225 gestaucht: Weiß wird `#1E1E1E`, Schwarz `#E1E1E1`, Rot bleibt rot). Bildflächen der Seite (`image_rects` der Engine, je Seite einmal geholt und gemerkt) bleiben unverändert, damit Fotos nicht wie Negative aussehen; ein Bild ab 80 % der Seitenfläche gilt als Scan und wird mit umgekehrt, sonst bliebe er hell.
+- **Umschalten:** `CanvasController.setStyle` gibt den Stil an `TiledDocumentLayer.setStyle`, ohne das Dokument neu zu öffnen. Die Generation steigt, die Vorschauen werden neu angefordert, die vorhandenen Kacheln wandern wie bei neuem Zoom in die Ebene der vorigen Skala und bleiben dort, bis die neuen die Seite abdecken; die alte Vorschau bleibt an der Seite, bis die neue kommt; scheitert die neue, fällt die alte weg und die Seite zeigt ihr Papier. Der Grund der Seiten hat die Farbe des Papiers im Stil. Lesestelle und Zoom bleiben.
+
 ## Kacheln
 
 `TileLayout` (ohne AppKit und UIKit, getestet in `Tests/AmiscaraAnnotateTests`) rechnet in PDF-Punkten, den Zoom übernimmt die Scroll-Ansicht:
@@ -49,9 +66,9 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 - `wantedTiles(visible:renderScale:)`: alle Kacheln im sichtbaren Rechteck und eine halbe Fensterhöhe darüber und darunter, die nächsten zur Mitte zuerst.
 - `currentPage(visible:)`: die erste Seite der Zeile unter der Mitte des Ausschnitts, sonst der nächsten Zeile (binäre Suche über die Zeilen).
 
-`TiledDocumentLayer` hält die Ebenen, alles ohne implizite Animation. Je Seite gibt es einen weißen `CALayer` in PDF-Punkten mit `masksToBounds`, darin von unten nach oben:
+`TiledDocumentLayer` hält die Ebenen, alles ohne implizite Animation. Je Seite gibt es einen `CALayer` in PDF-Punkten in der Farbe des Papiers (Abschnitt „Darstellung“) mit `masksToBounds`, darin von unten nach oben:
 
-1. **Vorschau:** ein Bild der ganzen Seite (höchstens 512 Pixel), das sofort steht, bis die scharfen Kacheln da sind. Die letzten 40 bleiben im Speicher (etwa 30 MB), unabhängig vom Zoom; ein neues Dokument leert sie. Eine gescheiterte Vorschau bleibt weiß, steht im Log und wird nicht wiederholt.
+1. **Vorschau:** ein Bild der ganzen Seite (höchstens 512 Pixel), das sofort steht, bis die scharfen Kacheln da sind. Die letzten 40 bleiben im Speicher (etwa 30 MB), unabhängig vom Zoom; ein neues Dokument leert sie. Eine gescheiterte Vorschau lässt die Seite in der Farbe ihres Papiers, steht im Log und wird nicht wiederholt.
 2. **Kacheln der vorigen Skala** (`stale`): Wechselt die Render-Skala, wandern die vorhandenen Kacheln jeder Seite hierher (hat eine Seite noch keine neuen, bleibt die alte Ebene; gibt es die alte Ebene noch, weil die neuen sie noch nicht abgedeckt hatten, bleibt die, die mehr Fläche deckt). Sie fallen weg, sobald alle gewünschten Kacheln der Seite in der neuen Skala da sind oder die Seite geht. So blitzt beim Zoomen nichts weiß auf.
 3. **Kacheln** der aktuellen Skala, je fertiger Kachel eine Unterebene mit dem Bild als `contents`.
 
@@ -76,4 +93,4 @@ Reihenfolge der Warteschlange: Vorschauen der sichtbaren Seiten, sichtbare Kache
 
 ## Prüfung
 
-`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange und das Vorab-Rendern der Nachbarzeilen ab. Anzeige, Gesten und Blättern auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
+`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange, das Vorab-Rendern der Nachbarzeilen, den Wechsel des Stils und das Merken des Erscheinungsbilds ab. Anzeige, Gesten und Blättern auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
