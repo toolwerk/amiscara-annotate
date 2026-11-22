@@ -442,15 +442,16 @@ fn bookmark_target(bookmark: &PdfBookmark) -> Option<(i32, Option<f32>)> {
 }
 
 /// Page index and top edge of a destination; the top edge only for views that name one
-/// (`/XYZ` with a top, `/FitH`, `/FitBH`).
+/// (`/XYZ` with a top, `/FitH`, `/FitBH`). PDFium reports `/FitH null` as a top of 0, the
+/// bottom of the page, so 0 counts as no top there.
 fn destination_target(destination: &PdfDestination) -> Option<(i32, Option<f32>)> {
     let page = destination.page_index().ok()?;
     let top = match destination.view_settings() {
+        Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, Some(y), _)) => Some(y.value),
         Ok(
-            PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, Some(y), _)
-            | PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(y))
+            PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(y))
             | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(Some(y)),
-        ) => Some(y.value),
+        ) if y.value != 0.0 => Some(y.value),
         _ => None,
     };
     Some((page, top))
@@ -1032,7 +1033,8 @@ mod tests {
     /// Two pages of 200 x 300 points, the second turned by 90 degrees, with an outline:
     /// "Kapitel 1" (XYZ on page 1) with the child "Abschnitt 1.1" (go-to action, FitH on
     /// page 1), "Kapitel 2" (Fit on page 2), "Gedreht" (XYZ on the turned page 2) and
-    /// "Ohne Ziel" without a target and "Andere Datei" leading into another file.
+    /// "Ohne Ziel" without a target, "Andere Datei" leading into another file and
+    /// "FitH null" (FitH without a top on page 1).
     fn outline_pdf() -> Vec<u8> {
         pdf_of(&[
             "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_string(),
@@ -1040,7 +1042,7 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_string(),
             "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Rotate 90 >>".to_string(),
             stream("", ""),
-            "<< /Type /Outlines /First 7 0 R /Last 12 0 R /Count 6 >>".to_string(),
+            "<< /Type /Outlines /First 7 0 R /Last 13 0 R /Count 7 >>".to_string(),
             "<< /Title (Kapitel 1) /Parent 6 0 R /Next 9 0 R /First 8 0 R /Last 8 0 R /Count 1 \
              /Dest [3 0 R /XYZ 0 250 0] >>"
                 .to_string(),
@@ -1052,8 +1054,10 @@ mod tests {
              /Dest [4 0 R /XYZ 0 250 0] >>"
                 .to_string(),
             "<< /Title (Ohne Ziel) /Parent 6 0 R /Prev 10 0 R /Next 12 0 R >>".to_string(),
-            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R \\
+            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R /Next 13 0 R \\
              /A << /S /GoToR /F (andere.pdf) /D [1 /Fit] >> >>"
+                .to_string(),
+            "<< /Title (FitH null) /Parent 6 0 R /Prev 12 0 R /Dest [3 0 R /FitH null] >>"
                 .to_string(),
         ])
     }
@@ -1073,6 +1077,8 @@ mod tests {
             ("Ohne Ziel", 0, None),
             // Page 1 of another file is no target in this one.
             ("Andere Datei", 0, None),
+            // No top given: the top of the page, not its bottom.
+            ("FitH null", 0, target(0, None)),
         ];
         assert_eq!(outline.len(), expected.len(), "{outline:?}");
         for (entry, (title, level, target)) in outline.iter().zip(expected) {
