@@ -6,7 +6,7 @@ import CoreGraphics
 /// aktuelle Zeile, Layout und Blättern.
 @MainActor
 final class CanvasController {
-    let tiled = TiledDocumentLayer()
+    let tiled: TiledDocumentLayer
     /// Aktuelle Seite und Zoom, gemeldet außerhalb des Updates von SwiftUI.
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
@@ -39,6 +39,11 @@ final class CanvasController {
         case layout
         /// Nur der Zoom ist anders.
         case zoom
+    }
+
+    /// `queue` ist die Warteschlange des Fensters, ohne legt die Ansicht eine eigene an.
+    init(queue: TileRenderQueue? = nil) {
+        tiled = TiledDocumentLayer(queue: queue)
     }
 
     var isPaged: Bool { settings.mode.isPaged }
@@ -141,6 +146,30 @@ final class CanvasController {
         return true
     }
 
+    /// Sprung auf `page` (Seitenleiste): geblättert wird die Zeile der Seite die aktuelle
+    /// und neu angeordnet, fortlaufend wird sie die aktuelle und bleibt es, solange sie zu
+    /// sehen ist. Ergebnis ist das y im Dokument, das oben im Fenster stehen soll: die
+    /// Oberkante der Seite plus `top` (Punkte der Seite), ohne `top` mit dem Rand darüber;
+    /// nil bei einer Seite, die es nicht gibt.
+    func jump(page: Int, top: CGFloat?) -> CGFloat? {
+        guard let document, document.pageSizes.indices.contains(page),
+            let target = spreads.firstIndex(where: { $0.contains(page) })
+        else { return nil }
+        if isPaged, target != row {
+            row = target
+            rebuild(keeping: page)
+        } else {
+            row = target
+            anchorPage = page
+            holdAnchor = !isPaged
+        }
+        guard let frame = layout?.pageFrames[page] else { return nil }
+        if let top, top.isFinite {
+            return frame.minY + min(max(top, 0), frame.height)
+        }
+        return frame.minY - TileLayout.margin
+    }
+
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
@@ -201,4 +230,16 @@ enum CanvasAnchor {
     case top
     /// Unterkante der aktuellen Zeile (rückwärts geblättert per Scrollgeste).
     case bottom
+    /// Dieses y im Dokument (Punkte) an die Oberkante des Fensters, nach einem Sprung.
+    case point(CGFloat)
+}
+
+/// Sprung aus der Seitenleiste. Jede `id` führt die Ansicht genau einmal aus, auch wenn
+/// dieselbe Seite zweimal gewählt wird.
+struct JumpRequest: Equatable, Sendable {
+    let id: Int
+    /// Seite ab 0.
+    let page: Int
+    /// Oberkante des Ziels in Punkten der Seite, nil für den Seitenanfang.
+    let top: CGFloat?
 }

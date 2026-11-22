@@ -12,11 +12,17 @@ struct DocumentCanvas: NSViewRepresentable {
     let style: TileStyle
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Warteschlange des Fensters, geteilt mit den Miniaturen.
+    let queue: TileRenderQueue
+    /// Letzter Sprung aus der Seitenleiste.
+    let jump: JumpRequest?
 
-    func makeCoordinator() -> CanvasController { CanvasController() }
+    func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeNSView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
+        // Ein Sprung von vor dieser Ansicht gilt als erledigt.
+        view.handledJump = jump?.id
         updateNSView(view, context: context)
         return view
     }
@@ -24,7 +30,7 @@ struct DocumentCanvas: NSViewRepresentable {
     func updateNSView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style)
+        view.show(document, settings: settings, style: style, jump: jump)
     }
 }
 
@@ -44,6 +50,8 @@ final class CanvasScrollView: NSScrollView {
     private var gestureFlipped = false
     private var ignoreMomentum = false
     private var lastWheelFlip: TimeInterval = 0
+    /// Nummer des zuletzt ausgeführten Sprungs.
+    var handledJump: Int?
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -78,12 +86,13 @@ final class CanvasScrollView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen und Farben aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+    /// Dokument, Einstellungen, Farben und Sprung aus SwiftUI.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, jump: JumpRequest?) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
         if controller.setDocument(document, settings: settings) {
+            handledJump = jump?.id
             relayout(anchor: .top)
             window?.makeFirstResponder(self)
             return
@@ -92,6 +101,10 @@ final class CanvasScrollView: NSScrollView {
         case .none: refresh()
         case .layout: relayout(anchor: .top)
         case .zoom: applyZoom()
+        }
+        if let jump, jump.id != handledJump {
+            handledJump = jump.id
+            if let y = controller.jump(page: jump.page, top: jump.top) { relayout(anchor: .point(y)) }
         }
     }
 
@@ -154,6 +167,7 @@ final class CanvasScrollView: NSScrollView {
         switch anchor {
         case .top: y = frame.minY - TileLayout.margin
         case .bottom: y = frame.maxY + TileLayout.margin - height
+        case .point(let point): y = point
         }
         contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: y))
         reflectScrolledClipView(contentView)
@@ -321,11 +335,17 @@ struct DocumentCanvas: UIViewRepresentable {
     let style: TileStyle
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Warteschlange des Fensters, geteilt mit den Miniaturen.
+    let queue: TileRenderQueue
+    /// Letzter Sprung aus der Seitenleiste.
+    let jump: JumpRequest?
 
-    func makeCoordinator() -> CanvasController { CanvasController() }
+    func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeUIView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
+        // Ein Sprung von vor dieser Ansicht gilt als erledigt.
+        view.handledJump = jump?.id
         updateUIView(view, context: context)
         return view
     }
@@ -333,7 +353,7 @@ struct DocumentCanvas: UIViewRepresentable {
     func updateUIView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style)
+        view.show(document, settings: settings, style: style, jump: jump)
     }
 }
 
@@ -343,6 +363,8 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private let swipeGate = SwipeGate()
     private var refreshing = false
     private var liveZoom = false
+    /// Nummer des zuletzt ausgeführten Sprungs.
+    var handledJump: Int?
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -370,12 +392,13 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen und Farben aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle) {
+    /// Dokument, Einstellungen, Farben und Sprung aus SwiftUI.
+    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, jump: JumpRequest?) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
         if controller.setDocument(document, settings: settings) {
+            handledJump = jump?.id
             relayout(anchor: .top)
             if window != nil { becomeFirstResponder() }
             return
@@ -384,6 +407,10 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         case .none: setNeedsLayout()
         case .layout: relayout(anchor: .top)
         case .zoom: applyZoom()
+        }
+        if let jump, jump.id != handledJump {
+            handledJump = jump.id
+            if let y = controller.jump(page: jump.page, top: jump.top) { relayout(anchor: .point(y)) }
         }
     }
 
@@ -494,6 +521,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         switch anchor {
         case .top: y = (frame.minY - TileLayout.margin) * zoomScale - insets.top
         case .bottom: y = (frame.maxY + TileLayout.margin) * zoomScale + insets.bottom - bounds.height
+        case .point(let point): y = point * zoomScale - insets.top
         }
         contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
     }

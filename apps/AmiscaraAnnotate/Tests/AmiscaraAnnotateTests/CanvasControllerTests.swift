@@ -128,4 +128,41 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.settings.mode, .singlePage)
         XCTAssertEqual(controller.settings.zoom, .fitPage)
     }
+
+    /// Sprung fortlaufend: das Ziel ist die Oberkante der Seite plus `top`, ohne `top` mit
+    /// dem Rand darüber; die Seite bleibt aktuell, solange sie zu sehen ist. Eine Seite,
+    /// die es nicht gibt, ändert nichts.
+    func testJumpContinuous() throws {
+        let controller = controller()
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 0), liveZoom: false)
+        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 7, top: 100)), 16 + 7 * 808 + 100, accuracy: 1e-9)
+        XCTAssertEqual(controller.currentPage, 7)
+        // Hohes Fenster ab der Überschrift: die Mitte liegt schon in Seite 8.
+        let landed = CGRect(x: 0, y: 16 + 7 * 808 + 100, width: 644, height: 1700)
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: landed, liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 7)
+
+        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 2, top: nil)), 2 * 808, accuracy: 1e-9)
+        XCTAssertEqual(controller.currentPage, 2)
+        XCTAssertNil(controller.jump(page: 10, top: nil))
+        XCTAssertNil(controller.jump(page: -1, top: 10))
+        XCTAssertEqual(controller.currentPage, 2)
+    }
+
+    /// Sprung geblättert: die Zeile der Seite wird angeordnet, in der Doppelseite auch auf
+    /// die rechte Seite; `top` bleibt in der Seite.
+    func testJumpPaged() throws {
+        let single = controller(settings: settings(.singlePage))
+        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 50)), 16 + 50, accuracy: 1e-9)
+        XCTAssertEqual(single.layout?.spreads, [[6]])
+        XCTAssertEqual(single.currentPage, 6)
+        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 5000)), 16 + 792, accuracy: 1e-9)
+
+        let spread = controller(settings: settings(.twoPages))
+        XCTAssertEqual(try XCTUnwrap(spread.jump(page: 4, top: nil)), 0, accuracy: 1e-9)
+        XCTAssertEqual(spread.layout?.spreads, [[3, 4]])
+        XCTAssertEqual(spread.currentPage, 3)
+        XCTAssertTrue(spread.flip(by: 1))
+        XCTAssertEqual(spread.layout?.spreads, [[5, 6]])
+    }
 }
