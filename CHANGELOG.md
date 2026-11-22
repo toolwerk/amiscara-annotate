@@ -19,4 +19,5 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Changed
 
+- `docs/datenkonzept.md` 5.3: Freihand speichert zu den Punkten mit Druck und Zeit eine Breite je Strich, nach dem Ergebnis des Stift-Spikes (#9)
 - `scripts/fetch-pdfium.sh` lädt zusätzlich die Linux-Pakete von PDFium und läuft auch unter Linux; `scripts/check.sh`, `setup.sh` und `scripts/test-linux.sh` laden PDFium vor den Tests, `cargo deny` erlaubt die Lizenz ISC und übergeht RUSTSEC-2026-0543 (chrono unmaintained, nur über `pdfium-render`), `annotate-engine` hängt nicht mehr von `annotate-core` ab (#3)
