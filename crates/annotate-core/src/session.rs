@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use annotate_engine::{
-    DocumentId, EngineError, PageSize, PdfEngine, PdfiumEngine, Rect, Tile, TileRequest,
+    DocumentId, EngineError, LinkTarget, PageLink, PageSize, PdfEngine, PdfiumEngine, Rect, Tile,
+    TileRequest,
 };
 
 use crate::style::{self, PageStyle};
@@ -54,6 +55,7 @@ impl Session {
             id,
             page_count,
             images: Mutex::new(HashMap::new()),
+            links: Mutex::new(HashMap::new()),
         })
     }
 }
@@ -65,7 +67,13 @@ pub struct Document {
     page_count: u32,
     /// Image boxes per page, fetched once for [`PageStyle::Night`].
     images: Mutex<HashMap<u32, Arc<Vec<Rect>>>>,
+    /// Links per page, fetched once for [`Document::link_at`].
+    links: Mutex<HashMap<u32, Arc<Vec<PageLink>>>>,
 }
+
+/// Address schemes a link may open, compared without regard to case. Everything else
+/// (files, programs, scripts) is no link for the app.
+const OPEN_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
 impl Document {
     /// Number of pages.
@@ -108,6 +116,58 @@ impl Document {
         Ok(tile)
     }
 
+    /// Target of the link at the point `x`, `y` of `page` (points of the displayed page).
+    ///
+    /// A link whose area contains the point wins, the first in the order of the page.
+    /// Otherwise the link nearest to the point counts if it is at most `tolerance` points
+    /// away; a negative or invalid tolerance counts as 0. Addresses other than `http`,
+    /// `https` and `mailto` are no link. The links of a page are fetched once; if the engine
+    /// cannot tell them, the error is returned and the next call asks again.
+    pub fn link_at(
+        &self,
+        page: u32,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Result<Option<LinkTarget>, EngineError> {
+        let links = self.page_links(page)?;
+        let tolerance = if tolerance.is_finite() && tolerance > 0.0 {
+            tolerance
+        } else {
+            0.0
+        };
+        let usable = links.iter().filter(|link| opens(&link.target));
+        let hit = usable
+            .clone()
+            .find(|link| distance(&link.rect, x, y) == 0.0)
+            .or_else(|| {
+                usable
+                    .map(|link| (distance(&link.rect, x, y), link))
+                    .filter(|(d, _)| *d <= tolerance)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, link)| link)
+            });
+        Ok(hit.map(|link| link.target.clone()))
+    }
+
+    /// Links of `page`, from the cache or the engine. The engine is locked only when the
+    /// page is not cached yet.
+    fn page_links(&self, page: u32) -> Result<Arc<Vec<PageLink>>, EngineError> {
+        if let Some(links) = self
+            .links
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&page).cloned())
+        {
+            return Ok(links);
+        }
+        let links = Arc::new(lock(&self.engine)?.page_links(self.id, page)?);
+        if let Ok(mut cache) = self.links.lock() {
+            cache.insert(page, Arc::clone(&links));
+        }
+        Ok(links)
+    }
+
     /// Image boxes of `page`, from the cache or the engine. If the engine cannot tell them,
     /// the page is treated as having no images and nothing is cached, so a later tile
     /// tries again.
@@ -131,6 +191,30 @@ impl Document {
             Err(_) => Arc::new(Vec::new()),
         }
     }
+}
+
+/// Whether the app follows `target`: every page, addresses only with a scheme of
+/// [`OPEN_SCHEMES`].
+fn opens(target: &LinkTarget) -> bool {
+    match target {
+        LinkTarget::Page { .. } => true,
+        LinkTarget::Uri(uri) => uri.split_once(':').is_some_and(|(scheme, _)| {
+            OPEN_SCHEMES
+                .iter()
+                .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+        }),
+    }
+}
+
+/// Distance in points from the point `x`, `y` to `rect`, 0 inside it and on its edge.
+/// NaN coordinates are never inside and never near.
+fn distance(rect: &Rect, x: f32, y: f32) -> f32 {
+    let dx = (rect.left - x).max(x - rect.right).max(0.0);
+    let dy = (rect.top - y).max(y - rect.bottom).max(0.0);
+    if x.is_nan() || y.is_nan() {
+        return f32::INFINITY;
+    }
+    dx.hypot(dy)
 }
 
 impl Drop for Document {
@@ -192,11 +276,18 @@ mod tests {
 
     /// One page of 200 x 100 points, the left half filled black.
     fn sample_pdf() -> Vec<u8> {
+        pdf_with_page("")
+    }
+
+    /// Like [`sample_pdf`], `page` are extra entries of the page dictionary.
+    fn pdf_with_page(page: &str) -> Vec<u8> {
         let content = "0 0 0 rg 0 0 100 100 re f\n";
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R {page} >>"
+            ),
             format!(
                 "<< /Length {} >>\nstream\n{content}endstream",
                 content.len()
@@ -225,11 +316,15 @@ mod tests {
 
     /// Writes the sample PDF to a file of its own in the temp folder.
     fn sample_file(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+        write_file(name, &sample_pdf())
+    }
+
+    fn write_file(name: &str, pdf: &[u8]) -> Result<PathBuf, Box<dyn Error>> {
         let path = std::env::temp_dir().join(format!(
             "amiscara-annotate-core-{}-{name}.pdf",
             std::process::id()
         ));
-        std::fs::write(&path, sample_pdf())?;
+        std::fs::write(&path, pdf)?;
         Ok(path)
     }
 
@@ -299,6 +394,77 @@ mod tests {
 
         let sepia = document.render_tile_styled(&full_page(), PageStyle::Sepia)?;
         assert_eq!(pixel(&sepia, 150, 50)[..3], style::SEPIA_PAPER);
+        drop(document);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    /// Sample page with three links in the top row, displayed y 10..20: x 10..40 to the
+    /// page itself, x 50..80 a script, x 100..130 a web address.
+    fn link_file(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+        let link = |rect: &str, target: &str| {
+            format!("<< /Type /Annot /Subtype /Link /Rect [{rect}] {target} >>")
+        };
+        let annots = [
+            link("10 80 40 90", "/Dest [3 0 R /XYZ 0 100 0]"),
+            link("50 80 80 90", "/A << /S /URI /URI (javascript:alert(1)) >>"),
+            link(
+                "100 80 130 90",
+                "/A << /S /URI /URI (HTTPS://example.org) >>",
+            ),
+        ]
+        .join(" ");
+        write_file(name, &pdf_with_page(&format!("/Annots [{annots}]")))
+    }
+
+    #[test]
+    fn finds_links_at_a_point() -> TestResult {
+        let path = link_file("links")?;
+        let document = session()?.open(&path, None)?;
+        let own_page = Some(LinkTarget::Page {
+            page: 0,
+            left: Some(0.0),
+            top: Some(0.0),
+        });
+        assert_eq!(document.link_at(0, 20.0, 15.0, 0.0)?, own_page);
+        // On the edge counts as inside.
+        assert_eq!(document.link_at(0, 40.0, 20.0, 0.0)?, own_page);
+        // Second call of the page: from the cache.
+        assert_eq!(document.link_at(0, 20.0, 15.0, 0.0)?, own_page);
+        assert_eq!(
+            document.link_at(0, 110.0, 15.0, 0.0)?,
+            Some(LinkTarget::Uri("HTTPS://example.org".into()))
+        );
+        // Beside every link.
+        assert_eq!(document.link_at(0, 20.0, 50.0, 0.0)?, None);
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn link_tolerance_and_blocked_schemes() -> TestResult {
+        let path = link_file("tolerance")?;
+        let document = session()?.open(&path, None)?;
+        // 5 points right of the first link, 5 left of the script.
+        assert!(matches!(
+            document.link_at(0, 45.0, 15.0, 6.0)?,
+            Some(LinkTarget::Page { page: 0, .. })
+        ));
+        assert_eq!(document.link_at(0, 45.0, 15.0, 4.0)?, None);
+        for invalid in [-10.0, f32::NAN] {
+            assert_eq!(document.link_at(0, 45.0, 15.0, invalid)?, None);
+        }
+        // A script is no link, also with tolerance: the nearest usable link is too far.
+        assert_eq!(document.link_at(0, 65.0, 15.0, 0.0)?, None);
+        assert_eq!(document.link_at(0, 65.0, 15.0, 20.0)?, None);
+        assert_eq!(document.link_at(0, f32::NAN, 15.0, 6.0)?, None);
+        assert_eq!(
+            document.link_at(1, 20.0, 15.0, 0.0),
+            Err(EngineError::PageOutOfRange)
+        );
+        cleanup(document, path)
+    }
+
+    fn cleanup(document: Document, path: PathBuf) -> TestResult {
         drop(document);
         std::fs::remove_file(path)?;
         Ok(())
