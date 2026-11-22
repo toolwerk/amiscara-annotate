@@ -817,12 +817,23 @@ mod tests {
     /// Page of 200 x 100 points with image /Im1 (2 x 2 RGB) and form /Fm1, which draws
     /// /Im1 again. `form_matrix` is the /Matrix of the form, `content` the page content.
     fn image_pdf(form_matrix: &str, form_content: &str, content: &str) -> Vec<u8> {
+        image_pdf_on(
+            "/MediaBox [0 0 200 100]",
+            form_matrix,
+            form_content,
+            content,
+        )
+    }
+
+    /// Like [`image_pdf`], `page` are the box and rotation entries of the page.
+    fn image_pdf_on(page: &str, form_matrix: &str, form_content: &str, content: &str) -> Vec<u8> {
         pdf_of(&[
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
-             /Resources << /XObject << /Im1 4 0 R /Fm1 6 0 R >> >> /Contents 5 0 R >>"
-                .to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R {page} \
+                 /Resources << /XObject << /Im1 4 0 R /Fm1 6 0 R >> >> /Contents 5 0 R >>"
+            ),
             stream(
                 "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB \
                  /BitsPerComponent 8 /Filter /ASCIIHexDecode",
@@ -880,6 +891,28 @@ mod tests {
         let boxes = engine.image_rects(id, 0)?;
         assert_eq!(boxes.len(), 1, "{boxes:?}");
         assert_rect(&boxes[0], [50.0, 95.0, 60.0, 100.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn image_boxes_follow_rotation_and_shifted_media_box() -> TestResult {
+        let mut engine = engine()?;
+        // Media box from (50, 20), rotated by 90 degrees: displayed 100 x 200 points.
+        // The image covers x 80..120, y 70..90 in PDF space, so u 30..70 and v 50..70
+        // from the box origin, displayed at x = v, y = u.
+        let bytes = image_pdf_on(
+            "/MediaBox [50 20 250 120] /Rotate 90",
+            "1 0 0 1 0 0",
+            "",
+            "q 40 0 0 20 80 70 cm /Im1 Do Q",
+        );
+        let id = engine.open_bytes(bytes, None)?;
+        let size = engine.page_size(id, 0)?;
+        assert_close(size.width, 100.0);
+        assert_close(size.height, 200.0);
+        let boxes = engine.image_rects(id, 0)?;
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_rect(&boxes[0], [50.0, 30.0, 70.0, 70.0]);
         Ok(())
     }
 
