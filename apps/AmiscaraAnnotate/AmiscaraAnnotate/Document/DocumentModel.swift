@@ -9,6 +9,8 @@ import Observation
 final class DocumentModel {
     private(set) var document: CoreDocument?
     private(set) var fileName: String?
+    /// Pfad der offenen Datei, an ihm hängt die Ausnahme des Erscheinungsbilds.
+    private(set) var filePath: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
     /// Ansicht und Zoom des Fensters; je Dokument gemerkt werden sie mit #15.
@@ -55,6 +57,7 @@ final class DocumentModel {
             accessedURL = accessing ? url : nil
             self.document = document
             fileName = url.lastPathComponent
+            filePath = url.standardizedFileURL.path
             currentPage = 0
             // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
             settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
@@ -113,6 +116,7 @@ final class DocumentModel {
         opening += 1
         document = nil
         fileName = nil
+        filePath = nil
         currentPage = 0
         releaseAccess()
     }

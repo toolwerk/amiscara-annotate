@@ -28,7 +28,13 @@
     "Doppelseite" : {
 
     },
+    "Dunkel" : {
+
+    },
     "Einzelseite" : {
+
+    },
+    "Erscheinungsbild" : {
 
     },
     "Fortlaufend" : {
@@ -37,7 +43,16 @@
     "Ganze Seite" : {
 
     },
+    "Hell" : {
+
+    },
     "Kein PDF geöffnet" : {
+
+    },
+    "Nacht" : {
+
+    },
+    "Nur für dieses Dokument" : {
 
     },
     "OK" : {
@@ -70,10 +85,16 @@
     "Seitenbreite" : {
 
     },
+    "Sepia" : {
+
+    },
     "Vergrößern" : {
 
     },
     "Verkleinern" : {
+
+    },
+    "Wie System" : {
 
     }
   },

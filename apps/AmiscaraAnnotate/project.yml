@@ -99,6 +99,7 @@ targets:
       - path: AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
       - path: AmiscaraAnnotate/TileView/TileRenderQueue.swift
       - path: AmiscaraAnnotate/TileView/TileStyle.swift
+      - path: AmiscaraAnnotate/Views/PageTheme.swift
       - path: AmiscaraAnnotate/Document/CoreError.swift
     settings:
       base:
