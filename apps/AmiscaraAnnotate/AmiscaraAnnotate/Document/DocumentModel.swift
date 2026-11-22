@@ -17,6 +17,8 @@ final class DocumentModel {
     private(set) var file: FileRef?
     /// Name der Datei, die sich beim Wiederherstellen nicht finden oder öffnen ließ.
     private(set) var missingFile: String?
+    /// Warum sich die gemerkte Datei nicht öffnen ließ, wenn sie da ist (etwa kein PDF).
+    private(set) var missingReason: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
     /// Ansicht und Zoom der Hälfte; je Dokument gemerkt werden sie mit #15.
@@ -73,6 +75,7 @@ final class DocumentModel {
             filePath = url.standardizedFileURL.path
             file = FileRef(bookmark: Self.bookmark(of: url), name: url.lastPathComponent, path: url.standardizedFileURL.path)
             missingFile = nil
+            missingReason = nil
             currentPage = min(max(page, 0), max(document.pageSizes.count - 1, 0))
             if let settings {
                 self.settings = settings
@@ -96,15 +99,23 @@ final class DocumentModel {
         currentPage = max(page, 0)
         self.settings = settings
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: stored.bookmark, bookmarkDataIsStale: &stale) else {
+        // Ohne Dialog und ohne Einbinden fehlender Laufwerke, sonst hängt das Fenster.
+        guard
+            let url = try? URL(
+                resolvingBookmarkData: stored.bookmark, options: [.withoutUI, .withoutMounting],
+                bookmarkDataIsStale: &stale)
+        else {
             Self.logger.notice("Lesezeichen von \(stored.name, privacy: .private) lässt sich nicht auflösen")
             missingFile = stored.name
             return
         }
         if stale { Self.logger.info("Lesezeichen von \(stored.name, privacy: .private) wird erneuert") }
         guard await open(url, page: page, settings: settings) else {
-            if openError != nil { openError = nil }
-            if document == nil { missingFile = stored.name }
+            if document == nil {
+                missingFile = stored.name
+                missingReason = openError
+            }
+            openError = nil
             return
         }
     }
@@ -170,6 +181,7 @@ final class DocumentModel {
         filePath = nil
         file = nil
         missingFile = nil
+        missingReason = nil
         currentPage = 0
         releaseAccess()
     }

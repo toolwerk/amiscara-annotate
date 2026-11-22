@@ -15,6 +15,8 @@ final class WindowModel {
     let sessionError: String?
 
     @ObservationIgnored private let session: Result<CoreSession, CoreError>
+    /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
+    @ObservationIgnored private var closed = false
 
     /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
@@ -102,6 +104,8 @@ final class WindowModel {
         let path = url.standardizedFileURL.path
         if let pane = state.allPanes.first(where: { $0.file?.path == path }) {
             activate(pane.id)
+            // Fehlte die Datei beim Wiederherstellen, öffnet sie jetzt in ihrer Hälfte.
+            if models[pane.id]?.missingFile != nil { await replace(pane.id, with: url) }
             return
         }
         guard case .success(let core) = session else { return }
@@ -109,8 +113,8 @@ final class WindowModel {
         let mode = activeModel?.settings ?? ViewSettings()
         let model = DocumentModel(
             session: .success(core), settings: ViewSettings(mode: mode.mode, coverAlone: mode.coverAlone))
-        guard await model.open(url), let file = model.file else {
-            openError = model.openError
+        guard await model.open(url), let file = model.file, !closed else {
+            if !closed { openError = model.openError }
             model.close()
             return
         }
@@ -223,6 +227,7 @@ final class WindowModel {
     /// Fenster schließt: alle Dokumente und Dateizugriffe freigeben; Seiten und Ansichten
     /// bleiben im Zustand.
     func close() {
+        closed = true
         state = current
         for model in models.values { model.close() }
         models = [:]
