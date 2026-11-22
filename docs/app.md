@@ -17,10 +17,10 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 
 | Ordner | Inhalt |
 |---|---|
-| `App/` | Einstieg, Fenster, der Befehl „Öffnen…“ (⌘O) und das Menü „Darstellung“ für das Fenster im Vordergrund |
-| `Views/` | `ContentView`: Leerzustand mit „PDF öffnen“, Dateidialog, Titel und „Seite x von N · Zoom“, Knöpfe „Darstellung“ und „Erscheinungsbild“, Fehlermeldungen; `PageTheme` und `ThemeStore` für das Erscheinungsbild |
-| `Document/` | `CoreBridge.swift`, die einzige Datei mit den erzeugten Typen aus `annotate_ffi.swift`; `DocumentModel` mit dem Zustand eines Fensters (Dokument, Ansicht, Zoom, Seite) |
-| `TileView/` | Kachelansicht: `ViewSettings`, `TileLayout`, `TileStyle`, `TiledDocumentLayer`, `TileRenderQueue`, `CanvasController`, `DocumentCanvas` |
+| `App/` | Einstieg, Fenster, der Befehl „Öffnen…“ (⌘O) und die Menüs „Darstellung“ und „Gehe zu“ für das Fenster im Vordergrund |
+| `Views/` | `ContentView`: Leerzustand mit „PDF öffnen“, Dateidialog, Titel und „Seite x von N · Zoom“, Knöpfe Zurück, Vorwärts, „Darstellung“ und „Erscheinungsbild“, die Rückfrage „Link öffnen?“, Fehlermeldungen; `PageTheme` und `ThemeStore` für das Erscheinungsbild |
+| `Document/` | `CoreBridge.swift`, die einzige Datei mit den erzeugten Typen aus `annotate_ffi.swift` (dort auch `CoreLink`); `DocumentModel` mit dem Zustand eines Fensters (Dokument, Ansicht, Zoom, Seite, Zurück und Vorwärts, wartende Webadresse) |
+| `TileView/` | Kachelansicht: `ViewSettings`, `TileLayout`, `TileStyle`, `TiledDocumentLayer`, `TileRenderQueue`, `NavigationHistory`, `CanvasController`, `DocumentCanvas` |
 
 - **Sitzung:** Eine `AnnotateSession` für die ganze App (`CoreSession.shared`), PDFium wird also einmal geladen. Startet sie nicht, zeigt jedes Fenster den Fehler statt „PDF öffnen“.
 - **Öffnen:** `CoreSession.open(url:)` läuft außerhalb des Main Actors und liest die Größen aller Seiten. Den Security-Scoped-Zugriff auf die Datei hält `DocumentModel`, bis ein anderes Dokument kommt oder das Fenster schließt, weil PDFium beim Rendern nachliest. Scheitert das Öffnen, erscheint eine Meldung (ein PDF mit Passwort: „noch nicht unterstützt“), das bisherige Dokument bleibt.
@@ -36,6 +36,16 @@ App starten: `./setup.sh` (oder `scripts/fetch-pdfium.sh`), dann `cd apps/Amisca
 - **Anzeige:** „Seite x von N · 125 %“ als Untertitel des Fensters (Mac) bzw. als Zeile unter dem Titel (iPad); geblättert ist es die erste Seite der Zeile.
 - **Blättern auf dem Mac:** ← → Bild auf/ab, Leertaste und ⇧Leertaste blättern eine Zeile; dafür nimmt die Scroll-Ansicht nach dem Öffnen den Fokus. Die Scrollgeste scrollt erst in der Seite und blättert erst, wenn in ihrer Richtung kein Platz mehr ist: das Trackpad einmal je Geste ab 40 pt, der Schwung danach zählt nicht; das Mausrad höchstens alle 0,25 s. Rückwärts per senkrechter Scrollgeste landet die Ansicht am unteren Rand der vorigen Zeile, sonst oben. Ein Klick in die Seite oder daneben gibt der Scroll-Ansicht den Fokus zurück.
 - **Blättern auf dem iPad:** Wischen nach links oder rechts, wenn der Inhalt in die Breite passt, und dieselben Tasten wie auf dem Mac (`UIKeyCommand`).
+
+## Links
+
+Links im PDF liest der Kern (`page_links` der Engine, `docs/engine.md`), je Seite einmal geholt und gemerkt; `Document::link_at` sucht den Link an einer Stelle der Seite.
+
+- **Klicken und Tippen:** Auf dem Mac folgt ein einfacher Klick ohne Ziehen (unter 3 Bildschirmpunkten Weg) dem Link genau an der Stelle. Über einem Link zeigt der Zeiger eine Hand, sonst einen Pfeil; es zählt nur die jüngste Abfrage, damit ein schneller Zeiger nicht alte Antworten zeigt. Auf dem iPad sucht ein Tippen auch knapp daneben, bis 6 Bildschirmpunkte (`6 / zoomScale` Punkte der Seite); Wischen, Scrollen und Zoomen bleiben wie bisher. Liegt kein Link unter dem Punkt, aber einer in der Nähe, gilt der nächste.
+- **Sprung:** Ein Link ins Dokument springt an die Stelle des Ziels, deren Punkt oben links in der Ansicht steht; ohne Höhe des Ziels an die Oberkante der Seite, ohne linke Kante bleibt die Ansicht waagrecht, wo sie ist. Der Zoom bleibt, auch wenn das Ziel einen eigenen nennt. Fortlaufend wird die Zeile der Zielseite die aktuelle, geblättert erscheint die Zeile mit der Zielseite (Doppelseite: das Paar).
+- **Zurück und Vorwärts:** wie im Browser, aber nur für Sprünge über Links, nicht für Blättern und Scrollen (`NavigationHistory`). Jeder Sprung merkt die Stelle davor (Seite und Punkt oben links), höchstens 100 je Fenster, die älteste fällt weg; ein neuer Sprung leert Vorwärts, ein neues Dokument den ganzen Verlauf. Knöpfe Zurück (`chevron.left`) und Vorwärts (`chevron.right`) links in der Werkzeugleiste, nur mit Dokument und ausgegraut ohne Ziel, dazu das Menü „Gehe zu“ mit Zurück ⌘[ und Vorwärts ⌘]. Den Auftrag gibt `DocumentModel` als `CanvasNavigation` mit eigener `id` an die Kachelansicht, die ihn genau einmal ausführt.
+- **Links ins Netz:** Webadressen (`http`, `https`) und E-Mail-Adressen (`mailto`) öffnen erst nach der Rückfrage „Link öffnen?“ mit der vollen Adresse, jedes Mal und ohne „Nicht mehr fragen“; „Abbrechen“ lässt alles, wie es ist, „Öffnen“ übergibt die Adresse dem System (`openURL`).
+- **Grenzen:** Links auf andere Dateien, auf Programme, Skripte und Adressen mit anderem Schema tun nichts, weil sie Schaden anrichten können. Adressen, die nur als Text auf der Seite stehen, sind keine Links. Ein Fehler des Kerns beim Lesen der Links steht im Log (Kategorie `links`), der Klick tut dann nichts.
 
 ## Darstellung
 
@@ -93,4 +103,4 @@ Reihenfolge der Warteschlange: Vorschauen der sichtbaren Seiten, sichtbare Kache
 
 ## Prüfung
 
-`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange, das Vorab-Rendern der Nachbarzeilen, den Wechsel des Stils und das Merken des Erscheinungsbilds ab. Anzeige, Gesten und Blättern auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
+`scripts/check.sh` erzeugt auf dem Mac das Projekt (`xcodegen generate`), führt die Tests der App auf dem Mac aus (`xcodebuild test`, `platform=macOS`) und baut die App für den iPad-Simulator (`generic/platform=iOS Simulator`), beide mit Derived Data in `${CARGO_TARGET_DIR:-target}/xcode`. Die Tests decken Layout, Seitenpaare, Zoomstufen, den Wechsel der Ansicht samt Seite, das Blättern an Anfang und Ende, den Zoom nach einer Geste, Vorschauen, die Ebene der vorigen Skala, die Reihenfolge der Warteschlange, das Vorab-Rendern der Nachbarzeilen, den Wechsel des Stils, das Merken des Erscheinungsbilds, die Seite unter einem Punkt, den Verlauf für Zurück und Vorwärts und den Sprung in die Zeile der Zielseite ab. Anzeige, Gesten, Blättern, Klicks auf Links und die Rückfrage auf den Geräten prüft das nicht, das bleibt eine Prüfung von Hand.
