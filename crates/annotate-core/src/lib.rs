@@ -3,6 +3,7 @@
 //! Runs unchanged on macOS, iOS, Linux, Windows and Android.
 
 pub mod library;
+pub mod reading;
 pub mod session;
 pub mod style;
 
@@ -10,6 +11,10 @@ pub use annotate_engine::{EngineError, PageSize, Tile, TileRequest};
 pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
+};
+pub use reading::{
+    MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
+    ReadingStore, ReadingView, ReadingZoom,
 };
 pub use session::{Document, Session};
 pub use style::PageStyle;
