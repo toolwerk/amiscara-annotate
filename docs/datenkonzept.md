@@ -171,9 +171,10 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |
 
 Freihand wird auf dem iPad mit PencilKit gezeichnet und als Punktfolge mit
-Druck und einer Breite je Strich gespeichert, nicht als `PKDrawing`. Neigung und
-Breite je Punkt braucht es nicht: Im Stift-Spike sehen so zurückgebaute Striche
-gleich aus wie das Original (`docs/spikes/stift.md`). So bleibt sie auf allen Plattformen
+Druck und einer Breite je Strich gespeichert, nicht als `PKDrawing`. Für den
+Stift reicht das: Im Stift-Spike sehen so zurückgebaute Striche gleich aus wie das
+Original (`docs/spikes/stift.md`). Ob Marker und Füller zusätzlich Neigung oder
+Breite je Punkt brauchen, legt die Freihand (#29) fest. So bleibt sie auf allen Plattformen
 les- und bearbeitbar. Es gibt nur Stiftarten, die sich auf allen Plattformen
 und beim Einbetten gleich darstellen lassen: Stift, Marker, Füller. Texturen wie
 Bleistift oder Wasserfarbe gibt es nicht.

@@ -1,6 +1,6 @@
 # Spike Stift: PencilKit über der Kachelansicht
 
-Stand: 21.11.2026. Issue #9 (M1-09). Versuchs-App und Anleitung in [`spikes/stift/`](../../spikes/stift/README.md).
+Stand: 22.11.2026. Issue #9 (M1-09). Versuchs-App und Anleitung in [`spikes/stift/`](../../spikes/stift/README.md).
 
 ## Ziel
 
@@ -36,12 +36,12 @@ Gerät: iPad Pro 13 Zoll (M5) mit Apple Pencil, iPadOS 27.0.1, Versuchs-App als 
 ### Gemeinsames Scrollen und Zoomen
 
 - Gebaut für das iPad und den iPad-Simulator ohne Warnungen (Swift 6, strikte Nebenläufigkeit).
-- Auf dem iPad: Mit dem Stift auf zwei Seiten gezeichnet, mit dem Finger gescrollt und bis 4-fach gezoomt. Die Striche bleiben an ihrer Stelle auf der Seite und sind nach dem Zoomen scharf. Stift und Finger kommen sich nicht in die Quere.
+- Auf dem iPad: Mit dem Stift gezeichnet, mit dem Finger gescrollt und gezoomt. Die Striche bleiben an ihrer Stelle auf der Seite und sind nach dem Zoomen scharf.
 
 ### Rückbau über `PKStroke`
 
 - Hin- und Rückweg in Stufe „Voll“ geben Lage, Größe und Druck synthetischer Striche bei einer Layout-Skala von 1,7 auf 0,01 genau zurück, ebenso Zufallswert und Entstehungszeit. „Ohne Neigung“ behält Größe und Druck und setzt Azimut 0 und Höhe π/2, „Minimal“ zusätzlich eine Größe je Strich. Das JSON ist verlustfrei, eine leere Zeichnung bleibt leer (`StrokeCodecTests`, grün auf dem Mac). `PKStrokePoint`, `PKStrokePath(controlPoints:creationDate:)` und `PKStroke(ink:path:)` reichen also, um einen Strich aus einer eigenen Punktfolge zu bauen.
-- Auf dem iPad: Striche gespeichert, App neu gestartet, in jeder Stufe geladen. Die Striche erscheinen wieder an ihrer Stelle, **keine Stufe sieht sichtbar anders aus als das Original**, auch „Minimal“ nicht. Die Prozentwerte aus „Rückbau prüfen“ wurden nicht festgehalten; für die Entscheidung reicht der Sichtvergleich.
+- Auf dem iPad: Striche gespeichert und in jeder Stufe wieder geladen. **Keine Stufe sieht sichtbar anders aus als das Original**, auch „Minimal“ nicht. Die Prozentwerte aus „Rückbau prüfen“ wurden nicht festgehalten, es gilt der Sichtvergleich. Gezeichnet wurde nur mit dem Stift (`.pen`, 3 pt, rund). Für dieses Werkzeug braucht „Minimal“ zwei Werte je Strich (mittlere Breite und Höhe der Spitze, bei der runden Spitze gleich) und behält Zufallswert und Entstehungszeit, die beim Stift ohne Textur keine Wirkung haben.
 
 ### Bildtakt und Latenz
 
@@ -52,18 +52,19 @@ Gezählt hat die App zwischen Aufsetzen und Abheben des Stifts Bilder und verpas
 | Rein | 966 / 564 / 2332 | 17 / 15 / 60 | 3862 | 92 | **2,4 %** |
 | Kacheln | 3168 / 77 / 19 / 436 | 33 / 7 / 1 / 11 | 3700 | 52 | **1,4 %** |
 
-- Die Ebene über den Kacheln verpasst nicht mehr Bilder als die reine PencilKit-Fläche, eher weniger. Am deutlichsten zeigen es die langen Läufe: Rein 2,6 % (2332 Bilder), Kacheln 1,0 % (3168 Bilder). Die hohen Anteile der Kacheln kommen nur aus den sehr kurzen Läufen (77 und 19 Bilder), in denen schon ein verpasstes Bild stark ins Gewicht fällt. Die verpassten Bilder entstehen in PencilKit selbst, nicht durch die Kachelansicht.
-- Die Zählung lief noch mit der ersten Fassung des Zählers, die eine Lücke über mehrere Bilder als ein verpasstes Bild zählte. Die Zahlen liegen in beiden Modi also eher zu niedrig, der Vergleich bleibt fair. Der Zähler zählt inzwischen jedes ausgefallene Bild (`FrameGap`).
-- **Die Latenz in Millisekunden ist nicht gemessen.** Auf die Zeitlupenmessung wurde verzichtet; Messvorlage und Auswertung (`spikes/stift/tools/latency.py`, Anleitung in `spikes/stift/README.md`) liegen bereit, falls sie nachgeholt werden soll. Ersatzgröße ist der Bildtakt: Da die Kachelansicht keine zusätzlichen Bilder kostet und PencilKit die Striche in der eigenen Ebene zeichnet, ist keine nennenswerte Mehrlatenz zu erwarten.
+- Insgesamt verpasst die Ebene über den Kacheln nicht mehr Bilder als die reine PencilKit-Fläche (1,4 % gegen 2,4 %). Je Lauf streuen die Kacheln aber stärker: Rein 1,8 / 2,7 / 2,6 %, Kacheln 1,0 / 9,1 / 5,3 / 2,5 %. Nur der längste Kachel-Lauf (3168 Bilder, 1,0 %) liegt deutlich unter den Rein-Läufen, die beiden sehr kurzen (77 und 19 Bilder) liegen darüber, der mittlere (436 Bilder, 2,5 %) gleichauf. Ein klarer Nachteil der Kachelansicht zeigt sich nicht, eine Ursache für die verpassten Bilder lässt sich aus drei bzw. vier Läufen aber nicht ableiten. Der Display-Link misst Aussetzer auf dem Main Thread, nicht das Zeichnen von PencilKit.
+- Die Zählung lief noch mit der ersten Fassung des Zählers, die eine Lücke über mehrere Bilder als ein verpasstes Bild zählte. Die Zahlen liegen in beiden Modi also zu niedrig. Wie stark, hängt von der Länge der Hänger ab: Verursachten die Kacheln wenige, aber lange Hänger, wären sie stärker unterzählt, und der Vergleich könnte kippen. Der Zähler zählt inzwischen jedes ausgefallene Bild (`FrameGap`); ein Nachlauf je Modus damit macht den Vergleich belastbar.
+- **Die Latenz in Millisekunden ist nicht gemessen.** Abweichend vom Plan (Zeitlupe mit 240 Bildern je Sekunde) wurde auf das Video verzichtet. Verpasste Bilder ersetzen die Latenz nicht: Eine zusätzliche Ebene kann ein Bild Verzögerung kosten, ohne dass ein Bild ausfällt. Ob die Mehrlatenz bei höchstens 5 ms liegt, ist damit offen; der Bericht nennt unten den Ausweg, und #29 misst nach, sobald die Freihand in der App steckt. Messvorlage und Auswertung (`spikes/stift/tools/latency.py`, Anleitung in `spikes/stift/README.md`) liegen bereit.
 
 ## Empfehlung für #29
 
 - **Aufbau übernehmen:** je sichtbarer Seite eine eigene `PKCanvasView` im gezoomten Inhalt, nicht eine große Fläche über dem ganzen Dokument. So scrollt und zoomt die Zeichnung mit den Kacheln, ohne Koordinaten nachzuführen, und eine Seite ist die natürliche Einheit für das Speichern. Scrollen und Zoomen nur mit dem Finger, `drawingPolicy = .pencilOnly`, nach dem Zoomen `contentScaleFactor` der Zeichenflächen nachziehen.
-- **Speichern als Punktfolge in PDF-Punkten mit Lage, Druck und Zeit und einer Breite je Strich.** Das reicht für den Stift, die Stufe „Minimal“ sieht gleich aus. `docs/datenkonzept.md` 5.3 ist um die Breite ergänzt. Neigung und Breite je Punkt sind nicht nötig; ob Marker und Füller mehr brauchen, prüft #29 beim Bau der Werkzeuge.
-- **Zeigt sich in #29 doch eine spürbare Verzögerung** (Ziel: höchstens 5 ms mehr als die reine Fläche), in dieser Reihenfolge prüfen: während eines Strichs keine Kacheln nachladen oder einsetzen (die Warteschlange pausiert zwischen `canvasViewDidBeginUsingTool` und `canvasViewDidEndUsingTool`), die Zeichenfläche der aktiven Seite über alle anderen Ebenen legen und die Kachelebenen beim Zeichnen nicht neu anordnen, zuletzt eine einzige Zeichenfläche über dem sichtbaren Ausschnitt, die nach dem Strich in die Seite übernommen wird.
+- **Speichern als Punktfolge in PDF-Punkten mit Lage, Druck und Zeit und einer Breite je Strich.** Das reicht für den runden Stift, die Stufe „Minimal“ sieht gleich aus. `docs/datenkonzept.md` 5.3 ist um die Breite ergänzt. Für Marker und Füller ist das nicht geprüft: Beim Füller hängt die Breite von Neigung und Richtung ab, #29 prüft beim Bau der Werkzeuge, ob dafür Neigung oder Breite je Punkt dazukommen.
+- **Ausweg, falls #29 mehr als 5 ms Mehrlatenz misst**, in dieser Reihenfolge prüfen: während eines Strichs keine Kacheln nachladen oder einsetzen (die Warteschlange pausiert zwischen `canvasViewDidBeginUsingTool` und `canvasViewDidEndUsingTool`), die Zeichenfläche der aktiven Seite über alle anderen Ebenen legen und die Kachelebenen beim Zeichnen nicht neu anordnen, zuletzt eine einzige Zeichenfläche über dem sichtbaren Ausschnitt, die nach dem Strich in die Seite übernommen wird.
 
 ## Offene Punkte
 
-- Die Latenz in Millisekunden ist nicht gemessen (siehe oben). Die Zeitlupenmessung lässt sich mit der Versuchs-App jederzeit nachholen.
+- Die Latenz in Millisekunden ist nicht gemessen (siehe oben), #29 holt die Messung nach. Ein Nachlauf der Bildzähler mit `FrameGap` je Modus macht den Vergleich der verpassten Bilder belastbar.
+- Marker und Füller sind nicht geprüft, das Format für sie legt #29 fest.
 - Scharfer Zoom der Kacheln kommt mit #10; im Spike werden die Kacheln beim Zoomen nur vergrößert.
 - Der Mac (Maus und Trackpad, #29) ist nicht Teil des Spikes.
