@@ -1,8 +1,9 @@
-// Zustand eines Fensters: das offene Dokument, Ansicht und Zoom, die aktuelle Seite
+// Zustand einer Hälfte: das offene Dokument, Ansicht und Zoom, die aktuelle Seite
 // und Fehler.
 import CoreGraphics
 import Foundation
 import Observation
+import os
 
 @MainActor
 @Observable
@@ -11,9 +12,14 @@ final class DocumentModel {
     private(set) var fileName: String?
     /// Pfad der offenen Datei, an ihm hängt die Ausnahme des Erscheinungsbilds.
     private(set) var filePath: String?
+    /// Die offene Datei zum Merken über den Neustart; das Lesezeichen ist leer, wenn es
+    /// sich nicht anlegen ließ.
+    private(set) var file: FileRef?
+    /// Name der Datei, die sich beim Wiederherstellen nicht finden oder öffnen ließ.
+    private(set) var missingFile: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
-    /// Ansicht und Zoom des Fensters; je Dokument gemerkt werden sie mit #15.
+    /// Ansicht und Zoom der Hälfte; je Dokument gemerkt werden sie mit #15.
     var settings = ViewSettings()
     /// Zoom, wie gerade angezeigt (Bildschirmpunkte je PDF-Punkt).
     private(set) var zoom: CGFloat = 1
@@ -28,7 +34,10 @@ final class DocumentModel {
     @ObservationIgnored private var accessedURL: URL?
     @ObservationIgnored private var opening = 0
 
-    init(session: Result<CoreSession, CoreError> = CoreSession.shared) {
+    static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
+
+    init(session: Result<CoreSession, CoreError> = CoreSession.shared, settings: ViewSettings = ViewSettings()) {
+        self.settings = settings
         switch session {
         case .success(let session):
             self.session = session
@@ -41,8 +50,12 @@ final class DocumentModel {
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
 
-    func open(_ url: URL) async {
-        guard let session else { return }
+    /// Öffnet `url` an `page`, mit `settings` oder, ohne, in der bisherigen Ansicht mit
+    /// ihrem Standardzoom. true, wenn das Dokument jetzt offen ist; scheitert es, steht
+    /// die Meldung in `openError` und das bisherige Dokument bleibt.
+    @discardableResult
+    func open(_ url: URL, page: Int = 0, settings: ViewSettings? = nil) async -> Bool {
+        guard let session else { return false }
         opening += 1
         let attempt = opening
         let accessing = url.startAccessingSecurityScopedResource()
@@ -51,20 +64,58 @@ final class DocumentModel {
             guard attempt == opening else {
                 // Inzwischen wurde eine andere Datei gewählt.
                 if accessing { url.stopAccessingSecurityScopedResource() }
-                return
+                return false
             }
             releaseAccess()
             accessedURL = accessing ? url : nil
             self.document = document
             fileName = url.lastPathComponent
             filePath = url.standardizedFileURL.path
-            currentPage = 0
-            // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
-            settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
+            file = FileRef(bookmark: Self.bookmark(of: url), name: url.lastPathComponent, path: url.standardizedFileURL.path)
+            missingFile = nil
+            currentPage = min(max(page, 0), max(document.pageSizes.count - 1, 0))
+            if let settings {
+                self.settings = settings
+            } else {
+                // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
+                self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
+            }
+            return true
         } catch {
             if accessing { url.stopAccessingSecurityScopedResource() }
-            guard attempt == opening else { return }
+            guard attempt == opening else { return false }
             openError = Self.message(for: error)
+            return false
+        }
+    }
+
+    /// Öffnet eine gemerkte Datei wieder, an `page` mit `settings`. Lässt sie sich nicht
+    /// finden oder öffnen, steht ihr Name in `missingFile`; ein veraltetes Lesezeichen
+    /// wird beim Öffnen erneuert.
+    func restore(_ stored: FileRef, page: Int, settings: ViewSettings) async {
+        currentPage = max(page, 0)
+        self.settings = settings
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: stored.bookmark, bookmarkDataIsStale: &stale) else {
+            Self.logger.notice("Lesezeichen von \(stored.name, privacy: .private) lässt sich nicht auflösen")
+            missingFile = stored.name
+            return
+        }
+        if stale { Self.logger.info("Lesezeichen von \(stored.name, privacy: .private) wird erneuert") }
+        guard await open(url, page: page, settings: settings) else {
+            if openError != nil { openError = nil }
+            if document == nil { missingFile = stored.name }
+            return
+        }
+    }
+
+    /// Lesezeichen der Datei, solange der Zugriff läuft; leer, wenn es scheitert.
+    private static func bookmark(of url: URL) -> Data {
+        do {
+            return try url.bookmarkData(options: [])
+        } catch {
+            logger.error("Lesezeichen für \(url.lastPathComponent, privacy: .private) scheitert: \(String(describing: error), privacy: .public)")
+            return Data()
         }
     }
 
@@ -111,12 +162,14 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
-    /// Fenster schließt: Dokument und Dateizugriff freigeben.
+    /// Hälfte schließt: Dokument und Dateizugriff freigeben.
     func close() {
         opening += 1
         document = nil
         fileName = nil
         filePath = nil
+        file = nil
+        missingFile = nil
         currentPage = 0
         releaseAccess()
     }
