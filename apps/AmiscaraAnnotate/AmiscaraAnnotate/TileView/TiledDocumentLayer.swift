@@ -407,6 +407,13 @@ final class TiledDocumentLayer: TileJobSource {
             }
         case .failure(let error):
             failedPreviews.insert(index)
+            // Eine Vorschau im alten Stil bleibt nicht stehen: die Seite zeigt ihr Papier.
+            if let page = pages[index], !page.previewIsCurrent {
+                withoutAnimation {
+                    page.preview.contents = nil
+                    page.previewIsCurrent = true
+                }
+            }
             TileRenderQueue.logger.error(
                 "Vorschau der Seite \(index) gescheitert: \(String(describing: error), privacy: .public)"
             )

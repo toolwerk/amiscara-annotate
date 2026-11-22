@@ -558,4 +558,24 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertTrue(layer.showsCurrentPreview(page: 3))
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
+
+    /// Scheitert nach dem Wechsel die neue Vorschau, fällt die alte weg, statt im alten
+    /// Stil stehen zu bleiben.
+    func testFailedPreviewAfterStyleChangeDropsOldPreview() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertTrue(layer.showsPreview(page: 3))
+
+        await renderer.fail(
+            FakeRenderer.Call(
+                page: 3, rect: TilePixelRect(x: 0, y: 0, width: 395, height: 512), scale: previewScale,
+                style: .night))
+        layer.setStyle(.night)
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.showsPreview(page: 3))
+        XCTAssertTrue(layer.showsCurrentPreview(page: 4))
+    }
 }
