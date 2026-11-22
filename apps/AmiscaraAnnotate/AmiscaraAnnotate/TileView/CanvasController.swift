@@ -11,6 +11,12 @@ final class CanvasController {
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
     var onUserZoom: (CGFloat) -> Void = { _ in }
+    /// Ob es Ziele für Zurück und Vorwärts gibt, gemeldet außerhalb des Updates von SwiftUI.
+    var onHistoryChange: (Bool, Bool) -> Void = { _, _ in }
+    /// Versatz in Punkten des Dokuments von der Ecke oben links des gemeldeten Ausschnitts
+    /// zu dem Punkt, an den die Ansicht scrollt (iPad: die Leisten über dem Inhalt, Mac:
+    /// die Einzüge der Clip-View). Damit führt Zurück genau an die alte Lage.
+    var readingInset = CGPoint.zero
 
     private(set) var settings = ViewSettings()
     /// Layout der Ansicht: fortlaufend alle Zeilen, geblättert nur die aktuelle.
@@ -31,6 +37,12 @@ final class CanvasController {
     private var lastZoom: CGFloat?
     /// Zoom einer Geste, den das Modell noch nicht gemeldet hat, und der Zoom davor.
     private var gestureZoom: (before: ZoomMode, zoom: ZoomMode)?
+    /// Zuletzt gemeldeter Ausschnitt in Punkten des Dokuments.
+    private var visible: CGRect?
+    /// Sprünge über Links in diesem Dokument.
+    private(set) var history = NavigationHistory()
+    /// Id des zuletzt ausgeführten oder übergangenen Auftrags.
+    private var lastNavigation: Int?
 
     /// Ergebnis neuer Einstellungen für die Scroll-Ansicht.
     enum Change {
@@ -54,9 +66,14 @@ final class CanvasController {
         lastPage = nil
         lastZoom = nil
         gestureZoom = nil
+        visible = nil
         row = 0
         tiled.setDocument(document)
         rebuild(keeping: 0)
+        if history != NavigationHistory() {
+            history = NavigationHistory()
+            reportHistory()
+        }
         return true
     }
 
@@ -144,6 +161,7 @@ final class CanvasController {
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
+        self.visible = visible
         if !isPaged, let current = layout.currentRow(visible: visible), current != row {
             if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
                 // Die Zeile der Ankerseite ist noch zu sehen: sie bleibt.
@@ -163,6 +181,94 @@ final class CanvasController {
         // Nicht mitten im Update von SwiftUI den Zustand ändern.
         let onViewChange = onViewChange
         Task { onViewChange(page, zoom) }
+    }
+
+    // MARK: Links, Zurück und Vorwärts
+
+    /// Aktuelle Stelle: erste Seite der aktuellen Zeile und der Punkt, an den die Ansicht
+    /// gescrollt ist, relativ zu ihr; nil vor dem ersten Ausschnitt.
+    var location: CanvasLocation? {
+        guard let visible, let frame = layout?.pageFrames[currentPage] else { return nil }
+        return CanvasLocation(
+            page: currentPage, left: visible.minX + readingInset.x - frame.minX,
+            top: visible.minY + readingInset.y - frame.minY)
+    }
+
+    /// Führt `navigation` aus, wenn ihre `id` neu ist; die Stelle, an die die Ansicht nun
+    /// scrollt (`scrollPoint(for:)`), sonst nil.
+    func perform(_ navigation: CanvasNavigation) -> CanvasLocation? {
+        guard navigation.id != lastNavigation else { return nil }
+        lastNavigation = navigation.id
+        switch navigation.action {
+        case .follow(let target): return follow(target)
+        case .back: return goBack()
+        case .forward: return goForward()
+        }
+    }
+
+    /// Merkt `navigation` als erledigt, ohne sie auszuführen (neues Dokument, neue Ansicht).
+    func skip(_ navigation: CanvasNavigation?) {
+        if let navigation { lastNavigation = navigation.id }
+    }
+
+    /// Springt an `target` und merkt die aktuelle Stelle für Zurück; nil bei einer Seite
+    /// außerhalb des Dokuments.
+    func follow(_ target: CanvasLocation) -> CanvasLocation? {
+        guard isValid(target) else { return nil }
+        let from = location ?? CanvasLocation(page: currentPage)
+        history.push(from)
+        show(target)
+        return target
+    }
+
+    /// Zurück an die Stelle vor dem letzten Sprung; nil ohne.
+    func goBack() -> CanvasLocation? {
+        guard let target = history.back(from: location ?? CanvasLocation(page: currentPage)) else {
+            return nil
+        }
+        show(target)
+        return target
+    }
+
+    /// Wieder vorwärts an die Stelle, von der Zurück kam; nil ohne.
+    func goForward() -> CanvasLocation? {
+        guard let target = history.forward(from: location ?? CanvasLocation(page: currentPage)) else {
+            return nil
+        }
+        show(target)
+        return target
+    }
+
+    /// Punkt des Dokuments, an den die Ansicht für `target` scrollt (oben links). Ohne
+    /// `top` die Oberkante der Seite mit Rand, ohne `left` nil: x bleibt, wie es ist.
+    func scrollPoint(for target: CanvasLocation) -> (x: CGFloat?, y: CGFloat)? {
+        guard let frame = layout?.pageFrames[target.page] else { return nil }
+        return (
+            target.left.map { frame.minX + $0 },
+            target.top.map { frame.minY + $0 } ?? frame.minY - TileLayout.margin
+        )
+    }
+
+    private func isValid(_ target: CanvasLocation) -> Bool {
+        document?.pageSizes.indices.contains(target.page) ?? false
+    }
+
+    /// Die Zeile mit der Seite von `target` wird die aktuelle; geblättert mit neuem Layout.
+    private func show(_ target: CanvasLocation) {
+        if isPaged {
+            rebuild(keeping: target.page)
+        } else if let index = spreads.firstIndex(where: { $0.contains(target.page) }) {
+            row = index
+            anchorPage = target.page
+            holdAnchor = true
+        }
+        reportHistory()
+    }
+
+    private func reportHistory() {
+        let (back, forward) = (history.canGoBack, history.canGoForward)
+        let onHistoryChange = onHistoryChange
+        Task { onHistoryChange(back, forward) }
     }
 
     /// Die Zoom-Geste ist zu Ende.
