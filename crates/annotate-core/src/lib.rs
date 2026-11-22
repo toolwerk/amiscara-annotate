@@ -2,9 +2,14 @@
 //!
 //! Runs unchanged on macOS, iOS, Linux, Windows and Android.
 
+pub mod library;
 pub mod session;
 
 pub use annotate_engine::{EngineError, PageSize, Tile, TileRequest};
+pub use library::{
+    AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
+    LibrarySnapshot, LogTail,
+};
 pub use session::{Document, Session};
 
 /// Version of the core.
