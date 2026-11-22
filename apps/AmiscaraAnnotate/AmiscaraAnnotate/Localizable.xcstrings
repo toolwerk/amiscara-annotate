@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "%@ · S. %lld" : {
+
+    },
     "Amiscara Annotate" : {
       "shouldTranslate" : false
     },
@@ -11,6 +14,9 @@
 
     },
     "Das PDF lässt sich nicht öffnen: %@" : {
+
+    },
+    "Datei nicht gefunden: %@" : {
 
     },
     "Deckblatt einzeln" : {
@@ -37,10 +43,16 @@
     "Erscheinungsbild" : {
 
     },
+    "Fenster schließen" : {
+
+    },
     "Fortlaufend" : {
 
     },
     "Ganze Seite" : {
+
+    },
+    "Hälfte schließen" : {
 
     },
     "Hell" : {
@@ -49,7 +61,19 @@
     "Kein PDF geöffnet" : {
 
     },
+    "Nächster Tab" : {
+
+    },
     "Nacht" : {
+
+    },
+    "Nebeneinander" : {
+
+    },
+    "Neuer Tab" : {
+
+    },
+    "Neuer Tab (⌘T)" : {
 
     },
     "Nur für dieses Dokument" : {
@@ -65,6 +89,9 @@
 
     },
     "Originalgröße" : {
+
+    },
+    "PDF in dieser Hälfte öffnen" : {
 
     },
     "PDF öffnen" : {
@@ -88,10 +115,28 @@
     "Sepia" : {
 
     },
+    "Tab in neuem Fenster" : {
+
+    },
+    "Tab schließen" : {
+
+    },
+    "Teilen" : {
+
+    },
+    "Teilung aufheben" : {
+
+    },
+    "Untereinander" : {
+
+    },
     "Vergrößern" : {
 
     },
     "Verkleinern" : {
+
+    },
+    "Voriger Tab" : {
 
     },
     "Wie System" : {

@@ -1,97 +1,148 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ein Fenster: leer mit „PDF öffnen“ oder das Dokument als Kachelansicht.
+/// Ein Fenster: liest seinen gespeicherten Zustand und legt damit das Modell an.
 struct ContentView: View {
-    @State private var model = DocumentModel()
-    @State private var themes = ThemeStore.shared
-    @State private var showImporter = false
-
-    /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
-    private var theme: PageTheme { themes.theme(for: model.filePath) }
+    /// Ein Tab, der aus einem anderen Fenster gelöst wurde; der gespeicherte Zustand
+    /// geht vor.
+    @Binding var initialTab: TabState?
+    @SceneStorage("workspace") private var stored: Data?
+    @State private var window: WindowModel?
 
     var body: some View {
-        NavigationStack { window }
+        if let window {
+            WindowView(window: window, stored: $stored)
+        } else {
+            Color.clear
+                .onAppear { window = WindowModel(stored: stored, initialTab: initialTab) }
+        }
+    }
+}
+
+/// Tableiste, darunter der aktive Tab; Titel, Menüs und Erscheinungsbild folgen der
+/// aktiven Hälfte.
+private struct WindowView: View {
+    let window: WindowModel
+    @Binding var stored: Data?
+    @State private var themes = ThemeStore.shared
+    @State private var showImporter = false
+    @State private var importTarget = ImportTarget.window
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    private var model: DocumentModel? { window.activeModel }
+
+    /// Erscheinungsbild der aktiven Hälfte, ohne Dokument das globale.
+    private var theme: PageTheme { themes.theme(for: model?.filePath) }
+
+    private var title: String {
+        window.title(of: window.activeTab.active) ?? String(localized: "Amiscara Annotate")
+    }
+
+    var body: some View {
+        NavigationStack { content }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf]) { result in
                 guard case .success(let url) = result else { return }
-                Task { await model.open(url) }
+                let target = importTarget
+                Task {
+                    switch target {
+                    case .window: await window.open(url)
+                    case .pane(let pane): await window.replace(pane, with: url)
+                    }
+                }
             }
             .alert(
                 "Das PDF lässt sich nicht öffnen",
                 isPresented: Binding(
-                    get: { model.openError != nil },
-                    set: { if !$0 { model.openError = nil } }),
-                presenting: model.openError
+                    get: { window.openError != nil },
+                    set: { if !$0 { window.openError = nil } }),
+                presenting: window.openError
             ) { _ in
-                Button("OK") { model.openError = nil }
+                Button("OK") { window.openError = nil }
             } message: { message in
                 Text(message)
             }
-            .focusedSceneValue(
-                \.openPDF, model.sessionError == nil ? OpenPDFAction { showImporter = true } : nil
-            )
+            .focusedSceneValue(\.windowActions, windowActions)
             .focusedSceneValue(\.viewCommands, viewActions)
             .preferredColorScheme(theme.colorScheme)
-            .onDisappear { model.close() }
+            .onChange(of: window.snapshot, initial: true) { _, snapshot in stored = snapshot }
+            .onDisappear { window.close() }
     }
 
-    private var window: some View {
-        content
-            .navigationTitle(model.fileName ?? String(localized: "Amiscara Annotate"))
-            #if os(macOS)
-            .navigationSubtitle(pageLabel ?? "")
-            #else
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { toolbar }
-    }
-
-    @ViewBuilder private var content: some View {
-        if let error = model.sessionError {
-            ContentUnavailableView {
-                Label("PDF-Engine nicht verfügbar", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(error)
-            }
-        } else if let document = model.document {
-            DocumentCanvas(
-                document: document, settings: model.settings, style: theme.tileStyle,
-                onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
-                onUserZoom: { zoom in model.userZoomed(zoom) }
-            )
-            .ignoresSafeArea(edges: .bottom)
-        } else {
-            ContentUnavailableView {
-                Label("Kein PDF geöffnet", systemImage: "doc")
-            } actions: {
-                Button("PDF öffnen") { showImporter = true }
-                    .buttonStyle(.borderedProminent)
-            }
+    private var content: some View {
+        VStack(spacing: 0) {
+            TabStrip(window: window, onClose: closeTab, onDetach: detachTab)
+            Divider()
+            PaneSplit(window: window, tab: window.activeTab, themes: themes, onImport: showImporter(for:))
         }
+        .navigationTitle(title)
+        #if os(macOS)
+        .navigationSubtitle(pageLabel ?? "")
+        #else
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar { toolbar }
+    }
+
+    private func showImporter(for target: ImportTarget) {
+        importTarget = target
+        showImporter = true
+    }
+
+    /// Schließt einen Tab; der letzte schließt auf dem Mac das Fenster, auf dem iPad
+    /// bleibt ein leerer Tab.
+    private func closeTab(_ tab: UUID) {
+        guard window.closeTab(tab) == .lastTabClosed else { return }
+        #if os(macOS)
+        dismissWindow()
+        #endif
+    }
+
+    private func detachTab(_ tab: UUID) {
+        guard let detached = window.detachTab(tab) else { return }
+        openWindow(value: detached)
     }
 
     /// „Seite x von N · 125 %“, nil ohne Dokument.
     private var pageLabel: String? {
-        guard model.pageCount > 0 else { return nil }
+        guard let model, model.pageCount > 0 else { return nil }
         let percent = Int((model.zoom * 100).rounded())
         return String(localized: "Seite \(model.currentPage + 1) von \(model.pageCount) · \(percent) %")
     }
 
-    /// Befehle des Menüs „Darstellung“, nil ohne Dokument.
+    /// Befehle des Menüs „Darstellung“ für die aktive Hälfte, nil ohne Dokument.
     private var viewActions: ViewActions? {
-        guard model.document != nil else { return nil }
-        let model = model
+        guard let model, model.document != nil else { return nil }
         return ViewActions(
             settings: model.settings, setMode: model.setMode, setCoverAlone: model.setCoverAlone,
             zoomIn: model.zoomIn, zoomOut: model.zoomOut, actualSize: model.actualSize,
             fitWidth: model.fitWidth, fitPage: model.fitPage)
     }
 
+    /// Befehle der Menüs Ablage, Fenster und Teilen für dieses Fenster.
+    private var windowActions: WindowActions {
+        let window = window
+        let tab = window.activeTab
+        return WindowActions(
+            open: window.sessionError == nil ? { showImporter(for: .window) } : nil,
+            newTab: { window.newTab() },
+            closeTab: { closeTab(tab.id) },
+            closeWindow: { dismissWindow() },
+            nextTab: { window.selectNext() },
+            previousTab: { window.selectPrevious() },
+            tabCount: window.state.tabs.count,
+            detachTab: window.state.tabs.count > 1 ? { detachTab(tab.id) } : nil,
+            canSplit: tab.isSplit || tab.panes[0].file != nil,
+            splitAxis: tab.isSplit ? tab.axis : nil,
+            split: { window.split($0) },
+            unsplit: { window.unsplit() })
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         #if os(iOS)
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
-                Text(model.fileName ?? String(localized: "Amiscara Annotate"))
+                Text(title)
                     .font(.headline)
                 if let pageLabel {
                     Text(pageLabel)
@@ -104,9 +155,18 @@ struct ContentView: View {
         #endif
         ToolbarItem(placement: .primaryAction) {
             Menu {
+                SplitMenuItems(actions: windowActions)
+            } label: {
+                Label("Teilen", systemImage: "rectangle.split.2x1")
+            }
+            .help("Teilen")
+            .disabled(!windowActions.canSplit)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
                 ViewMenuItems(actions: viewActions, shortcuts: false)
             } label: {
-                Label("Darstellung", systemImage: "rectangle.split.2x1")
+                Label("Darstellung", systemImage: "book.pages")
             }
             .help("Darstellung")
             .disabled(viewActions == nil)
@@ -121,7 +181,7 @@ struct ContentView: View {
                 .pickerStyle(.inline)
                 Divider()
                 Toggle("Nur für dieses Dokument", isOn: documentOnly)
-                    .disabled(model.filePath == nil)
+                    .disabled(model?.filePath == nil)
             } label: {
                 Label("Erscheinungsbild", systemImage: "circle.lefthalf.filled")
             }
@@ -129,22 +189,22 @@ struct ContentView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
-                showImporter = true
+                showImporter(for: .window)
             } label: {
                 Label("Öffnen", systemImage: "folder")
             }
             .help("PDF öffnen (⌘O)")
-            .disabled(model.sessionError != nil)
+            .disabled(window.sessionError != nil)
         }
     }
 }
 
-extension ContentView {
+extension WindowView {
     /// Auswahl im Menü: ändert die Ausnahme des Dokuments, wenn es eine hat, sonst das
     /// globale Erscheinungsbild.
     fileprivate var themeSelection: Binding<PageTheme> {
         let themes = themes
-        let path = model.filePath
+        let path = model?.filePath
         return Binding(
             get: { themes.theme(for: path) },
             set: { theme in
@@ -160,7 +220,7 @@ extension ContentView {
     /// an, aus entfernt sie.
     fileprivate var documentOnly: Binding<Bool> {
         let themes = themes
-        let path = model.filePath
+        let path = model?.filePath
         return Binding(
             get: { themes.hasOverride(path) },
             set: { on in
@@ -171,6 +231,46 @@ extension ContentView {
                     themes.removeOverride(path)
                 }
             })
+    }
+}
+
+/// Befehle der Menüs Ablage, Fenster und Teilen für das Fenster im Vordergrund.
+struct WindowActions {
+    /// nil, wenn die Sitzung des Kerns nicht läuft.
+    let open: (() -> Void)?
+    let newTab: () -> Void
+    /// ⌘W: der aktive Tab.
+    let closeTab: () -> Void
+    let closeWindow: () -> Void
+    let nextTab: () -> Void
+    let previousTab: () -> Void
+    let tabCount: Int
+    /// Aktiven Tab in ein neues Fenster lösen, nil bei nur einem Tab.
+    let detachTab: (() -> Void)?
+    /// Ob sich der aktive Tab teilen lässt: geteilt oder mit Datei.
+    let canSplit: Bool
+    /// Achse des geteilten aktiven Tabs, ungeteilt nil.
+    let splitAxis: SplitAxis?
+    let split: (SplitAxis) -> Void
+    let unsplit: () -> Void
+}
+
+/// Einträge „Nebeneinander“, „Untereinander“ und „Teilung aufheben“, ohne Kürzel.
+struct SplitMenuItems: View {
+    let actions: WindowActions?
+
+    var body: some View {
+        axisToggle("Nebeneinander", .sideBySide)
+        axisToggle("Untereinander", .stacked)
+        Button("Teilung aufheben") { actions?.unsplit() }
+            .disabled(actions?.splitAxis == nil)
+    }
+
+    private func axisToggle(_ title: LocalizedStringKey, _ axis: SplitAxis) -> some View {
+        Toggle(
+            title,
+            isOn: Binding(get: { actions?.splitAxis == axis }, set: { _ in actions?.split(axis) }))
+            .disabled(actions?.canSplit != true)
     }
 }
 

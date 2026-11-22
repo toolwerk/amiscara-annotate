@@ -1,0 +1,230 @@
+// Ein Fenster: Tabs und Hälften (WorkspaceState) und je Hälfte ein DocumentModel
+// (docs/app.md, Abschnitt „Tabs und Fenster“).
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class WindowModel {
+    private(set) var state: WorkspaceState
+    /// Modelle der Hälften, angelegt, sobald ihr Tab das erste Mal vorn ist.
+    private(set) var models: [UUID: DocumentModel] = [:]
+    /// Meldung zum letzten gescheiterten Öffnen; das bisherige Dokument bleibt.
+    var openError: String?
+    /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
+    let sessionError: String?
+
+    @ObservationIgnored private let session: Result<CoreSession, CoreError>
+
+    /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
+    /// Fenster gelöst wurde); ohne beides ein leerer Tab.
+    init(stored: Data?, initialTab: TabState?, session: Result<CoreSession, CoreError> = CoreSession.shared) {
+        self.session = session
+        if case .failure(let error) = session {
+            sessionError = DocumentModel.message(for: error)
+        } else {
+            sessionError = nil
+        }
+        if stored != nil {
+            state = WorkspaceState.decode(stored)
+        } else if let initialTab {
+            state = WorkspaceState(tab: initialTab)
+        } else {
+            state = WorkspaceState()
+        }
+        loadActiveTab()
+    }
+
+    var activeTab: TabState { state.active }
+
+    /// Modell der aktiven Hälfte, nil in einem leeren Tab.
+    var activeModel: DocumentModel? { models[activeTab.active.id] }
+
+    /// Titel einer Hälfte: Dateiname, ohne Datei nil.
+    func title(of pane: PaneState) -> String? {
+        models[pane.id]?.fileName ?? pane.file?.name
+    }
+
+    /// Titel eines Tabs: die Namen seiner Hälften mit „ | “, leer „Neuer Tab“.
+    func title(of tab: TabState) -> String {
+        let names = tab.panes.compactMap(title(of:))
+        return names.isEmpty ? String(localized: "Neuer Tab") : names.joined(separator: " | ")
+    }
+
+    // MARK: Tabs
+
+    func select(_ tab: UUID) {
+        state.select(tab)
+        loadActiveTab()
+    }
+
+    func selectNext() {
+        state.selectNext()
+        loadActiveTab()
+    }
+
+    func selectPrevious() {
+        state.selectPrevious()
+        loadActiveTab()
+    }
+
+    func newTab() {
+        state.newTab()
+    }
+
+    func closeTab(_ tab: UUID) -> WorkspaceState.CloseResult {
+        let result = state.closeTab(tab)
+        sync()
+        return result
+    }
+
+    /// Ziehen in der Tableiste: `tab` nimmt den Platz von `target` ein.
+    func moveTab(_ tab: UUID, onto target: UUID) {
+        guard let source = state.tabs.firstIndex(where: { $0.id == tab }),
+            let destination = state.tabs.firstIndex(where: { $0.id == target }), source != destination
+        else { return }
+        state.moveTab(from: source, to: destination)
+    }
+
+    /// Nimmt `tab` mit Seiten und Ansichten heraus, für ein neues Fenster.
+    func detachTab(_ tab: UUID) -> TabState? {
+        state = current
+        let detached = state.detachTab(tab)
+        sync()
+        return detached
+    }
+
+    // MARK: Öffnen
+
+    /// „Öffnen…“: eine schon offene Datei kommt nach vorn, sonst öffnet sie im leeren
+    /// aktiven Tab oder in einem neuen.
+    func open(_ url: URL) async {
+        let path = url.standardizedFileURL.path
+        if let pane = state.allPanes.first(where: { $0.file?.path == path }) {
+            activate(pane.id)
+            return
+        }
+        guard case .success(let core) = session else { return }
+        // Ein neuer Tab übernimmt die Ansicht der aktiven Hälfte.
+        let mode = activeModel?.settings ?? ViewSettings()
+        let model = DocumentModel(
+            session: .success(core), settings: ViewSettings(mode: mode.mode, coverAlone: mode.coverAlone))
+        guard await model.open(url), let file = model.file else {
+            openError = model.openError
+            model.close()
+            return
+        }
+        let result = state.open(file, page: model.currentPage, settings: model.settings)
+        if result.existing {
+            model.close()
+        } else {
+            models[result.pane]?.close()
+            models[result.pane] = model
+        }
+        loadActiveTab()
+    }
+
+    /// Ordner-Knopf einer Hälfte und „PDF öffnen“ nach einer fehlenden Datei: ersetzt
+    /// deren Datei.
+    func replace(_ pane: UUID, with url: URL) async {
+        let model = models[pane] ?? makeModel(for: pane)
+        guard let model else { return }
+        guard await model.open(url) else {
+            if let error = model.openError {
+                openError = error
+                model.openError = nil
+            }
+            return
+        }
+        state.update(pane) { $0.file = model.file }
+    }
+
+    // MARK: Hälften
+
+    func activate(_ pane: UUID) {
+        state.activate(pane)
+        loadActiveTab()
+    }
+
+    func split(_ axis: SplitAxis) {
+        state = current
+        state.split(axis)
+        loadActiveTab()
+    }
+
+    func unsplit() {
+        state.unsplit()
+        sync()
+    }
+
+    func closePane(_ pane: UUID) {
+        state.closePane(pane)
+        sync()
+    }
+
+    func setFraction(_ fraction: Double) {
+        state.setFraction(fraction)
+    }
+
+    // MARK: Speichern
+
+    /// Zustand mit Seite, Ansicht und Datei aus den Modellen.
+    var current: WorkspaceState {
+        var current = state
+        for (id, model) in models {
+            current.update(id) { pane in
+                pane.page = model.currentPage
+                pane.settings = model.settings
+                if let file = model.file { pane.file = file }
+            }
+        }
+        return current
+    }
+
+    /// Für `SceneStorage`, ohne Hälften ohne Lesezeichen.
+    var snapshot: Data { current.encoded() }
+
+    // MARK: Modelle
+
+    /// Legt die Modelle des aktiven Tabs an und stellt ihre Dateien wieder her; die
+    /// übrigen Tabs folgen, wenn sie das erste Mal vorn sind.
+    private func loadActiveTab() {
+        for pane in activeTab.panes where models[pane.id] == nil && pane.file != nil {
+            _ = makeModel(for: pane.id)
+        }
+    }
+
+    /// Neues Modell für `pane`; hat die Hälfte eine Datei, wird sie wiederhergestellt.
+    private func makeModel(for paneID: UUID) -> DocumentModel? {
+        guard let pane = state.allPanes.first(where: { $0.id == paneID }) else { return nil }
+        let model = DocumentModel(session: session, settings: pane.settings)
+        model.currentPage = pane.page
+        models[paneID] = model
+        if let file = pane.file {
+            Task {
+                await model.restore(file, page: pane.page, settings: pane.settings)
+                // Ein erneuertes Lesezeichen und ein neuer Pfad gehen in den Zustand.
+                if let file = model.file, models[paneID] === model { state.update(paneID) { $0.file = file } }
+            }
+        }
+        return model
+    }
+
+    /// Modelle von Hälften, die es nicht mehr gibt, schließen; den aktiven Tab laden.
+    private func sync() {
+        let ids = Set(state.allPanes.map(\.id))
+        for (id, model) in models where !ids.contains(id) {
+            model.close()
+            models[id] = nil
+        }
+        loadActiveTab()
+    }
+
+    /// Fenster schließt: alle Dokumente und Dateizugriffe freigeben; Seiten und Ansichten
+    /// bleiben im Zustand.
+    func close() {
+        state = current
+        for model in models.values { model.close() }
+        models = [:]
+    }
+}
