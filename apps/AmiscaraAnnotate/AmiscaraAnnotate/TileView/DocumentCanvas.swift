@@ -404,7 +404,8 @@ final class CanvasDocumentView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        showsLink = false
+        // Eine noch laufende Abfrage setzt den Zeiger danach nicht mehr.
+        onHover(CGPoint(x: CGFloat.nan, y: CGFloat.nan))
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -414,7 +415,8 @@ final class CanvasDocumentView: NSView {
     /// Ein Klick in die Seite gibt der Scroll-Ansicht den Fokus zurück, für die Tasten
     /// zum Blättern.
     override func mouseDown(with event: NSEvent) {
-        mouseDownPoint = event.clickCount == 1 ? convert(event.locationInWindow, from: nil) : nil
+        let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        mouseDownPoint = event.clickCount == 1 && plain ? convert(event.locationInWindow, from: nil) : nil
         if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
         // Ein einfacher Klick bleibt hier, damit kein Responder darüber das Loslassen
         // abfängt; den Fokus hat die Scroll-Ansicht schon.
@@ -472,6 +474,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private let controller: CanvasController
     private let canvas = UIView()
     private let swipeGate = SwipeGate()
+    private let tapGate = TapGate()
     private var refreshing = false
     private var liveZoom = false
     /// Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
@@ -495,7 +498,14 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             swipe.delegate = swipeGate
             addGestureRecognizer(swipe)
         }
-        canvas.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        // Ein Tippen, das einen Schwung anhält, folgt keinem Link.
+        tapGate.shouldReceive = { [weak self] in
+            guard let self else { return false }
+            return !self.isDecelerating && !self.isDragging
+        }
+        tap.delegate = tapGate
+        canvas.addGestureRecognizer(tap)
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
@@ -728,6 +738,15 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private func flip(by delta: Int) {
         guard controller.flip(by: delta) else { return }
         relayout(anchor: .top)
+    }
+}
+
+/// Lässt das Tippen auf einen Link nur zu, wenn `shouldReceive` es erlaubt.
+private final class TapGate: NSObject, UIGestureRecognizerDelegate {
+    var shouldReceive: () -> Bool = { true }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        shouldReceive()
     }
 }
 
