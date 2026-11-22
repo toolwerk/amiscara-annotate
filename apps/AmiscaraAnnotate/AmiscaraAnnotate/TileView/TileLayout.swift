@@ -137,8 +137,8 @@ struct TileLayout: Equatable, Sendable {
         return ViewSettings.clamp(viewport.width / contentSize.width)
     }
 
-    /// Zoom, bei dem jede Zeile samt Rand ganz in `viewport` passt (breiteste und höchste
-    /// Zeile), damit der Zoom beim Scrollen und Blättern gleich bleibt.
+    /// Zoom, bei dem jede Zeile des Layouts samt Rand ganz in `viewport` passt (breiteste
+    /// und höchste Zeile); im Blättern enthält das Layout nur die aktuelle Zeile.
     func fitPageZoom(viewport: CGSize) -> CGFloat {
         guard !rows.isEmpty, viewport.width > 0, viewport.height > 0 else { return 1 }
         let width = (rows.map(\.width).max() ?? 0) + 2 * Self.margin
