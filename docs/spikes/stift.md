@@ -54,7 +54,7 @@ Gezählt hat die App zwischen Aufsetzen und Abheben des Stifts Bilder und verpas
 
 - Über alle Bilder zusammengerechnet verpassen die Kacheln weniger (1,4 % gegen 2,4 %), dieser Wert hängt aber zu 86 % am längsten Kachel-Lauf. Je Lauf gemittelt liegen die Kacheln höher (Mittel 4,5 % gegen 2,4 %, Median 3,9 % gegen 2,6 %), und sie streuen stärker: Rein 1,8 / 2,7 / 2,6 %, Kacheln 1,0 / 9,1 / 5,3 / 2,5 %. Nur der längste Kachel-Lauf (3168 Bilder, 1,0 %) liegt deutlich unter den Rein-Läufen, die beiden sehr kurzen (77 und 19 Bilder) liegen darüber, der mittlere (436 Bilder, 2,5 %) gleichauf. Ein klarer Vor- oder Nachteil der Kachelansicht lässt sich aus diesen Läufen nicht ablesen, eine Ursache für die verpassten Bilder lässt sich aus drei bzw. vier Läufen aber nicht ableiten. Der Display-Link misst Aussetzer auf dem Main Thread, nicht das Zeichnen von PencilKit.
 - Die Zählung lief mit einem Build vom Stand vor `FrameGap` (Commit f58e138), also noch mit der ersten Fassung des Zählers, die eine Lücke über mehrere Bilder als ein verpasstes Bild zählte. Die Zahlen liegen in beiden Modi also höchstens zu niedrig (exakt, solange keine Lücke länger als 2,5 Bilder war). Wie stark, hängt von der Länge der Hänger ab: Verursachten die Kacheln wenige, aber lange Hänger, wären sie stärker unterzählt, und der Vergleich könnte kippen. Der Zähler zählt inzwischen jedes ausgefallene Bild (`FrameGap`); ein Nachlauf je Modus damit macht den Vergleich belastbar.
-- **Die Latenz in Millisekunden ist nicht gemessen.** Abweichend vom Plan (Zeitlupe mit 240 Bildern je Sekunde) wurde auf das Video verzichtet. Verpasste Bilder ersetzen die Latenz nicht: Eine zusätzliche Ebene kann ein Bild Verzögerung kosten, ohne dass ein Bild ausfällt. Ob die Mehrlatenz bei höchstens 5 ms liegt, ist damit offen; der Bericht nennt unten den Ausweg, und #29 misst nach, sobald die Freihand in der App steckt. Messvorlage und Auswertung (`spikes/stift/tools/latency.py`, Anleitung in `spikes/stift/README.md`) liegen bereit.
+- **Die Latenz in Millisekunden ist nicht gemessen.** Abweichend vom Plan (Zeitlupe mit 240 Bildern je Sekunde) wurde auf das Video verzichtet. Verpasste Bilder ersetzen die Latenz nicht: Eine zusätzliche Ebene kann ein Bild Verzögerung kosten, ohne dass ein Bild ausfällt. Ob die Mehrlatenz bei höchstens 5 ms liegt, ist damit offen. Entschieden ist: Der Spike verzichtet auf die Messung, der Bericht nennt unten den Ausweg, und die Messung ist als Erledigt-Punkt an #29 übergeben, wo sie an der echten Freihand stattfindet. Messvorlage und Auswertung (`spikes/stift/tools/latency.py`, Anleitung in `spikes/stift/README.md`) liegen bereit.
 
 ## Empfehlung für #29
 
@@ -64,7 +64,7 @@ Gezählt hat die App zwischen Aufsetzen und Abheben des Stifts Bilder und verpas
 
 ## Offene Punkte
 
-- Die Latenz in Millisekunden ist nicht gemessen (siehe oben), #29 holt die Messung nach. Ein Nachlauf der Bildzähler mit `FrameGap` je Modus macht den Vergleich der verpassten Bilder belastbar.
-- Marker und Füller sind nicht geprüft, das Format für sie legt #29 fest.
+- Die Latenz in Millisekunden ist nicht gemessen (siehe oben); die Messung ist Erledigt-Punkt von #29. Ein Nachlauf der Bildzähler mit `FrameGap` je Modus macht den Vergleich der verpassten Bilder belastbar.
+- Marker und Füller sind nicht geprüft, das Format für sie ist Erledigt-Punkt von #29.
 - Scharfer Zoom der Kacheln kommt mit #10; im Spike werden die Kacheln beim Zoomen nur vergrößert.
 - Der Mac (Maus und Trackpad, #29) ist nicht Teil des Spikes.
