@@ -137,7 +137,7 @@ final class TiledDocumentLayer: TileJobSource {
         tileScale = scale
         failed = []
         withoutAnimation {
-            for page in pages.values { page.retireTiles() }
+            for page in pages.values { page.retireTiles(next: scale) }
         }
         tiles = [:]
     }
@@ -272,6 +272,8 @@ final class TiledDocumentLayer: TileJobSource {
     var isRescalePending: Bool { targetScale != tileScale }
     /// Ob die Seite eine Ebene mit Kacheln der vorigen Skala hat.
     func hasStaleTiles(page: Int) -> Bool { pages[page]?.hasStale ?? false }
+    /// Skala der Ebene der vorigen Skala einer Seite, nil ohne.
+    func staleTileScale(page: Int) -> CGFloat? { pages[page]?.staleScale }
     /// Ob die Seite ihre Vorschau zeigt.
     func showsPreview(page: Int) -> Bool { pages[page]?.preview.contents != nil }
     /// Ob es für die Seite eine Ebene gibt und ob sie im Dokument hängt.
@@ -284,6 +286,7 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func makePage(_ index: Int, size: CGSize) -> PageLayer {
         let page = PageLayer(size: size)
+        page.scale = tileScale
         pages[index] = page
         return page
     }
@@ -390,6 +393,9 @@ private final class PageLayer {
     private(set) var tiles = CALayer()
     private var stale: CALayer?
     var tileKeys: Set<TileKey> = []
+    /// Skala der aktuellen Kacheln und der Ebene der vorigen Skala.
+    var scale: CGFloat = 0
+    private(set) var staleScale: CGFloat?
 
     var hasStale: Bool { stale != nil }
 
@@ -405,12 +411,18 @@ private final class PageLayer {
         layer.addSublayer(tiles)
     }
 
-    /// Neue Skala: vorhandene Kacheln werden die Ebene der vorigen Skala; ohne Kacheln
-    /// bleibt die bisherige stehen.
-    func retireTiles() {
+    /// Neue Skala: vorhandene Kacheln werden die Ebene der vorigen Skala. Ohne Kacheln
+    /// bleibt die bisherige stehen, ebenso, wenn es sie noch gibt: Dann haben die
+    /// aktuellen Kacheln die Seite noch nicht abgedeckt und fallen weg.
+    func retireTiles(next: CGFloat) {
+        defer { scale = next }
         guard !tileKeys.isEmpty else { return }
-        stale?.removeFromSuperlayer()
-        stale = tiles
+        if stale != nil {
+            tiles.removeFromSuperlayer()
+        } else {
+            stale = tiles
+            staleScale = scale
+        }
         let next = CALayer()
         Self.configure(next, size: layer.bounds.size)
         layer.insertSublayer(next, above: tiles)
@@ -421,6 +433,7 @@ private final class PageLayer {
     func dropStale() {
         stale?.removeFromSuperlayer()
         stale = nil
+        staleScale = nil
     }
 
     private static func configure(_ container: CALayer, size: CGSize) {

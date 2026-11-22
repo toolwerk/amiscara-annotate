@@ -262,6 +262,37 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 
+    /// Zweiter Zoom, bevor die Seite in der ersten neuen Skala abgedeckt ist: die
+    /// vollständige Ebene der vorigen Skala bleibt, die angefangene fällt weg.
+    func testSecondZoomKeepsCompleteStaleLayer() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+
+        await renderer.hold()
+        layer.update(layout: layout, displayScale: 1, zoom: 2, visible: visible, liveZoom: true)
+        layer.zoomSettled()
+        await waitFor { await renderer.waitingCount == 1 }
+        await renderer.release()
+        await renderer.hold()
+        await waitFor { await renderer.waitingCount == 1 }
+        XCTAssertFalse(layer.renderedTiles.isEmpty)
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+
+        layer.update(layout: layout, displayScale: 1, zoom: 3, visible: visible, liveZoom: true)
+        layer.zoomSettled()
+        XCTAssertTrue(layer.hasStaleTiles(page: 3))
+        XCTAssertTrue(layer.renderedTiles.isEmpty)
+        XCTAssertEqual(layer.staleTileScale(page: 3), 1)
+        await renderer.release()
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.hasStaleTiles(page: 3))
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+    }
+
     /// Zurück auf den alten Zoom vor Ablauf der Pause: kein Neurendern.
     func testZoomBackBeforeDelayKeepsTiles() async {
         let renderer = FakeRenderer(pages: 10)
