@@ -217,17 +217,15 @@ impl PdfEngine for PdfiumEngine {
             width: page.width().value,
             height: page.height().value,
         };
+        let display = |r: &PdfRect| clip_to_page(frame.to_display(r), size);
         let mut boxes = Vec::new();
         for object in page.objects().iter() {
             if boxes.len() >= MAX_IMAGE_BOXES {
                 break;
             }
-            collect_images(&object, &mut Vec::new(), &mut boxes);
+            collect_images(&object, &mut Vec::new(), &display, &mut boxes);
         }
-        Ok(boxes
-            .iter()
-            .filter_map(|r| clip_to_page(frame.to_display(r), size))
-            .collect())
+        Ok(boxes)
     }
 
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError> {
@@ -321,13 +319,19 @@ fn check_tile(request: &TileRequest) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Adds the boxes of the images in `object` to `boxes`, in PDF page space.
+/// Adds the boxes of the images in `object` to `boxes`, mapped by `display` from PDF page
+/// space to the displayed page; boxes `display` drops (outside the page) do not count.
 ///
 /// Objects inside a form XObject report their bounds in the space of the form. `forms`
 /// holds the matrices of the enclosing forms, outermost first; they map the corners into
 /// page space. Objects whose bounds PDFium cannot tell are skipped, and at most
-/// [`MAX_IMAGE_BOXES`] are collected.
-fn collect_images(object: &PdfPageObject, forms: &mut Vec<PdfMatrix>, boxes: &mut Vec<PdfRect>) {
+/// [`MAX_IMAGE_BOXES`] on the page are collected.
+fn collect_images(
+    object: &PdfPageObject,
+    forms: &mut Vec<PdfMatrix>,
+    display: &dyn Fn(&PdfRect) -> Option<Rect>,
+    boxes: &mut Vec<Rect>,
+) {
     if boxes.len() >= MAX_IMAGE_BOXES {
         return;
     }
@@ -338,7 +342,7 @@ fn collect_images(object: &PdfPageObject, forms: &mut Vec<PdfMatrix>, boxes: &mu
                     .iter()
                     .rev()
                     .fold(bounds, |quad, matrix| quad.transform(*matrix));
-                boxes.push(quad.to_rect());
+                boxes.extend(display(&quad.to_rect()));
             }
         }
         PdfPageObjectType::XObjectForm if forms.len() < MAX_FORM_DEPTH => {
@@ -353,7 +357,7 @@ fn collect_images(object: &PdfPageObject, forms: &mut Vec<PdfMatrix>, boxes: &mu
                 if boxes.len() >= MAX_IMAGE_BOXES {
                     break;
                 }
-                collect_images(&child, forms, boxes);
+                collect_images(&child, forms, display, boxes);
             }
             forms.pop();
         }
