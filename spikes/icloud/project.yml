@@ -1,0 +1,69 @@
+# Xcode-Projekt der Versuchs-App des Spikes (docs/spikes/icloud.md, Issue #8).
+# Eigenes Projekt neben der echten App, weil es nur die Versuche trägt.
+# Das .xcodeproj bleibt aus Git: nach jeder Änderung hier `xcodegen generate`.
+name: SpikeICloud
+options:
+  bundleIdPrefix: net.staude
+  createIntermediateGroups: true
+  developmentLanguage: de
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  # Baut den Kern einmal, wenn das XCFramework fehlt (frischer Checkout).
+  postGenCommand: test -d ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 7N2W4T6UPV
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Das XCFramework hat für den Simulator nur arm64.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  SpikeICloud:
+    type: application
+    platform: auto
+    supportedDestinations: [macOS, iOS]
+    sources:
+      - path: Sources
+        excludes:
+          - "**/.DS_Store"
+          - "**/*.entitlements"
+      # Der Kern kommt aus apps/AmiscaraAnnotate/Generated; fehlt er, baut ihn
+      # postGenCommand. `optional`, damit xcodegen vorher nicht abbricht.
+      - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
+        optional: true
+    dependencies:
+      # Statische Bibliothek, deshalb nicht eingebettet. PDFium braucht der Spike nicht:
+      # er öffnet kein PDF, sondern nur Dateien der Bibliothek.
+      - framework: ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.spike-icloud
+        PRODUCT_NAME: Spike iCloud
+        PRODUCT_MODULE_NAME: SpikeICloud
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Spike iCloud
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
+          UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # Auf dem Mac in der Sandbox, damit der Zugriff genauso eng ist wie auf dem iPad:
+        # nur der Ordner, den der Nutzer in der Dateiauswahl wählt.
+        "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Sources/SpikeICloud-macOS.entitlements
+schemes:
+  SpikeICloud:
+    build:
+      targets:
+        SpikeICloud: all
+    run:
+      config: Debug
+    archive:
+      config: Release

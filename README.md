@@ -15,7 +15,9 @@
 - [`docs/app.md`](docs/app.md): App für Mac und iPad, Kachelansicht und Warteschlange
 - [`docs/pruefbericht.md`](docs/pruefbericht.md): Prüfung von Version 0.1 zu Technik, Recht und Lektorat
 - [`docs/Amiscara-Annotate-Konzept.pdf`](docs/Amiscara-Annotate-Konzept.pdf): alles als ein PDF, gebaut mit `python3 tools/pdf/build.py`
+- [`docs/spikes/icloud.md`](docs/spikes/icloud.md): Spike zur Bibliothek in iCloud Drive, Ergebnis und Empfehlung für M4
 - [`spikes/engines/`](spikes/engines/README.md): Vergleich der PDF-Engines mit Messungen
+- [`spikes/icloud/`](spikes/icloud/README.md): Versuchs-App zum iCloud-Spike für Mac und iPad
 - [`docs/spikes/stift.md`](docs/spikes/stift.md): PencilKit über der Kachelansicht, Rückbau der Striche und Latenz; Versuchs-App in [`spikes/stift/`](spikes/stift/README.md)
 - `design/icon/`: App-Icon
 
@@ -25,7 +27,7 @@
 - Mac, iPad, iPhone: SwiftUI, Kern über UniFFI
 - Windows und Linux: Tauri 2 mit Svelte 5
 - Android: Kotlin mit Compose, Kern über UniFFI
-- `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik mit der Sitzung, die Dokumente öffnet und Kacheln liefert), `annotate-ffi` (UniFFI-Hülle ohne eigene Logik) und `uniffi-bindgen` (Generator der Swift-Bindings)
+- `crates/`: Rust-Workspace mit `annotate-model` (Datenmodell), `annotate-engine` (PDF-Engine), `annotate-core` (Kernlogik mit der Sitzung, die Dokumente öffnet und Kacheln liefert, und der Bibliothek, die über ein Trait auf Dateien zugreift), `annotate-ffi` (UniFFI-Hülle ohne eigene Logik, darin auch das Foreign Trait `LibraryFiles` für den Dateizugriff der Hülle) und `uniffi-bindgen` (Generator der Swift-Bindings)
 - `apps/AmiscaraAnnotate/`: Mac- und iPad-App in SwiftUI, Projekt über `project.yml` und xcodegen (siehe [`docs/app.md`](docs/app.md)); `Generated/` (nicht eingecheckt) enthält `AnnotateFFI.xcframework` und `annotate_ffi.swift` aus `scripts/build-ffi.sh`, `Tests/AmiscaraAnnotateTests/` die Tests der App, `Tests/FFISmoke/` den Swift-Probelauf
 
 ## Setup
@@ -39,6 +41,7 @@
 - `scripts/ffi-smoke.sh` (nur macOS) baut den Swift-Probelauf gegen das XCFramework, öffnet ein PDF, holt eine Kachel als `CGImage` und erwartet die Ausgabe `annotate-ffi ok: <Version>`. PDFium kommt aus `AMISCARA_PDFIUM_DIR`, sonst `vendor/pdfium-mac-univ/lib`.
 - App: [xcodegen](https://github.com/yonaskolb/XcodeGen) installieren (`brew install xcodegen`), dann `cd apps/AmiscaraAnnotate && xcodegen generate` und `AmiscaraAnnotate.xcodeproj` in Xcode öffnen; das Schema `AmiscaraAnnotate` läuft auf „My Mac“ und im iPad-Simulator. Das `.xcodeproj` ist nicht eingecheckt, nach Änderungen an `project.yml` oder neuen Dateien neu erzeugen. Details in [`docs/app.md`](docs/app.md).
 - `scripts/check.sh` vor jedem PR: fmt, clippy mit `-D warnings`, PDFium laden (`scripts/fetch-pdfium.sh`, der erste Lauf braucht Netz), auf dem Mac `scripts/build-ffi.sh debug` und `scripts/ffi-smoke.sh` (braucht Xcode), dazu das Xcode-Projekt erzeugen, die Tests der App auf dem Mac und den Build für den iPad-Simulator (braucht xcodegen), test, Testkorpus laden und prüfen (`scripts/fetch-corpus.sh`, der erste Lauf lädt rund 80 MB), `cargo deny check`. Es prüft auch, dass kein Workflow bei Push oder PR startet.
+- Spike zur iCloud-Bibliothek: `cd spikes/icloud && xcodegen generate`, dann `SpikeICloud.xcodeproj` in Xcode öffnen. Braucht `scripts/build-ffi.sh debug` vorher und läuft nicht in `scripts/check.sh`, weil die Versuche Signierung und ein echtes iPad brauchen. Ablauf in [`spikes/icloud/README.md`](spikes/icloud/README.md).
 - `scripts/test-linux.sh` testet den Workspace unter Linux in Docker, die Engine-Tests mit dem Linux-PDFium aus `vendor/` (Übergang bis zu eigenen Runnern, auf Apple Silicon als aarch64). Auf dem Mac lädt es PDFium vorher selbst.
 - Windows folgt mit V2 als eigenes Arbeitspaket (V2.1-00).
 

@@ -254,9 +254,12 @@ Lücken angewendet, ergeben auf jedem Gerät denselben Stand.
 ### 6.4 Dateizugriff
 
 Der Kern greift über ein Trait auf Dateien zu (anhängen, lesen ab Position,
-auflisten, beobachten, herunterladen anstoßen).
+auflisten, herunterladen anstoßen). Beobachten ist keine Methode des Traits:
+Die Hülle meldet eine Änderung, indem sie den Kern neu einlesen lässt. So ruft
+der Kern nie in einen laufenden Aufruf zurück, und jede Plattform beobachtet
+auf ihre Weise (Spike-Bericht `docs/spikes/icloud.md`).
 
-- **Apple-Geräte:** Die Swift-Hülle implementiert das Trait (UniFFI Foreign Trait). Sie hängt Zeilen mit `NSFileCoordinator` an, beobachtet den Ordner mit `NSFilePresenter` und liest ihn beim Wechsel in den Vordergrund neu ein. In iCloud Drive sind Dateien auf dem iPad oft ausgelagert. Die Hülle fordert jede neue oder geänderte Logdatei mit `startDownloadingUbiquitousItem` an und meldet dem Kern, wenn sie da ist. `NSMetadataQuery` wird nicht verwendet, weil sie für vom Nutzer gewählte Ordner außerhalb des App-Containers nicht zuverlässig meldet.
+- **Apple-Geräte:** Die Swift-Hülle implementiert das Trait (UniFFI Foreign Trait). Sie hängt Zeilen mit `NSFileCoordinator` an, beobachtet den Ordner mit `NSFilePresenter` und liest ihn beim Wechsel in den Vordergrund neu ein. In iCloud Drive sind Dateien auf dem iPad oft ausgelagert. Welche Logdatei nachzuladen ist, entscheidet der Kern: Die Hülle meldet sie beim Auflisten als nicht geladen, der Kern verlangt das Laden genau einmal, und die Hülle führt es mit `startDownloadingUbiquitousItem` aus. Dass sie da ist, sieht der Kern beim nächsten Durchlauf an ihrem Zustand. `NSMetadataQuery` wird nicht verwendet, weil sie für vom Nutzer gewählte Ordner außerhalb des App-Containers nicht zuverlässig meldet.
 - **Windows, Linux, Android:** Der Kern nutzt Dateibeobachter und direkten Zugriff, unter Android über das Storage Access Framework, das die Kotlin-Hülle bereitstellt.
 - Jede Logzeile wird vor der Rückmeldung an die Oberfläche mit `fsync` auf die Platte gebracht.
 
