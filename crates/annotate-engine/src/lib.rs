@@ -1,6 +1,6 @@
 //! PDF engine abstraction for Amiscara Annotate.
 //!
-//! [`PdfEngine`] wraps rendering, image boxes, page text and search behind a trait so the core stays
+//! [`PdfEngine`] wraps rendering, image boxes, links, page text and search behind a trait so the core stays
 //! engine-neutral. The trait exchanges only plain data ([`types`]): no pointers, tiles as
 //! bytes. That keeps it usable across a process boundary, for example when rendering moves
 //! into a separate service later.
@@ -21,7 +21,8 @@ use std::path::Path;
 pub use error::EngineError;
 pub use pdfium::PdfiumEngine;
 pub use types::{
-    DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    DocumentId, LinkTarget, PageLink, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar,
+    Tile, TileRequest,
 };
 pub use worker::{
     JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
@@ -62,6 +63,12 @@ pub trait PdfEngine: Send {
     /// Covers image objects on the page and inside form XObjects, each as the rectangle
     /// enclosing its transformed corners. Empty boxes are left out.
     fn image_rects(&self, document: DocumentId, page: u32) -> Result<Vec<Rect>, EngineError>;
+
+    /// Links on a page that lead to a place in the document or to an address, in the order
+    /// of the page. Their areas are clipped to the page; links with an empty area, with
+    /// other actions (files, programs, scripts) or with a target page beyond the document
+    /// are left out.
+    fn page_links(&self, document: DocumentId, page: u32) -> Result<Vec<PageLink>, EngineError>;
 
     /// All characters of a page with their boxes.
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError>;
