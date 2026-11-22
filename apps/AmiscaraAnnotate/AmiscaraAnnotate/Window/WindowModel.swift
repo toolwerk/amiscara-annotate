@@ -17,6 +17,8 @@ final class WindowModel {
     @ObservationIgnored private let session: Result<CoreSession, CoreError>
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
+    /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
+    @ObservationIgnored private var newTabSettings: ViewSettings?
 
     /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
@@ -71,6 +73,7 @@ final class WindowModel {
     }
 
     func newTab() {
+        newTabSettings = activeModel?.settings ?? newTabSettings
         state.newTab()
     }
 
@@ -103,14 +106,12 @@ final class WindowModel {
     func open(_ url: URL) async {
         let path = url.standardizedFileURL.path
         if let pane = state.allPanes.first(where: { $0.file?.path == path }) {
-            activate(pane.id)
-            // Fehlte die Datei beim Wiederherstellen, öffnet sie jetzt in ihrer Hälfte.
-            if models[pane.id]?.missingFile != nil { await replace(pane.id, with: url) }
+            await reopen(pane, with: url)
             return
         }
         guard case .success(let core) = session else { return }
-        // Ein neuer Tab übernimmt die Ansicht der aktiven Hälfte.
-        let mode = activeModel?.settings ?? ViewSettings()
+        // Ein neuer Tab übernimmt die Ansicht der aktiven Hälfte (nach ⌘T die davor).
+        let mode = activeModel?.settings ?? newTabSettings ?? ViewSettings()
         let model = DocumentModel(
             session: .success(core), settings: ViewSettings(mode: mode.mode, coverAlone: mode.coverAlone))
         guard await model.open(url), let file = model.file, !closed else {
@@ -128,16 +129,44 @@ final class WindowModel {
         loadActiveTab()
     }
 
+    /// Die gewählte Datei ist schon in `pane`: ihr Tab und ihre Hälfte kommen nach vorn.
+    /// Ist die Hälfte noch nicht geladen oder fehlte ihre Datei, öffnet sie die gewählte
+    /// Datei direkt an ihrer Seite, statt über das Lesezeichen.
+    private func reopen(_ pane: PaneState, with url: URL) async {
+        let existing = models[pane.id]
+        guard existing == nil || existing?.missingFile != nil, !closed else {
+            activate(pane.id)
+            return
+        }
+        let model = existing ?? DocumentModel(session: session, settings: pane.settings)
+        let page = existing?.currentPage ?? pane.page
+        let settings = existing?.settings ?? pane.settings
+        models[pane.id] = model
+        activate(pane.id)
+        await load(url, into: model, pane: pane.id, page: page, settings: settings)
+    }
+
     /// Ordner-Knopf einer Hälfte und „PDF öffnen“ nach einer fehlenden Datei: ersetzt
     /// deren Datei.
     func replace(_ pane: UUID, with url: URL) async {
-        let model = models[pane] ?? makeModel(for: pane)
-        guard let model else { return }
-        guard await model.open(url) else {
+        guard !closed, let model = models[pane] ?? makeModel(for: pane) else { return }
+        await load(url, into: model, pane: pane, page: 0, settings: nil)
+    }
+
+    /// Öffnet `url` im Modell einer Hälfte; scheitert es ohne Dokument, zeigt die Hälfte
+    /// die Datei als fehlend.
+    private func load(_ url: URL, into model: DocumentModel, pane: UUID, page: Int, settings: ViewSettings?) async {
+        let opened = await model.open(url, page: page, settings: settings)
+        guard !closed else {
+            model.close()
+            return
+        }
+        guard opened else {
             if let error = model.openError {
                 openError = error
                 model.openError = nil
             }
+            if model.document == nil { model.markMissing(url.lastPathComponent) }
             return
         }
         state.update(pane) { $0.file = model.file }
@@ -200,13 +229,17 @@ final class WindowModel {
 
     /// Neues Modell für `pane`; hat die Hälfte eine Datei, wird sie wiederhergestellt.
     private func makeModel(for paneID: UUID) -> DocumentModel? {
-        guard let pane = state.allPanes.first(where: { $0.id == paneID }) else { return nil }
+        guard !closed, let pane = state.allPanes.first(where: { $0.id == paneID }) else { return nil }
         let model = DocumentModel(session: session, settings: pane.settings)
         model.currentPage = pane.page
         models[paneID] = model
         if let file = pane.file {
             Task {
                 await model.restore(file, page: pane.page, settings: pane.settings)
+                if closed {
+                    model.close()
+                    return
+                }
                 // Ein erneuertes Lesezeichen und ein neuer Pfad gehen in den Zustand.
                 if let file = model.file, models[paneID] === model { state.update(paneID) { $0.file = file } }
             }

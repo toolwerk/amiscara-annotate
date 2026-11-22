@@ -100,11 +100,14 @@ final class DocumentModel {
         self.settings = settings
         var stale = false
         // Ohne Dialog und ohne Einbinden fehlender Laufwerke, sonst hängt das Fenster.
-        guard
-            let url = try? URL(
+        // Ohne Lesezeichen (es ließ sich nicht anlegen) bleibt der Pfad.
+        let resolved =
+            stored.bookmark.isEmpty
+            ? URL(fileURLWithPath: stored.path)
+            : try? URL(
                 resolvingBookmarkData: stored.bookmark, options: [.withoutUI, .withoutMounting],
                 bookmarkDataIsStale: &stale)
-        else {
+        guard let url = resolved else {
             Self.logger.notice("Lesezeichen von \(stored.name, privacy: .private) lässt sich nicht auflösen")
             missingFile = stored.name
             return
@@ -118,6 +121,13 @@ final class DocumentModel {
             openError = nil
             return
         }
+    }
+
+    /// Die gewählte Datei ließ sich in einer Hälfte ohne Dokument nicht öffnen; die
+    /// Meldung ist schon gezeigt.
+    func markMissing(_ name: String) {
+        missingFile = name
+        missingReason = nil
     }
 
     /// Lesezeichen der Datei, solange der Zugriff läuft; leer, wenn es scheitert.
