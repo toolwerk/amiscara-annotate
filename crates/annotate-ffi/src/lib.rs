@@ -138,6 +138,29 @@ impl From<PageStyle> for annotate_core::PageStyle {
     }
 }
 
+/// Where a link leads, mirrors `annotate_core::LinkTarget`.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum LinkTarget {
+    /// A place in the document: `left` and `top` belong at the top left of the view, in
+    /// points of the displayed page; `None` keeps that axis of the view.
+    Page {
+        page: u32,
+        left: Option<f32>,
+        top: Option<f32>,
+    },
+    /// A web or mail address (`http`, `https`, `mailto`), to be opened only after asking.
+    Web { uri: String },
+}
+
+impl From<annotate_core::LinkTarget> for LinkTarget {
+    fn from(target: annotate_core::LinkTarget) -> Self {
+        match target {
+            annotate_core::LinkTarget::Page { page, left, top } => Self::Page { page, left, top },
+            annotate_core::LinkTarget::Uri(uri) => Self::Web { uri },
+        }
+    }
+}
+
 /// Error of a session or document, mirrors `annotate_core::EngineError`.
 ///
 /// Flat: in Swift every case carries `message`, the text of the core error (`Display`).
@@ -262,6 +285,18 @@ impl AnnotateDocument {
             .inner
             .render_tile_styled(&request.into(), style.into())?
             .into())
+    }
+
+    /// Target of the link at the point `x`, `y` of `page` (points of the displayed page),
+    /// or the nearest link at most `tolerance` points away; `None` without one.
+    pub fn link_at(
+        &self,
+        page: u32,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Result<Option<LinkTarget>, AnnotateError> {
+        Ok(self.inner.link_at(page, x, y, tolerance)?.map(Into::into))
     }
 }
 
