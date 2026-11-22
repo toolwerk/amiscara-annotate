@@ -9,6 +9,7 @@ struct AmiscaraAnnotateApp: App {
         .commands {
             OpenCommands()
             ViewCommands()
+            GoCommands()
         }
     }
 }
@@ -38,6 +39,22 @@ struct ViewCommands: Commands {
     }
 }
 
+/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, ohne Dokument aus.
+struct GoCommands: Commands {
+    @FocusedValue(\.navigationCommands) private var actions
+
+    var body: some Commands {
+        CommandMenu("Gehe zu") {
+            Button("Zurück") { actions?.goBack() }
+                .keyboardShortcut("[")
+                .disabled(actions?.canGoBack != true)
+            Button("Vorwärts") { actions?.goForward() }
+                .keyboardShortcut("]")
+                .disabled(actions?.canGoForward != true)
+        }
+    }
+}
+
 /// Zeigt den Dateidialog des Fensters im Vordergrund.
 struct OpenPDFAction {
     let action: () -> Void
@@ -47,4 +64,5 @@ struct OpenPDFAction {
 extension FocusedValues {
     @Entry var openPDF: OpenPDFAction?
     @Entry var viewCommands: ViewActions?
+    @Entry var navigationCommands: NavigationActions?
 }

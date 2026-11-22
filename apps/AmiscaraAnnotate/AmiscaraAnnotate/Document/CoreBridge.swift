@@ -2,6 +2,7 @@
 // Die übrige App sieht nur CoreSession, CoreDocument und CoreError.
 import CoreGraphics
 import Foundation
+import os
 
 extension CoreError {
     /// Fehler eines Aufrufs des Kerns.
@@ -78,6 +79,15 @@ final class CoreSession: Sendable {
     }
 }
 
+/// Ziel eines Links. Webadressen kommen nur mit `http`, `https` und `mailto` aus dem Kern.
+enum CoreLink: Equatable, Sendable {
+    /// Stelle im Dokument: Seite ab 0 und der Punkt der Seite oben links in der Ansicht,
+    /// `nil` lässt diese Achse.
+    case page(Int, left: CGFloat?, top: CGFloat?)
+    /// Adresse außerhalb, wird erst nach Rückfrage geöffnet.
+    case web(URL)
+}
+
 /// Ein offenes Dokument. Wird es freigegeben, schließt der Kern es.
 final class CoreDocument: TileRenderer {
     private let document: AnnotateDocument
@@ -101,6 +111,37 @@ final class CoreDocument: TileRenderer {
     /// der Kachelansicht nur so.
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {
         try await render(page: page, rect: rect, scale: scale, style: .normal)
+    }
+
+    private static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "links")
+
+    /// Link an `point` der Seite `page` (Punkte der Seite, oben links 0) oder höchstens
+    /// `tolerance` Punkte daneben; nil ohne Link und bei einem Fehler des Kerns. Läuft
+    /// außerhalb des Main Actors, weil der Kern die Engine während jeder Kachel sperrt.
+    func link(page: Int, at point: CGPoint, tolerance: CGFloat) async -> CoreLink? {
+        guard page >= 0, page <= Int(UInt32.max) else { return nil }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> CoreLink? in
+            do {
+                let target = try document.linkAt(
+                    page: UInt32(page), x: Float(point.x), y: Float(point.y),
+                    tolerance: Float(tolerance))
+                switch target {
+                case .none: return nil
+                case .page(let page, let left, let top):
+                    return .page(Int(page), left: left.map { CGFloat($0) }, top: top.map { CGFloat($0) })
+                case .web(let uri):
+                    guard let url = URL(string: uri) else {
+                        Self.logger.notice("Link mit ungültiger Adresse übergangen")
+                        return nil
+                    }
+                    return .web(url)
+                }
+            } catch {
+                Self.logger.error("Link nicht lesbar: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+        }.value
     }
 
     private static func pageStyle(_ style: TileStyle) -> PageStyle {

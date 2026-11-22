@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var model = DocumentModel()
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
+    @Environment(\.openURL) private var openURL
 
     /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
     private var theme: PageTheme { themes.theme(for: model.filePath) }
@@ -27,10 +28,26 @@ struct ContentView: View {
             } message: { message in
                 Text(message)
             }
+            .alert(
+                "Link öffnen?",
+                isPresented: Binding(
+                    get: { model.pendingURL != nil },
+                    set: { if !$0 { model.pendingURL = nil } }),
+                presenting: model.pendingURL
+            ) { url in
+                Button("Abbrechen", role: .cancel) { model.pendingURL = nil }
+                Button("Öffnen") {
+                    model.pendingURL = nil
+                    openURL(url)
+                }
+            } message: { url in
+                Text(verbatim: url.absoluteString)
+            }
             .focusedSceneValue(
                 \.openPDF, model.sessionError == nil ? OpenPDFAction { showImporter = true } : nil
             )
             .focusedSceneValue(\.viewCommands, viewActions)
+            .focusedSceneValue(\.navigationCommands, navigationActions)
             .preferredColorScheme(theme.colorScheme)
             .onDisappear { model.close() }
     }
@@ -56,8 +73,13 @@ struct ContentView: View {
         } else if let document = model.document {
             DocumentCanvas(
                 document: document, settings: model.settings, style: theme.tileStyle,
+                navigation: model.navigation,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
-                onUserZoom: { zoom in model.userZoomed(zoom) }
+                onUserZoom: { zoom in model.userZoomed(zoom) },
+                onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
+                onLinkTap: { page, point, tolerance in
+                    Task { await model.linkTapped(page: page, point: point, tolerance: tolerance) }
+                }
             )
             .ignoresSafeArea(edges: .bottom)
         } else {
@@ -87,7 +109,34 @@ struct ContentView: View {
             fitWidth: model.fitWidth, fitPage: model.fitPage)
     }
 
+    /// Befehle des Menüs „Gehe zu“, nil ohne Dokument.
+    private var navigationActions: NavigationActions? {
+        guard model.document != nil else { return nil }
+        let model = model
+        return NavigationActions(
+            canGoBack: model.canGoBack, canGoForward: model.canGoForward,
+            goBack: model.goBack, goForward: model.goForward)
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if model.document != nil {
+            ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    model.goBack()
+                } label: {
+                    Label("Zurück", systemImage: "chevron.left")
+                }
+                .help("Zurück (⌘[)")
+                .disabled(!model.canGoBack)
+                Button {
+                    model.goForward()
+                } label: {
+                    Label("Vorwärts", systemImage: "chevron.right")
+                }
+                .help("Vorwärts (⌘])")
+                .disabled(!model.canGoForward)
+            }
+        }
         #if os(iOS)
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
@@ -184,6 +233,14 @@ struct ViewActions {
     let actualSize: () -> Void
     let fitWidth: () -> Void
     let fitPage: () -> Void
+}
+
+/// Zurück und Vorwärts für das Fenster im Vordergrund (Menü „Gehe zu“).
+struct NavigationActions {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let goBack: () -> Void
+    let goForward: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der
