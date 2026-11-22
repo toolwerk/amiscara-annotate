@@ -144,7 +144,9 @@ final class CanvasController {
 
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
-        guard let layout else { return }
+        // Ohne Fläche (die Ansicht hat noch keine Größe) bleiben Zeile und Ankerseite,
+        // sonst rückte der Start an einer Seite auf die nächste.
+        guard let layout, !visible.isEmpty else { return }
         if !isPaged, let current = layout.currentRow(visible: visible), current != row {
             if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
                 // Die Zeile der Ankerseite ist noch zu sehen: sie bleibt.

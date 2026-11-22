@@ -54,6 +54,18 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(continuous.currentPage, 2)
     }
 
+    /// Vor der ersten Größe meldet die Ansicht ein leeres Sichtfeld: die Startseite bleibt,
+    /// auch wenn danach die Mitte des Sichtfelds schon in der nächsten Seite liegt.
+    func testStartPageSurvivesEmptyViewport() {
+        let controller = CanvasController()
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), page: 6))
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 6 * 808, width: 0, height: 0), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 6, height: 1700), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+    }
+
     /// Der Wechsel der Ansicht behält die Seite, auch über eine Doppelseite hinweg.
     func testModeChangeKeepsPage() {
         let controller = controller()
