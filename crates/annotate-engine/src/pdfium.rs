@@ -5,10 +5,11 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::{
-    PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination, PdfDestinationViewSettings,
-    PdfDocument, PdfMatrix, PdfPage, PdfPageObject, PdfPageObjectCommon, PdfPageObjectType,
-    PdfPageObjectsCommon, PdfPageRenderRotation, PdfPageText, PdfRect, PdfRenderConfig,
-    PdfSearchOptions, Pdfium, PdfiumError, PdfiumInternalError,
+    PdfActionType, PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination,
+    PdfDestinationViewSettings, PdfDocument, PdfMatrix, PdfPage, PdfPageObject,
+    PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, PdfPageRenderRotation,
+    PdfPageText, PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError,
+    PdfiumInternalError,
 };
 
 use crate::PdfEngine;
@@ -259,10 +260,16 @@ impl PdfEngine for PdfiumEngine {
             }
             let target = bookmark_target(&bookmark).and_then(|(page, y)| {
                 let page = u32::try_from(page).ok().filter(|p| *p < count)?;
-                let frame = frames
-                    .entry(page)
-                    .or_insert_with(|| self.page(document, page).ok().map(|p| PageFrame::of(&p)));
-                let top = y.zip(frame.as_ref()).and_then(|(y, frame)| frame.top(y));
+                // The page is loaded only for a top edge, once per page.
+                let top = y.and_then(|y| {
+                    frames
+                        .entry(page)
+                        .or_insert_with(|| {
+                            self.page(document, page).ok().map(|p| PageFrame::of(&p))
+                        })
+                        .as_ref()?
+                        .top(y)
+                });
                 Some(OutlineTarget { page, top })
             });
             entries.push(OutlineEntry {
@@ -413,11 +420,22 @@ fn collect_images(
 
 /// Page index and top edge (y in PDF page space, if the target names one) of the target of
 /// `bookmark`: its destination, else the destination of a go-to action in the same document.
+///
+/// An entry whose action leads elsewhere (another file, an embedded file, a web address) has
+/// no target: `FPDFBookmark_GetDest` falls back to the destination of such an action too,
+/// and its page number would then count in this document.
 fn bookmark_target(bookmark: &PdfBookmark) -> Option<(i32, Option<f32>)> {
+    let action = bookmark.action();
+    if action
+        .as_ref()
+        .is_some_and(|a| a.action_type() != PdfActionType::GoToDestinationInSameDocument)
+    {
+        return None;
+    }
     if let Some(destination) = bookmark.destination() {
         return destination_target(&destination);
     }
-    let action = bookmark.action()?;
+    let action = action?;
     let local = action.as_local_destination_action()?;
     let destination = local.destination().ok()?;
     destination_target(&destination)
@@ -1014,7 +1032,7 @@ mod tests {
     /// Two pages of 200 x 300 points, the second turned by 90 degrees, with an outline:
     /// "Kapitel 1" (XYZ on page 1) with the child "Abschnitt 1.1" (go-to action, FitH on
     /// page 1), "Kapitel 2" (Fit on page 2), "Gedreht" (XYZ on the turned page 2) and
-    /// "Ohne Ziel" without a target.
+    /// "Ohne Ziel" without a target and "Andere Datei" leading into another file.
     fn outline_pdf() -> Vec<u8> {
         pdf_of(&[
             "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_string(),
@@ -1022,7 +1040,7 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_string(),
             "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Rotate 90 >>".to_string(),
             stream("", ""),
-            "<< /Type /Outlines /First 7 0 R /Last 11 0 R /Count 5 >>".to_string(),
+            "<< /Type /Outlines /First 7 0 R /Last 12 0 R /Count 6 >>".to_string(),
             "<< /Title (Kapitel 1) /Parent 6 0 R /Next 9 0 R /First 8 0 R /Last 8 0 R /Count 1 \
              /Dest [3 0 R /XYZ 0 250 0] >>"
                 .to_string(),
@@ -1033,7 +1051,10 @@ mod tests {
             "<< /Title (Gedreht) /Parent 6 0 R /Prev 9 0 R /Next 11 0 R \
              /Dest [4 0 R /XYZ 0 250 0] >>"
                 .to_string(),
-            "<< /Title (Ohne Ziel) /Parent 6 0 R /Prev 10 0 R >>".to_string(),
+            "<< /Title (Ohne Ziel) /Parent 6 0 R /Prev 10 0 R /Next 12 0 R >>".to_string(),
+            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R \\
+             /A << /S /GoToR /F (andere.pdf) /D [1 /Fit] >> >>"
+                .to_string(),
         ])
     }
 
@@ -1050,6 +1071,8 @@ mod tests {
             // A PDF y on a page turned by 90 degrees names no top edge.
             ("Gedreht", 0, target(1, None)),
             ("Ohne Ziel", 0, None),
+            // Page 1 of another file is no target in this one.
+            ("Andere Datei", 0, None),
         ];
         assert_eq!(outline.len(), expected.len(), "{outline:?}");
         for (entry, (title, level, target)) in outline.iter().zip(expected) {
