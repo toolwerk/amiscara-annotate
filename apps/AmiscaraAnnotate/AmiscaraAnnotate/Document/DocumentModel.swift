@@ -1,8 +1,9 @@
-// Zustand eines Fensters: das offene Dokument, Ansicht und Zoom, die aktuelle Seite
-// und Fehler.
+// Zustand eines Fensters: das offene Dokument, Ansicht und Zoom, die aktuelle Seite,
+// Seitenleiste (Miniaturen, Inhaltsverzeichnis, Sprünge) und Fehler.
 import CoreGraphics
 import Foundation
 import Observation
+import os
 
 @MainActor
 @Observable
@@ -21,14 +22,34 @@ final class DocumentModel {
     var openError: String?
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
+    /// Warteschlange des Fensters: erst die Kachelansicht, dann die Miniaturen.
+    let renderQueue: TileRenderQueue
+    /// Miniaturen der Seitenleiste.
+    let thumbnails: ThumbnailStore
+    /// Inhaltsverzeichnis des offenen Dokuments, geladen beim ersten Anzeigen.
+    private(set) var outline: OutlineState = .idle
+    /// Letzter Sprung aus der Seitenleiste; die Kachelansicht führt jeden einmal aus.
+    private(set) var jumpRequest: JumpRequest?
+
+    /// Stand des Inhaltsverzeichnisses.
+    enum OutlineState: Equatable {
+        case idle
+        case loading
+        case loaded(Outline)
+        case failed(String)
+    }
 
     @ObservationIgnored private let session: CoreSession?
     /// Datei mit Security-Scoped-Zugriff: PDFium liest beim Rendern nach, der Zugriff
     /// bleibt deshalb, bis ein anderes Dokument kommt oder das Fenster schließt.
     @ObservationIgnored private var accessedURL: URL?
     @ObservationIgnored private var opening = 0
+    @ObservationIgnored private var jumps = 0
 
     init(session: Result<CoreSession, CoreError> = CoreSession.shared) {
+        let queue = TileRenderQueue()
+        renderQueue = queue
+        thumbnails = ThumbnailStore(queue: queue)
         switch session {
         case .success(let session):
             self.session = session
@@ -59,6 +80,9 @@ final class DocumentModel {
             fileName = url.lastPathComponent
             filePath = url.standardizedFileURL.path
             currentPage = 0
+            outline = .idle
+            jumpRequest = nil
+            thumbnails.setDocument(document)
             // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
             settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
         } catch {
@@ -66,6 +90,33 @@ final class DocumentModel {
             guard attempt == opening else { return }
             openError = Self.message(for: error)
         }
+    }
+
+    // MARK: Seitenleiste
+
+    /// Springt auf `page`, mit `top` (Punkte der Seite) an diese Stelle; eine Seite, die es
+    /// nicht gibt, ändert nichts.
+    func jump(page: Int, top: CGFloat? = nil) {
+        guard (0..<pageCount).contains(page) else { return }
+        jumps += 1
+        jumpRequest = JumpRequest(id: jumps, page: page, top: top)
+    }
+
+    /// Lädt das Inhaltsverzeichnis, einmal je Dokument.
+    func loadOutline() async {
+        guard let document, outline == .idle else { return }
+        outline = .loading
+        let result: OutlineState
+        do {
+            result = .loaded(Outline(try await document.outline()))
+        } catch {
+            TileRenderQueue.logger.error(
+                "Inhaltsverzeichnis gescheitert: \(String(describing: error), privacy: .public)")
+            result = .failed(String(localized: "Das Inhaltsverzeichnis lässt sich nicht lesen."))
+        }
+        // Inzwischen ein anderes Dokument: das Ergebnis gehört nicht mehr dazu.
+        guard document === self.document else { return }
+        outline = result
     }
 
     // MARK: Ansicht und Zoom
@@ -118,6 +169,9 @@ final class DocumentModel {
         fileName = nil
         filePath = nil
         currentPage = 0
+        outline = .idle
+        jumpRequest = nil
+        thumbnails.setDocument(nil)
         releaseAccess()
     }
 
