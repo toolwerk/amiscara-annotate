@@ -89,8 +89,8 @@ targets:
   AmiscaraAnnotateTests:
     type: bundle.unit-test
     platform: macOS
-    # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange und
-    # Erscheinungsbild, gerendert von einer Attrappe (TileRenderer).
+    # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange,
+    # Erscheinungsbild und Tabs, gerendert von einer Attrappe (TileRenderer).
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -101,6 +101,7 @@ targets:
       - path: AmiscaraAnnotate/TileView/TileStyle.swift
       - path: AmiscaraAnnotate/Views/PageTheme.swift
       - path: AmiscaraAnnotate/Document/CoreError.swift
+      - path: AmiscaraAnnotate/Window/WorkspaceState.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests
