@@ -27,11 +27,11 @@ Zurückgebaut wird in drei Stufen:
 |---|---|
 | Voll | alle gespeicherten Werte |
 | Ohne Neigung | Azimut 0, Höhe π/2 |
-| Minimal | Lage, Druck und Zeit wie in `docs/datenkonzept.md` 5.3, dazu eine Breite je Strich (Mittelwert der Größe), Deckkraft und Zweitskala 1 |
+| Minimal | Lage, Druck und Zeit wie in `docs/datenkonzept.md` 5.3, dazu Breite und Höhe der Spitze je Strich (Mittelwerte), Deckkraft und Zweitskala 1; Tintenart, Zufallswert und Entstehungszeit bleiben |
 
 ## Ergebnis
 
-Gerät: iPad Pro 13 Zoll (M5) mit Apple Pencil, iPadOS 27.0.1, Versuchs-App als Release-Build. Gemessen am 22.11.2026.
+Gerät: iPad Pro 13 Zoll (M5) mit Apple Pencil, iPadOS 27.0.1, Versuchs-App als Release-Build.
 
 ### Gemeinsames Scrollen und Zoomen
 
@@ -41,7 +41,7 @@ Gerät: iPad Pro 13 Zoll (M5) mit Apple Pencil, iPadOS 27.0.1, Versuchs-App als 
 ### Rückbau über `PKStroke`
 
 - Hin- und Rückweg in Stufe „Voll“ geben Lage, Größe und Druck synthetischer Striche bei einer Layout-Skala von 1,7 auf 0,01 genau zurück, ebenso Zufallswert und Entstehungszeit. „Ohne Neigung“ behält Größe und Druck und setzt Azimut 0 und Höhe π/2, „Minimal“ zusätzlich eine Größe je Strich. Das JSON ist verlustfrei, eine leere Zeichnung bleibt leer (`StrokeCodecTests`, grün auf dem Mac). `PKStrokePoint`, `PKStrokePath(controlPoints:creationDate:)` und `PKStroke(ink:path:)` reichen also, um einen Strich aus einer eigenen Punktfolge zu bauen.
-- Auf dem iPad: Striche gespeichert und in jeder Stufe wieder geladen. **Keine Stufe sieht sichtbar anders aus als das Original**, auch „Minimal“ nicht. Die Prozentwerte aus „Rückbau prüfen“ wurden nicht festgehalten, es gilt der Sichtvergleich. Gezeichnet wurde nur mit dem Stift (`.pen`, 3 pt, rund). Für dieses Werkzeug braucht „Minimal“ zwei Werte je Strich (mittlere Breite und Höhe der Spitze, bei der runden Spitze gleich) und behält Zufallswert und Entstehungszeit, die beim Stift ohne Textur keine Wirkung haben.
+- Auf dem iPad: Striche gespeichert und in jeder Stufe wieder geladen. **Keine Stufe sah nach dem Laden sichtbar anders aus**, auch „Minimal“ nicht. Weil „Laden“ die gezeichnete Fassung ersetzt, ist das ein Vergleich mit dem Gedächtnis und zwischen den Stufen, kein Bild-gegen-Bild-Vergleich; die Prozentwerte aus „Rückbau prüfen“, die das zeigen würden, wurden nicht festgehalten. Gezeichnet wurde nur mit dem Stift (`.pen`, 3 pt, rund). „Minimal“ nutzt zwei Werte je Strich (mittlere Breite und Höhe der Spitze) und behält Tintenart, Zufallswert und Entstehungszeit. Dass bei der runden Spitze Breite und Höhe gleich sind und Zufallswert und Entstehungszeit beim Stift ohne Textur keine Wirkung haben, ist eine Annahme, nicht gemessen.
 
 ### Bildtakt und Latenz
 
@@ -52,14 +52,14 @@ Gezählt hat die App zwischen Aufsetzen und Abheben des Stifts Bilder und verpas
 | Rein | 966 / 564 / 2332 | 17 / 15 / 60 | 3862 | 92 | **2,4 %** |
 | Kacheln | 3168 / 77 / 19 / 436 | 33 / 7 / 1 / 11 | 3700 | 52 | **1,4 %** |
 
-- Insgesamt verpasst die Ebene über den Kacheln nicht mehr Bilder als die reine PencilKit-Fläche (1,4 % gegen 2,4 %). Je Lauf streuen die Kacheln aber stärker: Rein 1,8 / 2,7 / 2,6 %, Kacheln 1,0 / 9,1 / 5,3 / 2,5 %. Nur der längste Kachel-Lauf (3168 Bilder, 1,0 %) liegt deutlich unter den Rein-Läufen, die beiden sehr kurzen (77 und 19 Bilder) liegen darüber, der mittlere (436 Bilder, 2,5 %) gleichauf. Ein klarer Nachteil der Kachelansicht zeigt sich nicht, eine Ursache für die verpassten Bilder lässt sich aus drei bzw. vier Läufen aber nicht ableiten. Der Display-Link misst Aussetzer auf dem Main Thread, nicht das Zeichnen von PencilKit.
-- Die Zählung lief noch mit der ersten Fassung des Zählers, die eine Lücke über mehrere Bilder als ein verpasstes Bild zählte. Die Zahlen liegen in beiden Modi also zu niedrig. Wie stark, hängt von der Länge der Hänger ab: Verursachten die Kacheln wenige, aber lange Hänger, wären sie stärker unterzählt, und der Vergleich könnte kippen. Der Zähler zählt inzwischen jedes ausgefallene Bild (`FrameGap`); ein Nachlauf je Modus damit macht den Vergleich belastbar.
+- Über alle Bilder zusammengerechnet verpassen die Kacheln weniger (1,4 % gegen 2,4 %), dieser Wert hängt aber zu 86 % am längsten Kachel-Lauf. Je Lauf gemittelt liegen die Kacheln höher (Mittel 4,5 % gegen 2,4 %, Median 3,9 % gegen 2,6 %), und sie streuen stärker: Rein 1,8 / 2,7 / 2,6 %, Kacheln 1,0 / 9,1 / 5,3 / 2,5 %. Nur der längste Kachel-Lauf (3168 Bilder, 1,0 %) liegt deutlich unter den Rein-Läufen, die beiden sehr kurzen (77 und 19 Bilder) liegen darüber, der mittlere (436 Bilder, 2,5 %) gleichauf. Ein klarer Vor- oder Nachteil der Kachelansicht lässt sich aus diesen Läufen nicht ablesen, eine Ursache für die verpassten Bilder lässt sich aus drei bzw. vier Läufen aber nicht ableiten. Der Display-Link misst Aussetzer auf dem Main Thread, nicht das Zeichnen von PencilKit.
+- Die Zählung lief mit dem Build vom 21.11.2026, also noch mit der ersten Fassung des Zählers, die eine Lücke über mehrere Bilder als ein verpasstes Bild zählte. Die Zahlen liegen in beiden Modi also höchstens zu niedrig (exakt, solange keine Lücke länger als 2,5 Bilder war). Wie stark, hängt von der Länge der Hänger ab: Verursachten die Kacheln wenige, aber lange Hänger, wären sie stärker unterzählt, und der Vergleich könnte kippen. Der Zähler zählt inzwischen jedes ausgefallene Bild (`FrameGap`); ein Nachlauf je Modus damit macht den Vergleich belastbar.
 - **Die Latenz in Millisekunden ist nicht gemessen.** Abweichend vom Plan (Zeitlupe mit 240 Bildern je Sekunde) wurde auf das Video verzichtet. Verpasste Bilder ersetzen die Latenz nicht: Eine zusätzliche Ebene kann ein Bild Verzögerung kosten, ohne dass ein Bild ausfällt. Ob die Mehrlatenz bei höchstens 5 ms liegt, ist damit offen; der Bericht nennt unten den Ausweg, und #29 misst nach, sobald die Freihand in der App steckt. Messvorlage und Auswertung (`spikes/stift/tools/latency.py`, Anleitung in `spikes/stift/README.md`) liegen bereit.
 
 ## Empfehlung für #29
 
 - **Aufbau übernehmen:** je sichtbarer Seite eine eigene `PKCanvasView` im gezoomten Inhalt, nicht eine große Fläche über dem ganzen Dokument. So scrollt und zoomt die Zeichnung mit den Kacheln, ohne Koordinaten nachzuführen, und eine Seite ist die natürliche Einheit für das Speichern. Scrollen und Zoomen nur mit dem Finger, `drawingPolicy = .pencilOnly`, nach dem Zoomen `contentScaleFactor` der Zeichenflächen nachziehen.
-- **Speichern als Punktfolge in PDF-Punkten mit Lage, Druck und Zeit und einer Breite je Strich.** Das reicht für den runden Stift, die Stufe „Minimal“ sieht gleich aus. `docs/datenkonzept.md` 5.3 ist um die Breite ergänzt. Für Marker und Füller ist das nicht geprüft: Beim Füller hängt die Breite von Neigung und Richtung ab, #29 prüft beim Bau der Werkzeuge, ob dafür Neigung oder Breite je Punkt dazukommen.
+- **Speichern als Punktfolge in PDF-Punkten mit Lage, Druck und Zeit und einer Breite je Strich.** Das reicht für den runden Stift, die Stufe „Minimal“ sieht gleich aus. `docs/datenkonzept.md` 5.3 ist um die Breite ergänzt. Für Marker und Füller ist das nicht geprüft: Beim Füller hängt die Breite von Neigung und Richtung ab, #29 prüft beim Bau der Werkzeuge, ob dafür Neigung, Breite je Punkt oder (beim Marker) Deckkraft je Punkt dazukommen. Dass für den Stift genau eine Breite ohne Zufallswert reicht, ist aus dem Spike abgeleitet, aber in genau dieser Form nicht gezeichnet worden; #29 bestätigt es beim Rückbau.
 - **Ausweg, falls #29 mehr als 5 ms Mehrlatenz misst**, in dieser Reihenfolge prüfen: während eines Strichs keine Kacheln nachladen oder einsetzen (die Warteschlange pausiert zwischen `canvasViewDidBeginUsingTool` und `canvasViewDidEndUsingTool`), die Zeichenfläche der aktiven Seite über alle anderen Ebenen legen und die Kachelebenen beim Zeichnen nicht neu anordnen, zuletzt eine einzige Zeichenfläche über dem sichtbaren Ausschnitt, die nach dem Strich in die Seite übernommen wird.
 
 ## Offene Punkte
