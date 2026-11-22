@@ -63,10 +63,9 @@ struct ContentView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(password.isEmpty)
             } message: { prompt in
-                Text(
-                    prompt.wrong
-                        ? "Das Passwort ist falsch. Versuche es noch einmal."
-                        : "Gib das Passwort ein, um das PDF zu öffnen.")
+                prompt.wrong
+                    ? Text("Das Passwort ist falsch. Versuche es noch einmal.")
+                    : Text("Gib das Passwort ein, um das PDF zu öffnen.")
             }
             .onChange(of: model.passwordPrompt) { password = "" }
     }
@@ -74,7 +73,7 @@ struct ContentView: View {
     private func submitPassword(remember: Bool) {
         let entered = password
         password = ""
-        Task { await model.submitPassword(entered, remember: remember) }
+        model.submitPassword(entered, remember: remember)
     }
 
     @ViewBuilder private var content: some View {

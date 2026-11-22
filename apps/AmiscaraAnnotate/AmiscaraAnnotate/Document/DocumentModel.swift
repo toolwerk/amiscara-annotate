@@ -129,16 +129,24 @@ final class DocumentModel {
             }
         }
 
+        guard attempt == opening else { return stop() }
         pending = PendingFile(
             url: url, accessing: accessing, fingerprint: fingerprint, attempt: attempt)
         passwordPrompt = PasswordPrompt(fileName: url.lastPathComponent, wrong: false)
     }
 
     /// Antwort auf die Abfrage. Mit `remember` merkt die App das Passwort, wenn es passt.
-    func submitPassword(_ password: String, remember: Bool) async {
+    /// Die Abfrage endet sofort, das Öffnen läuft danach.
+    func submitPassword(_ password: String, remember: Bool) {
         guard let session, let file = pending else { return }
         pending = nil
         passwordPrompt = nil
+        Task { await self.tryPassword(password, remember: remember, file: file, session: session) }
+    }
+
+    private func tryPassword(
+        _ password: String, remember: Bool, file: PendingFile, session: CoreSession
+    ) async {
         do {
             let document = try await session.open(url: file.url, password: password)
             guard file.attempt == opening else { return file.release() }
