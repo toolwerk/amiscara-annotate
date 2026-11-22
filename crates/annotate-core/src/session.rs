@@ -3,12 +3,15 @@
 //! For now the session calls the engine directly, one call after the other behind a lock.
 //! Moving it onto the [`annotate_engine::RenderWorker`] later keeps this interface.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use annotate_engine::{
-    DocumentId, EngineError, PageSize, PdfEngine, PdfiumEngine, Tile, TileRequest,
+    DocumentId, EngineError, PageSize, PdfEngine, PdfiumEngine, Rect, Tile, TileRequest,
 };
+
+use crate::style::{self, PageStyle};
 
 type SharedEngine = Arc<Mutex<Box<dyn PdfEngine>>>;
 
@@ -50,6 +53,7 @@ impl Session {
             engine: Arc::clone(&self.engine),
             id,
             page_count,
+            images: Mutex::new(HashMap::new()),
         })
     }
 }
@@ -59,6 +63,8 @@ pub struct Document {
     engine: SharedEngine,
     id: DocumentId,
     page_count: u32,
+    /// Image boxes per page, fetched once for [`PageStyle::Night`].
+    images: Mutex<HashMap<u32, Arc<Vec<Rect>>>>,
 }
 
 impl Document {
@@ -75,6 +81,55 @@ impl Document {
     /// Renders a tile of a page as RGBA pixels.
     pub fn render_tile(&self, request: &TileRequest) -> Result<Tile, EngineError> {
         lock(&self.engine)?.render_tile(self.id, request)
+    }
+
+    /// Renders a tile like [`Document::render_tile`] and colours it in `style`
+    /// (see [`style::apply`]).
+    pub fn render_tile_styled(
+        &self,
+        request: &TileRequest,
+        style: PageStyle,
+    ) -> Result<Tile, EngineError> {
+        if style == PageStyle::Normal {
+            return self.render_tile(request);
+        }
+        let (mut tile, size, images) = {
+            let engine = lock(&self.engine)?;
+            let tile = engine.render_tile(self.id, request)?;
+            let size = engine.page_size(self.id, request.page)?;
+            let images = if style == PageStyle::Night {
+                self.image_rects(&**engine, request.page)
+            } else {
+                Arc::new(Vec::new())
+            };
+            (tile, size, images)
+        };
+        style::apply(&mut tile, request, size, &images, style);
+        Ok(tile)
+    }
+
+    /// Image boxes of `page`, from the cache or the engine. If the engine cannot tell them,
+    /// the page is treated as having no images and nothing is cached, so a later tile
+    /// tries again.
+    fn image_rects(&self, engine: &dyn PdfEngine, page: u32) -> Arc<Vec<Rect>> {
+        if let Some(images) = self
+            .images
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&page).cloned())
+        {
+            return images;
+        }
+        match engine.image_rects(self.id, page) {
+            Ok(images) => {
+                let images = Arc::new(images);
+                if let Ok(mut cache) = self.images.lock() {
+                    cache.insert(page, Arc::clone(&images));
+                }
+                images
+            }
+            Err(_) => Arc::new(Vec::new()),
+        }
     }
 }
 
@@ -220,6 +275,30 @@ mod tests {
         assert!(dark[..3].iter().all(|&c| c < 32), "left {dark:?}");
         let white = pixel(&tile, 150, 50);
         assert!(white[..3].iter().all(|&c| c > 223), "right {white:?}");
+        drop(document);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn renders_styled_tiles() -> TestResult {
+        let path = sample_file("styled")?;
+        let document = session()?.open(&path, None)?;
+        let normal = document.render_tile_styled(&full_page(), PageStyle::Normal)?;
+        assert_eq!(normal, document.render_tile(&full_page())?);
+
+        let night = document.render_tile_styled(&full_page(), PageStyle::Night)?;
+        assert_eq!(pixel(&night, 150, 50), [30, 30, 30, 255], "white part");
+        let light = pixel(&night, 50, 50);
+        assert!(light[..3].iter().all(|&c| c > 200), "black part {light:?}");
+        // Second tile of the same page: image boxes come from the cache.
+        assert_eq!(
+            document.render_tile_styled(&full_page(), PageStyle::Night)?,
+            night
+        );
+
+        let sepia = document.render_tile_styled(&full_page(), PageStyle::Sepia)?;
+        assert_eq!(pixel(&sepia, 150, 50)[..3], style::SEPIA_PAPER);
         drop(document);
         std::fs::remove_file(path)?;
         Ok(())
