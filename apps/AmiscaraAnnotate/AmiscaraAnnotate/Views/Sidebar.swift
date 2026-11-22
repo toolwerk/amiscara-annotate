@@ -34,8 +34,13 @@ struct Sidebar: View {
                 ) { page in
                     model.jump(page: page)
                 }
+                // Neues Dokument, neue Zellen: sonst meldet keine ihr Erscheinen und es
+                // würde keine Miniatur angefragt.
+                .id(ObjectIdentifier(document))
             case .contents:
+                // Je Dokument neu, damit das Laden für ein neues Dokument wieder startet.
                 OutlinePane(model: model)
+                    .id(ObjectIdentifier(document))
             }
         }
     }
