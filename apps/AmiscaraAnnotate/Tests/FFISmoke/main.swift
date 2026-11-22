@@ -20,10 +20,14 @@ let pdfiumLibrary = arguments[1]
 let version = coreVersion()
 if version.isEmpty { fail("leere Kern-Version") }
 
-/// One page of 200 x 100 points, the left half filled black (as in the core tests).
-func writeSamplePDF(to url: URL) {
+/// One page of 200 x 100 points, the left half filled black (as in the core tests);
+/// with `password` protected by it.
+func writeSamplePDF(to url: URL, password: String? = nil) {
     var box = CGRect(x: 0, y: 0, width: 200, height: 100)
-    guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else {
+    let info: [CFString: Any]? = password.map {
+        [kCGPDFContextUserPassword: $0, kCGPDFContextOwnerPassword: "besitzer"]
+    }
+    guard let context = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary?) else {
         fail("PDF lässt sich nicht anlegen")
     }
     context.beginPDFPage(nil)
@@ -92,6 +96,20 @@ do {
         fail("fehlende Datei geöffnet")
     } catch AnnotateError.FileNotFound {
         // erwartet
+    }
+
+    // Mit Passwort: ohne wirft der Kern Password, mit dem richtigen öffnet er.
+    let locked = dir.appendingPathComponent("geschuetzt.pdf")
+    writeSamplePDF(to: locked, password: "geheim")
+    do {
+        _ = try session.open(path: locked.path, password: nil)
+        fail("geschütztes PDF ohne Passwort geöffnet")
+    } catch AnnotateError.Password {
+        // erwartet
+    }
+    let unlocked = try session.open(path: locked.path, password: "geheim")
+    guard unlocked.pageCount() == 1 else {
+        fail("geschütztes PDF: Seitenzahl \(unlocked.pageCount()) statt 1")
     }
 } catch {
     fail("\(error)")
