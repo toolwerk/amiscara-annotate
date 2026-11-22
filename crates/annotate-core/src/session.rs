@@ -161,7 +161,18 @@ impl Document {
         {
             return Ok(links);
         }
-        let links = Arc::new(lock(&self.engine)?.page_links(self.id, page)?);
+        let engine = lock(&self.engine)?;
+        // Another call may have fetched the page while this one waited for the engine.
+        if let Some(links) = self
+            .links
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&page).cloned())
+        {
+            return Ok(links);
+        }
+        let links = Arc::new(engine.page_links(self.id, page)?);
+        drop(engine);
         if let Ok(mut cache) = self.links.lock() {
             cache.insert(page, Arc::clone(&links));
         }

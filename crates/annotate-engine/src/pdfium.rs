@@ -29,7 +29,8 @@ const MAX_FORM_DEPTH: usize = 16;
 /// Most image boxes reported per page; a page with more is not searched further, so a
 /// crafted PDF cannot make the night mode slow. Images beyond it are inverted.
 const MAX_IMAGE_BOXES: usize = 1024;
-/// Most link annotations read per page, so a crafted PDF cannot make a click slow.
+/// Most link annotations read per page. Each target page with a point to place is loaded
+/// once per call to read its frame.
 const MAX_PAGE_LINKS: usize = 1024;
 
 /// Frame and size of each target page read during one `page_links` call, `None` if the
@@ -147,6 +148,23 @@ impl PdfiumEngine {
         if page >= pages {
             return None;
         }
+        let view = destination.view_settings();
+        if !matches!(
+            view,
+            Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(..)
+                | PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(_))
+                | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(Some(_))
+                | PdfDestinationViewSettings::FitPageVerticallyToWindow(Some(_))
+                | PdfDestinationViewSettings::FitBoundsVerticallyToWindow(Some(_))
+                | PdfDestinationViewSettings::FitPageToRectangle(_))
+        ) {
+            // No point to place: the target page need not be loaded.
+            return Some(LinkTarget::Page {
+                page,
+                left: None,
+                top: None,
+            });
+        }
         let frame = frames
             .entry(page)
             .or_insert_with(|| {
@@ -166,7 +184,7 @@ impl PdfiumEngine {
                 top: None,
             });
         };
-        let (x, y) = match destination.view_settings() {
+        let (x, y) = match view {
             Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(x, y, _)) => (x, y),
             Ok(
                 PdfDestinationViewSettings::FitPageHorizontallyToWindow(y)
