@@ -64,6 +64,21 @@ final class StrokeCodecTests: XCTestCase {
         XCTAssertEqual(first.width, 2 / Double(scale), accuracy: 0.01)
     }
 
+    func testNoTiltKeepsSizeAndDropsTilt() throws {
+        let original = sample()
+        let encoded = StrokeCodec.encode(original, layoutScale: scale)
+        let rebuilt = StrokeCodec.decode(encoded, layoutScale: scale, fidelity: .noTilt)
+        let pa = Array(try XCTUnwrap(original.strokes.first).path)
+        let pb = Array(try XCTUnwrap(rebuilt.strokes.first).path)
+        XCTAssertEqual(pa.count, pb.count)
+        for (p, q) in zip(pa, pb) {
+            XCTAssertEqual(p.size.width, q.size.width, accuracy: 0.01)
+            XCTAssertEqual(p.force, q.force, accuracy: 0.01)
+            XCTAssertEqual(q.azimuth, 0, accuracy: 0.01)
+            XCTAssertEqual(q.altitude, .pi / 2, accuracy: 0.01)
+        }
+    }
+
     func testMinimalUsesMeanSizeAndNoTilt() throws {
         let encoded = StrokeCodec.encode(sample(), layoutScale: scale)
         let rebuilt = StrokeCodec.decode(encoded, layoutScale: scale, fidelity: .minimal)
@@ -71,6 +86,7 @@ final class StrokeCodecTests: XCTestCase {
         let widths = Set(points.map { ($0.size.width * 100).rounded() })
         XCTAssertEqual(widths.count, 1)
         for point in points {
+            XCTAssertEqual(point.azimuth, 0, accuracy: 0.01)
             XCTAssertEqual(point.altitude, .pi / 2, accuracy: 0.01)
             XCTAssertEqual(point.opacity, 1, accuracy: 0.01)
         }
