@@ -1,6 +1,6 @@
 # Versuchs-App des Stift-Spikes (#9) für das iPad, erzeugt mit xcodegen.
-# Nutzt die Kachelansicht der App unverändert mit (Pfade nach apps/AmiscaraAnnotate),
-# läuft nicht in scripts/check.sh. Das .xcodeproj bleibt aus Git.
+# Nutzt Kern und CoreBridge der App per Pfad (apps/AmiscaraAnnotate), die Kachelansicht
+# im Stand des Spikes als Kopie in Sources/TileView; läuft nicht in scripts/check.sh. Das .xcodeproj bleibt aus Git.
 name: StiftSpike
 options:
   bundleIdPrefix: net.staude
@@ -46,9 +46,6 @@ targets:
       - path: Sources
         excludes:
           - "**/.DS_Store"
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileLayout.swift
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileRenderQueue.swift
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreBridge.swift
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreError.swift
       - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
