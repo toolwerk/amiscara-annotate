@@ -2,7 +2,8 @@
 //! every order and expects the same state each time.
 //!
 //! The cases for connections on the canvas (`edge`), reviews, the reading position and
-//! `document.alias` follow with their types in #62, #67, #40 and #25.
+//! `document.alias` follow with their types in #62, #67, #40 and #25, the documents of a
+//! study project as a set in #60.
 
 use annotate_model::{
     DeviceId, Hlc, LogLine, MergeError, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
@@ -465,15 +466,22 @@ fn note_versions_named_in_base_and_dropped_ones_are_not_offered() {
     ]);
     assert!(sequential.other_versions().is_empty());
 
-    // Dropping the other version: a patch with the valid text that names both.
-    let dropped = merged(&[
+    // Dropping the other version on the device of the valid one: a patch with the
+    // valid text that names both. Only base replaces the version of the other device.
+    let edits = [
         put(at(10, 1), annotation("#FFD60A", &[], Some("Erste"))),
         note(at(20, 1), "Mac", &[at(10, 1)]),
         note(at(25, 2), "iPad", &[at(10, 1)]),
-        note(at(40, 1), "iPad", &[at(20, 1), at(25, 2)]),
-    ]);
+    ];
+    let mut lines = edits.to_vec();
+    lines.push(note(at(40, 2), "iPad", &[at(20, 1), at(25, 2)]));
+    let dropped = merged(&lines);
     assert!(dropped.other_versions().is_empty());
     assert_eq!(field(&dropped, "body"), Some(body("iPad")));
+    let mut lines = edits.to_vec();
+    lines.push(note(at(40, 2), "iPad", &[at(25, 2)]));
+    let kept = merged(&lines);
+    assert_eq!(kept.other_versions(), [(at(20, 1), Some(body("Mac")))]);
 
     // Removing the note on one device while the other edits: the empty note is a
     // version too.
