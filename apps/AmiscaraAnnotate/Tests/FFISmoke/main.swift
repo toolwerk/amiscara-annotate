@@ -160,6 +160,7 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
             return FileEntry(
                 path: path,
                 size: away ? 0 : UInt64(contents[path]?.count ?? 0),
+                modifiedMs: 0,
                 state: away ? .notDownloaded : .local)
         }
     }

@@ -393,6 +393,8 @@ pub struct FileEntry {
     pub path: String,
     /// Size in bytes, `0` while the file is not downloaded.
     pub size: u64,
+    /// Time of the last change in milliseconds since 1970, `0` when the shell cannot tell.
+    pub modified_ms: u64,
     pub state: FileState,
 }
 
@@ -401,6 +403,7 @@ impl From<annotate_core::FileEntry> for FileEntry {
         Self {
             path: entry.path,
             size: entry.size,
+            modified_ms: entry.modified_ms,
             state: entry.state.into(),
         }
     }
@@ -411,6 +414,7 @@ impl From<FileEntry> for annotate_core::FileEntry {
         Self {
             path: entry.path,
             size: entry.size,
+            modified_ms: entry.modified_ms,
             state: entry.state.into(),
         }
     }

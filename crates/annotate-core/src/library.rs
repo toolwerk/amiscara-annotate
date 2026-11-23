@@ -45,6 +45,8 @@ pub struct FileEntry {
     pub path: String,
     /// Size in bytes as the shell reports it, `0` while the file is not downloaded.
     pub size: u64,
+    /// Time of the last change in milliseconds since 1970, `0` when the shell cannot tell.
+    pub modified_ms: u64,
     pub state: FileState,
 }
 
@@ -371,6 +373,8 @@ mod tests {
         download_errors: BTreeSet<String>,
         /// `list` fails with this error instead of listing.
         list_error: Option<FileError>,
+        /// Time of the last change per path, `0` if missing.
+        modified: BTreeMap<String, u64>,
     }
 
     #[derive(Default)]
@@ -417,6 +421,7 @@ mod tests {
                     } else {
                         0
                     },
+                    modified_ms: fake.modified.get(path).copied().unwrap_or(0),
                     state: *state,
                 })
                 .collect())
@@ -494,6 +499,20 @@ mod tests {
         assert!(files.downloads().is_empty());
         assert_eq!(entry(&snapshot, "b.pdf").size, 4);
         assert!(snapshot.logs.is_empty());
+    }
+
+    #[test]
+    fn the_time_of_the_last_change_passes_through() {
+        let (files, library) = library();
+        files.put("a.pdf", "eins", FileState::Local);
+        files.put("b.pdf", "zwei", FileState::NotDownloaded);
+        files.with(|fake| {
+            fake.modified.insert("a.pdf".into(), 1_700_000_000_123);
+        });
+        let snapshot = library.refresh().expect("refresh");
+        assert_eq!(entry(&snapshot, "a.pdf").modified_ms, 1_700_000_000_123);
+        // Unknown stays 0.
+        assert_eq!(entry(&snapshot, "b.pdf").modified_ms, 0);
     }
 
     #[test]
