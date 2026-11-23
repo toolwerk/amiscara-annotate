@@ -23,6 +23,8 @@ struct LibraryView: View {
     /// damit die Bibliothek nach einem Dokument dort steht, wo sie war.
     @State private var selection: LibrarySelection?
     @State private var tableSelection: Set<CatalogItem.ID> = []
+    /// Nicht geladenes Dokument, das nach dem Laden öffnet, solange diese Hälfte es zeigt.
+    @State private var awaitingOpen: CatalogItem.ID?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -57,6 +59,40 @@ struct LibraryView: View {
             default: break
             }
         }
+        .onChange(of: awaitedItem) { _, item in
+            // Lädt noch: weiter warten. Geladen: öffnen. Verschwunden, gescheitert oder nicht
+            // mehr in der Auswahl: nicht mehr warten.
+            if item?.document.availability == .downloading { return }
+            awaitingOpen = nil
+            if let item, item.document.isLocal { actions.open(item) }
+        }
+        .onChange(of: selectedFolderIsGone, initial: true) { _, gone in
+            // Ein Ordner, den es nicht mehr gibt, gibt die Auswahl an seine Bibliothek.
+            if gone, case .folder(let id, _) = selection { selection = .library(id) }
+        }
+    }
+
+    /// Das Dokument, auf das `awaitingOpen` wartet, wie die Auswahl es gerade zeigt.
+    private var awaitedItem: CatalogItem? {
+        guard let awaitingOpen, let selection else { return nil }
+        return library.items(for: selection).first { $0.id == awaitingOpen }
+    }
+
+    private var selectedFolderIsGone: Bool {
+        guard case .folder(let id, let path) = selection, let entry = library.entry(id),
+            entry.status == .ready
+        else { return false }
+        return !entry.folders.contains { $0.path == path }
+    }
+
+    /// Öffnet `item`; ein nicht geladenes Dokument wird erst geladen und öffnet danach.
+    private func open(_ item: CatalogItem) {
+        if item.libraryID != nil, !item.document.isLocal {
+            if library.download(item) { awaitingOpen = item.id }
+            return
+        }
+        awaitingOpen = nil
+        actions.open(item)
     }
 
     private func isValid(_ selection: LibrarySelection, ids: [String]) -> Bool {
@@ -221,9 +257,9 @@ struct LibraryView: View {
                 ForEach(items) { item in
                     LibraryGridCell(item: item, request: request(for: item))
                         #if os(macOS)
-                        .onTapGesture(count: 2) { actions.open(item) }
+                        .onTapGesture(count: 2) { open(item) }
                         #else
-                        .onTapGesture { actions.open(item) }
+                        .onTapGesture { open(item) }
                         #endif
                         .contextMenu { itemMenu(item) }
                 }
@@ -243,6 +279,9 @@ struct LibraryView: View {
                         Text("Nicht erreichbar").foregroundStyle(.secondary)
                     } else if item.source == .loading {
                         ProgressView().controlSize(.small)
+                    } else if item.document.availability == .downloading {
+                        ProgressView().controlSize(.small)
+                        Text("Wird geladen").foregroundStyle(.secondary)
                     } else if !item.document.isLocal {
                         Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
                     }
@@ -276,7 +315,7 @@ struct LibraryView: View {
         .contextMenu(forSelectionType: CatalogItem.ID.self) { ids in
             if let item = items.first(where: { ids.contains($0.id) }) { itemMenu(item) }
         } primaryAction: { ids in
-            if let item = items.first(where: { ids.contains($0.id) }) { actions.open(item) }
+            if let item = items.first(where: { ids.contains($0.id) }) { open(item) }
         }
     }
 
@@ -318,8 +357,12 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func itemMenu(_ item: CatalogItem) -> some View {
-        Button("Öffnen") { actions.open(item) }
+        Button("Öffnen") { open(item) }
             .disabled(!item.isOpenable)
+        if item.libraryID != nil, !item.document.isLocal {
+            Button("Laden") { _ = library.download(item) }
+                .disabled(item.document.availability == .downloading)
+        }
         if item.libraryID != nil || item.favoriteLibrary != nil {
             Button(item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten") {
                 library.setFavorite(item, !item.isFavorite)
@@ -454,9 +497,13 @@ struct LibraryGridCell: View {
             .fill(.quaternary)
             .overlay {
                 VStack(spacing: 6) {
-                    Image(systemName: symbol)
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
+                    if item.document.availability == .downloading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                    }
                     if let note {
                         Text(note)
                             .font(.caption)
@@ -478,6 +525,7 @@ struct LibraryGridCell: View {
     private var note: LocalizedStringKey? {
         if item.isMissing { return "Fehlt" }
         if item.source == .unavailable { return "Nicht erreichbar" }
+        if item.document.availability == .downloading { return "Wird geladen" }
         if !item.document.isLocal { return "Nicht geladen" }
         return nil
     }
