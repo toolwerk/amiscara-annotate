@@ -390,9 +390,12 @@ final class DocumentModel {
             self.settings = stored.settings
         } else {
             // Mit Vorgabe (Wiederherstellen, Teilen, Tab in neuem Fenster) gelten deren Seite
-            // und Ansicht; die Stelle in der Seite kommt aus der Lesestelle derselben Seite.
+            // und Ansicht; die Stelle in der Seite kommt aus der Lesestelle derselben Seite,
+            // wenn sie entlang derselben Achse gemessen ist (Höhen bzw. Breiten der Seite).
             let start = min(max(page, 0), max(document.pageSizes.count - 1, 0))
-            position = (start, stored?.page == start ? stored?.offset ?? 0 : 0)
+            let axis = (settings ?? self.settings).mode.axis
+            let reuse = stored.map { $0.page == start && $0.settings.mode.axis == axis } ?? false
+            position = (start, reuse ? stored?.offset ?? 0 : 0)
             currentPage = start
             if let settings {
                 self.settings = settings
