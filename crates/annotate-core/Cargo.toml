@@ -14,3 +14,5 @@ workspace = true
 [dependencies]
 annotate-engine.workspace = true
 annotate-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true

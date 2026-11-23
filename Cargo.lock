@@ -23,6 +23,8 @@ version = "0.1.0"
 dependencies = [
  "annotate-engine",
  "annotate-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

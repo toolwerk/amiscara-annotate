@@ -5,6 +5,7 @@
 pub mod catalog;
 pub mod library;
 pub mod session;
+pub mod shelf;
 pub mod style;
 
 pub use annotate_engine::{
@@ -16,6 +17,7 @@ pub use library::{
     LibrarySnapshot, LogTail,
 };
 pub use session::{Document, Session};
+pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
 
 /// Version of the core.
