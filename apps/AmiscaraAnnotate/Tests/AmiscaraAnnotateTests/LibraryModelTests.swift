@@ -152,7 +152,9 @@ final class LibraryModelTests: XCTestCase {
         try Data(repeating: 0x25, count: bytes).write(to: url)
     }
 
-    private func model() -> LibraryModel {
+    private func model(
+        openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil }
+    ) -> LibraryModel {
         LibraryModel(
             shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
             watch: { [weak self] url, onChange in
@@ -160,7 +162,7 @@ final class LibraryModelTests: XCTestCase {
                 self?.watchers.append(watcher)
                 return watcher
             },
-            downloads: downloads)
+            downloads: downloads, openIndex: openIndex)
     }
 
     /// Wartet bis zu `seconds`, bis `condition` gilt.
@@ -350,6 +352,41 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(
             LibraryModel.canonicalPath(try XCTUnwrap(watchers.last).url), LibraryModel.canonicalPath(renamed))
         XCTAssertEqual(model.entry(id)?.documents.map(\.path), ["a.pdf"])
+    }
+
+    /// Der Index einer Bibliothek öffnet beim ersten Auflösen, danach bekommt er nur den neuen
+    /// Ort; jedes Einlesen gibt ihm die PDFs, Entfernen gibt ihn frei.
+    func testIndexOpensOnceFollowsAndIsRemoved() async throws {
+        try put("a.pdf")
+        try put(".b.pdf.icloud")
+        let index = FakeSearchIndex()
+        var opened: [String] = []
+        let model = model { id, _ in
+            opened.append(id)
+            return index
+        }
+        let id = try await addedLibrary(model)
+        XCTAssertEqual(opened, [id])
+        XCTAssertTrue(model.searchIndex(id) === index)
+        XCTAssertEqual(index.updates.last?.map(\.path).sorted(), ["a.pdf", "b.pdf"])
+
+        let renamed = root.deletingLastPathComponent().appendingPathComponent("Studium neu")
+        try FileManager.default.moveItem(at: root, to: renamed)
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "neuer Ort beim Index") { index.roots.count == 1 && model.entry(id)?.status == .ready }
+        XCTAssertEqual(opened, [id], "kein zweiter Index")
+        XCTAssertEqual(index.roots.map(LibraryModel.canonicalPath), [LibraryModel.canonicalPath(renamed)])
+
+        XCTAssertEqual(model.item(library: id, path: "a.pdf")?.name, "a")
+        XCTAssertNil(model.item(library: id, path: "fehlt.pdf"))
+        XCTAssertEqual(model.notDownloaded(in: [id]).map(\.document.path), ["b.pdf"])
+        XCTAssertEqual(model.downloadAll(in: [id]), 1)
+        XCTAssertEqual(downloads.started, ["b.pdf"])
+        XCTAssertTrue(model.notDownloaded(in: [id]).isEmpty, "wird schon geladen")
+
+        model.removeLibrary(id)
+        XCTAssertNil(model.searchIndex(id))
+        await eventually("Index freigegeben") { index.removed }
     }
 
     /// Liegt der Ordner nach einer Meldung im Papierkorb, folgt die Bibliothek ihm nicht.

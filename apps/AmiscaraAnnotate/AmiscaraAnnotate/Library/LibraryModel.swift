@@ -130,20 +130,28 @@ final class LibraryModel {
     /// Sieht jede Sekunde nach, solange `pending` nicht leer ist.
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var lifecycle: [any NSObjectProtocol] = []
+    /// Öffnet den Index einer Bibliothek (Kennung, Ordner); nil, wenn es keinen gibt.
+    @ObservationIgnored private let openIndex: (String, URL) -> (any LibrarySearchIndex)?
+    /// Volltextindex je Bibliothek, geöffnet beim ersten Auflösen; ein zweiter würde im Kern
+    /// scheitern, weil ein Index nur einen Schreiber hat.
+    @ObservationIgnored private var indexes: [String: any LibrarySearchIndex] = [:]
     /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung.
     @ObservationIgnored private var watchingSuspended = false
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
     /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt. `watch`
-    /// beobachtet einen Ordner, `downloads` lädt ausgelagerte Dateien.
+    /// beobachtet einen Ordner, `downloads` lädt ausgelagerte Dateien, `openIndex` öffnet den
+    /// Volltextindex einer Bibliothek (ohne gibt es keine Suche).
     init(
         shelf: Result<any ShelfStore, ShelfFailure>, catalog: any LibraryCatalog,
         defaults: UserDefaults = .standard,
         watch: @escaping (URL, @escaping @Sendable () -> Void) -> any FolderWatching = {
             FolderWatcher(url: $0, onChange: $1)
         },
-        downloads: any DownloadControl = SystemDownloads()
+        downloads: any DownloadControl = SystemDownloads(),
+        openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil }
     ) {
+        self.openIndex = openIndex
         self.defaults = defaults
         self.catalog = catalog
         self.watch = watch
@@ -288,6 +296,11 @@ final class LibraryModel {
         }
         setStatus(id, .loading, url: url)
         startWatching(id, url: url)
+        if let index = indexes[id] {
+            index.setRoot(url)
+        } else if let index = openIndex(id, url) {
+            indexes[id] = index
+        }
         scan(id)
     }
 
@@ -363,6 +376,7 @@ final class LibraryModel {
                 libraries[index].documents = documents
                 libraries[index].folders = folders
                 libraries[index].status = .ready
+                indexes[id]?.update(documents)
                 // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
                 // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
@@ -547,8 +561,40 @@ final class LibraryModel {
             return
         }
         releaseAccess(id)
+        if let index = indexes.removeValue(forKey: id) {
+            // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
+            Task.detached(priority: .utility) { index.remove() }
+        }
         libraries.removeAll { $0.id == id }
         loadLibraries()
+    }
+
+    // MARK: Suche
+
+    /// Volltextindex der Bibliothek `id`, nil ohne.
+    func searchIndex(_ id: String) -> (any LibrarySearchIndex)? {
+        indexes[id]
+    }
+
+    /// Eintrag des Dokuments am Pfad `path` der Bibliothek `library`, nil ohne.
+    func item(library: String, path: String) -> CatalogItem? {
+        entry(library)?.documents.first { $0.path == path }.map { documentItem($0, library: library) }
+    }
+
+    /// Dokumente der Bibliotheken `libraries`, die nicht auf dem Gerät liegen und nicht
+    /// schon geladen werden.
+    func notDownloaded(in libraries: [String]) -> [CatalogItem] {
+        libraries.flatMap { id in
+            (entry(id)?.documents ?? []).lazy.filter { !$0.isLocal }.map { self.documentItem($0, library: id) }
+                .filter { $0.document.availability == .notDownloaded }
+        }
+    }
+
+    /// Stößt das Laden aller nicht geladenen Dokumente der Bibliotheken `libraries` an; die
+    /// Zahl der angestoßenen. Scheitert eines, steht der Grund in `message`.
+    @discardableResult
+    func downloadAll(in libraries: [String]) -> Int {
+        notDownloaded(in: libraries).reduce(0) { count, item in download(item) ? count + 1 : count }
     }
 
     // MARK: Favoriten und Zuletzt
