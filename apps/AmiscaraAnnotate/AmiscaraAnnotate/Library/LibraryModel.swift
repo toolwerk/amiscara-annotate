@@ -58,8 +58,6 @@ struct CatalogItem: Identifiable, Hashable {
 @MainActor
 @Observable
 final class LibraryModel {
-    static let shared = LibraryModel()
-
     /// Zustand einer Bibliothek.
     enum Status: Equatable {
         case loading
@@ -103,7 +101,8 @@ final class LibraryModel {
     static let sortKeyKey = "librarySortKey"
     static let sortAscendingKey = "librarySortAscending"
 
-    @ObservationIgnored private let shelf: CoreShelf?
+    @ObservationIgnored private let shelf: (any ShelfStore)?
+    @ObservationIgnored private let catalog: any LibraryCatalog
     @ObservationIgnored private let defaults: UserDefaults
     /// Ordner mit laufendem Security-Scoped-Zugriff, je Bibliothek, bis sie entfernt wird.
     @ObservationIgnored private var accessed: [String: URL] = [:]
@@ -111,24 +110,24 @@ final class LibraryModel {
     @ObservationIgnored private var scans: [String: Int] = [:]
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
-    init(dataFolder: URL? = AppFolders.data, defaults: UserDefaults = .standard) {
+    /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt.
+    init(
+        shelf: Result<any ShelfStore, ShelfFailure>, catalog: any LibraryCatalog,
+        defaults: UserDefaults = .standard
+    ) {
         self.defaults = defaults
+        self.catalog = catalog
         viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(LibraryViewMode.init) ?? .grid
         sortKey = defaults.string(forKey: Self.sortKeyKey).flatMap(LibrarySortKey.init) ?? .name
         sortAscending = defaults.object(forKey: Self.sortAscendingKey) as? Bool ?? true
-        guard let dataFolder else {
-            shelf = nil
-            shelfError = String(localized: "Der Datenordner der App fehlt.")
-            return
-        }
-        do {
-            shelf = try CoreShelf(folder: dataFolder)
-        } catch {
-            shelf = nil
+        switch shelf {
+        case .success(let shelf):
+            self.shelf = shelf
+            loadLibraries()
+        case .failure(let error):
+            self.shelf = nil
             shelfError = error.message
-            return
         }
-        loadLibraries()
     }
 
     var hasLibraries: Bool { !libraries.isEmpty }
@@ -220,10 +219,10 @@ final class LibraryModel {
             return
         }
         if accessing { accessed[id] = url }
-        if resolved.stale || url.path != record.path {
+        if resolved.stale || Self.canonicalPath(url) != record.path {
             do {
                 let bookmark = try FolderBookmark.make(url)
-                try shelf.updateLibrary(id: id, path: url.path, bookmark: bookmark)
+                try shelf.updateLibrary(id: id, path: Self.canonicalPath(url), bookmark: bookmark)
             } catch {
                 // Das alte Bookmark gilt noch; beim nächsten Start wird es erneut versucht.
                 Self.log.error("Bookmark nicht erneuert: \(String(describing: error), privacy: .public)")
@@ -237,6 +236,7 @@ final class LibraryModel {
         guard let url = entry(id)?.url else { return }
         let generation = (scans[id] ?? 0) + 1
         scans[id] = generation
+        let catalog = catalog
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 () -> Result<([LibraryDocument], [LibraryFolder]), FolderScanError> in
@@ -246,8 +246,8 @@ final class LibraryModel {
                 } catch {
                     return .failure(error)
                 }
-                let documents = CoreCatalog.documents(files)
-                return .success((documents, CoreCatalog.folders(documents)))
+                let documents = catalog.documents(files)
+                return .success((documents, catalog.folders(documents)))
             }.value
             guard scans[id] == generation, let index = libraries.firstIndex(where: { $0.id == id })
             else { return }
@@ -301,7 +301,8 @@ final class LibraryModel {
         }
         let id = UUID().uuidString
         do {
-            try shelf.addLibrary(id: id, name: url.lastPathComponent, path: url.path, bookmark: bookmark)
+            try shelf.addLibrary(
+                id: id, name: url.lastPathComponent, path: Self.canonicalPath(url), bookmark: bookmark)
         } catch {
             message = error.message
             return nil
@@ -321,7 +322,7 @@ final class LibraryModel {
             return
         }
         do {
-            try shelf.updateLibrary(id: id, path: url.path, bookmark: bookmark)
+            try shelf.updateLibrary(id: id, path: Self.canonicalPath(url), bookmark: bookmark)
         } catch {
             message = error.message
             return
@@ -421,6 +422,12 @@ final class LibraryModel {
         return nil
     }
 
+    /// Pfad ohne Symlinks (`/var` wird `/private/var`), damit derselbe Ordner beim
+    /// Hinzufügen und nach dem Auflösen des Bookmarks gleich heißt.
+    static func canonicalPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     private static func now() -> UInt64 {
         FolderScanner.milliseconds(Date())
     }
@@ -497,7 +504,7 @@ final class LibraryModel {
 
     private func sorted(_ documents: [LibraryDocument], library: String) -> [CatalogItem] {
         let opened = lastOpened[library] ?? [:]
-        return CoreCatalog.sort(documents, by: sortKey, ascending: sortAscending, lastOpened: opened)
+        return catalog.sort(documents, by: sortKey, ascending: sortAscending, lastOpened: opened)
             .map { documentItem($0, library: library) }
     }
 
@@ -529,7 +536,7 @@ final class LibraryModel {
                     modifiedMs: document.modifiedMs, isLocal: document.isLocal))
             opened[key] = lastOpened[favorite.library]?[document.path]
         }
-        let order = CoreCatalog.sort(keyed, by: sortKey, ascending: sortAscending, lastOpened: opened)
+        let order = catalog.sort(keyed, by: sortKey, ascending: sortAscending, lastOpened: opened)
         return order.compactMap { found[$0.path] } + missing
     }
 
