@@ -144,14 +144,16 @@ final class WindowModel {
         // Ein geschütztes PDF wartet auf das Passwort, danach meldet `shown` es.
         guard model.passwordPrompt == nil else { return }
         if pendingOpen === model { pendingOpen = nil }
+        // Hat „Öffnen…“ die Reihe aufgehalten, geht sie jetzt weiter.
+        resumeOpenQueue()
         guard !opened else { return }
         if !closed { openError = model.openError }
         model.close()
     }
 
-    /// PDF von außen: öffnet wie „Öffnen…“, mehrere der Reihe nach. Ein geschütztes PDF
-    /// hält die Reihe an, bis sein Passwort eingegeben oder die Abfrage abgebrochen ist;
-    /// sonst schlösse jedes weitere Öffnen das noch wartende.
+    /// PDF von außen: öffnet wie „Öffnen…“, mehrere der Reihe nach. Ein neues Dokument,
+    /// das noch keinen Tab hat (etwa ein geschütztes vor und während der Prüfung seines
+    /// Passworts), hält die Reihe an; sonst schlösse das nächste Öffnen es.
     func openExternal(_ url: URL) {
         guard url.isFileURL, !closed else { return }
         openQueue.append(url)
@@ -166,9 +168,9 @@ final class WindowModel {
     }
 
     /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt oder ein
-    /// neues Dokument auf sein Passwort wartet.
+    /// neues Dokument noch keinen Tab hat.
     private func drainOpenQueue() async {
-        while !closed, !openQueue.isEmpty, pendingOpen?.passwordPrompt == nil {
+        while !closed, !openQueue.isEmpty, pendingOpen == nil {
             await open(openQueue.removeFirst())
         }
         draining = false
@@ -326,7 +328,21 @@ final class WindowModel {
             guard let self, let model else { return }
             self.shown(model)
         }
+        model.onPasswordOpenFailed = { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.passwordOpenFailed(model)
+        }
         return model
+    }
+
+    /// Ein neues Dokument ließ sich auch mit Passwort nicht öffnen (etwa weil die Datei
+    /// inzwischen fehlt): kein Tab, die Meldung kommt, die Reihe geht weiter.
+    private func passwordOpenFailed(_ model: DocumentModel) {
+        guard !closed, model === pendingOpen else { return }
+        pendingOpen = nil
+        openError = model.openError
+        model.close()
+        resumeOpenQueue()
     }
 
     /// Ein Modell hat ein Dokument geöffnet, auch nach der Abfrage des Passworts: ein

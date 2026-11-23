@@ -320,6 +320,43 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNil(window.passwordModel)
     }
 
+    /// Solange das eingegebene Passwort noch geprüft wird, wartet ein weiteres PDF von
+    /// außen, statt das geschützte zu schließen.
+    func testOpenExternalWaitsWhilePasswordIsChecked() async {
+        await opener.protect("b.pdf")
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        await eventually { window.passwordModel?.passwordPrompt?.fileName == "b.pdf" }
+
+        await opener.hold()
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await opener.waitForHeld()
+        window.openExternal(url("c.pdf"))
+        for _ in 0..<5 { await Task.yield() }
+        await opener.release()
+        await eventually { window.state.tabs.count == 3 }
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf", "c.pdf"])
+    }
+
+    /// Scheitert das Öffnen mit Passwort an etwas anderem, kommt die Meldung, und die
+    /// Reihe geht ohne das PDF weiter.
+    func testOpenExternalContinuesAfterFailedPasswordOpen() async {
+        await opener.protect("b.pdf")
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        window.openExternal(url("c.pdf"))
+        await eventually { window.passwordModel?.passwordPrompt?.fileName == "b.pdf" }
+
+        await opener.fail("b.pdf")
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.state.tabs.count == 2 }
+        XCTAssertEqual(names(window), ["a.pdf", "c.pdf"])
+        XCTAssertNotNil(window.openError)
+        XCTAssertNil(window.passwordModel)
+    }
+
     /// Eine Adresse, die keine Datei ist, öffnet nichts.
     func testOpenExternalIgnoresNonFileURL() async throws {
         let window = window()
