@@ -291,8 +291,9 @@ Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung. Das Beispiel
 | `op` | `put` (Objekt anlegen oder ganz setzen), `patch` (einzelne Felder), `del` (in den Papierkorb), `restore` (aus dem Papierkorb), `purge` (endgültig löschen), `add` und `remove` (Element einer Menge) |
 | `t` | Typ: `library`, `device`, `document`, `annotation`, `anchor`, `readpos`, `excerpt`, `project`, `node`, `edge`, `card`, `review`, `suggestion`, `embed` |
 | `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments, je als `urn:uuid:`; `doc` ist Pflicht bei `annotation` und `anchor` |
-| `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden (höchstens 2^53 - 1, damit jedes JSON-Werkzeug sie genau liest), Zähler, Gerätekennung ohne `urn:uuid:`. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr |
-| `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` das Element (Inhalt mit dem Zusammenführen, #22); fehlt bei `del`, `restore` und `purge` |
+| `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden (höchstens 2^53 - 1, damit jedes JSON-Werkzeug sie genau liest), Zähler, Gerätekennung ohne `urn:uuid:`. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr. Die HLC ist zugleich die Kennung der Zeile, etwa für `adds` und `base` |
+| `base` | nur bei Zeilen, die den Notiztext (`body`) einer Annotation setzen: die HLC der Fassungen, die diese Änderung ersetzt (6.3); fehlt sonst |
+| `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` auf einer Annotation ein Tag als `{"value":"klausur"}`, bei `remove` zusätzlich `adds` mit den HLC der `add`-Zeilen dieses Tags, die das Gerät gesehen hat (leer erlaubt); fehlt bei `del`, `restore` und `purge` |
 | `crc` | Prüfsumme, immer das letzte Feld |
 
 Die Felder stehen in dieser Reihenfolge, kompakt ohne Leerzeichen, danach
@@ -316,26 +317,35 @@ lassen.
 ### 6.3 Zusammenführen
 
 Der Stand eines Objekts ergibt sich aus allen Zeilen aller Geräte, sortiert nach
-`hlc`. Jedes Feld führt seine eigene HLC.
+`hlc`. Jedes Feld führt seine eigene HLC. Umgesetzt ist das in
+`annotate_model::merge` (`ObjectState`): Er hält je Objekt, was die Zeilen
+hinterlassen, und kommt bei denselben Zeilen in jeder Reihenfolge zum selben
+Stand.
 
 | Fall | Regel |
 |---|---|
-| `put` | setzt alle Felder mit der HLC dieser Zeile. Felder mit späterer HLC bleiben |
-| `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld) |
-| Mengen (`aa:tags`, Dokumente eines Lernprojekts) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen |
+| `put` | setzt alle Felder mit der HLC dieser Zeile. Felder mit früherer HLC, die er nicht nennt, gelten als entfernt. Felder mit späterer HLC bleiben |
+| `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld). `null` entfernt das Feld. Gleiche HLC mit anderem Wert (nur in einem fehlerhaften Log möglich): der größere kompakte JSON-Text gewinnt |
+| Mengen (`aa:tags`; die Dokumente eines Lernprojekts folgen mit dem Lernprojekt) | `add` und `remove` je Element mit eigener Kennung, der HLC der `add`-Zeile (OR-Set). `remove` entfernt nur die Hinzufügungen, die es in `adds` nennt. Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen, und ein gleichzeitig auf einem anderen Gerät gesetzter gleicher Tag bleibt stehen. Ein `remove`, das vor seinem `add` eintrifft, wirkt trotzdem |
+| Tags als Ganzes | `aa:tags` in einem `put` (auch fehlend) oder `patch` (auch `null`) ersetzt alle Tags mit früherer HLC, spätere `add` bleiben. Die App setzt Tags nach dem Anlegen deshalb einzeln mit `add` und `remove` |
 | `del` gegen späteres `patch` | Das Objekt bleibt gelöscht, der `patch` ändert nur die Felder im Papierkorb |
 | `restore` | stellt ein gelöschtes Objekt wieder her, wenn seine HLC später als die des `del` ist |
-| `purge` | hinterlässt einen dauerhaften Grabstein (nur Kennung und HLC). Jede spätere oder frühere Zeile zu dieser Kennung wird ignoriert, auch von einem Gerät, das lange offline war |
-| Notiztext auf zwei Geräten zwischen zwei Abgleichen geändert | Die spätere Fassung gilt. Die ältere bleibt im Log und wird an der Notiz als „Andere Fassung“ angeboten, bis der Nutzer sie verwirft |
+| `purge` | hinterlässt einen dauerhaften Grabstein (nur Kennung und HLC). Jede spätere oder frühere Zeile zu dieser Kennung wird ignoriert, auch von einem Gerät, das lange offline war. Nur ein früherer `purge` ändert noch die HLC des Grabsteins |
+| Notiztext auf zwei Geräten zwischen zwei Abgleichen geändert | Jede Zeile, die `body` setzt, ist eine Fassung. Wer den Notiztext ändert, nennt in `base` die Fassungen, die das Gerät gerade sieht. Ersetzt sind die in `base` genannten und frühere Fassungen desselben Geräts, nach einem `put` auch alle Fassungen davor. Die spätere Fassung gilt. Jede andere nicht ersetzte Fassung mit anderem Text bleibt im Log und wird an der Notiz als „Andere Fassung“ angeboten, bis der Nutzer sie verwirft: ein `patch` mit dem gültigen Text, der die verworfene Fassung in `base` nennt |
 | Position und Größe auf der Leinwand | ein Feld, nicht getrennt nach x und y |
 | Verbindung (`edge`), deren Element gelöscht ist | gilt als gelöscht, solange das Element gelöscht ist |
 | `review` | Ereignisse, keine Felder. Alle werden behalten, der Lernstand wird aus der Folge nach HLC berechnet |
 | `readpos` | gilt je Gerät; angezeigt wird die jüngste über alle Geräte |
 | `document.alias` | Die kleinere Dokument-Kennung gewinnt (Abschnitt 4) |
 
-Diese Regeln sind als Eigenschaftstests festgeschrieben: Zufällige
-Änderungsfolgen auf simulierten Geräten, in beliebiger Reihenfolge und mit
-Lücken angewendet, ergeben auf jedem Gerät denselben Stand.
+Diese Regeln sind als Eigenschaftstests festgeschrieben
+(`crates/annotate-model/tests/merge_properties.rs`): Zufällige Änderungsfolgen
+von bis zu vier simulierten Geräten, in beliebiger Reihenfolge, doppelt und mit
+Lücken angewendet, ergeben auf jedem Gerät denselben Stand, und zwei Stände
+zusammenzuführen ist kommutativ, assoziativ und idempotent. Jeder Fall der
+Tabelle hat einen Tabellentest in `crates/annotate-model/tests/merge.rs`. Die
+Fälle Verbindung, `review`, `readpos` und `document.alias` bekommen ihre
+Tabellentests mit ihren Typen in #62, #67, #40 und #25.
 
 ### 6.4 Dateizugriff
 
