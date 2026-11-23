@@ -35,7 +35,11 @@ struct LibrarySearchView: View {
         .confirmationDialog(
             downloadQuestion, isPresented: $confirmsDownload, titleVisibility: .visible
         ) {
-            Button("Laden") { library.downloadAll(in: search.searchedLibraries) }
+            Button("Laden") {
+                library.downloadAll(in: search.searchedLibraries)
+                // Sucht weiter, bis die Dateien da und gelesen sind.
+                search.refresh()
+            }
             Button("Abbrechen", role: .cancel) {}
         }
     }
@@ -270,7 +274,6 @@ struct LibrarySearchView: View {
                         .font(.headline)
                     Spacer()
                     Button("Öffnen") { open(group, hit) }
-                        .keyboardShortcut(.defaultAction)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
