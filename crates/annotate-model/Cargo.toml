@@ -10,3 +10,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1.29", default-features = false, features = ["std", "v5"] }
+crc32fast = "1.5"
+
+[dev-dependencies]
+jsonschema = { version = "0.63", default-features = false }

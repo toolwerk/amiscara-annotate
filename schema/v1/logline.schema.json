@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/logline.schema.json",
+  "title": "Amiscara Annotate log line, format version 1",
+  "description": "One line of log/<device>/<yyyy-mm>.jsonl (docs/datenkonzept.md, 6.2). Only the reader checks length (at most 1048576 bytes), the checksum (CRC-32 over the text of the line without ,\"crc\":\"...\", always the last field), that data.id equals id and data.target.source equals doc, the anchor id and that its chars do not start after their end. Unknown fields, operations and types are allowed and kept.",
+  "type": "object",
+  "required": ["v", "seq", "op", "t", "id", "hlc", "crc"],
+  "properties": {
+    "v": {
+      "description": "Format version. A higher version opens the library read-only.",
+      "const": 1
+    },
+    "seq": {
+      "description": "Running number of the device, from 1 to 2^53 - 1.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "op": {
+      "description": "Operation; unknown values of a newer version are kept.",
+      "type": "string",
+      "examples": ["put", "patch", "del", "restore", "purge", "add", "remove"]
+    },
+    "t": {
+      "description": "Type of the object; unknown values of a newer version are kept.",
+      "type": "string",
+      "examples": ["library", "device", "document", "annotation", "anchor", "readpos", "excerpt", "project", "node", "edge", "card", "review", "suggestion", "embed"]
+    },
+    "id": { "$ref": "annotation.schema.json#/$defs/urn" },
+    "doc": { "$ref": "annotation.schema.json#/$defs/urn" },
+    "hlc": {
+      "description": "Hybrid Logical Clock: milliseconds (at most 2^53 - 1), counter, device id without urn:uuid:.",
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      ],
+      "minItems": 3,
+      "items": false
+    },
+    "data": { "type": "object" },
+    "crc": {
+      "description": "CRC-32 (as in ZIP) of the line without this field, eight hex digits in lower case.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    }
+  },
+  "allOf": [
+    {
+      "description": "Rules for known operations and types only, so lines of a newer version pass.",
+      "if": {
+        "properties": {
+          "op": { "enum": ["put", "patch", "del", "restore", "purge", "add", "remove"] },
+          "t": { "enum": ["library", "device", "document", "annotation", "anchor", "readpos", "excerpt", "project", "node", "edge", "card", "review", "suggestion", "embed"] }
+        },
+        "required": ["op", "t"]
+      },
+      "then": {
+        "allOf": [
+          {
+            "if": { "properties": { "t": { "enum": ["annotation", "anchor"] } } },
+            "then": { "required": ["doc"] }
+          },
+          {
+            "if": { "properties": { "op": { "enum": ["del", "restore", "purge"] } } },
+            "then": { "not": { "required": ["data"] } },
+            "else": { "required": ["data"] }
+          },
+          {
+            "if": { "properties": { "op": { "const": "put" }, "t": { "const": "annotation" } } },
+            "then": { "properties": { "data": { "$ref": "annotation.schema.json" } } }
+          },
+          {
+            "if": { "properties": { "op": { "const": "put" }, "t": { "const": "anchor" } } },
+            "then": { "properties": { "data": { "$ref": "anchor.schema.json" } } }
+          },
+          {
+            "if": { "properties": { "op": { "const": "patch" }, "t": { "const": "annotation" } } },
+            "then": { "properties": { "data": { "$ref": "annotation.schema.json#/$defs/patch" } } }
+          }
+        ]
+      }
+    }
+  ]
+}

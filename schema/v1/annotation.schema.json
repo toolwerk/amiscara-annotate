@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/annotation.schema.json",
+  "title": "Amiscara Annotate annotation",
+  "description": "W3C Web Annotation with own fields under aa:, as in a put line of type annotation (docs/datenkonzept.md, 5.1 and 5.3). Unknown fields, motivations, kinds and selectors are allowed and kept.",
+  "type": "object",
+  "required": ["@context", "id", "type", "motivation", "created", "creator", "target", "aa:style"],
+  "properties": {
+    "@context": { "$ref": "#/$defs/context" },
+    "id": { "$ref": "#/$defs/urn" },
+    "type": { "const": "Annotation" },
+    "motivation": { "$ref": "#/$defs/motivation" },
+    "created": { "$ref": "#/$defs/time" },
+    "modified": { "$ref": "#/$defs/time" },
+    "creator": { "$ref": "#/$defs/creator" },
+    "body": { "$ref": "#/$defs/body" },
+    "aa:tags": { "$ref": "#/$defs/tags" },
+    "target": { "$ref": "#/$defs/target" },
+    "aa:style": { "$ref": "#/$defs/style" },
+    "aa:pdf": { "$ref": "#/$defs/pdf" },
+    "generator": {}
+  },
+  "$defs": {
+    "urn": {
+      "description": "Object id as urn:uuid: with a hyphenated UUID; written in lower case, read in any case.",
+      "type": "string",
+      "pattern": "^urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "context": {
+      "description": "Names the W3C context, as a string or in an array (normally with the aa: prefix).",
+      "anyOf": [
+        { "const": "http://www.w3.org/ns/anno.jsonld" },
+        { "type": "array", "contains": { "const": "http://www.w3.org/ns/anno.jsonld" } }
+      ]
+    },
+    "motivation": {
+      "description": "highlighting, commenting, bookmarking, linking or a value of a newer version.",
+      "type": "string",
+      "examples": ["highlighting", "commenting", "bookmarking", "linking"]
+    },
+    "time": {
+      "description": "UTC time YYYY-MM-DDTHH:MM:SS with optional fraction and Z.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?Z$"
+    },
+    "creator": {
+      "type": "object",
+      "required": ["aa:device"],
+      "properties": {
+        "type": { "type": "string" },
+        "name": { "type": "string" },
+        "aa:device": { "$ref": "#/$defs/urn" }
+      }
+    },
+    "body": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string" },
+          "format": { "type": "string" },
+          "purpose": { "type": "string" },
+          "value": {
+            "description": "Note text, at most 100000 characters.",
+            "type": "string",
+            "maxLength": 100000
+          }
+        }
+      }
+    },
+    "tags": {
+      "description": "Tags as a set: no empty tag, none twice.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "target": {
+      "type": "object",
+      "required": ["source"],
+      "properties": {
+        "source": { "$ref": "#/$defs/urn" },
+        "selector": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/selector" }
+        }
+      }
+    },
+    "selector": {
+      "type": "object",
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "FragmentSelector" } }, "required": ["type"] },
+          "then": {
+            "required": ["value"],
+            "properties": {
+              "conformsTo": { "type": "string" },
+              "value": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "TextQuoteSelector" } }, "required": ["type"] },
+          "then": {
+            "required": ["exact"],
+            "properties": {
+              "exact": { "type": "string", "minLength": 1 },
+              "prefix": { "type": "string" },
+              "suffix": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "style": {
+      "description": "Kind, color and opacity; one field when merging.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "description": "Kind from docs/datenkonzept.md 5.3 or a value of a newer version.",
+          "type": "string",
+          "examples": ["highlight", "underline", "strikeout", "squiggly", "note", "textbox", "ink", "line", "arrow", "rect", "ellipse", "polygon", "cloud", "stamp", "image", "bookmark", "link"]
+        },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "pdf": {
+      "type": "object",
+      "required": ["nm", "origin"],
+      "properties": {
+        "nm": { "type": "string", "minLength": 1 },
+        "origin": {
+          "description": "app (made in the app), pdf (taken over from the PDF) or a value of a newer version.",
+          "type": "string",
+          "examples": ["app", "pdf"]
+        }
+      }
+    },
+    "patch": {
+      "description": "Fields of a patch line on an annotation: @context, id and type cannot change, optional fields may be null (removed).",
+      "type": "object",
+      "properties": {
+        "@context": false,
+        "id": false,
+        "type": false,
+        "motivation": { "$ref": "#/$defs/motivation" },
+        "created": { "$ref": "#/$defs/time" },
+        "modified": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }] },
+        "creator": { "$ref": "#/$defs/creator" },
+        "body": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/body" }] },
+        "aa:tags": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/tags" }] },
+        "target": { "$ref": "#/$defs/target" },
+        "aa:style": { "$ref": "#/$defs/style" },
+        "aa:pdf": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/pdf" }] }
+      }
+    }
+  }
+}
