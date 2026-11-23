@@ -236,7 +236,7 @@ impl LogLine {
         }
 
         let v = fields
-            .remove("v")
+            .shift_remove("v")
             .and_then(|value| WholeNumber::deserialize(&value).ok())
             .map(|WholeNumber(v)| v)
             .filter(|&v| v > 0)
@@ -253,12 +253,12 @@ impl LogLine {
         let op = Op::parse(&take::<String>(&mut fields, "op")?);
         let t = ObjectType::parse(&take::<String>(&mut fields, "t")?);
         let id: ObjectId = take(&mut fields, "id")?;
-        let doc: Option<ObjectId> = match fields.remove("doc") {
+        let doc: Option<ObjectId> = match fields.shift_remove("doc") {
             None => None,
             Some(value) => Some(from_value("doc", value)?),
         };
         let hlc: Hlc = take(&mut fields, "hlc")?;
-        let data = match fields.remove("data") {
+        let data = match fields.shift_remove("data") {
             None => None,
             Some(Value::Object(map)) => Some(map),
             Some(_) => return Err(invalid("data is not an object")),
@@ -345,7 +345,7 @@ fn take<T: serde::de::DeserializeOwned>(
     key: &str,
 ) -> Result<T, LineError> {
     let value = fields
-        .remove(key)
+        .shift_remove(key)
         .ok_or_else(|| invalid(format!("{key} missing")))?;
     from_value(key, value)
 }

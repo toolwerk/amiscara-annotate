@@ -142,11 +142,14 @@ fn unknown_fields_operations_and_types_are_kept() {
         Some(PdfOrigin::Other("scan".into()))
     );
     assert!(annotation.extra.contains_key("aa:review"));
-    // Setting the annotation again as a whole keeps the fields of the newer version.
+    // Setting the annotation again as a whole keeps the fields of the newer version, in
+    // their order (compared as text, as `Value` ignores the order of keys).
     assert_eq!(
-        serde_json::to_value(&annotation).expect("value"),
-        Value::Object(data)
+        serde_json::to_string(&annotation).expect("text"),
+        serde_json::to_string(&data).expect("text")
     );
+    let keys: Vec<&str> = put.extra.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["aa:origin", "aa:zeta", "aa:alpha", "aa:mid"]);
 
     let moved = read_line(&lines[1]).expect("move");
     assert_eq!(moved.op, Op::Other("move".into()));

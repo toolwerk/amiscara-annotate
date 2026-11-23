@@ -362,13 +362,13 @@ impl<'de> Deserialize<'de> for Selector {
         let kind = map.get("type").and_then(Value::as_str).map(str::to_owned);
         match kind.as_deref() {
             Some(FRAGMENT_SELECTOR) => {
-                map.remove("type");
+                map.shift_remove("type");
                 serde_json::from_value(Value::Object(map))
                     .map(Self::Fragment)
                     .map_err(serde::de::Error::custom)
             }
             Some(TEXT_QUOTE_SELECTOR) => {
-                map.remove("type");
+                map.shift_remove("type");
                 serde_json::from_value(Value::Object(map))
                     .map(Self::TextQuote)
                     .map_err(serde::de::Error::custom)
