@@ -1,6 +1,6 @@
 # App für Mac und iPad
 
-`apps/AmiscaraAnnotate` ist eine SwiftUI-App für Mac und iPad mit gemeinsamem Code. Sie zeigt in jedem Tab und jeder Hälfte ohne Dokument die Bibliothek (Ordner mit PDFs, als Raster oder Liste), öffnet PDFs daraus oder über den Dateidialog des Systems in Tabs, auf Wunsch zwei nebeneinander oder untereinander, und zeigt sie fortlaufend, als Einzel- oder als Doppelseite, mit freiem Zoom, Kachel für Kachel aus dem Rust-Kern gerendert, links eine Seitenleiste mit Miniaturen und Inhaltsverzeichnis der aktiven Hälfte. Fenster und Tabs kommen nach dem Neustart wieder. Bibliothek und Annotieren kommen später.
+`apps/AmiscaraAnnotate` ist eine SwiftUI-App für Mac und iPad mit gemeinsamem Code. Sie zeigt in jedem Tab und jeder Hälfte ohne Dokument die Bibliothek (Ordner mit PDFs, als Raster oder Liste), öffnet PDFs daraus oder über den Dateidialog des Systems in Tabs, auf Wunsch zwei nebeneinander oder untereinander, und zeigt sie fortlaufend, als Einzel- oder als Doppelseite, mit freiem Zoom, Kachel für Kachel aus dem Rust-Kern gerendert, links eine Seitenleiste mit Miniaturen und Inhaltsverzeichnis der aktiven Hälfte. Fenster und Tabs kommen nach dem Neustart wieder. Annotieren kommt später.
 
 ## Projekt
 
