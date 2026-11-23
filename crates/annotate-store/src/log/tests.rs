@@ -129,6 +129,19 @@ fn the_device_entry_is_written_once() {
 }
 
 #[test]
+fn opening_creates_the_library_files_once() {
+    let setup = Setup::new("library");
+    setup.open();
+    let library = setup.files.content(crate::LIBRARY_FILE);
+    assert!(library.starts_with("{\"v\":1,\"id\":\""), "{library}");
+    assert!(setup.files.exists(crate::README_FILE));
+    let appends = setup.files.with(|fake| fake.appends);
+    setup.open();
+    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+    assert_eq!(setup.files.content(crate::LIBRARY_FILE), library);
+}
+
+#[test]
 fn the_first_line_has_seq_1_and_lies_in_the_month_file() {
     let setup = Setup::new("first");
     let store = setup.open();
