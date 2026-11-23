@@ -15,8 +15,9 @@ const TAGS: [&str; 4] = ["klausur", "statistik", "varianz", "später"];
 const COLORS: [&str; 3] = ["#FFD60A", "#34C759", "#FF3B30"];
 const NOTES: [&str; 3] = ["Erste", "Zweite", "Dritte"];
 
-/// One change before it gets its time. Indexes (`base`, `adds`) name other changes of
-/// the same scenario.
+/// One change before it gets its time. References (`base`, `adds`) name other changes
+/// of the same scenario: mostly one that fits (a version of the note, an addition of the
+/// same tag), sometimes any (see [`REFS`]).
 #[derive(Debug, Clone)]
 enum Change {
     Put {
@@ -35,21 +36,40 @@ enum Change {
     Purge,
 }
 
+/// References from 0 to 11 pick a change that fits, from 12 on any change.
+const REFS: usize = 16;
+const FITTING: usize = 12;
+
 fn change() -> impl Strategy<Value = Change> {
-    let refs = || vec(0..16_usize, 0..3);
+    let refs = || vec(0..REFS, 0..3);
+    // `purge` is rare: after it every order trivially gives the same tombstone.
     prop_oneof![
-        3 => (0..COLORS.len(), vec(0..TAGS.len(), 0..3), proptest::option::of(0..NOTES.len()))
+        6 => (0..COLORS.len(), vec(0..TAGS.len(), 0..3), proptest::option::of(0..NOTES.len()))
             .prop_map(|(color, tags, note)| Change::Put { color, tags, note }),
-        2 => proptest::option::of(0..COLORS.len()).prop_map(Change::Color),
-        1 => proptest::option::of(0..3_u8).prop_map(Change::Modified),
-        2 => proptest::option::of(vec(0..TAGS.len(), 0..3)).prop_map(Change::Tags),
-        3 => (proptest::option::of(0..NOTES.len()), refs()).prop_map(|(note, base)| Change::Note(note, base)),
-        3 => (0..TAGS.len()).prop_map(Change::Add),
-        3 => (0..TAGS.len(), refs()).prop_map(|(tag, adds)| Change::Remove(tag, adds)),
-        2 => Just(Change::Del),
-        2 => Just(Change::Restore),
+        4 => proptest::option::of(0..COLORS.len()).prop_map(Change::Color),
+        2 => proptest::option::of(0..3_u8).prop_map(Change::Modified),
+        3 => proptest::option::of(vec(0..TAGS.len(), 0..3)).prop_map(Change::Tags),
+        7 => (proptest::option::of(0..NOTES.len()), refs()).prop_map(|(note, base)| Change::Note(note, base)),
+        7 => (0..TAGS.len()).prop_map(Change::Add),
+        7 => (0..TAGS.len(), refs()).prop_map(|(tag, adds)| Change::Remove(tag, adds)),
+        3 => Just(Change::Del),
+        3 => Just(Change::Restore),
         1 => Just(Change::Purge),
     ]
+}
+
+/// Whether a change adds `tag`, alone or with the tags as a whole.
+fn adds_tag(change: &Change, tag: usize) -> bool {
+    match change {
+        Change::Add(added) => *added == tag,
+        Change::Put { tags, .. } | Change::Tags(Some(tags)) => tags.contains(&tag),
+        _ => false,
+    }
+}
+
+/// Whether a change sets the note.
+fn sets_note(change: &Change) -> bool {
+    matches!(change, Change::Put { note: Some(_), .. } | Change::Note(..))
 }
 
 fn device(n: u8) -> DeviceId {
@@ -87,7 +107,17 @@ fn scenario() -> impl Strategy<Value = Vec<LogLine>> {
                 device: device(*dev),
             })
             .collect();
-        let time = |index: &usize| times[index % times.len()];
+        // A reference to a change that fits, else to any change.
+        let time = |reference: &usize, fits: &dyn Fn(&Change) -> bool| {
+            let fitting: Vec<usize> = (0..changes.len())
+                .filter(|&index| fits(&changes[index].0))
+                .collect();
+            if *reference < FITTING && !fitting.is_empty() {
+                times[fitting[reference % fitting.len()]]
+            } else {
+                times[reference % times.len()]
+            }
+        };
         changes
             .iter()
             .zip(&times)
@@ -125,11 +155,14 @@ fn scenario() -> impl Strategy<Value = Vec<LogLine>> {
                     Change::Note(note, base) => (
                         Op::Patch,
                         Some(json!({ "body": note.map(body) })),
-                        Some(base.iter().map(time).collect()),
+                        Some(base.iter().map(|r| time(r, &sets_note)).collect()),
                     ),
                     Change::Add(tag) => (Op::Add, Some(json!({ "value": TAGS[*tag] })), None),
                     Change::Remove(tag, adds) => {
-                        let adds: Vec<Hlc> = adds.iter().map(time).collect();
+                        let adds: Vec<Hlc> = adds
+                            .iter()
+                            .map(|r| time(r, &|change| adds_tag(change, *tag)))
+                            .collect();
                         (
                             Op::Remove,
                             Some(json!({ "value": TAGS[*tag], "adds": adds })),
