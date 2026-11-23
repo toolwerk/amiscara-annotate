@@ -352,6 +352,21 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.entry(id)?.documents.map(\.path), ["a.pdf"])
     }
 
+    /// Liegt der Ordner nach einer Meldung im Papierkorb, folgt die Bibliothek ihm nicht.
+    func testTrashedRootIsUnreachable() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let trash = root.deletingLastPathComponent().appendingPathComponent(".Trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "nicht erreichbar") {
+            model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
+        }
+        XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+    }
+
     /// Ein Platzhalter lädt auf Wunsch, zeigt dabei „wird geladen“ und ist danach lokal.
     func testDownloadOfPlaceholderUntilLocal() async throws {
         try put(".x.pdf.icloud")

@@ -126,6 +126,8 @@ final class LibraryModel {
     /// Sieht jede Sekunde nach, solange `pending` nicht leer ist.
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var lifecycle: [any NSObjectProtocol] = []
+    /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung.
+    @ObservationIgnored private var watchingSuspended = false
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
     /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt. `watch`
@@ -257,6 +259,11 @@ final class LibraryModel {
             return
         }
         let url = resolved.url
+        // Ein Bookmark folgt dem Ordner auch in den Papierkorb; dort gilt er als weg.
+        if url.standardizedFileURL.pathComponents.contains(".Trash") {
+            setStatus(id, .unreachable(String(localized: "Ordner im Papierkorb")), url: nil)
+            return
+        }
         let accessing = url.startAccessingSecurityScopedResource()
         // Ohne Sandbox gibt der Mac den Zugriff auch ohne Freigabe; dann zählt, ob der
         // Ordner da ist.
@@ -283,6 +290,7 @@ final class LibraryModel {
 
     private func startWatching(_ id: String, url: URL) {
         watchers.removeValue(forKey: id)?.stop()
+        guard !watchingSuspended else { return }
         watchers[id] = watch(url) { [weak self] in
             Task { @MainActor in self?.folderChanged(id) }
         }
@@ -300,12 +308,14 @@ final class LibraryModel {
     }
 
     private func stopWatching() {
+        watchingSuspended = true
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
     }
 
     /// Startet die Beobachter jeder Bibliothek mit Ordner wieder.
     private func resumeWatching() {
+        watchingSuspended = false
         for entry in libraries {
             if let url = entry.url, watchers[entry.id] == nil { startWatching(entry.id, url: url) }
         }
@@ -339,8 +349,12 @@ final class LibraryModel {
                 // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
                     let local = Set(documents.lazy.filter(\.isLocal).map(\.path))
-                    let arrivedHere = arrived.removeValue(forKey: id) ?? []
-                    setPending(id, waiting.subtracting(local).subtracting(arrivedHere))
+                    let present = Set(documents.lazy.map(\.path))
+                    // Laut Nachsehen da, aber nicht eingelesen: weg. Eingelesen, aber nicht
+                    // lokal (wieder ausgelagert): weiter warten und nachsehen.
+                    let gone = (arrived.removeValue(forKey: id) ?? []).subtracting(present)
+                    setPending(id, waiting.subtracting(local).subtracting(gone))
+                    if pending[id] != nil { startPolling() }
                 }
             case .failure(let error):
                 libraries[index].documents = []
@@ -775,15 +789,19 @@ struct SystemDownloads: DownloadControl {
     func state(_ url: URL) -> DownloadState {
         // Frische URL, damit keine zwischengespeicherten Werte gelten.
         let url = URL(fileURLWithPath: url.path)
+        // Auch für eine ausgelagerte Datei, von der nur der Platzhalter da ist, liefert das
+        // System die Werte unter ihrem echten Namen, wenn es sie kennt.
+        let values = try? url.resourceValues(forKeys: [
+            .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
+        ])
+        if let error = values?.ubiquitousItemDownloadingError {
+            return .failed(error.localizedDescription)
+        }
         if FileManager.default.fileExists(atPath: url.path) {
-            let values = try? url.resourceValues(forKeys: [
-                .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
-            ])
-            if let error = values?.ubiquitousItemDownloadingError {
-                return .failed(error.localizedDescription)
-            }
-            // Ohne Status liegt die Datei nicht in iCloud und ist lokal.
-            return values?.ubiquitousItemDownloadingStatus == .notDownloaded ? .pending : .local
+            // Ohne Werte lieber weiter warten als raten; ohne Status liegt die Datei nicht
+            // in iCloud und ist lokal.
+            guard let values else { return .pending }
+            return values.ubiquitousItemDownloadingStatus == .notDownloaded ? .pending : .local
         }
         let placeholder = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).icloud")
