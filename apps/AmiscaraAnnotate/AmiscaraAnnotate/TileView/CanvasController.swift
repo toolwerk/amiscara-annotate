@@ -139,6 +139,11 @@ final class CanvasController {
         return true
     }
 
+    /// Markierte Stelle aus dem Modell, etwa ein Treffer der Suche; `nil` entfernt sie.
+    func setHighlight(_ highlight: PageHighlight?) {
+        tiled.setHighlight(highlight)
+    }
+
     /// Übernimmt Einstellungen aus dem Modell.
     func apply(_ next: ViewSettings) -> Change {
         var next = next

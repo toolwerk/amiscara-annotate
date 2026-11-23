@@ -13,7 +13,7 @@ pub mod style;
 mod testing;
 
 pub use annotate_engine::{
-    EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Tile, TileRequest,
+    EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
 pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
 pub use index::{
@@ -27,7 +27,7 @@ pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,
 };
-pub use session::{Document, Session};
+pub use session::{Document, PagePreview, Session};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
 

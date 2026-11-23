@@ -1,5 +1,6 @@
 // Typen der Bibliotheksansicht ohne die erzeugten Typen des Kerns; die Abbildung steht in
 // CoreBridge.swift (docs/app.md, Abschnitt „Bibliothek“).
+import CoreGraphics
 import Foundation
 
 /// Liegt der Inhalt einer Datei auf dem Gerät?
@@ -161,4 +162,91 @@ protocol DownloadControl: Sendable {
     func start(_ url: URL) throws
     /// Wie weit `url` ist. Blockiert, also nicht auf dem Main Actor aufrufen.
     func state(_ url: URL) -> DownloadState
+}
+
+// MARK: Suche
+
+/// Eine Seite mit Treffer.
+struct SearchPageHit: Hashable, Sendable {
+    /// Seite ab 0.
+    let page: Int
+    /// Erstes Zeichen des ersten Treffers im Text der Seite, wie die Engine ihn liest.
+    let charStart: Int
+    /// Zahl der Zeichen des ersten Treffers.
+    let charCount: Int
+    /// Text um den ersten Treffer, eine Zeile, `…` wo gekürzt.
+    let snippet: String
+    /// Die Treffer in `snippet`, als Bereiche von Unicode-Skalarwerten.
+    let highlights: [Range<Int>]
+
+    /// Stelle des ersten Treffers zum Öffnen.
+    var target: SearchTarget { SearchTarget(page: page, charStart: charStart, charCount: charCount) }
+}
+
+/// Die Treffer eines Dokuments.
+struct SearchDocumentHits: Hashable, Sendable {
+    /// Pfad relativ zur Wurzel der Bibliothek.
+    let path: String
+    /// Zahl der Seiten mit Treffer.
+    let pageCount: Int
+    /// Die ersten Seiten mit Treffer, aufsteigend.
+    let pages: [SearchPageHit]
+}
+
+/// Ergebnis der Suche in einer Bibliothek.
+struct SearchResult: Equatable, Sendable {
+    /// Dokumente mit Treffer, mehr Seiten zuerst, dann nach Pfad.
+    let documents: [SearchDocumentHits]
+    /// Zahl aller Dokumente mit Treffer, auch jenseits der Grenze.
+    let documentCount: Int
+    /// Zahl aller Seiten mit Treffer.
+    let pageCount: Int
+    /// PDFs, in die die Suche nicht sehen konnte: noch nicht gelesen, nicht lesbar oder
+    /// nicht geladen ohne älteren Text.
+    let notSearched: Int
+
+    static let empty = SearchResult(documents: [], documentCount: 0, pageCount: 0, notSearched: 0)
+}
+
+/// Wie weit der Index einer Bibliothek ist.
+struct IndexProgress: Equatable, Sendable {
+    var indexed = 0
+    var pending = 0
+    var failed = 0
+    var notDownloaded = 0
+    /// Der Index liest gerade.
+    var busy = false
+}
+
+/// Stelle eines Treffers, an der ein Dokument öffnet.
+struct SearchTarget: Hashable, Sendable {
+    let page: Int
+    let charStart: Int
+    let charCount: Int
+}
+
+/// Volltextindex einer Bibliothek; in der App `CoreSearchIndex` aus dem Kern, in den Tests
+/// eine Attrappe. Die Suche blockiert, also nicht auf dem Main Actor aufrufen.
+protocol LibrarySearchIndex: AnyObject, Sendable {
+    /// Die aktuellen PDFs der Bibliothek; kehrt sofort zurück, der Index liest im Hintergrund.
+    func update(_ documents: [LibraryDocument])
+    /// Neuer Ort der Bibliothek, etwa nachdem ihr Ordner umbenannt wurde.
+    func setRoot(_ root: URL)
+    /// Sucht in allen gelesenen Seiten, höchstens `maxDocuments` Dokumente mit ihren ersten
+    /// Seiten.
+    func search(_ query: String, maxDocuments: Int) throws(CoreError) -> SearchResult
+    /// Alle Seiten mit Treffer im Dokument am Pfad `path`, aufsteigend.
+    func searchDocument(_ query: String, path: String) throws(CoreError) -> [SearchPageHit]
+    /// Wie weit der Index ist.
+    func status() -> IndexProgress
+    /// Gibt den Index frei und löscht seinen Ordner; wartet, bis sein Thread steht.
+    func remove()
+}
+
+/// Eine Seite, ganz gerendert, mit den Rechtecken eines Treffers.
+struct PagePreviewImage: @unchecked Sendable {
+    let image: CGImage
+    /// Größe der Seite in Punkten; darin liegen `rects`.
+    let pageSize: CGSize
+    let rects: [CGRect]
 }

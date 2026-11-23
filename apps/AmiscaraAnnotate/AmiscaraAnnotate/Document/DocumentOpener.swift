@@ -18,6 +18,9 @@ protocol OpenedDocument: TileRenderer {
     func outline() async throws(CoreError) -> [OutlineItem]
     /// Link an `point` (Punkte der Seite) mit `tolerance`, nil ohne Link.
     func documentLink(page: Int, at point: CGPoint, tolerance: CGFloat) async -> DocumentLink?
+    /// Rechtecke der Zeichen `start ..< start + count` des Textes der Seite `page`, eins je
+    /// Zeile, in Punkten der Seite oben links 0; leer bei einem Fehler.
+    func textRects(page: Int, start: Int, count: Int) async -> [CGRect]
 }
 
 /// Öffnet ein PDF; in der App `CoreSession` (`CoreOpener.swift`), in den Tests eine Attrappe.

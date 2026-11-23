@@ -2,13 +2,14 @@
 
 Der Volltextindex findet eine Stelle in allen PDFs einer Bibliothek zugleich. Er liest im Hintergrund den Text jedes PDFs, das auf dem Gerät liegt, führt ihn bei neuen, geänderten und gelöschten Dateien nach und beantwortet eine Suche mit Treffern je Dokument, Seite, Ausschnitt und genauer Stelle. Er liegt im Cache der App (`docs/datenkonzept.md`, Abschnitt 11), nicht in der Bibliothek, und lässt sich jederzeit neu aufbauen.
 
-Suchfeld, Trefferliste und Sprung an die Fundstelle in der App folgen mit #127.
+Suchfeld, Trefferliste, Vorschau und Sprung an die Fundstelle in der App beschreibt `docs/app.md`, Abschnitt „Suche“ (#127).
 
 ## Aufbau
 
 - **`annotate-index`:** `TextIndex` hält den Index mit Tantivy in einem Ordner. Die Crate kennt weder Engine noch Dateizugriff: Sie bekommt je Datei die Texte der Seiten und beantwortet Suchen. Je PDF gibt es einen Eintrag für die Datei (Pfad, Größe, Änderungszeit, bei einem Fehler der Grund) und je Seite einen mit ihrem Text. `put` ersetzt alles, was zu einem Pfad gespeichert war, `put_failed` merkt einen Fehler, `remove` löscht, `files` listet, was der Index kennt.
 - **`annotate-core`, Modul `index`:** `LibraryIndex` hält den Index auf dem Stand der Bibliothek. Der Thread `annotate-index` gleicht die Dateien ab und liest neue und geänderte PDFs. Gesucht wird im aufrufenden Thread, eine Suche wartet nie auf das Indizieren.
-- **`annotate-ffi`:** `AnnotateSession.openIndex(files:dir:)` öffnet den Index mit dem Dateizugriff der Bibliothek (`LibraryFiles`) und einem Cache-Ordner und gibt `AnnotateLibraryIndex` zurück, mit `update(files:)`, `search(query:maxDocuments:)`, `searchDocument(query:path:)` und `status()`.
+- **`annotate-core`, Modul `session`:** `Document::text_rects(page, start, count)` macht aus den Zeichen eines Treffers Rechtecke, eins je Zeile (ein Zeichen gehört zur laufenden Zeile, wenn es sie senkrecht um mindestens die Hälfte der kleineren Höhe überdeckt und waagrecht höchstens eine Zeichenhöhe daneben liegt; erzeugte Zeichen ohne Box fallen weg). `Session::page_preview(path, page, max_edge_px, hit)` rendert eine Seite ganz wie die Titelseite und gibt mit dem Bild ihre Größe und die Rechtecke des Treffers zurück.
+- **`annotate-ffi`:** `AnnotateSession.openIndex(files:dir:)` öffnet den Index mit dem Dateizugriff der Bibliothek (`LibraryFiles`) und einem Cache-Ordner und gibt `AnnotateLibraryIndex` zurück, mit `update(files:)`, `search(query:maxDocuments:)`, `searchDocument(query:path:)` und `status()`. Dazu `AnnotateSession.pagePreview(path:page:maxEdgePx:hit:)` und `AnnotateDocument.textRects(page:start:count:)` mit `PagePreview` und `PageRect`.
 
 Der Ordner gehört dem Index allein. Darin liegt die Datei `schema-version` mit `SCHEMA_VERSION`. Fehlt sie, weicht sie ab oder lässt sich der Index nicht öffnen (auch wenn nur eine Segmentdatei fehlt oder kaputt ist), leert `TextIndex::open` den Ordner und legt den Index neu an; hält ein anderer Schreiber den Ordner oder meldet das Dateisystem einen Fehler, der vorübergehen kann (kein Zugriff, voll), meldet es nur den Fehler. Die Bibliothek wird dann beim nächsten Abgleich neu gelesen. Eine Änderung am Aufbau des Index erhöht `SCHEMA_VERSION`.
 

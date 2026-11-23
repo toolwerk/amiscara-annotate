@@ -1,6 +1,7 @@
 // Einzige Stelle der App mit den erzeugten Typen aus annotate_ffi.swift.
 // Die übrige App sieht nur CoreSession, CoreDocument, CoreReadingStore, CoreError,
-// CoreCatalog, CoreShelf und die eigenen Typen aus Library/LibraryTypes.swift.
+// CoreCatalog, CoreShelf, CoreSearchIndex und die eigenen Typen aus
+// Library/LibraryTypes.swift.
 import CoreGraphics
 import Foundation
 import os
@@ -94,6 +95,52 @@ final class CoreSession: Sendable {
         return try result.get()
     }
 
+    /// Rendert die Seite `page` des PDFs unter `url` ganz, die längere Kante `maxEdge` Pixel
+    /// lang, mit den Rechtecken des Treffers `hit`, außerhalb des Main Actors; für die
+    /// Vorschau der Suche.
+    func pagePreview(url: URL, page: Int, maxEdge: Int, hit: SearchTarget?)
+        async throws(CoreError) -> PagePreviewImage
+    {
+        let session = session
+        let edge = UInt32(clamping: maxEdge)
+        let range = hit.map {
+            CharRange(start: UInt32(clamping: $0.charStart), count: UInt32(clamping: $0.charCount))
+        }
+        let result = await Task.detached(priority: .userInitiated) {
+            () -> Result<PagePreviewImage, CoreError> in
+            do {
+                let preview = try session.pagePreview(
+                    path: url.path, page: UInt32(clamping: page), maxEdgePx: edge, hit: range)
+                guard let image = CoreDocument.image(of: preview.tile) else {
+                    return .failure(.other("Seite ergibt kein Bild"))
+                }
+                return .success(
+                    PagePreviewImage(
+                        image: image,
+                        pageSize: CGSize(width: CGFloat(preview.width), height: CGFloat(preview.height)),
+                        rects: preview.rects.map(\.cgRect)))
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }.value
+        return try result.get()
+    }
+
+    /// Öffnet den Volltextindex der Bibliothek `id` mit dem Ordner `root` im Cache der App;
+    /// er liest erst nach dem ersten `update`.
+    func openIndex(id: String, root: URL) throws(CoreError) -> CoreSearchIndex {
+        guard let caches = AppFolders.caches else { throw .other("Cache-Ordner der App fehlt") }
+        let folder = caches.appending(path: "index", directoryHint: .isDirectory)
+            .appending(path: id, directoryHint: .isDirectory)
+        let files = CoreLibraryFiles(root: root)
+        do {
+            let index = try session.openIndex(files: files, dir: folder.path)
+            return CoreSearchIndex(index: index, files: files, folder: folder)
+        } catch {
+            throw CoreError(error)
+        }
+    }
+
     /// Ein unbrauchbares Seitenmaß (nicht endlich, 0 oder negativ) wird 1 pt, damit
     /// es das Layout nicht vergiftet; die Seite bleibt dann weiß. Gültige Maße bleiben
     /// unverändert, weil der Kern mit dem echten Maß rendert.
@@ -158,6 +205,24 @@ final class CoreDocument: TileRenderer {
     }
 
     private static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "links")
+    fileprivate static let searchLogger = Logger(subsystem: "net.staude.amiscara.annotate", category: "search")
+
+    /// Rechtecke der Zeichen `start ..< start + count` des Textes der Seite `page`, eins je
+    /// Zeile, in Punkten der Seite; leer bei einem Fehler des Kerns (steht im Log).
+    func textRects(page: Int, start: Int, count: Int) async -> [CGRect] {
+        guard page >= 0, page <= Int(UInt32.max), start >= 0, count > 0 else { return [] }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> [CGRect] in
+            do {
+                return try document.textRects(
+                    page: UInt32(page), start: UInt32(clamping: start), count: UInt32(clamping: count)
+                ).map(\.cgRect)
+            } catch {
+                Self.searchLogger.error("Treffer nicht lesbar: \(String(describing: error), privacy: .public)")
+                return []
+            }
+        }.value
+    }
 
     /// Link an `point` der Seite `page` (Punkte der Seite, oben links 0) oder höchstens
     /// `tolerance` Punkte daneben; nil ohne Link und bei einem Fehler des Kerns. Läuft
@@ -387,7 +452,7 @@ struct CoreCatalog: LibraryCatalog {
             state: Self.state(document.availability))
     }
 
-    private static func state(_ availability: FileAvailability) -> FileState {
+    fileprivate static func state(_ availability: FileAvailability) -> FileState {
         switch availability {
         case .local: .local
         case .notDownloaded: .notDownloaded
@@ -500,6 +565,170 @@ final class CoreShelf: ShelfStore {
     }
 }
 
+extension PageRect {
+    /// Das Rechteck in Punkten der Seite, oben links 0.
+    fileprivate var cgRect: CGRect {
+        CGRect(
+            x: CGFloat(left), y: CGFloat(top), width: CGFloat(right - left), height: CGFloat(bottom - top))
+    }
+}
+
+// MARK: Suche
+
+/// Dateizugriff einer Bibliothek für den Index: liest Dateien unter ihrem Ordner. Der Ordner
+/// lässt sich ändern, wenn die Bibliothek ihm nach dem Umbenennen folgt.
+final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
+    private let lock = NSLock()
+    private var root: URL
+
+    init(root: URL) {
+        self.root = root
+    }
+
+    func setRoot(_ root: URL) {
+        lock.withLock { self.root = root }
+    }
+
+    private func url(of path: String) -> URL {
+        let root = lock.withLock { self.root }
+        return path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
+    }
+
+    func list() throws -> [FileEntry] {
+        let root = lock.withLock { self.root }
+        do throws(FolderScanError) {
+            return try FolderScanner.scan(root: root).map {
+                FileEntry(
+                    path: $0.path, size: $0.size, modified: $0.modifiedMs,
+                    state: CoreCatalog.state($0.availability))
+            }
+        } catch {
+            throw FileAccessError.Io(detail: String(describing: error))
+        }
+    }
+
+    func readFrom(path: String, offset: UInt64) throws -> Data {
+        let url = url(of: path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let placeholder = url.deletingLastPathComponent()
+                .appendingPathComponent(".\(url.lastPathComponent).icloud")
+            if FileManager.default.fileExists(atPath: placeholder.path) { throw FileAccessError.NotDownloaded }
+            throw FileAccessError.NotFound
+        }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: offset)
+            return try handle.readToEnd() ?? Data()
+        } catch {
+            throw FileAccessError.Io(detail: error.localizedDescription)
+        }
+    }
+
+    /// Der Index schreibt nicht in die Bibliothek.
+    func append(path: String, data: Data) throws {
+        throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek")
+    }
+
+    /// Der Index lädt nichts aus iCloud.
+    func startDownload(path: String) throws {
+        throw FileAccessError.Io(detail: "Der Index lädt keine Dateien")
+    }
+}
+
+/// Volltextindex einer Bibliothek aus dem Kern (docs/index.md). Die Suche läuft im Thread
+/// des Aufrufers, gelesen wird im Hintergrund.
+final class CoreSearchIndex: LibrarySearchIndex, @unchecked Sendable {
+    /// Aufrufe des Index laufen nebeneinander durch diese Warteschlange, `remove` als Sperre
+    /// danach: So hält beim Freigeben niemand mehr den Index, und sein Thread steht, bevor
+    /// der Ordner gelöscht wird.
+    private let queue = DispatchQueue(
+        label: "net.staude.amiscara.annotate.search-index", attributes: .concurrent)
+    /// Nur in `queue` lesen und schreiben.
+    private var index: AnnotateLibraryIndex?
+    private let files: CoreLibraryFiles
+    private let folder: URL
+
+    fileprivate init(index: AnnotateLibraryIndex, files: CoreLibraryFiles, folder: URL) {
+        self.index = index
+        self.files = files
+        self.folder = folder
+    }
+
+    func update(_ documents: [LibraryDocument]) {
+        let entries = documents.map {
+            FileEntry(
+                path: $0.path, size: $0.size, modified: $0.modifiedMs,
+                state: CoreCatalog.state($0.availability))
+        }
+        queue.sync { index?.update(files: entries) }
+    }
+
+    func setRoot(_ root: URL) {
+        files.setRoot(root)
+    }
+
+    func search(_ query: String, maxDocuments: Int) throws(CoreError) -> SearchResult {
+        let result = queue.sync { () -> Result<SearchResult, CoreError> in
+            guard let index else { return .success(.empty) }
+            do {
+                let result = try index.search(
+                    query: query, maxDocuments: UInt32(clamping: max(maxDocuments, 0)))
+                return .success(
+                    SearchResult(
+                        documents: result.documents.map(Self.documentHits),
+                        documentCount: Int(result.documentCount), pageCount: Int(result.pageCount),
+                        notSearched: Int(result.notSearched)))
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }
+        return try result.get()
+    }
+
+    func searchDocument(_ query: String, path: String) throws(CoreError) -> [SearchPageHit] {
+        let result = queue.sync { () -> Result<[SearchPageHit], CoreError> in
+            guard let index else { return .success([]) }
+            do {
+                return .success(try index.searchDocument(query: query, path: path).map(Self.pageHit))
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }
+        return try result.get()
+    }
+
+    func status() -> IndexProgress {
+        guard let status = queue.sync(execute: { index?.status() }) else { return IndexProgress() }
+        return IndexProgress(
+            indexed: Int(status.indexed), pending: Int(status.pending), failed: Int(status.failed),
+            notDownloaded: Int(status.notDownloaded), busy: status.busy)
+    }
+
+    func remove() {
+        // Wartet auf laufende Aufrufe; das Freigeben hält den Index an und wartet auf seinen
+        // Thread.
+        queue.sync(flags: .barrier) { index = nil }
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch {
+            CoreDocument.searchLogger.notice(
+                "Ordner des Index nicht gelöscht: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private static func documentHits(_ hits: DocumentHits) -> SearchDocumentHits {
+        SearchDocumentHits(path: hits.path, pageCount: Int(hits.pageCount), pages: hits.pages.map(pageHit))
+    }
+
+    private static func pageHit(_ hit: PageHit) -> SearchPageHit {
+        SearchPageHit(
+            page: Int(hit.page), charStart: Int(hit.charStart), charCount: Int(hit.charCount),
+            snippet: hit.snippet,
+            highlights: hit.highlights.map { Int($0.start)..<Int($0.start + $0.count) })
+    }
+}
+
 extension LibraryModel {
     /// Die Bibliotheken der App, ein Modell für alle Fenster.
     static let shared: LibraryModel = {
@@ -513,8 +742,37 @@ extension LibraryModel {
         } else {
             shelf = .failure(.noDataFolder)
         }
-        return LibraryModel(shelf: shelf, catalog: CoreCatalog())
+        return LibraryModel(
+            shelf: shelf, catalog: CoreCatalog(),
+            openIndex: { id, root in
+                switch CoreSession.shared {
+                case .success(let session):
+                    do throws(CoreError) {
+                        return try session.openIndex(id: id, root: root)
+                    } catch {
+                        CoreDocument.searchLogger.error(
+                            "Index nicht geöffnet, Suche ohne ihn: \(String(describing: error), privacy: .public)")
+                        return nil
+                    }
+                case .failure(let error):
+                    CoreDocument.searchLogger.error(
+                        "Index ohne Sitzung des Kerns: \(String(describing: error), privacy: .public)")
+                    return nil
+                }
+            })
     }()
+}
+
+extension CoreSession {
+    /// Vorschau der Suche wie `pagePreview(url:page:maxEdge:hit:)`, mit der Sitzung der App.
+    static func preview(url: URL, page: Int, maxEdge: Int, hit: SearchTarget?)
+        async throws(CoreError) -> PagePreviewImage
+    {
+        switch shared {
+        case .success(let session): try await session.pagePreview(url: url, page: page, maxEdge: maxEdge, hit: hit)
+        case .failure(let error): throw error
+        }
+    }
 }
 
 extension ThumbnailCache {

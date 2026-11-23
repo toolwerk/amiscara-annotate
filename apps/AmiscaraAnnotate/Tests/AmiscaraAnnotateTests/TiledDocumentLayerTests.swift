@@ -517,6 +517,40 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(after.filter { $0.scale == 1 }.count, wanted.count)
     }
 
+    /// Die Markierung eines Treffers liegt über den Kacheln ihrer Seite, auch nach neuer
+    /// Skala und neuem Stil, hängt an einer Seite, deren Ebene später entsteht, und geht
+    /// mit `nil` und mit einem neuen Dokument.
+    func testHighlightStaysOnTopAcrossScaleAndStyle() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let marks = [CGRect(x: 72, y: 100, width: 80, height: 12), CGRect(x: 72, y: 114, width: 40, height: 12)]
+        // Vor dem Layout gibt es die Ebene der Seite noch nicht.
+        layer.setHighlight(PageHighlight(page: 3, rects: marks))
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.highlightRects(page: 3), marks)
+        XCTAssertTrue(layer.highlightIsOnTop(page: 3))
+        XCTAssertEqual(layer.highlightRects(page: 4), [])
+
+        layer.update(layout: continuous(renderer), displayScale: 2, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.highlightRects(page: 3), marks)
+        XCTAssertTrue(layer.highlightIsOnTop(page: 3))
+
+        layer.setStyle(.night)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.highlightRects(page: 3), marks)
+        XCTAssertTrue(layer.highlightIsOnTop(page: 3))
+
+        layer.setHighlight(nil)
+        XCTAssertEqual(layer.highlightRects(page: 3), [])
+
+        layer.setHighlight(PageHighlight(page: 3, rects: marks))
+        layer.setDocument(FakeRenderer(pages: 10))
+        XCTAssertNil(layer.highlight)
+    }
+
     /// Derselbe Stil noch einmal fordert nichts an.
     func testSameStyleRequestsNothing() async {
         let renderer = FakeRenderer(pages: 10)
