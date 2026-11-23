@@ -740,6 +740,35 @@ fn a_file_of_its_own_with_an_embedded_id_of_another_is_known_as_itself() {
         store.recognize(&copy, &both).expect("own"),
         Recognition::Known { doc: adopted }
     );
+    // Changed by another program at its path: a new version of the copy.
+    let mut changed = copy.clone();
+    changed.sha256 = SHA2.into();
+    assert_eq!(
+        store.recognize(&changed, &both).expect("changed"),
+        Recognition::NewVersion { doc: adopted }
+    );
+    // Renamed: the copy moved, not another copy of the original.
+    let mut renamed = copy.clone();
+    renamed.path = "y.pdf".into();
+    assert_eq!(
+        store
+            .recognize(&renamed, &listing(&["a.pdf", "y.pdf"]))
+            .expect("renamed"),
+        Recognition::Moved {
+            doc: adopted,
+            from: "x.pdf".into(),
+            new_version: false
+        }
+    );
+    // A third copy beside both is a copy of the embedded document.
+    let mut third = copy.clone();
+    third.path = "z.pdf".into();
+    assert_eq!(
+        store
+            .recognize(&third, &listing(&["a.pdf", "y.pdf", "z.pdf"]))
+            .expect("third"),
+        Recognition::Copy { original: doc }
+    );
     assert_eq!(
         store.recognize(&original, &both).expect("original"),
         Recognition::Known { doc }

@@ -103,13 +103,30 @@ impl LibraryStore {
             for id in state.group(root)? {
                 rows.extend(state.document(id)?);
             }
-            // A document of its own at this path with this hash (a copy taken over, or a
-            // second registration of the embedded id) is this file, not the embedded one.
-            let own = !rows.iter().any(|row| row.path_nfc == here)
-                && by_hash.iter().any(|row| row.path_nfc == here);
-            if !rows.is_empty() && !own {
+            if !rows.is_empty() {
                 let known = rows.iter().any(|row| row.knows(&facts.sha256));
-                return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
+                if rows.iter().any(|row| row.path_nfc == here) {
+                    return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
+                }
+                // The embedded document gone from all its paths moved here.
+                if !rows.iter().any(|row| present.contains(&row.path_nfc)) {
+                    return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
+                }
+                // It still lies elsewhere. A document of its own at this path (a copy taken
+                // over, or a second registration of the embedded id) is this file, also
+                // changed; one of its own with this hash, gone from its paths, moved here
+                // (a copy taken over and renamed). Else this file is a copy.
+                let at_here = state.documents_at(&here)?;
+                if !at_here.is_empty() {
+                    let known = at_here.iter().any(|row| row.knows(&facts.sha256));
+                    return self.sure_hit(&mut state, facts, &here, &present, &at_here, known);
+                }
+                let own_moved = groups(&state, &by_hash)?
+                    .values()
+                    .any(|members| members.iter().all(|row| !present.contains(&row.path_nfc)));
+                if !own_moved {
+                    return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
+                }
             }
         }
         let rows = by_hash;

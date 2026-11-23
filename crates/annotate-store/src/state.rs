@@ -1044,6 +1044,11 @@ impl LocalState {
             .collect()
     }
 
+    /// Live documents at this path, compared in normalization form C.
+    pub(crate) fn documents_at(&self, path: &str) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows("WHERE path_nfc = ?1", &[&normalize_path(path)])
+    }
+
     /// Live documents whose current or known version has this SHA-256.
     pub(crate) fn documents_with_hash(&self, sha256: &str) -> Result<Vec<DocumentRow>, StoreError> {
         self.document_rows(
