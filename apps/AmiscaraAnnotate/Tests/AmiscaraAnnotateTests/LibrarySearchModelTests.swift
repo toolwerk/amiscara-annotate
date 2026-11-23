@@ -66,6 +66,10 @@ final class FakeSearchIndex: LibrarySearchIndex, @unchecked Sendable {
 final class FakeSearchSource: LibrarySearchSource {
     var libraryIDs: [String] = []
     var indexes: [String: FakeSearchIndex] = [:]
+    /// Bibliotheken, in die gerade Dateien aus iCloud kommen.
+    var loading: Set<String> = []
+
+    func isLoading(_ libraries: [String]) -> Bool { libraries.contains(where: loading.contains) }
 
     func searchIndex(_ id: String) -> (any LibrarySearchIndex)? { indexes[id] }
 
@@ -211,6 +215,44 @@ final class LibrarySearchModelTests: XCTestCase {
         XCTAssertEqual(model.chosen?.group.hits.path, "a.pdf")
         XCTAssertEqual(model.chosen?.hit.page, 2)
         XCTAssertEqual(model.outcome?.busy, false)
+    }
+
+    /// Nach „Laden“ sucht das Modell weiter, bis die Dateien da sind, und zeigt dann ihre
+    /// Treffer, ohne neue Eingabe.
+    func testSearchesAgainWhileFilesArrive() async {
+        let index = source.add("A")
+        index.set([(path: "a.pdf", pages: [1])], notSearched: 2)
+        let model = LibrarySearchModel(source: source)
+        model.selection = .library("A")
+        model.text = "wort"
+        await eventually("erstes Ergebnis") { model.outcome?.notSearched == 2 }
+        let searches = index.queries.count
+
+        source.loading = ["A"]
+        model.refresh()
+        await eventually("sofort neu gesucht") { index.queries.count > searches }
+        index.set([(path: "a.pdf", pages: [1]), (path: "geladen.pdf", pages: [3])])
+        source.loading = []
+        await eventually("Treffer der geladenen Datei", within: 4) { model.outcome?.groups.count == 2 }
+        XCTAssertEqual(model.outcome?.notSearched, 0)
+    }
+
+    /// Ein aufgeklapptes Dokument bleibt aufgeklappt, während der Index noch liest.
+    func testExpandedStaysWhileTheIndexReads() async {
+        let index = source.add("A")
+        index.setProgress(IndexProgress(indexed: 1, pending: 2, busy: true))
+        index.set([(path: "a.pdf", pages: Array(0..<6))])
+        let model = LibrarySearchModel(source: source)
+        model.selection = .library("A")
+        model.text = "wort"
+        await eventually("Ergebnis") { model.outcome?.groups.count == 1 }
+        guard let group = model.outcome?.groups.first else { return XCTFail("kein Dokument") }
+        model.expand(group)
+        await eventually("aufgeklappt") { model.pages(of: group).count == 6 }
+        let searches = index.queries.count
+        await eventually("zwei weitere Suchen", within: 6) { index.queries.count >= searches + 2 }
+        XCTAssertEqual(model.pages(of: group).count, 6)
+        index.setProgress(IndexProgress(indexed: 3))
     }
 
     /// Ein Fehler des Index steht als Meldung da.

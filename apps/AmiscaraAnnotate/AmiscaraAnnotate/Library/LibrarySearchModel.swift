@@ -12,10 +12,16 @@ protocol LibrarySearchSource: AnyObject {
     func searchIndex(_ id: String) -> (any LibrarySearchIndex)?
     /// Eintrag des Dokuments, nil, wenn die Bibliothek es nicht (mehr) kennt.
     func item(library: String, path: String) -> CatalogItem?
+    /// Ob in einer der Bibliotheken noch Dateien aus iCloud kommen.
+    func isLoading(_ libraries: [String]) -> Bool
 }
 
 extension LibraryModel: LibrarySearchSource {
     var libraryIDs: [String] { libraries.map(\.id) }
+
+    func isLoading(_ libraries: [String]) -> Bool {
+        libraries.contains { pending[$0] != nil }
+    }
 }
 
 @MainActor
@@ -83,6 +89,8 @@ final class LibrarySearchModel {
 
     @ObservationIgnored private let source: any LibrarySearchSource
     @ObservationIgnored private var generation = 0
+    /// Zählt neue Suchtexte, Umfänge und Bibliotheken; ein Aufklappen davor gilt nicht mehr.
+    @ObservationIgnored private var resets = 0
     @ObservationIgnored private var task: Task<Void, Never>?
 
     init(source: any LibrarySearchSource) {
@@ -137,6 +145,12 @@ final class LibrarySearchModel {
         source.item(library: group.library, path: group.hits.path)
     }
 
+    /// Sucht sofort neu, etwa nachdem das Laden aus iCloud angestoßen ist; solange Dateien
+    /// kommen oder ein Index liest, folgen weitere Suchen.
+    func refresh() {
+        search(delay: .zero)
+    }
+
     /// Zeigt 50 Dokumente mehr.
     func showMoreDocuments() {
         limit += Self.pageSize
@@ -147,7 +161,7 @@ final class LibrarySearchModel {
     func expand(_ group: Group) {
         guard expanded[group.id] == nil, let index = source.searchIndex(group.library) else { return }
         let query = query
-        let generation = generation
+        let resets = resets
         let path = group.hits.path
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
@@ -158,7 +172,8 @@ final class LibrarySearchModel {
                     return .failure(error)
                 }
             }.value
-            guard let self, generation == self.generation else { return }
+            // Ein Neulauf der Suche dazwischen verwirft das Aufklappen nicht, ein neuer Text schon.
+            guard let self, resets == self.resets else { return }
             switch result {
             case .success(let pages): expanded[group.id] = pages
             case .failure(let error): self.error = Self.message(error)
@@ -168,6 +183,7 @@ final class LibrarySearchModel {
 
     /// Neuer Text, Umfang oder Bibliothek: wieder 50 Dokumente, nichts aufgeklappt.
     private func restart(delay: Duration) {
+        resets += 1
         limit = Self.pageSize
         expanded = [:]
         search(delay: delay)
@@ -186,7 +202,8 @@ final class LibrarySearchModel {
             return
         }
         let generation = generation
-        let targets = searchedLibraries.compactMap { id in source.searchIndex(id).map { (id, $0) } }
+        let libraries = searchedLibraries
+        let targets = libraries.compactMap { id in source.searchIndex(id).map { (id, $0) } }
         let open = expanded.keys.compactMap { key in
             outcome?.groups.first { $0.id == key }.map { ($0.id, $0.library, $0.hits.path) }
         }
@@ -201,7 +218,8 @@ final class LibrarySearchModel {
             }.value
             guard !Task.isCancelled, let self, generation == self.generation else { return }
             self.apply(run, limit: limit, several: targets.count > 1)
-            if case .success(let found) = run, found.busy {
+            // Solange ein Index liest oder Dateien aus iCloud kommen, ändert sich das Ergebnis.
+            if case .success(let found) = run, found.busy || self.source.isLoading(libraries) {
                 try? await Task.sleep(for: Self.refreshInterval)
                 guard !Task.isCancelled, generation == self.generation else { return }
                 self.search(delay: .zero)
@@ -270,7 +288,10 @@ final class LibrarySearchModel {
             pageCount: found.results.reduce(0) { $0 + $1.result.pageCount },
             notSearched: found.results.reduce(0) { $0 + $1.result.notSearched },
             busy: found.busy, indexed: found.indexed)
-        expanded = found.expanded
+        // Neu gelesen sind die Dokumente, die vor dem Lauf aufgeklappt waren; eins, das
+        // während des Laufs aufgeklappt wurde, bleibt, solange es Treffer hat.
+        let shown = Set(outcome?.groups.map(\.id) ?? [])
+        expanded = found.expanded.merging(expanded.filter { shown.contains($0.key) }) { fresh, _ in fresh }
         // Die Wahl bleibt bei gleichem Dokument und gleicher Seite, sonst der erste Treffer.
         if chosen == nil {
             choice = outcome?.groups.first.flatMap { group in
