@@ -357,8 +357,9 @@ impl LogLine {
 pub(crate) struct SetElement {
     /// The tag.
     pub(crate) value: String,
-    /// For `remove`: the times of the `add` lines of this tag the device has seen; their
-    /// elements are removed, an `add` the device did not see stays.
+    /// For `remove`: the additions of this tag the device has seen, by the time of the
+    /// line that added it (`add`, or `put` or `patch` with `aa:tags`); their elements are
+    /// removed, an addition the device did not see stays.
     pub(crate) adds: Vec<Hlc>,
 }
 

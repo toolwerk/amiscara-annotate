@@ -95,7 +95,7 @@
             "then": {
               "properties": {
                 "data": {
-                  "description": "One tag; remove also names the times of the add lines of this tag the device has seen.",
+                  "description": "One tag; remove also names the additions of this tag the device has seen, by the time of the line that added it (add, or put or patch with aa:tags).",
                   "required": ["value"],
                   "properties": { "value": { "type": "string", "minLength": 1 } }
                 }
