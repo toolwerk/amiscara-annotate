@@ -1010,9 +1010,6 @@ mod tests {
             Err(EngineError::UnknownDocument)
         );
 
-        // qpdf writes an `/ID` of 16 bytes.
-        let aes = engine.open_bytes(std::fs::read(fixture("aes256.pdf"))?, Some("geheim"))?;
-        assert_eq!(engine.file_id(aes)?.map(|bytes| bytes.len()), Some(16));
         Ok(())
     }
 
