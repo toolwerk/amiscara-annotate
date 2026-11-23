@@ -762,3 +762,26 @@ fn opens_files_too() {
     assert_ne!(doc, open(&worker));
     assert_eq!(probe.count("open:/tmp/x.pdf"), 1);
 }
+
+#[test]
+fn ids_of_an_engine_without_them_are_missing() {
+    let (worker, _probe) = start();
+    let doc = open(&worker);
+    // The test engine keeps the defaults of the trait.
+    assert_eq!(worker.file_id(doc, Priority::Background).wait(), Ok(None));
+    assert_eq!(
+        worker
+            .info_text(doc, "AmiscaraDocID", Priority::Background)
+            .wait(),
+        Ok(None)
+    );
+    let unknown = WorkerDocument(99);
+    assert_eq!(
+        worker.file_id(unknown, Priority::Visible).wait(),
+        Err(JobError::UnknownDocument)
+    );
+    assert_eq!(
+        worker.info_text(unknown, "Title", Priority::Visible).wait(),
+        Err(JobError::UnknownDocument)
+    );
+}

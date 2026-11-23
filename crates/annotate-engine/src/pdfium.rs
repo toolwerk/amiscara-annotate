@@ -226,6 +226,14 @@ impl PdfEngine for PdfiumEngine {
             .ok_or(EngineError::UnknownDocument)
     }
 
+    fn file_id(&self, document: DocumentId) -> Result<Option<Vec<u8>>, EngineError> {
+        Ok(crate::raw::file_id(self.document(document)?))
+    }
+
+    fn info_text(&self, document: DocumentId, key: &str) -> Result<Option<String>, EngineError> {
+        Ok(crate::raw::info_text(self.document(document)?, key))
+    }
+
     fn page_count(&self, document: DocumentId) -> Result<u32, EngineError> {
         let len = self.document(document)?.pages().len();
         u32::try_from(len).map_err(|_| EngineError::Engine(format!("page count {len}")))
@@ -969,6 +977,41 @@ mod tests {
         let tile = full_page(engine, id, 0, 1.0)?;
         let dark = pixel(&tile, 50, 50);
         assert!(dark[..3].iter().all(|&c| c < 32), "not dark: {dark:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn reads_document_id_and_info_text() -> TestResult {
+        let mut engine = engine()?;
+        let id = engine.open_bytes(std::fs::read(fixture("ids.pdf"))?, None)?;
+        // The first part of `/ID`, a zero byte inside included, without the second part.
+        assert_eq!(
+            engine.file_id(id)?,
+            Some(vec![0xa1, 0xb2, 0xc3, 0xd4, 0x00, 0xe5, 0xf6])
+        );
+        assert_eq!(
+            engine.info_text(id, "AmiscaraDocID")?.as_deref(),
+            Some("urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b")
+        );
+        // UTF-16 text with a byte order mark.
+        assert_eq!(engine.info_text(id, "Title")?.as_deref(), Some("Über"));
+        assert_eq!(engine.info_text(id, "Author")?, None);
+        engine.close(id)?;
+
+        // Without `/ID` and without an info dictionary.
+        let plain = engine.open_bytes(std::fs::read(fixture("plain.pdf"))?, None)?;
+        assert_eq!(engine.file_id(plain)?, None);
+        assert_eq!(engine.info_text(plain, "AmiscaraDocID")?, None);
+        engine.close(plain)?;
+        assert_eq!(engine.file_id(plain), Err(EngineError::UnknownDocument));
+        assert_eq!(
+            engine.info_text(plain, "Title"),
+            Err(EngineError::UnknownDocument)
+        );
+
+        // qpdf writes an `/ID` of 16 bytes.
+        let aes = engine.open_bytes(std::fs::read(fixture("aes256.pdf"))?, Some("geheim"))?;
+        assert_eq!(engine.file_id(aes)?.map(|bytes| bytes.len()), Some(16));
         Ok(())
     }
 
