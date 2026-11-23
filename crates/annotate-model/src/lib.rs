@@ -1,3 +1,42 @@
 //! Data model of Amiscara Annotate: annotations, anchors and the open sidecar format.
 //!
-//! Platform-neutral, free of I/O and engine dependencies.
+//! Platform-neutral, free of I/O, engine dependencies and system time. The format is
+//! described in `docs/datenkonzept.md` (sections 5 and 6) and as JSON Schema in
+//! `schema/v1/`. The reader here checks lines itself; the schema documents the format,
+//! and the tests in `tests/format.rs` show that both accept and reject the same lines.
+
+pub mod anchor;
+pub mod annotation;
+pub mod hlc;
+pub mod id;
+pub mod line;
+
+pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource};
+pub use annotation::{
+    Annotation, Body, Creator, FragmentSelector, Motivation, PdfOrigin, PdfRef, Selector, Style,
+    StyleKind, Target, TextQuoteSelector,
+};
+pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
+pub use id::{DeviceId, IdError, ObjectId};
+pub use line::{LineError, LogLine, ObjectType, Op};
+
+/// Format version of a log line (`v`). Stays 1 as long as fields are only added.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Largest log line in bytes, without the line end (data concept, section 14).
+pub const MAX_LINE_BYTES: usize = 1_048_576;
+
+/// Largest note text of one annotation body, in characters (data concept, section 14).
+pub const MAX_NOTE_CHARS: usize = 100_000;
+
+/// JSON-LD context of the W3C Web Annotation Data Model.
+pub const W3C_CONTEXT: &str = "http://www.w3.org/ns/anno.jsonld";
+
+/// Namespace of the own fields with the prefix `aa:`.
+pub const AA_NAMESPACE: &str = "https://staude.net/ns/amiscara-annotate/v1#";
+
+/// The `@context` every new annotation carries: the W3C context and the `aa:` prefix.
+#[must_use]
+pub fn default_context() -> serde_json::Value {
+    serde_json::json!([W3C_CONTEXT, { "aa": AA_NAMESPACE }])
+}
