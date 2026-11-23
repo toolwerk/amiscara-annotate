@@ -1,8 +1,11 @@
-//! Store of Amiscara Annotate: the id of this device, the file access of a library, its id
-//! and the own logs (`docs/store.md`, data concept, sections 3, 6.1, 6.2 and 6.4).
+//! Store of Amiscara Annotate: the id of this device, the file access of a library, its id,
+//! the own logs and the local state (`docs/store.md`, data concept, sections 3, 6.1 to 6.4,
+//! 7 and 15).
 //!
 //! The store never writes into the log of another device. Each device appends only to
 //! `log/<device>/<yyyy-mm>.jsonl` and reports a line as written once it is on the disk.
+//! The merged state of all devices is a cache in SQLite ([`LocalState`]) that can be built
+//! again from the logs at any time; [`LibraryStore`] writes and queries through both.
 
 pub mod clock;
 pub mod device;
@@ -10,6 +13,8 @@ pub mod files;
 pub mod fs;
 pub mod library;
 pub mod log;
+pub mod state;
+pub mod store;
 #[cfg(test)]
 mod testing;
 
@@ -19,5 +24,9 @@ pub use files::{
     DATA_FOLDER, DEVICES_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, LibraryFiles,
 };
 pub use fs::FsFiles;
-pub use library::{LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files};
+pub use library::{
+    LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_id,
+};
 pub use log::{Appended, Change, LogStore, StoreError, device_entry_path, log_path};
+pub use state::{LocalState, Refreshed, STATE_FILE, STATE_SCHEMA, TrashEntry};
+pub use store::{LibraryStore, TRASH_DAYS, Written};

@@ -1,0 +1,331 @@
+//! One library as the app sees it: the own logs ([`LogStore`]) and the merged state of
+//! all devices ([`LocalState`]) behind one lock (`docs/store.md`).
+//!
+//! Every change goes through [`LibraryStore::write`]: first into the own log, then into
+//! the local state. Markups (#27), documents (#25) and taking over PDF annotations (#32)
+//! write and query here.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use annotate_model::{
+    DeviceId, Hlc, LineError, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
+};
+
+use crate::clock::WallClock;
+use crate::device::DeviceIdentity;
+use crate::files::{FileError, LibraryFiles};
+use crate::library::{LIBRARY_FILE, read_library_id};
+use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted};
+use crate::state::{LocalState, Refresh, Refreshed, TrashEntry};
+
+/// Days an object lies in the trash before every device deletes it for good (data
+/// concept, section 15).
+pub const TRASH_DAYS: u64 = 30;
+
+const TRASH_MS: u64 = TRASH_DAYS * 86_400_000;
+
+/// A change that is in the own log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    /// The line as written.
+    pub appended: Appended,
+    /// State of the object after the change; `None` for an anchor whose annotation is
+    /// deleted for good. If the local state failed, the state before the change with the
+    /// line applied in memory (without the rule for anchors), `None` if even the state
+    /// before could not be read.
+    pub state: Option<ObjectState>,
+    /// Why the local state did not take the change, if it did not. The change counts as
+    /// made anyway: it is in the log, and the next [`LibraryStore::refresh`] reads it.
+    pub cache_error: Option<StoreError>,
+}
+
+/// Whether a change sets the note text of an annotation.
+fn sets_body(change: &Change) -> bool {
+    change.t == ObjectType::Annotation
+        && matches!(change.op, Op::Put | Op::Patch)
+        && change
+            .data
+            .as_ref()
+            .is_some_and(|data| data.contains_key("body"))
+}
+
+/// One library: own logs and local state. One store per library and process.
+pub struct LibraryStore {
+    files: Arc<dyn LibraryFiles>,
+    log: LogStore,
+    clock: Arc<dyn WallClock>,
+    state: Mutex<LocalState>,
+}
+
+impl LibraryStore {
+    /// Opens the library behind `files` with its local state in `cache_dir`, the cache
+    /// folder of this library, and reads what is new in the logs ([`Self::refresh`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LogStore::open`]; [`StoreError::NotDownloaded`] if `library.json`
+    /// is evicted (its download is asked for, open again once it is local);
+    /// [`StoreError::Cache`] if the local state cannot be used; the errors of reading the
+    /// logs.
+    pub fn open(
+        files: Arc<dyn LibraryFiles>,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn WallClock>,
+        cache_dir: &Path,
+    ) -> Result<Self, StoreError> {
+        let log = LogStore::open(Arc::clone(&files), identity, Arc::clone(&clock))?;
+        let library = match read_library_id(&*files) {
+            Ok(library) => library,
+            Err(FileError::NotDownloaded) => return Err(evicted(&*files, LIBRARY_FILE)),
+            Err(err) => return Err(err.into()),
+        };
+        let state = LocalState::open(cache_dir, library.as_deref())?;
+        let store = Self {
+            files,
+            log,
+            clock,
+            state: Mutex::new(state),
+        };
+        store.refresh()?;
+        Ok(store)
+    }
+
+    /// The device id this store writes under.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub fn device(&self) -> Result<DeviceId, StoreError> {
+        self.log.device()
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, LocalState>, StoreError> {
+        self.state
+            .lock()
+            .map_err(|_| StoreError::Cache("lock of the local state poisoned".into()))
+    }
+
+    /// Reads the new lines of all logs into the local state, in blocks so that changes
+    /// can be written in between. Then the clock of this device takes over the latest
+    /// time of every other device, and every object of the types with a trash that lies
+    /// there for [`TRASH_DAYS`] is deleted for good (`purge`). Every device does that,
+    /// so the time limit does not hang on the device that deleted. Deleting for good
+    /// waits while a log is evicted or cannot be read ([`Refreshed::evicted`],
+    /// [`Refreshed::unreadable`]): a `restore` of another device in it would otherwise be
+    /// overtaken by a `purge` that cannot be taken back.
+    ///
+    /// # Errors
+    ///
+    /// The error of reading the logs, of the local state or of the clock. Deleting for
+    /// good stops at its first error, which [`Refreshed::purge_error`] carries.
+    pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        let horizon = self.clock.now_ms().saturating_add(MAX_AHEAD_MS);
+        let mut pass = Refresh::new(self.log.device().ok(), horizon);
+        while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
+        let mut result = pass.result;
+        for latest in result.latest.values() {
+            self.log.observe(latest)?;
+        }
+        if !result.evicted.is_empty() || !result.unreadable.is_empty() {
+            return Ok(result);
+        }
+        let cutoff = self.clock.now_ms().saturating_sub(TRASH_MS);
+        let expired = self.lock()?.expired(cutoff)?;
+        for entry in expired {
+            match self.purge_expired(&entry, cutoff) {
+                Ok(purged) => result.purged += usize::from(purged),
+                Err(err) => {
+                    result.purge_error = Some(err);
+                    break;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Deletes an object for good if it still lies in the trash since `cutoff` or earlier.
+    fn purge_expired(&self, entry: &TrashEntry, cutoff: u64) -> Result<bool, StoreError> {
+        let mut state = self.lock()?;
+        let still = state
+            .object(&entry.t, entry.id)?
+            .is_some_and(|object| {
+                matches!(object.status(), ObjectStatus::Deleted { since } if since.millis <= cutoff)
+            });
+        if !still {
+            return Ok(false);
+        }
+        self.write_locked(
+            &mut state,
+            short(Op::Purge, entry.t.clone(), entry.id, entry.doc),
+        )?;
+        Ok(true)
+    }
+
+    /// Writes a change into the own log and then into the local state.
+    ///
+    /// A `patch` of an annotation that sets `body` names in `base` what the caller passes
+    /// and the versions of [`ObjectState::base`] in the local state, latest first, each
+    /// once; so the change never brings back a version with the same text as another
+    /// version. `base` on any other line is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Line`] for `base` on a line that does not set `body`, and the errors
+    /// of [`LogStore::append`]; nothing is in the log then. [`StoreError::Cache`] if the
+    /// note versions cannot be read for `base`; nothing is written then either. Once the
+    /// line is in the log, the change counts as made, also if the local state fails
+    /// ([`Written::cache_error`]).
+    pub fn write(&self, change: Change) -> Result<Written, StoreError> {
+        let mut state = self.lock()?;
+        self.write_locked(&mut state, change)
+    }
+
+    fn write_locked(
+        &self,
+        state: &mut LocalState,
+        mut change: Change,
+    ) -> Result<Written, StoreError> {
+        let body = sets_body(&change);
+        if change.base.is_some() && !body {
+            return Err(LineError::Invalid("base on a line that does not set body".into()).into());
+        }
+        // The state before the change, for `base` and in case the local state fails
+        // after the line is written.
+        let before = state.object(&change.t, change.id);
+        if body && change.op == Op::Patch {
+            let mut base: Vec<Hlc> = change.base.take().unwrap_or_default();
+            if let Some(current) = before.as_ref().map_err(Clone::clone)? {
+                base.extend(current.base());
+            }
+            base.sort_unstable_by(|a, b| b.cmp(a));
+            base.dedup();
+            change.base = Some(base);
+        }
+        let appended = self.log.append(change)?;
+        match state.record(&appended) {
+            Ok(object) => Ok(Written {
+                appended,
+                state: object,
+                cache_error: None,
+            }),
+            Err(err) => {
+                let line = &appended.line;
+                let object = before.ok().map(|before| {
+                    let mut object =
+                        before.unwrap_or_else(|| ObjectState::new(line.t.clone(), line.id));
+                    // A line the merge rejects leaves the state as it was.
+                    let _ = object.apply(line);
+                    object
+                });
+                Ok(Written {
+                    appended,
+                    state: object,
+                    cache_error: Some(err),
+                })
+            }
+        }
+    }
+
+    /// Moves an object to the trash (`del`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    pub fn delete(
+        &self,
+        t: ObjectType,
+        id: ObjectId,
+        doc: Option<ObjectId>,
+    ) -> Result<Written, StoreError> {
+        self.write(short(Op::Del, t, id, doc))
+    }
+
+    /// Takes an object back from the trash (`restore`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    pub fn restore(
+        &self,
+        t: ObjectType,
+        id: ObjectId,
+        doc: Option<ObjectId>,
+    ) -> Result<Written, StoreError> {
+        self.write(short(Op::Restore, t, id, doc))
+    }
+
+    /// Deletes an object for good (`purge`). The anchors of an annotation go with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    pub fn purge(
+        &self,
+        t: ObjectType,
+        id: ObjectId,
+        doc: Option<ObjectId>,
+    ) -> Result<Written, StoreError> {
+        self.write(short(Op::Purge, t, id, doc))
+    }
+
+    /// See [`LocalState::object`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn object(&self, t: &ObjectType, id: ObjectId) -> Result<Option<ObjectState>, StoreError> {
+        self.lock()?.object(t, id)
+    }
+
+    /// See [`LocalState::annotations`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn annotations(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        self.lock()?.annotations(doc)
+    }
+
+    /// See [`LocalState::anchors`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn anchors(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        self.lock()?.anchors(doc)
+    }
+
+    /// See [`LocalState::trash`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn trash(&self, doc: Option<ObjectId>) -> Result<Vec<TrashEntry>, StoreError> {
+        self.lock()?.trash(doc)
+    }
+
+    /// See [`LocalState::find_by_pdf_nm`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn find_by_pdf_nm(&self, doc: ObjectId, nm: &str) -> Result<Vec<ObjectState>, StoreError> {
+        self.lock()?.find_by_pdf_nm(doc, nm)
+    }
+}
+
+/// A change without content: `del`, `restore` or `purge`.
+const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Change {
+    Change {
+        op,
+        t,
+        id,
+        doc,
+        base: None,
+        data: None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -335,6 +335,7 @@ Stand.
 | `del` gegen späteres `patch` | Das Objekt bleibt gelöscht, der `patch` ändert nur die Felder im Papierkorb |
 | `restore` | stellt ein gelöschtes Objekt wieder her, wenn seine HLC später als die des `del` ist |
 | `purge` | hinterlässt einen dauerhaften Grabstein (nur Kennung und HLC). Jede spätere oder frühere Zeile zu dieser Kennung wird ignoriert, auch von einem Gerät, das lange offline war. Nur ein früherer `purge` ändert noch die HLC des Grabsteins |
+| Anker einer endgültig gelöschten Annotation | gelten ohne eigene Zeile als endgültig gelöscht, auch ein Anker, den ein anderes Gerät erst danach berechnet und schreibt; seine Zeilen werden ignoriert. Die Regel gilt im lokalen Stand (Abschnitt 7, `docs/store.md`), nicht in `ObjectState`, das jedes Objekt für sich zusammenführt |
 | Notiztext auf zwei Geräten zwischen zwei Abgleichen geändert | Jede Zeile, die `body` setzt, ist eine Fassung. Wer den Notiztext ändert, nennt in `base` die gültige Fassung und alle Fassungen mit gleichem Text (`ObjectState::base`), sonst kämen diese nach der Änderung als andere Fassungen wieder. Ersetzt sind die in `base` genannten und frühere Fassungen desselben Geräts, nach einem `put` auch alle Fassungen davor. Die spätere Fassung gilt. Jede andere nicht ersetzte Fassung mit anderem Text bleibt im Log und wird an der Notiz als „Andere Fassung“ angeboten, bis der Nutzer sie verwirft: ein `patch` mit dem gültigen Text, der in `base` zusätzlich die verworfene Fassung nennt |
 | Position und Größe auf der Leinwand | ein Feld, nicht getrennt nach x und y |
 | Verbindung (`edge`), deren Element gelöscht ist | gilt als gelöscht, solange das Element gelöscht ist |
@@ -388,7 +389,7 @@ synchronisiert wird.“ Geräte lassen sich in den Einstellungen entfernen.
 
 ## 7. Verdichten und lokaler Stand
 
-- **Lokaler Stand:** Jedes Gerät hält den zusammengeführten Stand als Cache (SQLite im Cache-Ordner) mit der gelesenen Position je Log. Beim Start liest es nur neue Zeilen. Fehlt der Cache, baut es ihn aus den Logs neu.
+- **Lokaler Stand:** Jedes Gerät hält den zusammengeführten Stand als Cache (SQLite, fest in die App eingebaut, im Cache-Ordner der Bibliothek) mit der gelesenen Position je Log. Beim Start und bei jedem Neueinlesen liest es nur neue Zeilen, aus den Logs aller Geräte, je Log bis vor die erste ungültige Zeile (in den eigenen Logs übergeht es den abgeschlossenen Rest einer abgebrochenen Zeile). Fehlt der Cache, ist er kaputt oder gehört er zu einer anderen Version oder Bibliothek, baut es ihn aus den Logs neu. Jede Änderung steht zuerst im Log und dann im Cache; scheitert nur der Cache, gilt sie trotzdem (`docs/store.md`, Abschnitt „Lokaler Stand“).
 - **Verdichteter Stand:** Jedes Gerät schreibt gelegentlich `state/<geraet>.json.zst`: alle Objekte, wie dieses Gerät sie sieht, mit dem Vektor der gelesenen Positionen aller Logs. Ein neues Gerät startet vom jüngsten Stand und liest nur die Zeilen danach.
 - **Alte Logs löschen:** Ein Gerät löscht nur Monatsdateien aus seinem eigenen Ordner und nur, wenn jedes Gerät, das in den letzten 180 Tagen aktiv war, in seinem verdichteten Stand bestätigt, dass es sie gelesen hat. Geräte, die länger nicht aktiv waren, starten beim nächsten Mal vom verdichteten Stand.
 - **Endgültig gelöscht heißt:** Beim Verdichten entfernt jedes Gerät die Inhalte endgültig gelöschter Objekte aus seinen eigenen Logs (die betroffenen Monatsdateien werden ohne diese Inhalte neu geschrieben, nur der Grabstein bleibt), aus seinem verdichteten Stand und aus seinen Sicherungen. Ältere Versionen, die ein Sync-Dienst aufbewahrt (zum Beispiel der Versionsverlauf in Nextcloud), löscht die App nicht. So steht es auch in der Oberfläche.
@@ -498,7 +499,7 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 
 | Daten | Frist |
 |---|---|
-| Gelöschte Annotationen, Auszüge, Karteikarten | 30 Tage im Papierkorb, dann `purge`; Inhalte verschwinden beim nächsten Verdichten aus den Dateien der App (7) |
+| Gelöschte Annotationen, Auszüge, Karteikarten | 30 Tage im Papierkorb, dann `purge`, geschrieben von dem Gerät, das die Frist zuerst beim Start oder Neueinlesen sieht (jedes Gerät prüft sie, damit sie nicht an einem ausgemusterten Gerät hängt); die Anker einer Annotation gehen mit (6.3). Inhalte verschwinden beim nächsten Verdichten aus den Dateien der App (7) |
 | Abgelehnte Vorschläge | 30 Tage |
 | Logs | bis zum Verdichten (7) |
 | Agenten-Protokoll | 90 Tage |

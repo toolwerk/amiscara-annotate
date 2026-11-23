@@ -1,6 +1,6 @@
-# Store: Kennungen und eigene Logs
+# Store: Kennungen, eigene Logs und lokaler Stand
 
-Der Store schreibt die Änderungen dieses Geräts in die Bibliothek. Jedes Gerät hat eine eigene zufällige Kennung und hängt nur an seine eigenen Monatsdateien `Amiscara Annotate/log/<geraet>/<jjjj-mm>.jsonl` an. Eine Zeile gilt erst als geschrieben, wenn sie auf der Platte steht. So geht keine bestätigte Änderung verloren, und zwei Geräte schreiben nie in dieselbe Datei (`docs/datenkonzept.md`, Abschnitte 3, 6.1, 6.2 und 6.4). Beim ersten Öffnen einer Bibliothek legt der Store ihre Kennung `library.json` und die Erklärdatei `LIESMICH.txt` an.
+Der Store schreibt die Änderungen dieses Geräts in die Bibliothek. Jedes Gerät hat eine eigene zufällige Kennung und hängt nur an seine eigenen Monatsdateien `Amiscara Annotate/log/<geraet>/<jjjj-mm>.jsonl` an. Eine Zeile gilt erst als geschrieben, wenn sie auf der Platte steht. So geht keine bestätigte Änderung verloren, und zwei Geräte schreiben nie in dieselbe Datei (`docs/datenkonzept.md`, Abschnitte 3, 6.1, 6.2 und 6.4). Beim ersten Öffnen einer Bibliothek legt der Store ihre Kennung `library.json` und die Erklärdatei `LIESMICH.txt` an. Den zusammengeführten Stand aller Geräte hält er als Cache in SQLite, der sich jederzeit aus den Logs neu aufbauen lässt, mit einem Papierkorb von 30 Tagen (Abschnitte 7 und 15).
 
 Die App bindet den Store mit den Markierungen an (#27). Bis dahin nutzen ihn nur die Tests.
 
@@ -12,8 +12,10 @@ Crate `annotate-store`:
 - **`fs`:** `FsFiles`, das Trait direkt auf dem Dateisystem, für Windows, Linux und die Tests. `append` schreibt und ruft `sync_all` (auf Apple `F_FULLFSYNC`), bei einer neuen Datei unter Unix zusätzlich für ihren Ordner und für den Ordner über jedem dafür neu angelegten Ordner. Pfade außerhalb der Bibliothek (`..`, absolut) weist es ab.
 - **`clock`:** `WallClock` mit `SystemClock`, dazu `month_of` (`jjjj-mm`) und `date_of` (`jjjj-mm-tt`) in UTC, ohne weitere Abhängigkeit.
 - **`device`:** `DeviceIdentity`, die Kennung des Geräts.
-- **`library`:** `create_library_files`, Kennung und Erklärdatei der Bibliothek, mit `LIBRARY_FILE`, `README_FILE` und `LIBRARY_FORMAT`.
+- **`library`:** `create_library_files` und `read_library_id`, Kennung und Erklärdatei der Bibliothek, mit `LIBRARY_FILE`, `README_FILE` und `LIBRARY_FORMAT`.
 - **`log`:** `LogStore`, die eigenen Logs in einer Bibliothek.
+- **`state`:** `LocalState`, der lokale Stand in SQLite (`rusqlite` mit fest eingebauter SQLite, Feature `bundled`, weil iPad und Android dem Kern keine verlässliche SQLite des Systems bieten; die App wird dadurch etwa 1,5 MB größer).
+- **`store`:** `LibraryStore`, die Stelle, über die die App schreibt und abfragt: eigene Logs und lokaler Stand hinter einer Sperre.
 
 ## Gerätekennung
 
@@ -32,6 +34,8 @@ Eine Sicherung enthält `device.json` nicht. Nach dem Wiederherstellen fehlt die
 Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, wenn eine Sicherung den Datenordner enthält), fällt das erst auf, wenn das alte Gerät weiterschreibt: Dann findet einer der beiden fremde Zeilen in seinem Log und wechselt sofort die Kennung.
 
 ## Kennung der Bibliothek
+
+`read_library_id(files)` liest die Kennung aus der ersten Zeile von `library.json`: `None`, wenn die Datei fehlt oder die erste Zeile keine Kennung als Text trägt (halb, kaputt, leer), Fehler `NotDownloaded`, wenn sie ausgelagert ist. Weitere Zeilen zählen nicht.
 
 `create_library_files(files)` legt im Ordner `Amiscara Annotate/` zwei Dateien an, solange dort keine `library.json` liegt (Datenkonzept, Abschnitte 3 und 16):
 
@@ -98,26 +102,118 @@ Der Store merkt sich die versuchten Bytes und liest vor dem nächsten Anhängen 
 
 Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nächste Anhängen klärt erneut.
 
+## Lokaler Stand
+
+`LocalState::open(ordner, bibliothek)` öffnet `state.sqlite` im Cache-Ordner dieser Bibliothek (die Hülle gibt je Bibliothek einen eigenen Ordner) im WAL-Modus mit `synchronous=NORMAL`: Ein Absturz kann die letzten Einträge des Caches kosten, nie eine Zeile im Log.
+
+| Tabelle | Inhalt |
+|---|---|
+| `meta` | `library`: Kennung der Bibliothek aus `library.json`, leer, wenn sie fehlt |
+| `logs` | `path`, `offset`: gelesene Position je Logdatei, immer direkt hinter einem Zeilenende |
+| `objects` | je Objekt (`t`, `id`): `doc`, `status` (`live`, `incomplete`, `deleted`, `purged`), `deleted_ms` (Zeit des maßgeblichen `del`), `parent` (Annotation eines Ankers aus `data.annotation` seines `put`), `pdf_nm` (`aa:pdf.nm` einer Annotation) und `state`, das JSON von `ObjectState` |
+
+`PRAGMA user_version` trägt `STATE_SCHEMA` (1). Das JSON von `ObjectState` ist ein Format des Caches: Jede Änderung daran und jede neue Spalte (etwa mit #25 und #33) erhöht `STATE_SCHEMA`, und jedes Gerät baut den Cache beim nächsten Start neu.
+
+### Öffnen und Neuaufbau
+
+Der Store baut den Cache neu auf (Datei samt `-wal` und `-shm` löschen, leer anlegen, beim nächsten Einlesen aus den Logs füllen), wenn
+
+- die Datei fehlt,
+- `user_version` nicht `STATE_SCHEMA` ist oder eine Tabelle oder Spalte fehlt,
+- die gemerkte Bibliothek nicht passt, auch fehlende gegen vorhandene Kennung,
+- SQLite meldet, dass die Datei keine Datenbank oder kaputt ist.
+
+Das geschieht einmal je Aufruf. Passt auch der neue Cache nicht oder lässt sich der Ordner nicht schreiben, kommt der Fehler `StoreError::Cache`.
+
+### Einlesen
+
+`LocalState::refresh(files, eigenes_geraet)` liest die Logs aller Geräte (Datenkonzept 6.5, Grundstufe):
+
+1. Auflisten. Logdateien sind `log/<geraet>/<jjjj-mm>.jsonl` in genau der Schreibweise des Stores; Konfliktkopien und andere Namen bleiben bis #33 liegen.
+2. Eine ausgelagerte Datei wird einmal je Prozess angefordert (auch über ein erneutes Öffnen des Stores hinweg) und übersprungen; beim nächsten Einlesen, wenn sie da ist, liest der Store sie. Scheitert die Anforderung, versucht der nächste Durchlauf es erneut; das Lesen der anderen Dateien läuft weiter.
+3. Lesen ab der gemerkten Position. Steht direkt vor ihr kein Zeilenende mehr (die Datei ist kürzer geworden oder wurde ersetzt), liest der Store die Datei ab dem Anfang; schon angewendete Zeilen ändern nichts, weil das Zusammenführen idempotent ist.
+4. Nur Zeilen mit Zeilenende. Lehnt `LogLine::decode` eine Zeile ab (halbe Zeile, falsche Prüfsumme, neuere Formatversion), endet die Datei für diesen Durchlauf dort, und die Position bleibt davor. Quarantäne nach 24 Stunden folgt mit #33. Ausnahme sind die Logs dieses Geräts: Dort ist eine ungültige Zeile mit Zeilenende immer der Rest einer abgebrochenen Zeile, den der Store abgeschlossen hat (oben, „Nach einem gescheiterten Anhängen“), nie eine Zeile in Übertragung; der Store übergeht sie und liest weiter. Sonst fehlten nach einem Neuaufbau alle eigenen Änderungen hinter dem Abbruch, die `record` schon angewendet hat.
+5. Jede gelesene Zeile wird angewendet: Zustand laden oder neu anlegen, `ObjectState::apply`. Verstößt sie gegen `LogLine::validate` oder lehnt das Zusammenführen sie ab, ändert sie nichts, die Position rückt trotzdem vor.
+6. Höchstens 500 Zeilen je Transaktion, die Positionen in derselben Transaktion. Bricht das Einlesen ab, bleibt alles Angewendete samt Position.
+7. Eine verschwundene Datei verliert ihre Position, ihre Objekte bleiben.
+8. Lässt sich eine Datei nicht lesen (anderer Fehler als „fehlt“ oder „nicht geladen“), übergeht der Store sie in diesem Durchlauf, liest die übrigen und nennt sie in `Refreshed::unreadable`.
+
+Das Ergebnis `Refreshed` nennt die gelesenen und die ändernden Zeilen, die ausgelagerten und die nicht lesbaren Dateien und die späteste Zeit je Gerät, nur aus Zeilen, die dem Format folgen und die das Zusammenführen annimmt; `LibraryStore` zählt dabei nur Zeiten bis 24 Stunden nach der Wanduhr, damit eine einzelne Zeile weit in der Zukunft die übrigen Zeiten ihres Geräts nicht verdeckt.
+
+### Anker endgültig gelöschter Annotationen
+
+Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohne eigene Löschzeile je Anker (Datenkonzept 6.3): Wird eine Annotation `purged`, setzt der Store alle Anker mit ihr als `parent` auf `purged` und leert ihren Stand. Trifft ein Anker ein, dessen Annotation schon `purged` ist, auch einer, den ein anderes Gerät erst danach berechnet hat, steht er sofort als `purged` da; alle weiteren Zeilen des Ankers werden ignoriert. Die Annotation eines Ankers merkt sich der Store aus jedem `put`, auch wenn der Anker durch ein eigenes `purge` schon ein Grabstein ist; so trifft die Regel auch ihn. Das ergibt in jeder Reihenfolge der Zeilen denselben Stand.
+
+### Eigene Änderungen
+
+`LocalState::record(appended)` wendet eine gerade geschriebene eigene Zeile an. Die Position des eigenen Logs rückt nur dann auf das Ende der Zeile, wenn sie genau vor ihr stand; sonst liest das nächste Einlesen die Zeilen dazwischen (und die Zeile selbst noch einmal, ohne Wirkung).
+
+### Abfragen
+
+| Abfrage | Ergebnis |
+|---|---|
+| `object(t, id)` | Stand eines Objekts, auch im Papierkorb und als Grabstein; `None` für einen Anker, der mit seiner Annotation endgültig gelöscht ist |
+| `annotations(doc)` | Annotationen des Dokuments, die nicht im Papierkorb liegen, nach Kennung |
+| `anchors(doc)` | Anker des Dokuments, deren Annotation nicht im Papierkorb liegt |
+| `trash(doc)` | Annotationen, Auszüge und Karteikarten im Papierkorb, eines Dokuments oder aller, zuletzt gelöschte zuerst (`TrashEntry` mit Typ, Kennung, Dokument und Zeit des `del`) |
+| `find_by_pdf_nm(doc, nm)` | Annotationen des Dokuments mit diesem `aa:pdf.nm`, auch im Papierkorb, für das Einlesen von PDF-Annotationen (#32) |
+
+## Bibliothek öffnen und schreiben
+
+`LibraryStore::open(files, identity, clock, cache_ordner)`, ein Store je Bibliothek und Prozess:
+
+1. `LogStore::open` (oben).
+2. `read_library_id`; ist `library.json` ausgelagert, fordert der Store sie an und meldet `NotDownloaded` wie bei einer ausgelagerten eigenen Logdatei.
+3. `LocalState::open` mit dieser Kennung, dann `refresh` (unten).
+
+`write(change)` schreibt unter der Sperre des lokalen Stands:
+
+1. Notiztext (unten).
+2. `LogStore::append`. Scheitert das, kommt der Fehler, und nichts ist geschrieben.
+3. `LocalState::record`. Scheitert das, ist die Änderung trotzdem gemacht: `Written` trägt den Fehler in `cache_error` und den Stand, den der Store aus dem vor dem Schreiben gelesenen Stand und der Zeile im Speicher berechnet (ohne die Regel für Anker; `None`, wenn schon das Lesen scheiterte), und das nächste Einlesen holt die Zeile aus dem Log.
+
+`delete`, `restore` und `purge` sind Kurzformen ohne Inhalt.
+
+`refresh()` liest blockweise mit diesem Gerät als eigenem (die Sperre ist zwischen zwei Blöcken frei, damit Änderungen dazwischen geschrieben werden können), übergibt dann die späteste Zeit jedes anderen Geräts an die Uhr (`LogStore::observe`, nur Zeiten bis 24 Stunden nach der Wanduhr) und leert zuletzt den Papierkorb.
+
+### Notizfassungen
+
+Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, die der Aufrufer übergibt, und die aus `ObjectState::base` im lokalen Stand, absteigend nach Zeit, jede einmal. `base` ist dann immer gesetzt, bei einer unbekannten Annotation als leere Liste. So bringt eine Änderung nie eine Fassung mit gleichem Text als „Andere Fassung“ zurück (Datenkonzept 6.3). Um eine andere Fassung zu verwerfen, nennt der Aufrufer sie zusätzlich. `base` an einer anderen Zeile, auch an einem `patch` ohne `body`, lehnt der Store mit `StoreError::Line` ab, ohne zu schreiben. Lässt sich der Stand für `base` nicht lesen, schreibt der Store nichts, statt eine unvollständige `base` zu schreiben.
+
+## Papierkorb
+
+`del` legt ein Objekt in den Papierkorb, `restore` holt es zurück (Datenkonzept 6.3). Bei jedem Öffnen und jedem `refresh()` löscht jedes Gerät endgültig (`purge`, in sein eigenes Log), was als Annotation, Auszug oder Karteikarte seit 30 Tagen (`TRASH_DAYS`) im Papierkorb liegt: Zeit des maßgeblichen `del` höchstens jetzt minus 30 Tage. Vor jedem `purge` prüft der Store unter der Sperre, ob das Objekt noch so im Papierkorb liegt. Jedes Gerät tut das, damit die Frist nicht an dem Gerät hängt, das gelöscht hat; schreiben zwei Geräte dasselbe `purge`, gilt das frühere. Beim ersten Fehler hört der Store auf und meldet ihn in `Refreshed::purge_error`; der Rest folgt beim nächsten Durchlauf. War in diesem Durchlauf ein Log ausgelagert oder nicht lesbar, löscht der Store nichts endgültig: Darin könnte ein `restore` eines anderen Geräts stehen, und ein `purge` lässt sich nicht zurücknehmen.
+
 ## Pflichten der Hülle
 
 - `LibraryFiles::append` kehrt erst zurück, wenn die Bytes auf der Platte stehen (`fsync`, auf Apple `F_FULLFSYNC`). Auf Apple-Geräten implementiert die Swift-Hülle das Trait mit `NSFileCoordinator`.
 - Ein Store je Bibliothek und Prozess, alle mit derselben `DeviceIdentity`. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern über die laufende App.
 - `device.json` von Sicherungen ausschließen (`DeviceIdentity::path()`).
 - Nach `NotDownloaded` den Store erneut öffnen bzw. das Anhängen wiederholen, sobald die Datei geladen ist.
+- Je Bibliothek einen eigenen Cache-Ordner an `LibraryStore::open` geben und `refresh()` aufrufen, wenn sich der Begleitordner ändert und beim Wechsel in den Vordergrund (Datenkonzept 6.4).
 
 ## Tests
 
 - `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen (ein fremdes Log bleibt dabei unberührt), fremde und fehlende Bytes vor dem Schreiben, auch in der Datei des Vormonats, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
 - `src/library.rs`: neue Bibliothek, vorhandene (auch kaputte, neuere und ausgelagerte) `library.json` bleibt unberührt, zwei Geräte legen gleichzeitig an, Datei kommt zwischen Prüfen und Schreiben an, abgebrochenes Anlegen, Lesefehler; dazu in `src/log/tests.rs`, dass `LogStore::open` beide Dateien einmal anlegt.
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
+- `src/state/tests.rs`: zwei Geräte mit `put`, Notizfassungen, Tags, `del`, `restore`, Ankern und `purge` samt später berechnetem Anker, ein Anker mit eigenem `purge` in beiden Reihenfolgen; gelöschter Cache wird gleich wieder aufgebaut, auch mit umgekehrter Reihenfolge der Dateien; Neuaufbau bei anderer Bibliothek, fehlender Kennung, anderer Version, fehlender Tabelle und Müll; halbe und ungültige Zeile, abgeschlossener Rest im eigenen Log, nicht lesbares Log, Zeile gegen das Format (zählt nicht für die Uhr), kürzere, ausgelagerte (einmal angefordert, auch nach erneutem Öffnen) und verschwundene Datei, `record` mit Lücke, Blöcke samt verschobener Position, Anker folgen ihrer Annotation, Papierkorb nach Zeit und Dokument, schreibgeschützter Cache-Ordner (Unix, nicht als root).
+- `src/store/tests.rs`: Schreiben und Abfragen, `base` aus dem lokalen Stand (auch Verwerfen einer anderen Fassung), abgelehntes `base`, Papierkorb nach 30 Tagen minus 1 ms und nach 30 Tagen samt Ankern und für fremde Löschungen, Wiederherstellen davor, Leeren beim Öffnen, scheiternder Cache (die Änderung gilt, der Stand kommt aus dem Stand davor, der nächste Start baut neu), Uhr übernimmt fremde Zeiten (eine Zeile zwei Tage voraus nicht), ausgelagerte `library.json`; 200 Änderungen über `FsFiles`, Median von `record` unter 10 ms (Wert wird ausgegeben).
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
 ## Grenzen
 
 - Schreibt eine Kopie des Geräts mit derselben Kennung in einem Monat, in dem das Gerät selbst nichts geschrieben hat, sieht das Gerät beim nächsten Monatswechsel nur seine letzte und die neue Datei und vergibt dieselben Nummern ein zweites Mal. Die Kopie erkennt das, sobald sie weiterschreibt (fremde Bytes in ihrer neuen Monatsdatei), und wechselt die Kennung, wie im Abschnitt „Gerätekennung“ für ein zurückgekehrtes Gerät beschrieben.
-- Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Für `LIESMICH.txt` gilt dasselbe Zeitfenster: Der Text kann dann doppelt dastehen, oder der Sync-Dienst legt eine Konfliktkopie an. Wer die Kennung liest, folgt mit #24 und #25.
+- Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Für `LIESMICH.txt` gilt dasselbe Zeitfenster: Der Text kann dann doppelt dastehen, oder der Sync-Dienst legt eine Konfliktkopie an. Gelesen wird die Kennung für den lokalen Stand (`read_library_id`, immer die erste Zeile); das Erkennen einer fremden Bibliothek folgt mit #25.
 - Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt. Eine halbe `LIESMICH.txt` bleibt ebenso stehen; das nächste Öffnen ergänzt nur `library.json`.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
-- Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Wie andere Geräte damit umgehen, regelt das Lesen fremder Logs (#33).
+- Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Der lokale Stand anderer Geräte liest bis vor sie; Quarantäne nach 24 Stunden, Zeilen aus der Zukunft und Konfliktkopien folgen mit #33. Bis dahin hält eine dauerhaft ungültige Zeile das Lesen ihrer Datei an dieser Stelle an.
+- Zeilen anderer Geräte mit einer Zeit weit in der Zukunft wendet der lokale Stand bis #33 an; die Uhr übernimmt sie nicht.
+- Hält das Lesen eines fremden Logs an einer ungültigen Zeile an, leert der Store den Papierkorb trotzdem; ein `restore` hinter dieser Zeile kommt dann womöglich zu spät. Das löst die Quarantäne mit #33, die das Lesen nach 24 Stunden weiterführt.
+- Abgeschlossene Reste übergeht der Store nur in den Logs der aktuellen Kennung. Nach einem Wechsel der Kennung gelten die Logs der alten als fremd: Baut sich der Cache danach neu auf, endet das Lesen dort an einem Rest, bis #33 ihn in Quarantäne nimmt. Schreibt eine Kopie des Geräts mit derselben Kennung (oben), kann eine Zeile in Übertragung als Rest gelten; sie fehlt dann bis zum nächsten Neuaufbau.
+- Eine Logdatei fordert der Store einmal je Prozess an. Lagert das System sie nach dem Laden erneut aus, holt die laufende App sie erst nach einem Neustart wieder; wie oft nachgeladen wird, klärt die Anbindung in der App (#27, M4).
+- Beim Öffnen gilt jeder Fehler beim Prüfen der Tabellen als „passt nicht“: Auch ein vorübergehender Fehler von SQLite baut den Cache neu auf. Das kostet nur Zeit.
+- Stellt ein Gerät nach langer Zeit offline eine Annotation aus dem Papierkorb wieder her, während ein anderes sie nach 30 Tagen endgültig löscht, gewinnt das Löschen (dauerhafter Grabstein, Datenkonzept 6.3). Das trifft nur Wiederherstellungen, die das andere Gerät erst nach Ablauf der Frist erreichen.
+- Neu aufgebaut wird der Cache nur aus den Gründen unter „Öffnen und Neuaufbau“. Ist er an einer Stelle kaputt, die SQLite erst bei einer späteren Abfrage bemerkt, scheitern Abfragen und `record` mit `StoreError::Cache`, bis der Cache-Ordner gelöscht wird; die Änderungen stehen trotzdem im Log.
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
 - `sync_all` ist auf Apple-Geräten langsam; ob eine Markierung in 50 ms auf der Platte steht, misst #27.

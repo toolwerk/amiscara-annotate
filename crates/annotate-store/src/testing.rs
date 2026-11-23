@@ -217,3 +217,159 @@ impl LibraryFiles for FakeFiles {
         Ok(())
     }
 }
+
+/// Lines and objects for the tests of the local state.
+pub(crate) mod lines {
+    use annotate_model::{
+        Anchor, DeviceId, FORMAT_VERSION, Hlc, LogLine, ObjectId, ObjectType, Op,
+    };
+    use serde_json::{Map, Value, json};
+
+    use crate::clock::month_of;
+    use crate::files::LibraryFiles;
+    use crate::log::{Change, log_path};
+
+    pub(crate) const DOC: &str = "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b";
+    pub(crate) const OTHER_DOC: &str = "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6c";
+    pub(crate) const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    pub(crate) const SHA2: &str =
+        "1f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    pub(crate) fn id(text: &str) -> ObjectId {
+        text.parse().expect("id")
+    }
+
+    pub(crate) fn doc() -> ObjectId {
+        id(DOC)
+    }
+
+    /// Annotation number `n`.
+    pub(crate) fn annotation(n: u8) -> ObjectId {
+        id(&format!(
+            "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e{n:02x}"
+        ))
+    }
+
+    pub(crate) fn device(n: u8) -> DeviceId {
+        format!("01937b00-0000-7000-8000-0000000000{n:02x}")
+            .parse()
+            .expect("device")
+    }
+
+    pub(crate) fn object(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            other => panic!("no object: {other}"),
+        }
+    }
+
+    pub(crate) fn body(text: &str) -> Value {
+        json!([{ "type": "TextualBody", "format": "text/markdown", "purpose": "commenting", "value": text }])
+    }
+
+    /// A valid annotation of `doc` as `data` of a `put`.
+    pub(crate) fn annotation_data(
+        annotation: ObjectId,
+        doc: ObjectId,
+        nm: Option<&str>,
+    ) -> Map<String, Value> {
+        let mut data = json!({
+            "@context": ["http://www.w3.org/ns/anno.jsonld", { "aa": "https://staude.net/ns/amiscara-annotate/v1#" }],
+            "id": annotation.to_string(),
+            "type": "Annotation",
+            "motivation": "highlighting",
+            "created": "2026-11-20T14:03:11Z",
+            "creator": { "type": "Person", "aa:device": "urn:uuid:01937b00-0000-7000-8000-000000000001" },
+            "target": { "source": doc.to_string(), "selector": [{ "type": "FragmentSelector", "value": "page=12" }] },
+            "aa:style": { "kind": "highlight", "color": "#ffd400" },
+        });
+        if let Some(nm) = nm {
+            data["aa:pdf"] = json!({ "nm": nm, "origin": "app" });
+        }
+        object(data)
+    }
+
+    /// Id and `data` of the anchor of `annotation` in the file version `sha`.
+    pub(crate) fn anchor_data(annotation: ObjectId, sha: &str) -> (ObjectId, Map<String, Value>) {
+        let data = object(json!({
+            "annotation": annotation.to_string(),
+            "sha256": sha,
+            "page": 11,
+            "quads": [[72.5, 640.25, 231.75, 640.25, 72.5, 628.5, 231.75, 628.5]],
+            "chars": [1834, 1855],
+            "engine": "chromium/8165",
+            "source": "created",
+        }));
+        (Anchor::id_for(annotation, sha), data)
+    }
+
+    pub(crate) fn change(
+        op: Op,
+        t: ObjectType,
+        id: ObjectId,
+        data: Option<Map<String, Value>>,
+    ) -> Change {
+        let doc = matches!(t, ObjectType::Annotation | ObjectType::Anchor).then(doc);
+        Change {
+            op,
+            t,
+            id,
+            doc,
+            base: None,
+            data,
+        }
+    }
+
+    /// Writes logs of other devices into a library, as their stores would.
+    pub(crate) struct Writer {
+        pub(crate) device: DeviceId,
+        pub(crate) seq: u64,
+    }
+
+    impl Writer {
+        pub(crate) fn new(n: u8) -> Self {
+            Self {
+                device: device(n),
+                seq: 0,
+            }
+        }
+
+        pub(crate) fn line(&mut self, change: Change, millis: u64) -> LogLine {
+            self.seq += 1;
+            let line = LogLine {
+                v: FORMAT_VERSION,
+                seq: self.seq,
+                op: change.op,
+                t: change.t,
+                id: change.id,
+                doc: change.doc,
+                hlc: Hlc {
+                    millis,
+                    counter: 0,
+                    device: self.device,
+                },
+                base: change.base,
+                data: change.data,
+                extra: Map::new(),
+            };
+            line.validate().expect("valid line");
+            line
+        }
+
+        /// Appends the line of `change` at `millis` to the log of its month.
+        pub(crate) fn write(
+            &mut self,
+            files: &dyn LibraryFiles,
+            change: Change,
+            millis: u64,
+        ) -> LogLine {
+            let line = self.line(change, millis);
+            let mut text = line.encode();
+            text.push('\n');
+            files
+                .append(&log_path(self.device, &month_of(millis)), text.as_bytes())
+                .expect("append");
+            line
+        }
+    }
+}
