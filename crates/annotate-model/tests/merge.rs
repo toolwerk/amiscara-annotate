@@ -414,6 +414,8 @@ fn purge_ignores_earlier_and_later_lines() {
             .expect("put")
     );
     assert!(!tombstone.apply(&op(Op::Purge, at(25, 2))).expect("purge"));
+    // Also a line without the content the merge needs is ignored.
+    assert_eq!(tombstone.apply(&ann(Op::Add, at(26, 2), None)), Ok(false));
     assert!(tombstone.apply(&op(Op::Purge, at(18, 2))).expect("purge"));
     assert_eq!(tombstone.status(), ObjectStatus::Purged { at: at(18, 2) });
 
@@ -641,4 +643,36 @@ fn state_survives_writing_and_reading() {
     let back: ObjectState = serde_json::from_str(&text).expect("read");
     assert_eq!(back, state);
     assert_eq!(state.doc(), Some(id(DOC)));
+}
+
+#[test]
+fn a_tag_set_as_a_whole_is_removed_by_the_time_of_its_line() {
+    let state = merged(&[
+        put(at(10, 1), annotation("#FFD60A", &["klausur"], None)),
+        patch(at(20, 2), json!({ "aa:tags": ["statistik"] })),
+        remove(at(30, 1), "statistik", &[at(20, 2)]),
+        remove(at(31, 3), "klausur", &[at(10, 1)]),
+    ]);
+    assert!(state.tags().is_empty());
+
+    // The time of an add of another line does not remove it.
+    let kept = merged(&[
+        put(at(10, 1), annotation("#FFD60A", &["klausur"], None)),
+        remove(at(30, 1), "klausur", &[at(11, 1)]),
+    ]);
+    assert_eq!(kept.tags(), ["klausur"]);
+}
+
+#[test]
+fn an_earlier_version_arriving_after_a_replaced_later_one_stays_replaced() {
+    // Device 2 changed the note twice; its later version is already replaced by device
+    // 1. The earlier version of device 2 that arrives last must not come back.
+    let state = merged(&[
+        put(at(10, 1), annotation("#FFD60A", &[], Some("Erste"))),
+        note(at(20, 2), "iPad alt", &[at(10, 1)]),
+        note(at(25, 2), "iPad neu", &[at(10, 1)]),
+        note(at(30, 1), "Mac", &[at(25, 2)]),
+    ]);
+    assert!(state.other_versions().is_empty());
+    assert_eq!(field(&state, "body"), Some(body("Mac")));
 }

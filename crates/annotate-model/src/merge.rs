@@ -6,12 +6,14 @@
 //!
 //! - Every field is a register with the time (HLC) of the line that set it; the later
 //!   time wins (last writer wins per field). Same time, other value: the larger compact
-//!   JSON text wins. `null` in a `patch` removes the field.
+//!   JSON text wins, a removed field counts as smaller than any value. `null` in a
+//!   `patch` removes the field.
 //! - A `put` sets the object as a whole: fields with an earlier time than the latest
 //!   `put` count as removed.
 //! - `aa:tags` of an annotation is a set of elements, each with the time of the line
-//!   that added it (OR-Set). `add` adds one, `remove` removes the elements of a tag the
-//!   device has seen (`data.adds`), so the same tag set at the same time on another
+//!   that added it (OR-Set): the `add` line, or the `put` or `patch` that set the tags
+//!   as a whole. `add` adds one, `remove` removes the elements of a tag the device has
+//!   seen (`data.adds`), so the same tag set at the same time on another
 //!   device stays. `aa:tags` in a `put` or `patch` sets the set as a whole: elements
 //!   with an earlier time drop out.
 //! - `del` and `restore` are one register: the later time decides. A `patch` after
@@ -104,7 +106,7 @@ struct Register {
 
 impl Register {
     /// Whether this register wins against `other`: later time, on the same time the
-    /// larger compact JSON text.
+    /// larger compact JSON text, where a removed field is smaller than any value.
     fn wins_over(&self, other: &Self) -> bool {
         match self.hlc.cmp(&other.hlc) {
             std::cmp::Ordering::Greater => true,
@@ -292,6 +294,11 @@ impl ObjectState {
     pub fn apply(&mut self, line: &LogLine) -> Result<bool, MergeError> {
         self.check(&line.t, line.id)?;
         if !self.merges(&line.op) {
+            return Ok(false);
+        }
+        // After `purge` only an earlier `purge` still changes the tombstone; every other
+        // line is ignored, whatever its content.
+        if self.purged.is_some() && line.op != Op::Purge {
             return Ok(false);
         }
         let mut next = self.clone();
