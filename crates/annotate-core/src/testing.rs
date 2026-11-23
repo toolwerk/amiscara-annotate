@@ -159,6 +159,12 @@ pub(crate) fn pdfium_library() -> Result<PathBuf, Box<dyn Error>> {
 /// A PDF with one page per entry of `pages`, each showing its text in one line of
 /// Helvetica. Characters outside WinAnsi become `?`.
 pub(crate) fn text_pdf(pages: &[&str]) -> Vec<u8> {
+    text_pdf_with(pages, None, None)
+}
+
+/// [`text_pdf`] with a document id (`/ID`, first part `id` as bytes, second part fixed)
+/// and a text under `/AmiscaraDocID` in an info dictionary.
+pub(crate) fn text_pdf_with(pages: &[&str], id: Option<&[u8]>, embedded: Option<&str>) -> Vec<u8> {
     let count = pages.len();
     // Objects: 1 catalog, 2 pages, 3 font, then per page the page and its content.
     let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -197,17 +203,28 @@ pub(crate) fn text_pdf(pages: &[&str]) -> Vec<u8> {
         pdf.extend_from_slice(object);
         pdf.extend_from_slice(b"\nendobj\n");
     }
+    let mut trailer = String::new();
+    if let Some(embedded) = embedded {
+        offsets.push(pdf.len());
+        let mut info = format!("{} 0 obj\n<< /AmiscaraDocID (", objects.len() + 1).into_bytes();
+        info.extend(win_ansi(embedded));
+        info.extend_from_slice(b") >>\nendobj\n");
+        pdf.extend(info);
+        trailer.push_str(&format!(" /Info {} 0 R", objects.len() + 1));
+    }
+    if let Some(id) = id {
+        let first: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        trailer.push_str(&format!(" /ID [<{first}> <00ff>]"));
+    }
     let xref = pdf.len();
-    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
+    let size = offsets.len() + 1;
+    pdf.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").into_bytes());
     for offset in offsets {
         pdf.extend(format!("{offset:010} 00000 n \n").into_bytes());
     }
     pdf.extend(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .into_bytes(),
+        format!("trailer\n<< /Size {size} /Root 1 0 R{trailer} >>\nstartxref\n{xref}\n%%EOF\n")
+            .into_bytes(),
     );
     pdf
 }

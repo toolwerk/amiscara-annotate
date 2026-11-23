@@ -62,7 +62,7 @@ impl Session {
         LibraryIndex::open(self.index_worker()?, files, dir)
     }
 
-    fn index_worker(&self) -> Result<Arc<RenderWorker>, IndexError> {
+    pub(crate) fn index_worker(&self) -> Result<Arc<RenderWorker>, IndexError> {
         let mut worker = self
             .index_worker
             .lock()

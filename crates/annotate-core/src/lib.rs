@@ -3,6 +3,7 @@
 //! Runs unchanged on macOS, iOS, Linux, Windows and Android.
 
 pub mod catalog;
+pub mod documents;
 pub mod index;
 pub mod library;
 pub mod reading;
@@ -16,6 +17,7 @@ pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
 pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
+pub use documents::{DocumentError, DocumentPresence, document_facts, reconcile};
 pub use index::{
     CharRange, DocumentHits, IndexError, IndexStatus, LibraryIndex, LibrarySearchResult, PageHit,
 };
