@@ -1,24 +1,50 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ein Fenster: leer mit „PDF öffnen“ oder das Dokument als Kachelansicht mit
+/// Ein Fenster: ohne Dokument die Bibliothek, sonst das Dokument als Kachelansicht mit
 /// Seitenleiste.
 struct ContentView: View {
     @State private var model = DocumentModel()
+    @State private var library = LibraryModel.shared
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
+    /// Was der Dateidialog wählt. Bleibt nach dem Schließen stehen: SwiftUI setzt
+    /// `showImporter` zurück, bevor es das Ergebnis meldet.
+    @State private var importTarget = Importing.pdf
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
     @State private var password = ""
+
+    private enum Importing: Equatable {
+        case pdf
+        case newLibrary
+        /// Neuer Ordner für die Bibliothek mit dieser Kennung.
+        case folder(String)
+    }
 
     /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
     private var theme: PageTheme { themes.theme(for: model.filePath) }
 
     var body: some View {
         frame
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf]) { result in
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: importTarget == .pdf ? [.pdf] : [.folder]
+            ) { result in
                 guard case .success(let url) = result else { return }
-                Task { await model.open(url) }
+                imported(url, for: importTarget)
+            }
+            .alert(
+                "Bibliothek",
+                isPresented: Binding(
+                    get: { library.message != nil },
+                    set: { if !$0 { library.message = nil } }),
+                presenting: library.message
+            ) { _ in
+                Button("OK") { library.message = nil }
+            } message: { message in
+                Text(message)
             }
             .alert(
                 "Das PDF lässt sich nicht öffnen",
@@ -47,18 +73,27 @@ struct ContentView: View {
                 Text(verbatim: url.absoluteString)
             }
             .focusedSceneValue(
-                \.openPDF, model.sessionError == nil ? OpenPDFAction { showImporter = true } : nil
+                \.openPDF, model.sessionError == nil ? OpenPDFAction { choose(.pdf) } : nil
             )
+            .focusedSceneValue(\.libraryCommands, libraryCommands)
             .focusedSceneValue(\.viewCommands, viewActions)
             .focusedSceneValue(\.navigationCommands, navigationActions)
             .preferredColorScheme(theme.colorScheme)
             .onChange(of: theme.tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { library.refreshAll() }
+            }
+            .onAppear {
+                let library = library
+                model.onOpened = { url in library.noteOpened(file: url) }
+            }
             .onDisappear { model.close() }
     }
 
-    /// Mit Dokument Seitenleiste und Ansicht, ohne nur die Ansicht.
+    /// Mit Dokument Seitenleiste und Ansicht, ohne die Bibliothek; startet der Kern nicht,
+    /// nur die Meldung.
     @ViewBuilder private var frame: some View {
         if model.sessionError == nil, let document = model.document {
             NavigationSplitView {
@@ -67,8 +102,79 @@ struct ContentView: View {
             } detail: {
                 window
             }
-        } else {
+        } else if model.sessionError != nil {
             NavigationStack { window }
+        } else {
+            LibraryView(library: library, actions: libraryActions)
+                .alert(
+                    Text("„\(model.passwordPrompt?.fileName ?? "")“ ist geschützt"),
+                    isPresented: Binding(get: { model.passwordPrompt != nil }, set: { _ in }),
+                    presenting: model.passwordPrompt
+                ) { _ in
+                    passwordButtons
+                } message: { prompt in
+                    passwordMessage(prompt)
+                }
+                .onChange(of: model.passwordPrompt) { password = "" }
+        }
+    }
+
+    // MARK: Bibliothek
+
+    private func choose(_ target: Importing) {
+        importTarget = target
+        showImporter = true
+    }
+
+    private var libraryActions: LibraryActions {
+        LibraryActions(
+            open: { item in open(item) },
+            openPDF: { choose(.pdf) },
+            addLibrary: { choose(.newLibrary) },
+            rechoose: { id in choose(.folder(id)) })
+    }
+
+    private var libraryCommands: LibraryCommandActions? {
+        guard library.shelfError == nil else { return nil }
+        let library = library
+        return LibraryCommandActions(
+            addLibrary: { choose(.newLibrary) },
+            refresh: { library.refreshAll() })
+    }
+
+    private func imported(_ url: URL, for target: Importing) {
+        switch target {
+        case .pdf:
+            Task { await model.open(url) }
+        case .newLibrary:
+            library.addLibrary(url)
+        case .folder(let id):
+            library.rechoose(id, folder: url)
+        }
+    }
+
+    /// Öffnet einen Eintrag der Bibliothek; Fehlendes und nicht Geladenes mit Meldung.
+    /// „Zuletzt“ merkt `DocumentModel.onOpened`, sobald das Dokument wirklich offen ist.
+    private func open(_ item: CatalogItem) {
+        switch item.source {
+        case .missing:
+            library.message = String(localized: "Die Datei gibt es nicht mehr.")
+        case .document:
+            guard item.document.isLocal else {
+                library.message = String(localized: "Die Datei liegt noch nicht auf diesem Gerät.")
+                return
+            }
+            guard let url = library.url(of: item) else {
+                library.message = String(localized: "Die Bibliothek ist nicht erreichbar.")
+                return
+            }
+            Task { await model.open(url) }
+        case .single(let bookmark):
+            guard let url = try? FolderBookmark.resolve(bookmark).url else {
+                library.message = String(localized: "Die Datei gibt es nicht mehr.")
+                return
+            }
+            Task { await model.open(url) }
         }
     }
 
@@ -87,22 +193,31 @@ struct ContentView: View {
                 isPresented: Binding(get: { model.passwordPrompt != nil }, set: { _ in }),
                 presenting: model.passwordPrompt
             ) { _ in
-                SecureField("Passwort", text: $password)
-                Button("Abbrechen", role: .cancel) {
-                    password = ""
-                    model.cancelPassword()
-                }
-                Button("Öffnen und merken") { submitPassword(remember: true) }
-                    .disabled(password.isEmpty)
-                Button("Öffnen") { submitPassword(remember: false) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(password.isEmpty)
+                passwordButtons
             } message: { prompt in
-                prompt.wrong
-                    ? Text("Das Passwort ist falsch. Versuche es noch einmal.")
-                    : Text("Gib das Passwort ein, um das PDF zu öffnen.")
+                passwordMessage(prompt)
             }
             .onChange(of: model.passwordPrompt) { password = "" }
+    }
+
+    /// Knöpfe der Passwortabfrage, im Dokument wie in der Bibliothek.
+    @ViewBuilder private var passwordButtons: some View {
+        SecureField("Passwort", text: $password)
+        Button("Abbrechen", role: .cancel) {
+            password = ""
+            model.cancelPassword()
+        }
+        Button("Öffnen und merken") { submitPassword(remember: true) }
+            .disabled(password.isEmpty)
+        Button("Öffnen") { submitPassword(remember: false) }
+            .keyboardShortcut(.defaultAction)
+            .disabled(password.isEmpty)
+    }
+
+    private func passwordMessage(_ prompt: PasswordPrompt) -> Text {
+        prompt.wrong
+            ? Text("Das Passwort ist falsch. Versuche es noch einmal.")
+            : Text("Gib das Passwort ein, um das PDF zu öffnen.")
     }
 
     private func submitPassword(remember: Bool) {
@@ -134,13 +249,6 @@ struct ContentView: View {
                 queue: model.renderQueue
             )
             .ignoresSafeArea(edges: .bottom)
-        } else {
-            ContentUnavailableView {
-                Label("Kein PDF geöffnet", systemImage: "doc")
-            } actions: {
-                Button("PDF öffnen") { showImporter = true }
-                    .buttonStyle(.borderedProminent)
-            }
         }
     }
 
@@ -173,6 +281,12 @@ struct ContentView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.document != nil {
             ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    model.close()
+                } label: {
+                    Label("Bibliothek", systemImage: "books.vertical")
+                }
+                .help("Zurück zur Bibliothek")
                 Button {
                     model.goBack()
                 } label: {
@@ -230,7 +344,7 @@ struct ContentView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
-                showImporter = true
+                choose(.pdf)
             } label: {
                 Label("Öffnen", systemImage: "folder")
             }

@@ -78,6 +78,9 @@ final class DocumentModel {
     }
 
     @ObservationIgnored private var navigationCount = 0
+    /// Meldet jede Datei, die das Fenster jetzt zeigt, auch nach der Abfrage des Passworts;
+    /// die Bibliothek merkt sie in „Zuletzt“.
+    @ObservationIgnored var onOpened: ((URL) -> Void)?
 
     init(
         session: Result<CoreSession, CoreError> = CoreSession.shared,
@@ -261,6 +264,7 @@ final class DocumentModel {
         thumbnails.setDocument(document)
         // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
         settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
+        onOpened?(url)
     }
 
     private func releasePending() {
@@ -338,7 +342,7 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
-    /// Fenster schließt: Dokument und Dateizugriff freigeben.
+    /// Zurück zur Bibliothek oder Fenster schließt: Dokument und Dateizugriff freigeben.
     func close() {
         opening += 1
         document = nil

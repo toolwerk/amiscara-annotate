@@ -8,6 +8,7 @@ struct AmiscaraAnnotateApp: App {
         }
         .commands {
             OpenCommands()
+            LibraryCommands()
             SidebarCommands()
             ViewCommands()
             GoCommands()
@@ -26,6 +27,28 @@ struct OpenCommands: Commands {
                 .disabled(openPDF == nil)
         }
     }
+}
+
+/// „Bibliothek hinzufügen…“ (⇧⌘O) und „Bibliotheken neu einlesen“ (⌘R) im Menü Ablage.
+struct LibraryCommands: Commands {
+    @FocusedValue(\.libraryCommands) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Bibliothek hinzufügen…") { actions?.addLibrary() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Button("Bibliotheken neu einlesen") { actions?.refresh() }
+                .keyboardShortcut("r")
+                .disabled(actions == nil)
+        }
+    }
+}
+
+/// Befehle der Bibliothek für das Fenster im Vordergrund.
+struct LibraryCommandActions {
+    let addLibrary: () -> Void
+    let refresh: () -> Void
 }
 
 /// Menü „Darstellung“: Ansicht und Zoom des Fensters im Vordergrund, ohne Dokument aus.
@@ -66,4 +89,5 @@ extension FocusedValues {
     @Entry var openPDF: OpenPDFAction?
     @Entry var viewCommands: ViewActions?
     @Entry var navigationCommands: NavigationActions?
+    @Entry var libraryCommands: LibraryCommandActions?
 }
