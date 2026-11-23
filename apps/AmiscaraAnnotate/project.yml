@@ -92,7 +92,8 @@ targets:
     # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange, Miniaturen,
     # Inhaltsverzeichnis, Erscheinungsbild, Lesestelle, Tabs und Öffnen, gerendert und
     # geöffnet von Attrappen (TileRenderer, DocumentOpener), dazu die Ablage gemerkter
-    # Passwörter im Schlüsselbund, das Einlesen eines Bibliotheksordners und Bookmarks.
+    # Passwörter im Schlüsselbund, das Einlesen eines Bibliotheksordners, Bookmarks, das
+    # Modell der Bibliothek und die Titelseiten (Regal, Katalog und Rendern als Attrappen).
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -114,6 +115,9 @@ targets:
       - path: AmiscaraAnnotate/Document/DocumentOpener.swift
       - path: AmiscaraAnnotate/Library/FolderScanner.swift
       - path: AmiscaraAnnotate/Library/FolderBookmark.swift
+      - path: AmiscaraAnnotate/Library/LibraryTypes.swift
+      - path: AmiscaraAnnotate/Library/LibraryModel.swift
+      - path: AmiscaraAnnotate/Library/ThumbnailCache.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

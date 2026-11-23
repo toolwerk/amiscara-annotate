@@ -24,8 +24,6 @@ struct ThumbnailRequest: Sendable {
 
 @MainActor
 final class ThumbnailCache {
-    static let shared = ThumbnailCache()
-
     /// Längere Kante einer Titelseite in Pixeln.
     nonisolated static let edge = 320
     /// So viele Titelseiten bleiben im Speicher.
@@ -52,17 +50,10 @@ final class ThumbnailCache {
 
     init(
         folder: URL? = AppFolders.caches?.appendingPathComponent("thumbnails", isDirectory: true),
-        render: (@Sendable (URL) async throws -> CGImage)? = nil
+        render: @escaping @Sendable (URL) async throws -> CGImage
     ) {
         self.folder = folder
-        let edge = Self.edge
-        self.render =
-            render ?? { url in
-                switch CoreSession.shared {
-                case .success(let session): try await session.thumbnail(url: url, maxEdge: edge)
-                case .failure(let error): throw error
-                }
-            }
+        self.render = render
     }
 
     /// Die Titelseite für `request`, sobald sie da ist; `nil`, wenn sie scheitert oder die

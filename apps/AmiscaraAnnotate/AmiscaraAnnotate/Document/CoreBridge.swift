@@ -331,9 +331,9 @@ final class CoreReadingStore: ReadingPlaceStore {
 // MARK: Bibliothek
 
 /// Katalog einer Bibliothek: PDFs, Ordner und Sortierung aus dem Kern.
-enum CoreCatalog {
+struct CoreCatalog: LibraryCatalog {
     /// Die PDFs der eingelesenen Dateien, ohne Begleitordner, Versteckte und Nicht-PDFs.
-    static func documents(_ files: [ScannedFile]) -> [LibraryDocument] {
+    func documents(_ files: [ScannedFile]) -> [LibraryDocument] {
         catalogDocuments(
             files: files.map {
                 FileEntry(
@@ -344,14 +344,14 @@ enum CoreCatalog {
     }
 
     /// Die Ordner mit PDFs, sortiert wie ein Baum.
-    static func folders(_ documents: [LibraryDocument]) -> [LibraryFolder] {
+    func folders(_ documents: [LibraryDocument]) -> [LibraryFolder] {
         catalogFolders(documents: documents.map(Self.entry)).map {
             LibraryFolder(path: $0.path, name: $0.name, depth: Int($0.depth), count: Int($0.count))
         }
     }
 
     /// `documents` sortiert; `lastOpened` ordnet einem Pfad die Zeit des letzten Öffnens zu.
-    static func sort(
+    func sort(
         _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
         lastOpened: [String: UInt64]
     ) -> [LibraryDocument] {
@@ -388,7 +388,7 @@ enum CoreCatalog {
 /// Bibliotheken, Favoriten und „Zuletzt“ dieses Geräts im Datenordner der App.
 /// Jeder Aufruf liest oder schreibt kleine Dateien und läuft auf dem Main Actor.
 @MainActor
-final class CoreShelf {
+final class CoreShelf: ShelfStore {
     private let shelf: AnnotateShelf
 
     /// Liest das Regal aus `folder`, dem Datenordner der App.
@@ -477,6 +477,33 @@ final class CoreShelf {
         case .Nested(let name): return .nested(name)
         case .UnknownLibrary: return .unknownLibrary
         case .Io(let detail): return .io(detail)
+        }
+    }
+}
+
+extension LibraryModel {
+    /// Die Bibliotheken der App, ein Modell für alle Fenster.
+    static let shared: LibraryModel = {
+        let shelf: Result<any ShelfStore, ShelfFailure>
+        if let folder = AppFolders.data {
+            do throws(ShelfFailure) {
+                shelf = .success(try CoreShelf(folder: folder))
+            } catch {
+                shelf = .failure(error)
+            }
+        } else {
+            shelf = .failure(.noDataFolder)
+        }
+        return LibraryModel(shelf: shelf, catalog: CoreCatalog())
+    }()
+}
+
+extension ThumbnailCache {
+    /// Titelseiten der App, gerendert vom Kern.
+    static let shared = ThumbnailCache { url in
+        switch CoreSession.shared {
+        case .success(let session): try await session.thumbnail(url: url, maxEdge: ThumbnailCache.edge)
+        case .failure(let error): throw error
         }
     }
 }

@@ -84,9 +84,13 @@ enum ShelfFailure: Error, Equatable {
     case nested(String)
     case unknownLibrary
     case io(String)
+    /// Die App hat keinen Datenordner.
+    case noDataFolder
 
     var message: String {
         switch self {
+        case .noDataFolder:
+            String(localized: "Der Datenordner der App fehlt.")
         case .newerFormat:
             String(localized: "Die Liste der Bibliotheken stammt von einer neueren Version der App.")
         case .alreadyKnown:
@@ -99,4 +103,30 @@ enum ShelfFailure: Error, Equatable {
             String(localized: "Die Liste der Bibliotheken, Favoriten und „Zuletzt“ lässt sich nicht lesen oder speichern: \(detail)")
         }
     }
+}
+
+/// Bibliotheken, Favoriten und „Zuletzt“ dieses Geräts; in der App `CoreShelf` aus dem
+/// Kern, in den Tests eine Attrappe.
+@MainActor
+protocol ShelfStore: AnyObject {
+    func libraries() throws(ShelfFailure) -> [ShelfLibrary]
+    func addLibrary(id: String, name: String, path: String, bookmark: Data) throws(ShelfFailure)
+    func updateLibrary(id: String, path: String, bookmark: Data) throws(ShelfFailure)
+    func removeLibrary(id: String) throws(ShelfFailure)
+    func setFavorite(library: String, path: String, _ favorite: Bool) throws(ShelfFailure)
+    func favorites() throws(ShelfFailure) -> [ShelfFavorite]
+    func noteOpened(_ recent: ShelfRecent) throws(ShelfFailure)
+    func recent() throws(ShelfFailure) -> [ShelfRecent]
+    func lastOpened(library: String) throws(ShelfFailure) -> [String: UInt64]
+}
+
+/// Katalog einer Bibliothek: PDFs, Ordner und Sortierung; in der App `CoreCatalog` aus dem
+/// Kern, in den Tests eine Attrappe.
+protocol LibraryCatalog: Sendable {
+    func documents(_ files: [ScannedFile]) -> [LibraryDocument]
+    func folders(_ documents: [LibraryDocument]) -> [LibraryFolder]
+    func sort(
+        _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
+        lastOpened: [String: UInt64]
+    ) -> [LibraryDocument]
 }
