@@ -798,6 +798,56 @@ mod tests {
         Ok(())
     }
 
+    /// Test PDF from `tests/fixtures` (see the README there).
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// Pixel (50, 50) lies in the black left half of every fixture.
+    fn assert_fixture_page(engine: &PdfiumEngine, id: DocumentId) -> TestResult {
+        assert_eq!(engine.page_count(id)?, 1);
+        let tile = full_page(engine, id, 0, 1.0)?;
+        let dark = pixel(&tile, 50, 50);
+        assert!(dark[..3].iter().all(|&c| c < 32), "not dark: {dark:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn opens_encrypted_documents() -> TestResult {
+        let mut engine = engine()?;
+        for (name, password) in [("aes256.pdf", "geheim"), ("rc4-128.pdf", "Schlüssel")] {
+            let bytes = std::fs::read(fixture(name))?;
+            for wrong in [None, Some("falsch")] {
+                let result = engine.open_bytes(bytes.clone(), wrong);
+                assert!(
+                    matches!(result, Err(EngineError::Password)),
+                    "{name} with {wrong:?}: {result:?}"
+                );
+            }
+            let id = engine.open_bytes(bytes, Some(password))?;
+            assert_fixture_page(&engine, id)?;
+            engine.close(id)?;
+        }
+
+        // Only restricted rights: opens without a password.
+        let id = engine.open_bytes(std::fs::read(fixture("owner-only.pdf"))?, None)?;
+        assert_fixture_page(&engine, id)?;
+        engine.close(id)?;
+
+        // From a file: the password goes the same way.
+        let path = fixture("aes256.pdf");
+        assert!(matches!(
+            engine.open_file(&path, None),
+            Err(EngineError::Password)
+        ));
+        let id = engine.open_file(&path, Some("geheim"))?;
+        assert_fixture_page(&engine, id)?;
+        engine.close(id)?;
+        Ok(())
+    }
+
     #[test]
     fn neighbouring_tiles_match_full_render() -> TestResult {
         let (engine, id) = open_sample()?;

@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "„%@“ ist geschützt" : {
+
+    },
+    "Abbrechen" : {
+
+    },
     "Amiscara Annotate" : {
       "shouldTranslate" : false
     },
@@ -10,10 +16,16 @@
     "Das Inhaltsverzeichnis lässt sich nicht lesen." : {
 
     },
+    "Das PDF ist mit einem Passwort geschützt." : {
+
+    },
     "Das PDF lässt sich nicht öffnen" : {
 
     },
     "Das PDF lässt sich nicht öffnen: %@" : {
+
+    },
+    "Das Passwort ist falsch. Versuche es noch einmal." : {
 
     },
     "Deckblatt einzeln" : {
@@ -46,6 +58,9 @@
     "Ganze Seite" : {
 
     },
+    "Gib das Passwort ein, um das PDF zu öffnen." : {
+
+    },
     "Hell" : {
 
     },
@@ -76,6 +91,9 @@
     "Öffnen" : {
 
     },
+    "Öffnen und merken" : {
+
+    },
     "Öffnen…" : {
 
     },
@@ -94,7 +112,7 @@
     "PDF-Engine nicht verfügbar" : {
 
     },
-    "PDFs mit Passwort werden noch nicht unterstützt." : {
+    "Passwort" : {
 
     },
     "Seite %lld" : {

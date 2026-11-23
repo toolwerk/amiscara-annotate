@@ -1,0 +1,2 @@
+# Testdateien byteweise, sonst verschiebt eine Zeilenende-Umwandlung die Offsets.
+*.pdf binary
