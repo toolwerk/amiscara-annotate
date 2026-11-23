@@ -1,6 +1,6 @@
 # Amiscara Annotate: Datenkonzept
 
-Version 0.2, Stand 2026-11-21.
+Version 0.2, Stand 2026-11-23.
 
 Dieses Konzept beschreibt, welche Daten Amiscara Annotate speichert, in
 welchem Format, wo sie liegen, wie sie zwischen Geräten synchronisieren und wann
@@ -100,36 +100,87 @@ schreiben.
 ### 5.1 Format
 
 Jede Annotation ist eine W3C Web Annotation (Web Annotation Data Model) mit
-eigenen Feldern im Namensraum `aa:` für das, was der Standard nicht abdeckt.
+eigenen Feldern im Namensraum `aa:` für das, was der Standard nicht abdeckt. Das
+Beispiel ist vollständig und liegt als Testbeispiel in
+`crates/annotate-model/tests/fixtures/annotation-5-1.json`; das JSON-Schema steht
+in `schema/v1/annotation.schema.json` (Abschnitt 16).
 
 ```json
 {
-  "@context": ["http://www.w3.org/ns/anno.jsonld",
-               {"aa": "https://staude.net/ns/amiscara-annotate/v1#"}],
+  "@context": [
+    "http://www.w3.org/ns/anno.jsonld",
+    {
+      "aa": "https://staude.net/ns/amiscara-annotate/v1#"
+    }
+  ],
   "id": "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
   "type": "Annotation",
   "motivation": "highlighting",
   "created": "2026-11-20T14:03:11Z",
   "modified": "2026-11-20T14:05:42Z",
-  "creator": {"type": "Person", "name": "Frank", "aa:device": "urn:uuid:01937b00-…"},
+  "creator": {
+    "type": "Person",
+    "name": "Frank",
+    "aa:device": "urn:uuid:01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"
+  },
   "body": [
-    {"type": "TextualBody", "format": "text/markdown", "purpose": "commenting",
-     "value": "Gilt nur für **unabhängige** Stichproben."}
+    {
+      "type": "TextualBody",
+      "format": "text/markdown",
+      "purpose": "commenting",
+      "value": "Gilt nur für **unabhängige** Stichproben."
+    }
   ],
-  "aa:tags": ["klausur"],
+  "aa:tags": [
+    "klausur"
+  ],
   "target": {
-    "source": "urn:uuid:01937c1d-0000-7000-8000-000000000001",
+    "source": "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b",
     "selector": [
-      {"type": "FragmentSelector", "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
-       "value": "page=12"},
-      {"type": "TextQuoteSelector", "exact": "Varianz der Differenz",
-       "prefix": "berechnet man die ", "suffix": " zweier Mittelwerte"}
+      {
+        "type": "FragmentSelector",
+        "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
+        "value": "page=12"
+      },
+      {
+        "type": "TextQuoteSelector",
+        "exact": "Varianz der Differenz",
+        "prefix": "berechnet man die ",
+        "suffix": " zweier Mittelwerte"
+      }
     ]
   },
-  "aa:style": {"kind": "highlight", "color": "#FFD60A", "opacity": 0.4},
-  "aa:pdf": {"nm": "aa-01937c1e7a2b", "origin": "app"}
+  "aa:style": {
+    "kind": "highlight",
+    "color": "#FFD60A",
+    "opacity": 0.4
+  },
+  "aa:pdf": {
+    "nm": "aa-01937c1e7a2b",
+    "origin": "app"
+  }
 }
 ```
+
+| Feld | Pflicht | Inhalt |
+|---|---|---|
+| `@context` | ja | W3C-Kontext `http://www.w3.org/ns/anno.jsonld`, als Text oder in einer Liste, normalerweise mit dem Präfix `aa` |
+| `id` | ja | Kennung der Annotation als `urn:uuid:`, gleich `id` der Logzeile |
+| `type` | ja | immer `Annotation` |
+| `motivation` | ja | `highlighting`, `commenting`, `bookmarking` oder `linking` (5.3) |
+| `created`, `modified` | `created` ja | Zeit in UTC als `JJJJ-MM-TTTHH:MM:SSZ`, Sekundenbruchteile erlaubt |
+| `creator` | ja | `aa:device` (Gerätekennung als `urn:uuid:`), dazu `type` und `name` |
+| `body` | nein | Liste, Notiz als `TextualBody` in Markdown, höchstens 100.000 Zeichen je `value` |
+| `aa:tags` | nein | Liste ohne leere Einträge und ohne Doppelte |
+| `target` | ja | `source` (Dokument-Kennung, gleich `doc` der Logzeile) und `selector` als Liste: `FragmentSelector` mit `page=<n>` ab 1, `TextQuoteSelector` mit `exact` (nicht leer), `prefix`, `suffix` |
+| `aa:style` | ja | `kind` (5.3), `color` als `#RRGGBB`, `opacity` von 0 bis 1. Ein Feld beim Zusammenführen (6.3) |
+| `aa:pdf` | nein | `nm` (Wert für `/NM`) und `origin` (`app` oder `pdf`) |
+| `generator` | nein | Anbieter oder Agent und Modell eines angenommenen Vorschlags (W3C) |
+
+Unbekannte Felder, Motivationen, Arten und Selektoren einer neueren Version
+nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
+Geometrie von Notiz, Textfeld, Formen, Freihand und Stempel kommt als neue
+optionale Felder hinzu (#28, #29), ohne neue Formatversion.
 
 - **Quellen-Kennung** ist die Dokument-Kennung aus Abschnitt 4.
 - **Tags** stehen in `aa:tags` als Menge, nicht als einzelne Einträge im `body`. Im W3C-Export werden sie zu `TextualBody` mit `purpose: tagging`.
@@ -140,16 +191,31 @@ eigenen Feldern im Namensraum `aa:` für das, was der Standard nicht abdeckt.
 
 Die genaue Lage einer Markierung hängt an der Fassung der Datei und an der
 Textextraktion der Engine. Sie steht deshalb nicht in der Annotation, sondern in
-eigenen Objekten vom Typ `anchor`, je Annotation und Fassung:
+eigenen Objekten vom Typ `anchor`, je Annotation und Fassung (Schema
+`schema/v1/anchor.schema.json`):
 
 | Feld | Inhalt |
 |---|---|
-| Annotation, Fassung (SHA-256) | wofür der Anker gilt |
-| Seite | Seitenindex in dieser Fassung |
-| Vierecke | in PDF-Punkten im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung), wie im PDF selbst |
-| Zeichenposition | Anfang und Ende im Seitentext |
-| Engine-Version | mit welcher PDFium-Version berechnet |
-| Quelle | `created` (beim Markieren) oder `reanchored` (Neu-Verankerung) |
+| `annotation` | Kennung der Annotation, für die der Anker gilt |
+| `sha256` | SHA-256 der Fassung, 64 Hex-Zeichen klein |
+| `page` | Seitenindex in dieser Fassung, ab 0 |
+| `quads` | Vierecke als PDF-QuadPoints `[x1, y1, x2, y2, x3, y3, x4, y4]`, mindestens eins, in PDF-Punkten im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung), wie im PDF selbst |
+| `chars` | Anfang und Ende (ausschließlich) im Seitentext der Engine, Anfang nicht nach Ende |
+| `engine` | mit welcher Engine-Version berechnet, etwa `chromium/8165` für PDFium |
+| `source` | `created` (beim Markieren) oder `reanchored` (Neu-Verankerung) |
+
+```json
+{"annotation":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
+ "sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+ "page":11,"quads":[[72.5,640.25,231.75,640.25,72.5,628.5,231.75,628.5]],
+ "chars":[1834,1855],"engine":"chromium/8165","source":"created"}
+```
+
+Die Kennung eines Ankers wird berechnet, nicht zufällig vergeben: UUIDv5 im
+Namensraum `c6eeeb3a-6048-40b2-87ff-6b940575c3a0` aus
+`<UUID der Annotation, klein>:<sha256>`, für das Beispiel
+`urn:uuid:5e3cd6e6-95e0-56b0-bc29-a3dce8db68ad`. Zwei Geräte, die denselben Anker
+berechnen, schreiben so dasselbe Objekt statt zwei.
 
 Angezeigt wird der Anker, der zur lokal vorhandenen Fassung passt. Fehlt er,
 berechnet das Gerät ihn aus Zitat und Kontext und schreibt ihn als neue
@@ -207,22 +273,36 @@ ab dann dort weiter. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
 
 ### 6.2 Logzeile
 
-Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung:
+Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung. Das Beispiel
+ändert Farbe und Zeit der Annotation aus 5.1 und liegt mit weiteren Beispielen in
+`crates/annotate-model/tests/fixtures/valid/`:
 
 ```json
-{"v":1,"seq":4711,"op":"patch","t":"annotation","id":"urn:uuid:…","doc":"urn:uuid:…",
- "hlc":[1763647542118,3,"01937b00-…"],"data":{…},"crc":"8f3a1c2e"}
+{"v":1,"seq":4713,"op":"patch","t":"annotation","id":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f","doc":"urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b","hlc":[1795183542000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"data":{"modified":"2026-11-20T14:05:42Z","aa:style":{"kind":"highlight","color":"#34C759","opacity":0.4}},"crc":"dd5f35a2"}
 ```
 
 | Feld | Bedeutung |
 |---|---|
-| `v` | Formatversion der Zeile |
-| `seq` | fortlaufende Nummer je Gerät |
+| `v` | Formatversion der Zeile, derzeit 1 (Abschnitt 16) |
+| `seq` | fortlaufende Nummer je Gerät, ab 1 |
 | `op` | `put` (Objekt anlegen oder ganz setzen), `patch` (einzelne Felder), `del` (in den Papierkorb), `restore` (aus dem Papierkorb), `purge` (endgültig löschen), `add` und `remove` (Element einer Menge) |
 | `t` | Typ: `library`, `device`, `document`, `annotation`, `anchor`, `readpos`, `excerpt`, `project`, `node`, `edge`, `card`, `review`, `suggestion`, `embed` |
-| `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments |
-| `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden, Zähler, Gerätekennung. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr |
-| `crc` | CRC-32 der Zeile ohne dieses Feld |
+| `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments, je als `urn:uuid:`; `doc` ist Pflicht bei `annotation` und `anchor` |
+| `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden (höchstens 2^53 - 1, damit jedes JSON-Werkzeug sie genau liest), Zähler, Gerätekennung ohne `urn:uuid:`. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr |
+| `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` das Element (Inhalt mit dem Zusammenführen, #22); fehlt bei `del`, `restore` und `purge` |
+| `crc` | Prüfsumme, immer das letzte Feld |
+
+Die Felder stehen in dieser Reihenfolge, kompakt ohne Leerzeichen, danach
+unbekannte Felder einer neueren Version und zuletzt `crc`. Die Prüfsumme ist
+CRC-32 wie bei ZIP über den Text der Zeile genau so, wie er in der Datei steht,
+nur ohne `,"crc":"…"`, geschrieben als acht Hex-Zeichen klein. Wer prüft, nimmt
+den Text vor `,"crc"`, hängt `}` an und rechnet darüber. Geprüft wird also nie
+eine neu erzeugte Zeile, sodass Zeilen neuerer Versionen mit unbekannten Feldern
+gültig bleiben. Eine Zeile ist höchstens 1 MB (1.048.576 Byte) lang und hat kein
+Zeilenende in sich.
+
+Unbekannte Operationen und Typen einer neueren Version sind kein Fehler: Die App
+liest die Zeile, wendet sie nicht an und lässt sie stehen.
 
 Zeilen mit einer Zeit mehr als 24 Stunden in der Zukunft (bezogen auf die Uhr
 des lesenden Geräts) werden nicht angewendet, sondern in Quarantäne gelegt
@@ -391,7 +471,7 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 ## 14. Sicherheit
 
 - **PDFs sind nicht vertrauenswürdig.** Gerendert wird mit der Engine im Kern, JavaScript in PDFs wird nie ausgeführt, Formularberechnungen nur in einer eingeschränkten Teilmenge ab V1. Auf dem Mac läuft das Rendern ab V1.5 in einem eigenen XPC-Dienst ohne Netz- und Dateizugriff. Das Trait der Engine ist von Anfang an so geschnitten, dass es über eine Prozessgrenze passt (keine Zeiger, Kacheln als Bytes).
-- **Bibliotheksordner sind nicht vertrauenswürdig** (geteilte Ordner). Logzeilen werden gegen ein Schema geprüft, Größen begrenzt (Zeile 1 MB, Notiz 100.000 Zeichen), Pfade in `assets/` nur als Hash-Name, nie mit `/` oder `..`.
+- **Bibliotheksordner sind nicht vertrauenswürdig** (geteilte Ordner). Logzeilen prüft der Leser der App nach den Regeln des Schemas (Abschnitt 16), Größen begrenzt (Zeile 1 MB, Notiz 100.000 Zeichen), Pfade in `assets/` nur als Hash-Name, nie mit `/` oder `..`.
 - **Text aus PDFs und Notizen kann Anweisungen an Agenten enthalten.** Agenten bekommen ihn als Daten gekennzeichnet, und alles, was ein Agent anlegt, ist ein Vorschlag.
 - **Geheimnisse** nur im Schlüsselbund bzw. Secret Store, nie in Bibliothek, Logs oder `settings.toml`.
 
@@ -411,7 +491,17 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 
 `library.json` trägt die Formatversion der Bibliothek, jede Logzeile ihre
 eigene. Neue Felder sind immer optional, ältere Apps ignorieren unbekannte
-Felder und Typen und lassen sie beim Weiterschreiben unberührt. Eine neue
+Felder, Typen, Operationen und Arten und lassen sie beim Weiterschreiben
+unberührt. Solange nur Felder hinzukommen, bleibt die Formatversion 1.
+
+Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
+`logline.schema.json` für die Zeile, `annotation.schema.json` und
+`anchor.schema.json` für den Inhalt von `put`. Die Kennungen (`$id`) beginnen mit
+`https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
+eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
+Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,
+Prüfsumme, die Gleichheit von `id` und `doc` mit `data` und die Kennung des
+Ankers. Eine neue
 Hauptversion des Formats gibt es nur mit Migration, und eine ältere App, die
 eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen. Das
 Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
