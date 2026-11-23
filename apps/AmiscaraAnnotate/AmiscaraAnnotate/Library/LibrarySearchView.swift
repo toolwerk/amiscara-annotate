@@ -127,33 +127,31 @@ struct LibrarySearchView: View {
     }
 
     private func list(_ outcome: LibrarySearchModel.Outcome, wide: Bool) -> some View {
-        ScrollViewReader { _ in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(outcome.groups) { group in
-                        groupView(group, wide: wide)
-                    }
-                    let more = outcome.documentCount - outcome.groups.count
-                    if more > 0 {
-                        Button(more == 1
-                            ? String(localized: "1 weiteres Dokument anzeigen")
-                            : String(localized: "\(more) weitere Dokumente anzeigen")
-                        ) {
-                            search.showMoreDocuments()
-                        }
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, 8)
-                    }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(outcome.groups) { group in
+                    groupView(group, wide: wide)
                 }
-                .padding(12)
+                let more = outcome.documentCount - outcome.groups.count
+                if more > 0 {
+                    Button(more == 1
+                        ? String(localized: "1 weiteres Dokument anzeigen")
+                        : String(localized: "\(more) weitere Dokumente anzeigen")
+                    ) {
+                        search.showMoreDocuments()
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.vertical, 8)
+                }
             }
-            .focusable()
-            .focused($focused)
-            .focusEffectDisabled()
-            .onKeyPress(.return) {
-                openChosen()
-                return .handled
-            }
+            .padding(12)
+        }
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(.return) {
+            openChosen()
+            return .handled
         }
     }
 
