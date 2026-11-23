@@ -684,3 +684,48 @@ fn an_earlier_version_arriving_after_a_replaced_later_one_stays_replaced() {
     assert!(state.other_versions().is_empty());
     assert_eq!(field(&state, "body"), Some(body("Mac")));
 }
+
+#[test]
+fn hidden_versions_with_the_valid_text_do_not_come_back_after_the_next_edit() {
+    // The Mac drops its own version, keeping the text of the iPad: two versions with
+    // the same text, one hidden.
+    let mut lines = vec![
+        put(at(10, 1), annotation("#FFD60A", &[], Some("Erste"))),
+        note(at(20, 1), "Mac", &[at(10, 1)]),
+        note(at(25, 2), "iPad", &[at(10, 1)]),
+    ];
+    let seen = merged(&lines);
+    let mut base = seen.base();
+    assert_eq!(base, [at(25, 2)]);
+    base.extend(seen.other_versions().iter().map(|(hlc, _)| *hlc));
+    lines.push(note(at(30, 1), "iPad", &base));
+    let dropped = merged(&lines);
+    assert!(dropped.other_versions().is_empty());
+    assert_eq!(dropped.base(), [at(30, 1)]);
+
+    // Equal text on two devices: both are named, the next edit leaves nothing behind.
+    let mut equal = vec![
+        put(at(10, 1), annotation("#FFD60A", &[], Some("Erste"))),
+        note(at(20, 1), "Gleich", &[at(10, 1)]),
+        note(at(25, 2), "Gleich", &[at(10, 1)]),
+    ];
+    let seen = merged(&equal);
+    assert_eq!(seen.base(), [at(25, 2), at(20, 1)]);
+    assert_eq!(
+        seen.note_versions(),
+        [
+            (at(25, 2), Some(body("Gleich"))),
+            (at(20, 1), Some(body("Gleich")))
+        ]
+    );
+    equal.push(note(at(30, 3), "Neu", &seen.base()));
+    assert!(merged(&equal).other_versions().is_empty());
+
+    // Naming only the valid version brings the hidden one back.
+    equal.pop();
+    equal.push(note(at(30, 3), "Neu", &[at(25, 2)]));
+    assert_eq!(
+        merged(&equal).other_versions(),
+        [(at(20, 1), Some(body("Gleich")))]
+    );
+}

@@ -23,7 +23,9 @@
 //! - Every line that sets `body` of an annotation is a version of the note. Replaced
 //!   are the versions named in `base` of a later line and earlier versions of the same
 //!   device. The other versions not replaced are offered as "Andere Fassung" until the
-//!   user drops them, with a `patch` that names them in `base`.
+//!   user drops them, with a `patch` that names them in `base`. Every change of the note
+//!   names at least [`ObjectState::base`]: the valid version and the hidden ones with the
+//!   same text, which would come back as other versions after the change otherwise.
 //!
 //! Merging two states ([`ObjectState::join`]) is commutative, associative and
 //! idempotent, and applying a line ([`ObjectState::apply`]) is the same as joining the
@@ -403,15 +405,40 @@ impl ObjectState {
     /// valid one, with another value (`None`: no note), latest first.
     #[must_use]
     pub fn other_versions(&self) -> Vec<(Hlc, Option<Value>)> {
-        let current = self.fields.get(BODY);
-        let current_hlc = current.map(|register| register.hlc);
-        let current_value = current.and_then(|register| register.value.as_ref());
+        self.note_versions()
+            .into_iter()
+            .filter(|(hlc, value)| !self.is_valid_version(*hlc, value.as_ref()))
+            .collect()
+    }
+
+    /// All versions of the note not replaced, the valid one included, latest first.
+    #[must_use]
+    pub fn note_versions(&self) -> Vec<(Hlc, Option<Value>)> {
         self.versions
             .iter()
             .rev()
-            .filter(|(hlc, value)| Some(**hlc) != current_hlc && value.as_ref() != current_value)
             .map(|(hlc, value)| (*hlc, value.clone()))
             .collect()
+    }
+
+    /// What a change of the note names in `base`: the valid version and the versions with
+    /// the same text, which are not offered as other versions, latest first. To drop
+    /// other versions, the change names them as well.
+    #[must_use]
+    pub fn base(&self) -> Vec<Hlc> {
+        self.versions
+            .iter()
+            .rev()
+            .filter(|(hlc, value)| self.is_valid_version(**hlc, value.as_ref()))
+            .map(|(hlc, _)| *hlc)
+            .collect()
+    }
+
+    /// Whether a version is the valid one or has its text.
+    fn is_valid_version(&self, hlc: Hlc, value: Option<&Value>) -> bool {
+        let current = self.fields.get(BODY);
+        current.map(|register| register.hlc) == Some(hlc)
+            || current.and_then(|register| register.value.as_ref()) == value
     }
 
     fn check(&self, t: &ObjectType, id: ObjectId) -> Result<(), MergeError> {
