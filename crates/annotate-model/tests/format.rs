@@ -190,6 +190,10 @@ fn kind(error: &LineError) -> Error {
 }
 
 const INVALID: &[(&str, Error, Schema)] = &[
+    ("add-without-data", Error::Invalid, Schema::Rejects),
+    ("anchor-without-doc", Error::Invalid, Schema::Rejects),
+    ("patch-without-data", Error::Invalid, Schema::Rejects),
+    ("remove-without-data", Error::Invalid, Schema::Rejects),
     ("annotation-without-doc", Error::Invalid, Schema::Rejects),
     ("crc-missing", Error::MissingCrc, Schema::Rejects),
     ("crc-not-last", Error::MissingCrc, Schema::Accepts),
