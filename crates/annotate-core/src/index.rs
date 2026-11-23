@@ -69,6 +69,9 @@ struct State {
     /// The newest list of files that has not been taken up yet.
     waiting: Option<Vec<FileEntry>>,
     status: IndexStatus,
+    /// PDFs a search cannot look into: pending, failed, and not downloaded without an
+    /// older text in the index.
+    not_searched: u32,
 }
 
 struct Shared {
@@ -94,8 +97,9 @@ impl Shared {
         self.state().waiting.is_some()
     }
 
-    fn set_status(&self, status: IndexStatus) {
+    fn set_status(&self, (status, not_searched): (IndexStatus, u32)) {
         let mut state = self.state();
+        state.not_searched = not_searched;
         state.status = IndexStatus {
             busy: state.status.busy,
             ..status
@@ -143,6 +147,7 @@ impl LibraryIndex {
             state: Mutex::new(State {
                 waiting: None,
                 status,
+                not_searched: status.failed,
             }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -186,15 +191,12 @@ impl LibraryIndex {
             .shared
             .text
             .search(query, usize::try_from(max_documents).unwrap_or(usize::MAX))?;
-        let status = self.status();
+        let not_searched = self.shared.state().not_searched;
         Ok(LibrarySearchResult {
             documents: result.documents,
             document_count: result.document_count,
             page_count: result.page_count,
-            not_searched: status
-                .pending
-                .saturating_add(status.failed)
-                .saturating_add(status.not_downloaded),
+            not_searched,
         })
     }
 
@@ -218,7 +220,11 @@ impl LibraryIndex {
 
 impl Drop for LibraryIndex {
     fn drop(&mut self) {
+        // Set under the lock: the thread checks `stop` under it before it sleeps, so the
+        // wakeup cannot fall between its check and its wait.
+        let state = self.shared.state();
         self.shared.stop.store(true, Ordering::SeqCst);
+        drop(state);
         self.shared.changed.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -245,9 +251,19 @@ fn is_current(known: &BTreeMap<String, IndexedFile>, entry: &FileEntry) -> bool 
         .is_some_and(|file| file.size == entry.size && file.modified == entry.modified)
 }
 
-fn status(known: &BTreeMap<String, IndexedFile>, pdfs: &[FileEntry]) -> IndexStatus {
+/// Status of the index and the number of PDFs a search cannot look into. A PDF that is
+/// not downloaded but has an older text in the index counts as searched.
+fn status(known: &BTreeMap<String, IndexedFile>, pdfs: &[FileEntry]) -> (IndexStatus, u32) {
     let mut status = IndexStatus::default();
+    let mut away_without_text = 0u32;
     for entry in pdfs {
+        if entry.state != FileState::Local
+            && !known
+                .get(&entry.path)
+                .is_some_and(|file| file.failed.is_none())
+        {
+            away_without_text = away_without_text.saturating_add(1);
+        }
         let slot = if entry.state != FileState::Local {
             &mut status.not_downloaded
         } else if !is_current(known, entry) {
@@ -262,7 +278,11 @@ fn status(known: &BTreeMap<String, IndexedFile>, pdfs: &[FileEntry]) -> IndexSta
         };
         *slot = slot.saturating_add(1);
     }
-    status
+    let not_searched = status
+        .pending
+        .saturating_add(status.failed)
+        .saturating_add(away_without_text);
+    (status, not_searched)
 }
 
 /// Loop of the index thread.
@@ -380,6 +400,9 @@ fn read_text(shared: &Shared, entry: &FileEntry) -> Outcome {
             return Outcome::Skipped;
         }
     };
+    if shared.stopping() {
+        return Outcome::Stopped;
+    }
     let worker = &shared.worker;
     let doc = match worker
         .open_bytes_with(bytes, None, Priority::Background)
@@ -572,6 +595,25 @@ mod tests {
         assert_eq!(index.search("wort", 10)?.not_searched, 1);
         assert!(fx.files.downloads().is_empty(), "no download asked for");
         assert_eq!(fx.files.reads(), 1, "only the local file read");
+        Ok(())
+    }
+
+    #[test]
+    fn an_evicted_file_with_older_text_stays_searchable() -> TestResult {
+        let fx = Fixture::new()?;
+        fx.put("a.pdf", &["Wort"]);
+        let index = fx.open()?;
+        fx.sync(&index)?;
+        fx.files.with(|fake| {
+            if let Some(file) = fake.files.get_mut("a.pdf") {
+                file.1 = FileState::NotDownloaded;
+            }
+        });
+        fx.sync(&index)?;
+        let result = index.search("wort", 10)?;
+        assert_eq!(result.document_count, 1);
+        assert_eq!(result.not_searched, 0);
+        assert_eq!(index.status().not_downloaded, 1);
         Ok(())
     }
 
