@@ -49,8 +49,24 @@ targets:
         excludes:
           - "**/.DS_Store"
           - "**/*.entitlements"
+          # Erzeugt aus `info:` unten, gehört nicht in die Ressourcen.
+          - Info.plist
       - path: Generated/annotate_ffi.swift
         optional: true
+    # Xcode führt diese Info.plist mit den INFOPLIST_KEY_* zusammen. Sie entsteht bei
+    # `xcodegen generate` und bleibt aus Git; Quelle ist allein dieser Block.
+    info:
+      path: AmiscaraAnnotate/Info.plist
+      properties:
+        # PDF öffnen aus Finder, Teilen und Dateien-App; als weiteres Programm für PDF,
+        # nicht als Besitzer des Formats (docs/app.md, Abschnitt „Projekt“).
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PDF
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
+        # Dateien aus der Dateien-App am Ort öffnen statt als Kopie.
+        LSSupportsOpeningDocumentsInPlace: true
     dependencies:
       - target: AnnotateFFI
       - framework: Generated/AnnotateFFI.xcframework

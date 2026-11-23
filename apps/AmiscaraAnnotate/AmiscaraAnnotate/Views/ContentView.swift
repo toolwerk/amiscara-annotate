@@ -1,28 +1,44 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ein Fenster: liest seinen gespeicherten Zustand und legt damit das Modell an.
+/// Ein Fenster: liest seinen gespeicherten Zustand und legt damit das Modell an. Nimmt
+/// PDFs von außen an (Finder, Teilen, Dateien-App) und öffnet sie wie „Öffnen…“.
 struct ContentView: View {
     /// Ein Tab, der aus einem anderen Fenster gelöst wurde; der gespeicherte Zustand
     /// geht vor.
     @Binding var initialTab: TabState?
     @SceneStorage("workspace") private var stored: Data?
     @State private var window: WindowModel?
+    /// PDFs von außen, die vor dem Modell ankommen (Kaltstart).
+    @State private var waiting: [URL] = []
 
     var body: some View {
-        if let window {
-            WindowView(window: window, stored: $stored)
-        } else {
-            Color.clear
-                .onAppear {
-                    let model = WindowModel(
-                        stored: stored, initialTab: initialTab, session: CoreSession.opener,
-                        readingStore: CoreReadingStore.shared)
-                    let library = LibraryModel.shared
-                    model.onOpened = { url in library.noteOpened(file: url) }
-                    window = model
-                }
+        Group {
+            if let window {
+                WindowView(window: window, stored: $stored)
+            } else {
+                Color.clear
+                    .onAppear {
+                        let model = WindowModel(
+                            stored: stored, initialTab: initialTab, session: CoreSession.opener,
+                            readingStore: CoreReadingStore.shared)
+                        let library = LibraryModel.shared
+                        model.onOpened = { url in library.noteOpened(file: url) }
+                        window = model
+                        for url in waiting { model.openExternal(url) }
+                        waiting = []
+                    }
+            }
         }
+        .onOpenURL { url in
+            if let window {
+                window.openExternal(url)
+            } else {
+                waiting.append(url)
+            }
+        }
+        // Ein offenes Fenster nimmt die Datei; nur ohne Fenster legt SwiftUI eins an.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
 }
 
