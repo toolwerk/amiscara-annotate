@@ -12,10 +12,10 @@ pub mod id;
 pub mod line;
 mod serde_util;
 
-pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource};
+pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource, InvalidAnchor};
 pub use annotation::{
-    Annotation, Body, Creator, FragmentSelector, Motivation, PdfOrigin, PdfRef, Selector, Style,
-    StyleKind, Target, TextQuoteSelector,
+    Annotation, Body, Creator, FragmentSelector, InvalidAnnotation, Motivation, PdfOrigin, PdfRef,
+    Selector, Style, StyleKind, Target, TextQuoteSelector,
 };
 pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
 pub use id::{DeviceId, IdError, ObjectId};
