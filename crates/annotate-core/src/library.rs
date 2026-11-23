@@ -45,6 +45,9 @@ pub struct FileEntry {
     pub path: String,
     /// Size in bytes as the shell reports it, `0` while the file is not downloaded.
     pub size: u64,
+    /// Time of the last change in milliseconds since 1970-01-01 UTC, `0` if the shell
+    /// cannot tell. Together with `size` it tells the index whether a file changed.
+    pub modified: u64,
     pub state: FileState,
 }
 
@@ -364,6 +367,8 @@ mod tests {
     #[derive(Default)]
     struct FakeState {
         files: BTreeMap<String, (Vec<u8>, FileState)>,
+        /// Counts the writes per path, reported as `modified`.
+        writes: BTreeMap<String, u64>,
         downloads: Vec<String>,
         /// Paths whose read fails with this error instead of returning bytes.
         read_errors: BTreeMap<String, FileError>,
@@ -387,6 +392,7 @@ mod tests {
             self.with(|fake| {
                 fake.files
                     .insert(path.to_owned(), (content.as_bytes().to_vec(), state));
+                *fake.writes.entry(path.to_owned()).or_default() += 1;
             });
         }
 
@@ -417,6 +423,7 @@ mod tests {
                     } else {
                         0
                     },
+                    modified: fake.writes.get(path).copied().unwrap_or(0),
                     state: *state,
                 })
                 .collect())
@@ -441,6 +448,7 @@ mod tests {
                     .entry(path.to_owned())
                     .or_insert_with(|| (Vec::new(), FileState::Local));
                 entry.0.extend_from_slice(data);
+                *fake.writes.entry(path.to_owned()).or_default() += 1;
             });
             Ok(())
         }

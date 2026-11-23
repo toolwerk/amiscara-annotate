@@ -129,10 +129,13 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
     /// Pfade, deren Lesen mit `NotFound` fehlschlägt (Datei zwischen Auflisten und Lesen weg).
     private var vanished: Set<String> = []
     private(set) var downloads: [String] = []
+    /// Zählt die Schreibvorgänge je Pfad, gemeldet als `modified`.
+    private var writes: [String: UInt64] = [:]
 
     init(evicted: [String: Data] = [:]) {
         for (path, data) in evicted {
             contents[path] = data
+            writes[path] = 1
             self.evicted.insert(path)
         }
     }
@@ -160,6 +163,7 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
             return FileEntry(
                 path: path,
                 size: away ? 0 : UInt64(contents[path]?.count ?? 0),
+                modified: writes[path] ?? 0,
                 state: away ? .notDownloaded : .local)
         }
     }
@@ -178,6 +182,7 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         guardLock.lock()
         defer { guardLock.unlock() }
         contents[path, default: Data()].append(data)
+        writes[path, default: 0] += 1
     }
 
     func startDownload(path: String) throws {
