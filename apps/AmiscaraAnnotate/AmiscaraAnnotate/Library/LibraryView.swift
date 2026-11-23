@@ -360,12 +360,12 @@ struct LibraryView: View {
     }
 
     static func size(_ item: CatalogItem) -> String {
-        guard item.document.isLocal, !item.isMissing else { return "–" }
+        guard item.document.isLocal, !item.isMissing else { return "-" }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file)
     }
 
     static func date(_ ms: UInt64) -> String {
-        guard ms > 0 else { return "–" }
+        guard ms > 0 else { return "-" }
         return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .numeric, time: .shortened)
     }
 }
