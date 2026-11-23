@@ -1054,7 +1054,7 @@ mod tests {
              /Dest [4 0 R /XYZ 0 250 0] >>"
                 .to_string(),
             "<< /Title (Ohne Ziel) /Parent 6 0 R /Prev 10 0 R /Next 12 0 R >>".to_string(),
-            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R /Next 13 0 R \\
+            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R /Next 13 0 R \
              /A << /S /GoToR /F (andere.pdf) /D [1 /Fit] >> >>"
                 .to_string(),
             "<< /Title (FitH null) /Parent 6 0 R /Prev 12 0 R /Dest [3 0 R /FitH null] >>"
