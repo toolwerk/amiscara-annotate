@@ -4,14 +4,16 @@
 //! Moving it onto the [`annotate_engine::RenderWorker`] later keeps this interface.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use annotate_engine::{
     DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PdfEngine, PdfiumEngine,
-    Rect, Tile, TileRequest,
+    Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
 };
 
+use crate::index::{IndexError, LibraryIndex};
+use crate::library::LibraryFiles;
 use crate::style::{self, PageStyle};
 
 type SharedEngine = Arc<Mutex<Box<dyn PdfEngine>>>;
@@ -25,6 +27,10 @@ fn lock(engine: &SharedEngine) -> Result<MutexGuard<'_, Box<dyn PdfEngine>>, Eng
 /// Entry point of the app: owns the PDF engine and opens documents.
 pub struct Session {
     engine: SharedEngine,
+    /// Path of the PDFium library, for the engine of the index.
+    pdfium_library: PathBuf,
+    /// Render worker of the index, started with the first index.
+    index_worker: Mutex<Option<Arc<RenderWorker>>>,
 }
 
 impl Session {
@@ -34,7 +40,47 @@ impl Session {
         let engine: Box<dyn PdfEngine> = Box::new(PdfiumEngine::new(pdfium_library)?);
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
+            pdfium_library: pdfium_library.to_owned(),
+            index_worker: Mutex::new(None),
         })
+    }
+
+    /// Opens the full-text index of a library in the cache folder `dir` and starts
+    /// indexing in the background (see [`LibraryIndex`]). `files` is the file access of
+    /// the library; the index learns its files through [`LibraryIndex::update`].
+    ///
+    /// The index reads text through a render worker of its own with a second PDFium
+    /// engine, started with the first index of the session and shared by all of them.
+    /// Its calls run at the lowest priority; while documents on screen still go through
+    /// the engine of the session, the index can delay a tile by the text of one page.
+    /// With #113 the session moves onto a render worker and the index shares it.
+    pub fn open_index(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        dir: &Path,
+    ) -> Result<LibraryIndex, IndexError> {
+        LibraryIndex::open(self.index_worker()?, files, dir)
+    }
+
+    fn index_worker(&self) -> Result<Arc<RenderWorker>, IndexError> {
+        let mut worker = self
+            .index_worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(worker) = worker.as_ref() {
+            return Ok(Arc::clone(worker));
+        }
+        let library = self.pdfium_library.clone();
+        // No tile cache: the index asks only for text.
+        let started = Arc::new(
+            RenderWorker::start(
+                move || PdfiumEngine::new(&library),
+                WorkerConfig { cache_bytes: 0 },
+            )
+            .map_err(|err| IndexError(format!("cannot start the render worker: {err}")))?,
+        );
+        *worker = Some(Arc::clone(&started));
+        Ok(started)
     }
 
     /// Opens a PDF file. `password` unlocks an encrypted document.
@@ -250,45 +296,12 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::testing::pdfium_library;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
-    /// PDFium library: folder from `AMISCARA_PDFIUM_DIR`, else the package that
-    /// `scripts/fetch-pdfium.sh` unpacks for this platform.
-    fn library() -> Result<PathBuf, Box<dyn Error>> {
-        let file = match std::env::consts::OS {
-            "macos" => "libpdfium.dylib",
-            "windows" => "pdfium.dll",
-            _ => "libpdfium.so",
-        };
-        let dir = match std::env::var_os("AMISCARA_PDFIUM_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => {
-                let package = match (std::env::consts::OS, std::env::consts::ARCH) {
-                    ("macos", _) => "mac-univ",
-                    ("linux", "aarch64") => "linux-arm64",
-                    ("linux", "x86_64") => "linux-x64",
-                    (os, arch) => return Err(format!("no PDFium package for {os}/{arch}").into()),
-                };
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../vendor")
-                    .join(format!("pdfium-{package}"))
-                    .join("lib")
-            }
-        };
-        let library = dir.join(file);
-        if !library.is_file() {
-            return Err(format!(
-                "PDFium missing at {}: run scripts/fetch-pdfium.sh or set AMISCARA_PDFIUM_DIR",
-                library.display()
-            )
-            .into());
-        }
-        Ok(library)
-    }
-
     fn session() -> Result<Session, Box<dyn Error>> {
-        Ok(Session::new(&library()?)?)
+        Ok(Session::new(&pdfium_library()?)?)
     }
 
     /// One page of 200 x 100 points, the left half filled black.

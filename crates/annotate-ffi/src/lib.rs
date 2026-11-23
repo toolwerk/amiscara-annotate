@@ -210,6 +210,8 @@ pub enum AnnotateError {
     Engine { detail: String },
     /// Data of the app could not be saved (e.g. the reading positions).
     Storage { detail: String },
+    /// The full-text index failed.
+    Index { detail: String },
 }
 
 impl From<annotate_core::EngineError> for AnnotateError {
@@ -238,16 +240,25 @@ impl From<AnnotateError> for annotate_core::EngineError {
             AnnotateError::UnknownDocument => Self::UnknownDocument,
             AnnotateError::PageOutOfRange => Self::PageOutOfRange,
             AnnotateError::InvalidTile { detail } => Self::InvalidTile(detail),
-            AnnotateError::Engine { detail } | AnnotateError::Storage { detail } => {
-                Self::Engine(detail)
-            }
+            AnnotateError::Engine { detail }
+            | AnnotateError::Storage { detail }
+            | AnnotateError::Index { detail } => Self::Engine(detail),
         }
+    }
+}
+
+impl From<annotate_core::IndexError> for AnnotateError {
+    fn from(err: annotate_core::IndexError) -> Self {
+        Self::Index { detail: err.0 }
     }
 }
 
 impl std::fmt::Display for AnnotateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        annotate_core::EngineError::from(self.clone()).fmt(f)
+        match self {
+            Self::Index { detail } => annotate_core::IndexError(detail.clone()).fmt(f),
+            other => annotate_core::EngineError::from(other.clone()).fmt(f),
+        }
     }
 }
 
@@ -285,6 +296,21 @@ impl AnnotateSession {
     ) -> Result<Arc<AnnotateDocument>, AnnotateError> {
         Ok(Arc::new(AnnotateDocument {
             inner: self.inner.open(Path::new(&path), password.as_deref())?,
+        }))
+    }
+
+    /// Opens the full-text index of the library behind `files` in the cache folder `dir`
+    /// (full path, the folder belongs to the index alone). Indexing starts with the first
+    /// `update`.
+    pub fn open_index(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        dir: String,
+    ) -> Result<Arc<AnnotateLibraryIndex>, AnnotateError> {
+        Ok(Arc::new(AnnotateLibraryIndex {
+            inner: self
+                .inner
+                .open_index(Arc::new(ForeignFiles { files }), Path::new(&dir))?,
         }))
     }
 }
@@ -405,6 +431,8 @@ pub struct FileEntry {
     pub path: String,
     /// Size in bytes, `0` while the file is not downloaded.
     pub size: u64,
+    /// Time of the last change in milliseconds since 1970-01-01 UTC, `0` if unknown.
+    pub modified: u64,
     pub state: FileState,
 }
 
@@ -413,6 +441,7 @@ impl From<annotate_core::FileEntry> for FileEntry {
         Self {
             path: entry.path,
             size: entry.size,
+            modified: entry.modified,
             state: entry.state.into(),
         }
     }
@@ -423,6 +452,7 @@ impl From<FileEntry> for annotate_core::FileEntry {
         Self {
             path: entry.path,
             size: entry.size,
+            modified: entry.modified,
             state: entry.state.into(),
         }
     }
@@ -776,5 +806,167 @@ impl AnnotateReadingStore {
         position: ReadingPosition,
     ) -> Result<(), AnnotateError> {
         Ok(self.inner.set_position(&path, position.into())?)
+    }
+}
+
+/// A range of characters, mirrors `annotate_core::CharRange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CharRange {
+    pub start: u32,
+    pub count: u32,
+}
+
+impl From<annotate_core::CharRange> for CharRange {
+    fn from(range: annotate_core::CharRange) -> Self {
+        Self {
+            start: range.start,
+            count: range.count,
+        }
+    }
+}
+
+/// One page with a hit, mirrors `annotate_core::PageHit`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PageHit {
+    /// Page index, starting at 0.
+    pub page: u32,
+    /// Index of the first character of the first hit in the page text of the engine.
+    pub char_start: u32,
+    /// Number of characters of the first hit.
+    pub char_count: u32,
+    /// Text around the first hit, on one line, with `…` where it was cut.
+    pub snippet: String,
+    /// The hits inside `snippet`, as character ranges (Unicode scalar values) of `snippet`.
+    pub highlights: Vec<CharRange>,
+}
+
+impl From<annotate_core::PageHit> for PageHit {
+    fn from(hit: annotate_core::PageHit) -> Self {
+        Self {
+            page: hit.page,
+            char_start: hit.char_start,
+            char_count: hit.char_count,
+            snippet: hit.snippet,
+            highlights: hit.highlights.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// The hits of one document, mirrors `annotate_core::DocumentHits`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentHits {
+    /// Path of the file relative to the root of the library.
+    pub path: String,
+    /// Number of pages with a hit.
+    pub page_count: u32,
+    /// The first hit pages, at most three, ascending.
+    pub pages: Vec<PageHit>,
+}
+
+impl From<annotate_core::DocumentHits> for DocumentHits {
+    fn from(hits: annotate_core::DocumentHits) -> Self {
+        Self {
+            path: hits.path,
+            page_count: hits.page_count,
+            pages: hits.pages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Result of a search in the library, mirrors `annotate_core::LibrarySearchResult`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LibrarySearchResult {
+    /// Documents with hits, more hit pages first, then by path.
+    pub documents: Vec<DocumentHits>,
+    /// Number of all documents with a hit, also those beyond the limit.
+    pub document_count: u32,
+    /// Number of all pages with a hit.
+    pub page_count: u32,
+    /// PDFs the search could not look into: pending, failed, and not downloaded without an
+    /// older text in the index.
+    pub not_searched: u32,
+}
+
+impl From<annotate_core::LibrarySearchResult> for LibrarySearchResult {
+    fn from(result: annotate_core::LibrarySearchResult) -> Self {
+        Self {
+            documents: result.documents.into_iter().map(Into::into).collect(),
+            document_count: result.document_count,
+            page_count: result.page_count,
+            not_searched: result.not_searched,
+        }
+    }
+}
+
+/// How far the index is, mirrors `annotate_core::IndexStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct IndexStatus {
+    /// PDFs whose current text is in the index.
+    pub indexed: u32,
+    /// PDFs on the device that still have to be read.
+    pub pending: u32,
+    /// PDFs whose text cannot be read (password, broken, too large).
+    pub failed: u32,
+    /// PDFs that are not on the device.
+    pub not_downloaded: u32,
+    /// `true` while the index works.
+    pub busy: bool,
+}
+
+impl From<annotate_core::IndexStatus> for IndexStatus {
+    fn from(status: annotate_core::IndexStatus) -> Self {
+        Self {
+            indexed: status.indexed,
+            pending: status.pending,
+            failed: status.failed,
+            not_downloaded: status.not_downloaded,
+            busy: status.busy,
+        }
+    }
+}
+
+/// Full-text index of one library, wraps `annotate_core::LibraryIndex`. Released, it stops
+/// indexing.
+#[derive(uniffi::Object)]
+pub struct AnnotateLibraryIndex {
+    inner: annotate_core::LibraryIndex,
+}
+
+#[uniffi::export]
+impl AnnotateLibraryIndex {
+    /// Hands in the current files of the library, as `AnnotateLibrary.refresh` lists them.
+    /// Returns at once, the index works in the background.
+    pub fn update(&self, files: Vec<FileEntry>) {
+        self.inner
+            .update(files.into_iter().map(Into::into).collect());
+    }
+
+    /// Searches all indexed pages, up to `max_documents` documents with their first three
+    /// hit pages.
+    pub fn search(
+        &self,
+        query: String,
+        max_documents: u32,
+    ) -> Result<LibrarySearchResult, AnnotateError> {
+        Ok(self.inner.search(&query, max_documents)?.into())
+    }
+
+    /// All hit pages of the document at `path`, ascending.
+    pub fn search_document(
+        &self,
+        query: String,
+        path: String,
+    ) -> Result<Vec<PageHit>, AnnotateError> {
+        Ok(self
+            .inner
+            .search_document(&query, &path)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// How far the index is.
+    pub fn status(&self) -> IndexStatus {
+        self.inner.status().into()
     }
 }

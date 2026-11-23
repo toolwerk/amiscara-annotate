@@ -20,7 +20,8 @@ extension CoreError {
         case .InvalidPdf: self = .notAPDF
         case .Password: self = .passwordProtected
         case .UnknownDocument(let message), .PageOutOfRange(let message),
-            .InvalidTile(let message), .Engine(let message), .Storage(let message):
+            .InvalidTile(let message), .Engine(let message), .Storage(let message),
+            .Index(let message):
             self = .other(message)
         }
     }

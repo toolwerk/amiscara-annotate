@@ -24,7 +24,7 @@ Drei Stufen, die höhere überholt wartende niedrigere, innerhalb einer Stufe gi
 | `Thumbnail` | Miniaturen |
 | `Background` | Text für Index und Verankerung, Suche (Standard) |
 
-Kacheln, Text und Suche nehmen die Stufe als Argument, `Priority::default()` ist `Background`. Schließen (`close`) läuft vor allen wartenden Anfragen; wartende Anfragen des Dokuments enden mit `Cancelled`, seine Kacheln verlassen den Cache.
+Kacheln, Text und Suche nehmen die Stufe als Argument, `Priority::default()` ist `Background`. Öffnen aus dem Speicher und Seitenzahl laufen mit `Visible`, `open_bytes_with` und `page_count_with` nehmen die Stufe als Argument: Der Volltextindex öffnet seine Dokumente mit `Background`, damit sie nie ein Dokument auf dem Bildschirm aufhalten (`docs/index.md`). Schließen (`close`) läuft vor allen wartenden Anfragen; wartende Anfragen des Dokuments enden mit `Cancelled`, seine Kacheln verlassen den Cache.
 
 ### Abbruch
 
