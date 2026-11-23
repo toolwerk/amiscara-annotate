@@ -4,12 +4,15 @@
 //! described in `docs/datenkonzept.md` (sections 5 and 6) and as JSON Schema in
 //! `schema/v1/`. The reader here checks lines itself; the schema documents the format,
 //! and the tests in `tests/format.rs` show that both accept and reject the same lines.
+//! [`merge`] merges the lines of all devices into the state of each object (data
+//! concept, 6.3), tested in `tests/merge.rs` and `tests/merge_properties.rs`.
 
 pub mod anchor;
 pub mod annotation;
 pub mod hlc;
 pub mod id;
 pub mod line;
+pub mod merge;
 mod serde_util;
 
 pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource, InvalidAnchor};
@@ -20,6 +23,7 @@ pub use annotation::{
 pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
 pub use id::{DeviceId, IdError, ObjectId};
 pub use line::{LineError, LogLine, ObjectType, Op};
+pub use merge::{MergeError, ObjectState, ObjectStatus};
 
 /// Format version of a log line (`v`). Stays 1 as long as fields are only added.
 pub const FORMAT_VERSION: u32 = 1;
