@@ -19,8 +19,10 @@ struct DocumentCanvas: NSViewRepresentable {
     /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
     /// `CanvasController.viewGeneration` beim Klick.
     let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
+    /// Warteschlange des Fensters, geteilt mit den Miniaturen.
+    let queue: TileRenderQueue
 
-    func makeCoordinator() -> CanvasController { CanvasController() }
+    func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeNSView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
@@ -461,8 +463,10 @@ struct DocumentCanvas: UIViewRepresentable {
     /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
     /// `CanvasController.viewGeneration` beim Klick.
     let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
+    /// Warteschlange des Fensters, geteilt mit den Miniaturen.
+    let queue: TileRenderQueue
 
-    func makeCoordinator() -> CanvasController { CanvasController() }
+    func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeUIView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)

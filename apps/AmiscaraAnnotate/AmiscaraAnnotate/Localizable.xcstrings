@@ -10,6 +10,9 @@
     "Darstellung" : {
 
     },
+    "Das Inhaltsverzeichnis lässt sich nicht lesen." : {
+
+    },
     "Das PDF lässt sich nicht öffnen" : {
 
     },
@@ -52,10 +55,22 @@
     "Hell" : {
 
     },
+    "Inhalt" : {
+
+    },
+    "Inhalt nicht lesbar" : {
+
+    },
+    "Kein Inhaltsverzeichnis" : {
+
+    },
     "Kein PDF geöffnet" : {
 
     },
     "Link öffnen?" : {
+
+    },
+    "Miniaturen" : {
 
     },
     "Nacht" : {
@@ -73,6 +88,9 @@
     "Öffnen…" : {
 
     },
+    "Ohne Titel" : {
+
+    },
     "Originalgröße" : {
 
     },
@@ -88,10 +106,16 @@
     "PDFs mit Passwort werden noch nicht unterstützt." : {
 
     },
+    "Seite %lld" : {
+
+    },
     "Seite %lld von %lld · %lld %%" : {
 
     },
     "Seitenbreite" : {
+
+    },
+    "Seitenleiste" : {
 
     },
     "Sepia" : {

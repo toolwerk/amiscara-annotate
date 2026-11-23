@@ -8,6 +8,7 @@ struct AmiscaraAnnotateApp: App {
         }
         .commands {
             OpenCommands()
+            SidebarCommands()
             ViewCommands()
             GoCommands()
         }

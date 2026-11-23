@@ -107,6 +107,27 @@ final class CoreDocument: TileRenderer {
         try await render(page: page, rect: rect, scale: scale, style: Self.pageStyle(style))
     }
 
+    /// Die Gliederung des PDFs, flach in Lesereihenfolge, außerhalb des Main Actors gelesen.
+    func outline() async throws(CoreError) -> [OutlineItem] {
+        let document = document
+        let result = await Task.detached(priority: .userInitiated) {
+            () -> Result<[OutlineItem], CoreError> in
+            do {
+                let entries = try document.outline()
+                return .success(
+                    entries.enumerated().map { index, entry in
+                        OutlineItem(
+                            id: index, title: entry.title, level: Int(entry.level),
+                            page: entry.page.map(Int.init),
+                            top: entry.top.flatMap { $0.isFinite ? CGFloat($0) : nil })
+                    })
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }.value
+        return try result.get()
+    }
+
     /// Wie oben in den Farben des PDFs; der Stift-Spike rendert mit seiner eigenen Kopie
     /// der Kachelansicht nur so.
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {

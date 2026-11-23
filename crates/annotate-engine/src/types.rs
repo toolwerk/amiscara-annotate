@@ -123,3 +123,25 @@ pub struct PageLink {
     pub rect: Rect,
     pub target: LinkTarget,
 }
+
+/// One entry of the document outline (the bookmarks of the PDF), in reading order.
+///
+/// The outline is a tree; [`crate::PdfEngine::outline`] lists it flat, depth first, with the
+/// depth in `level` (0 for the top entries). A child directly follows its parent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineEntry {
+    /// Title of the entry, empty if the PDF has none.
+    pub title: String,
+    /// Depth in the tree, 0 for the top entries.
+    pub level: u32,
+    /// Where the entry leads, `None` if it has no target in this document.
+    pub target: Option<OutlineTarget>,
+}
+
+/// Target of an outline entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineTarget {
+    pub page: u32,
+    /// Top edge of the target in points of the displayed page, `None` for the top of the page.
+    pub top: Option<f32>,
+}

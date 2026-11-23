@@ -6,7 +6,7 @@ import CoreGraphics
 /// aktuelle Zeile, Layout und Blättern.
 @MainActor
 final class CanvasController {
-    let tiled = TiledDocumentLayer()
+    let tiled: TiledDocumentLayer
     /// Aktuelle Seite und Zoom, gemeldet außerhalb des Updates von SwiftUI.
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
@@ -53,6 +53,11 @@ final class CanvasController {
         case layout
         /// Nur der Zoom ist anders.
         case zoom
+    }
+
+    /// `queue` ist die Warteschlange des Fensters, ohne legt die Ansicht eine eigene an.
+    init(queue: TileRenderQueue? = nil) {
+        tiled = TiledDocumentLayer(queue: queue)
     }
 
     var isPaged: Bool { settings.mode.isPaged }
@@ -160,6 +165,14 @@ final class CanvasController {
         return true
     }
 
+    /// Sprung auf `page` aus der Seitenleiste, wie ein Link (`follow`): Ergebnis ist das y im
+    /// Dokument, das oben im Fenster steht, die Oberkante der Seite plus `top` (Punkte der
+    /// Seite), ohne `top` mit dem Rand darüber; nil bei einer Seite, die es nicht gibt.
+    func jump(page: Int, top: CGFloat?) -> CGFloat? {
+        guard let target = follow(CanvasLocation(page: page, top: top)) else { return nil }
+        return scrollPoint(for: target)?.y
+    }
+
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
@@ -221,6 +234,10 @@ final class CanvasController {
     /// außerhalb des Dokuments.
     func follow(_ target: CanvasLocation) -> CanvasLocation? {
         guard isValid(target) else { return nil }
+        let size = document?.pageSizes[target.page] ?? .zero
+        let target = CanvasLocation(
+            page: target.page, left: Self.onPage(target.left, size.width),
+            top: Self.onPage(target.top, size.height))
         let from = location ?? CanvasLocation(page: currentPage)
         history.push(from)
         show(target)
@@ -253,6 +270,12 @@ final class CanvasController {
             target.left.map { frame.minX + $0 },
             target.top.map { frame.minY + $0 } ?? frame.minY - TileLayout.margin
         )
+    }
+
+    /// `value` auf `0...length` begrenzt; nil bleibt nil, nicht Endliches wird nil.
+    private static func onPage(_ value: CGFloat?, _ length: CGFloat) -> CGFloat? {
+        guard let value, value.isFinite else { return nil }
+        return min(max(value, 0), max(length, 0))
     }
 
     private func isValid(_ target: CanvasLocation) -> Bool {

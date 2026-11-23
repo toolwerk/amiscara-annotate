@@ -123,12 +123,12 @@ struct TileLayout: Equatable, Sendable {
         return min(rounded(scale), maxRenderScale)
     }
 
-    /// Skala einer Vorschau: die längere Kante hat höchstens 512 Pixel (abgerundet auf
-    /// Tausendstel, höchstens 64); 0 bei unbrauchbarem Maß.
-    static func previewScale(pageSize: CGSize) -> CGFloat {
+    /// Skala einer Vorschau: die längere Kante hat höchstens `longEdge` Pixel (512,
+    /// abgerundet auf Tausendstel, höchstens 64); 0 bei unbrauchbarem Maß.
+    static func previewScale(pageSize: CGSize, longEdge: CGFloat = previewPixels) -> CGFloat {
         let longer = max(pageSize.width, pageSize.height)
-        guard longer.isFinite, longer > 0 else { return 0 }
-        return min((previewPixels / longer * 1000).rounded(.down) / 1000, maxRenderScale)
+        guard longer.isFinite, longer > 0, longEdge > 0 else { return 0 }
+        return min((longEdge / longer * 1000).rounded(.down) / 1000, maxRenderScale)
     }
 
     /// Zoom, bei dem die breiteste Zeile samt Rand die Breite von `viewport` füllt.
@@ -194,9 +194,12 @@ struct TileLayout: Equatable, Sendable {
         return result
     }
 
-    /// Die ganze Seite in einem Bild bei `previewScale(pageSize:)`; nil bei unbrauchbarem Maß.
-    static func preview(page: Int, pageSize: CGSize) -> (spec: TileSpec, scale: CGFloat)? {
-        let scale = previewScale(pageSize: pageSize)
+    /// Die ganze Seite in einem Bild bei `previewScale(pageSize:longEdge:)`; nil bei
+    /// unbrauchbarem Maß. Die Miniaturen der Seitenleiste nehmen `longEdge` 256.
+    static func preview(page: Int, pageSize: CGSize, longEdge: CGFloat = previewPixels)
+        -> (spec: TileSpec, scale: CGFloat)?
+    {
+        let scale = previewScale(pageSize: pageSize, longEdge: longEdge)
         guard scale > 0 else { return nil }
         let width = (pageSize.width * scale).rounded()
         let height = (pageSize.height * scale).rounded()
