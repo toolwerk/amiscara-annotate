@@ -292,7 +292,7 @@ Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung. Das Beispiel
 | `t` | Typ: `library`, `device`, `document`, `annotation`, `anchor`, `readpos`, `excerpt`, `project`, `node`, `edge`, `card`, `review`, `suggestion`, `embed` |
 | `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments, je als `urn:uuid:`; `doc` ist Pflicht bei `annotation` und `anchor` |
 | `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden (höchstens 2^53 - 1, damit jedes JSON-Werkzeug sie genau liest), Zähler, Gerätekennung ohne `urn:uuid:`. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr. Die HLC ist zugleich die Kennung der Zeile, etwa für `adds` und `base` |
-| `base` | nur bei Zeilen, die den Notiztext (`body`) einer Annotation setzen: die HLC der Fassungen, die diese Änderung ersetzt (6.3); fehlt sonst |
+| `base` | bei Zeilen, die den Notiztext (`body`) einer Annotation setzen: die HLC der Fassungen, die diese Änderung ersetzt (6.3). Andere Zeilen schreiben es nicht, und beim Zusammenführen zählt es dort nicht |
 | `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` auf einer Annotation ein Tag als `{"value":"klausur"}`, bei `remove` zusätzlich `adds` mit den Kennungen der Hinzufügungen dieses Tags, die das Gerät gesehen hat (leer erlaubt, Kennung siehe 6.3); fehlt bei `del`, `restore` und `purge` |
 | `crc` | Prüfsumme, immer das letzte Feld |
 
@@ -325,8 +325,8 @@ Stand.
 | Fall | Regel |
 |---|---|
 | `put` | setzt alle Felder mit der HLC dieser Zeile. Felder mit früherer HLC, die er nicht nennt, gelten als entfernt. Felder mit späterer HLC bleiben |
-| `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld). `null` entfernt das Feld. Gleiche HLC mit anderem Wert (nur in einem fehlerhaften Log möglich): der größere kompakte JSON-Text gewinnt, ein entferntes Feld zählt dabei als kleiner als jeder Wert |
-| Mengen (`aa:tags`; die Dokumente eines Lernprojekts folgen mit dem Lernprojekt) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Kennung ist die HLC der Zeile, die das Element hinzugefügt hat: der `add`-Zeile oder des `put` bzw. `patch`, der die Tags als Ganzes gesetzt hat. `remove` entfernt nur die Hinzufügungen, die es in `adds` nennt. Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen, und ein gleichzeitig auf einem anderen Gerät gesetzter gleicher Tag bleibt stehen. Ein `remove`, das vor seinem `add` eintrifft, wirkt trotzdem |
+| `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld). `null` entfernt das Feld. Gleiche HLC mit anderem Wert (nur in einem fehlerhaften Log möglich): der größere kompakte JSON-Text gewinnt, ein entferntes Feld zählt dabei als kleiner als jeder Wert. Ebenso gewinnt bei gleicher HLC `del` gegen `restore`, und zwei Zeilen, die Tags mit gleicher HLC als Ganzes setzen, ergeben beide Tags zusammen |
+| Mengen (`aa:tags`; die Dokumente eines Lernprojekts folgen mit dem Lernprojekt, #60) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Kennung ist die HLC der Zeile, die das Element hinzugefügt hat: der `add`-Zeile oder des `put` bzw. `patch`, der die Tags als Ganzes gesetzt hat. `remove` entfernt nur die Hinzufügungen, die es in `adds` nennt. Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen, und ein gleichzeitig auf einem anderen Gerät gesetzter gleicher Tag bleibt stehen. Ein `remove`, das vor seinem `add` eintrifft, wirkt trotzdem |
 | Tags als Ganzes | `aa:tags` in einem `put` (auch fehlend) oder `patch` (auch `null`) ersetzt alle Tags mit früherer HLC, spätere `add` bleiben. Die App setzt Tags nach dem Anlegen deshalb einzeln mit `add` und `remove` |
 | `del` gegen späteres `patch` | Das Objekt bleibt gelöscht, der `patch` ändert nur die Felder im Papierkorb |
 | `restore` | stellt ein gelöschtes Objekt wieder her, wenn seine HLC später als die des `del` ist |
@@ -345,7 +345,8 @@ Lücken angewendet, ergeben auf jedem Gerät denselben Stand, und zwei Stände
 zusammenzuführen ist kommutativ, assoziativ und idempotent. Jeder Fall der
 Tabelle hat einen Tabellentest in `crates/annotate-model/tests/merge.rs`. Die
 Fälle Verbindung, `review`, `readpos` und `document.alias` bekommen ihre
-Tabellentests mit ihren Typen in #62, #67, #40 und #25.
+Tabellentests mit ihren Typen in #62, #67, #40 und #25, die Dokumente eines
+Lernprojekts als Menge in #60.
 
 ### 6.4 Dateizugriff
 
