@@ -403,7 +403,6 @@ struct LibraryGridCell: View {
     let item: CatalogItem
     let request: ThumbnailRequest?
     @State private var image: CGImage?
-    @State private var failed = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -429,7 +428,6 @@ struct LibraryGridCell: View {
             image = ThumbnailCache.shared.cached(for: request)
             if image == nil {
                 image = await ThumbnailCache.shared.image(for: request)
-                failed = image == nil && !Task.isCancelled
             }
         }
     }
