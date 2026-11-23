@@ -637,7 +637,12 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
 /// Volltextindex einer Bibliothek aus dem Kern (docs/index.md). Die Suche läuft im Thread
 /// des Aufrufers, gelesen wird im Hintergrund.
 final class CoreSearchIndex: LibrarySearchIndex, @unchecked Sendable {
-    private let lock = NSLock()
+    /// Aufrufe des Index laufen nebeneinander durch diese Warteschlange, `remove` als Sperre
+    /// danach: So hält beim Freigeben niemand mehr den Index, und sein Thread steht, bevor
+    /// der Ordner gelöscht wird.
+    private let queue = DispatchQueue(
+        label: "net.staude.amiscara.annotate.search-index", attributes: .concurrent)
+    /// Nur in `queue` lesen und schreiben.
     private var index: AnnotateLibraryIndex?
     private let files: CoreLibraryFiles
     private let folder: URL
@@ -648,15 +653,13 @@ final class CoreSearchIndex: LibrarySearchIndex, @unchecked Sendable {
         self.folder = folder
     }
 
-    private var current: AnnotateLibraryIndex? { lock.withLock { index } }
-
     func update(_ documents: [LibraryDocument]) {
-        current?.update(
-            files: documents.map {
-                FileEntry(
-                    path: $0.path, size: $0.size, modified: $0.modifiedMs,
-                    state: CoreCatalog.state($0.availability))
-            })
+        let entries = documents.map {
+            FileEntry(
+                path: $0.path, size: $0.size, modified: $0.modifiedMs,
+                state: CoreCatalog.state($0.availability))
+        }
+        queue.sync { index?.update(files: entries) }
     }
 
     func setRoot(_ root: URL) {
@@ -664,37 +667,46 @@ final class CoreSearchIndex: LibrarySearchIndex, @unchecked Sendable {
     }
 
     func search(_ query: String, maxDocuments: Int) throws(CoreError) -> SearchResult {
-        guard let index = current else { return .empty }
-        do {
-            let result = try index.search(query: query, maxDocuments: UInt32(clamping: max(maxDocuments, 0)))
-            return SearchResult(
-                documents: result.documents.map(Self.documentHits),
-                documentCount: Int(result.documentCount), pageCount: Int(result.pageCount),
-                notSearched: Int(result.notSearched))
-        } catch {
-            throw CoreError(error)
+        let result = queue.sync { () -> Result<SearchResult, CoreError> in
+            guard let index else { return .success(.empty) }
+            do {
+                let result = try index.search(
+                    query: query, maxDocuments: UInt32(clamping: max(maxDocuments, 0)))
+                return .success(
+                    SearchResult(
+                        documents: result.documents.map(Self.documentHits),
+                        documentCount: Int(result.documentCount), pageCount: Int(result.pageCount),
+                        notSearched: Int(result.notSearched)))
+            } catch {
+                return .failure(CoreError(error))
+            }
         }
+        return try result.get()
     }
 
     func searchDocument(_ query: String, path: String) throws(CoreError) -> [SearchPageHit] {
-        guard let index = current else { return [] }
-        do {
-            return try index.searchDocument(query: query, path: path).map(Self.pageHit)
-        } catch {
-            throw CoreError(error)
+        let result = queue.sync { () -> Result<[SearchPageHit], CoreError> in
+            guard let index else { return .success([]) }
+            do {
+                return .success(try index.searchDocument(query: query, path: path).map(Self.pageHit))
+            } catch {
+                return .failure(CoreError(error))
+            }
         }
+        return try result.get()
     }
 
     func status() -> IndexProgress {
-        guard let status = current?.status() else { return IndexProgress() }
+        guard let status = queue.sync(execute: { index?.status() }) else { return IndexProgress() }
         return IndexProgress(
             indexed: Int(status.indexed), pending: Int(status.pending), failed: Int(status.failed),
             notDownloaded: Int(status.notDownloaded), busy: status.busy)
     }
 
     func remove() {
-        // Freigeben hält den Index an und wartet auf seinen Thread.
-        lock.withLock { index = nil }
+        // Wartet auf laufende Aufrufe; das Freigeben hält den Index an und wartet auf seinen
+        // Thread.
+        queue.sync(flags: .barrier) { index = nil }
         do {
             try FileManager.default.removeItem(at: folder)
         } catch {
