@@ -179,8 +179,8 @@ in `schema/v1/annotation.schema.json` (Abschnitt 16).
 
 Unbekannte Felder, Motivationen, Arten, Herkünfte und Selektoren einer neueren
 Version nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
-Optionale Felder fehlen oder haben einen Wert, `null` steht nur in `patch`
-(6.2). Ganze Zahlen dürfen auch als Kommazahl geschrieben sein (`1.0`), wie
+Optionale Felder fehlen oder haben einen Wert; `null` steht nur in `patch`
+(6.2) und in `generator`, das jeden Wert annimmt. Ganze Zahlen dürfen auch als Kommazahl geschrieben sein (`1.0`), wie
 JSON Schema sie zählt; die App schreibt sie ohne.
 Geometrie von Notiz, Textfeld, Formen, Freihand und Stempel kommt als neue
 optionale Felder hinzu (#28, #29), ohne neue Formatversion.
@@ -504,8 +504,8 @@ Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
 `https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
 eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
 Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,
-Prüfsumme, die Gleichheit von `id` und `doc` mit `data` und die Kennung des
-Ankers. Eine neue
+Prüfsumme, die Gleichheit von `id` und `doc` mit `data`, die Kennung des Ankers
+und dass dessen `chars` nicht mit dem Anfang nach dem Ende stehen. Eine neue
 Hauptversion des Formats gibt es nur mit Migration, und eine ältere App, die
 eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen. Das
 Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
