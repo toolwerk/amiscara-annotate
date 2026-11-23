@@ -25,6 +25,7 @@ struct AmiscaraAnnotateApp: App {
             WindowCommands()
             SidebarCommands()
             ViewCommands()
+            GoCommands()
         }
     }
 }
@@ -89,7 +90,24 @@ struct ViewCommands: Commands {
     }
 }
 
+/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, ohne Dokument aus.
+struct GoCommands: Commands {
+    @FocusedValue(\.navigationCommands) private var actions
+
+    var body: some Commands {
+        CommandMenu("Gehe zu") {
+            Button("Zurück") { actions?.goBack() }
+                .keyboardShortcut("[")
+                .disabled(actions?.canGoBack != true)
+            Button("Vorwärts") { actions?.goForward() }
+                .keyboardShortcut("]")
+                .disabled(actions?.canGoForward != true)
+        }
+    }
+}
+
 extension FocusedValues {
     @Entry var windowActions: WindowActions?
     @Entry var viewCommands: ViewActions?
+    @Entry var navigationCommands: NavigationActions?
 }

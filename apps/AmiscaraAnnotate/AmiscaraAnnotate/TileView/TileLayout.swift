@@ -289,6 +289,19 @@ struct TileLayout: Equatable, Sendable {
         currentRow(visible: visible).flatMap { spreads[$0].first }
     }
 
+    /// Seite unter `point` (Punkte des Dokuments) und der Punkt relativ zu ihr, oben links
+    /// 0; nil im Rand und zwischen den Seiten.
+    func page(at point: CGPoint) -> (page: Int, point: CGPoint)? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        let row = firstRow(endingBelow: point.y)
+        guard row < rows.count, rows[row].minY <= point.y else { return nil }
+        for page in spreads[row] {
+            guard let frame = pageFrames[page], frame.contains(point) else { continue }
+            return (page, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
+        }
+        return nil
+    }
+
     /// Zeile, die `page` enthält; nil, wenn die Seite nicht im Layout steht.
     func row(of page: Int) -> Int? {
         spreads.firstIndex { $0.contains(page) }

@@ -165,6 +165,98 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.settings.zoom, .fitPage)
     }
 
+    // MARK: Links, Zurück und Vorwärts
+
+    /// Doppelseite: ein Link springt in das Paar der Zielseite, Zurück stellt die alte Lage
+    /// her, Vorwärts wieder die neue.
+    func testFollowInTwoPagesAndBack() {
+        let controller = controller(settings: settings(.twoPages))
+        // Deckblatt allein: Seite 0 ab (16, 16).
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 10, y: 30, width: 600, height: 400), liveZoom: false)
+        let start = CanvasLocation(page: 0, left: -6, top: 14)
+        XCTAssertEqual(controller.location, start)
+
+        let target = CanvasLocation(page: 5, top: 100)
+        XCTAssertEqual(controller.follow(target), target)
+        XCTAssertEqual(controller.layout?.spreads, [[5, 6]])
+        XCTAssertEqual(controller.currentPage, 5)
+        XCTAssertTrue(controller.history.canGoBack)
+        let point = controller.scrollPoint(for: target)
+        XCTAssertNil(point?.x)
+        XCTAssertEqual(point?.y, 116)
+
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 116, width: 600, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.goBack(), start)
+        XCTAssertEqual(controller.layout?.spreads, [[0]])
+        let back = controller.scrollPoint(for: start)
+        XCTAssertEqual(back?.x, 10)
+        XCTAssertEqual(back?.y, 30)
+        XCTAssertFalse(controller.history.canGoBack)
+        XCTAssertTrue(controller.history.canGoForward)
+
+        XCTAssertEqual(controller.goForward(), CanvasLocation(page: 5, left: -16, top: 100))
+        XCTAssertEqual(controller.layout?.spreads, [[5, 6]])
+        XCTAssertNil(controller.goForward())
+    }
+
+    /// Fortlaufend wird die Zeile der Zielseite die aktuelle und bleibt es an der Stelle;
+    /// eine Seite außerhalb des Dokuments springt nicht und merkt nichts.
+    func testFollowContinuousAndInvalidPage() {
+        let controller = controller()
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 2), liveZoom: false)
+        let target = CanvasLocation(page: 7, left: 20, top: 50)
+        XCTAssertEqual(controller.follow(target), target)
+        XCTAssertEqual(controller.currentPage, 7)
+        let point = controller.scrollPoint(for: target)
+        XCTAssertEqual(point?.x, 36)
+        XCTAssertEqual(point?.y, 16 + 7 * 808 + 50)
+        // Ohne top: die Oberkante der Seite mit Rand.
+        XCTAssertEqual(controller.scrollPoint(for: CanvasLocation(page: 3))?.y, 3 * 808)
+
+        // Hohes Fenster an der Stelle: die Mitte liegt in Seite 8, Seite 7 bleibt aktuell.
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: point?.y ?? 0, width: 644, height: 1700),
+            liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 7)
+
+        XCTAssertNil(controller.follow(CanvasLocation(page: 10)))
+        XCTAssertNil(controller.follow(CanvasLocation(page: -1)))
+        XCTAssertEqual(controller.history.backStack, [CanvasLocation(page: 2, left: -16, top: 0)])
+    }
+
+    /// Ein Auftrag wirkt einmal, ein übergangener gar nicht; ein neues Dokument leert den Verlauf.
+    func testNavigationOnceAndNewDocumentClearsHistory() {
+        let controller = controller()
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 0), liveZoom: false)
+        let follow = CanvasNavigation(id: 1, action: .follow(CanvasLocation(page: 4)))
+        XCTAssertEqual(controller.perform(follow), CanvasLocation(page: 4))
+        XCTAssertNil(controller.perform(follow))
+        XCTAssertEqual(controller.history.backStack.count, 1)
+
+        let back = CanvasNavigation(id: 2, action: .back)
+        controller.skip(back)
+        XCTAssertNil(controller.perform(back))
+        XCTAssertTrue(controller.history.canGoBack)
+
+        // Ein Sprung, nach dessen Klick die Ansicht weitergescrollt ist, entfällt.
+        let generation = controller.viewGeneration
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 5), liveZoom: false)
+        let late = CanvasNavigation(
+            id: 3, action: .follow(CanvasLocation(page: 8), generation: generation))
+        XCTAssertNil(controller.perform(late))
+        let current = CanvasNavigation(
+            id: 4, action: .follow(CanvasLocation(page: 8), generation: controller.viewGeneration))
+        XCTAssertEqual(controller.perform(current), CanvasLocation(page: 8))
+        XCTAssertEqual(controller.history.backStack.count, 2)
+
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 3), settings: ViewSettings()))
+        XCTAssertFalse(controller.history.canGoBack)
+        XCTAssertNil(controller.goBack())
+        XCTAssertNil(controller.location)
+    }
+
     /// Sprung fortlaufend: das Ziel ist die Oberkante der Seite plus `top`, ohne `top` mit
     /// dem Rand darüber; die Seite bleibt aktuell, solange sie zu sehen ist. Eine Seite,
     /// die es nicht gibt, ändert nichts.

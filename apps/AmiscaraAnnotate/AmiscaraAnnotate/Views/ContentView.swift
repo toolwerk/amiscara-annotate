@@ -27,6 +27,7 @@ private struct WindowView: View {
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
     @State private var importTarget = ImportTarget.window
+    @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
     @State private var password = ""
     @Environment(\.openWindow) private var openWindow
@@ -65,7 +66,23 @@ private struct WindowView: View {
                 Text(message)
             }
             .focusedSceneValue(\.windowActions, windowActions)
+            .alert(
+                "Link öffnen?",
+                isPresented: Binding(
+                    get: { model?.pendingURL != nil },
+                    set: { if !$0 { model?.pendingURL = nil } }),
+                presenting: model?.pendingURL
+            ) { url in
+                Button("Abbrechen", role: .cancel) { model?.pendingURL = nil }
+                Button("Öffnen") {
+                    model?.pendingURL = nil
+                    openURL(url)
+                }
+            } message: { url in
+                Text(verbatim: url.absoluteString)
+            }
             .focusedSceneValue(\.viewCommands, viewActions)
+            .focusedSceneValue(\.navigationCommands, navigationActions)
             .preferredColorScheme(theme.colorScheme)
             .onChange(of: window.snapshot, initial: true) { _, snapshot in stored = snapshot }
             .onDisappear { window.close() }
@@ -183,7 +200,33 @@ private struct WindowView: View {
             unsplit: { window.unsplit() })
     }
 
+    /// Befehle des Menüs „Gehe zu“, nil ohne Dokument.
+    private var navigationActions: NavigationActions? {
+        guard let model, model.document != nil else { return nil }
+        return NavigationActions(
+            canGoBack: model.canGoBack, canGoForward: model.canGoForward,
+            goBack: model.goBack, goForward: model.goForward)
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if let model, model.document != nil {
+            ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    model.goBack()
+                } label: {
+                    Label("Zurück", systemImage: "chevron.left")
+                }
+                .help("Zurück (⌘[)")
+                .disabled(!model.canGoBack)
+                Button {
+                    model.goForward()
+                } label: {
+                    Label("Vorwärts", systemImage: "chevron.right")
+                }
+                .help("Vorwärts (⌘])")
+                .disabled(!model.canGoForward)
+            }
+        }
         #if os(iOS)
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
@@ -329,6 +372,14 @@ struct ViewActions {
     let actualSize: () -> Void
     let fitWidth: () -> Void
     let fitPage: () -> Void
+}
+
+/// Zurück und Vorwärts für das Fenster im Vordergrund (Menü „Gehe zu“).
+struct NavigationActions {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let goBack: () -> Void
+    let goForward: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der

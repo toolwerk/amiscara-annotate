@@ -103,6 +103,9 @@
     "Ganze Seite" : {
 
     },
+    "Gehe zu" : {
+
+    },
     "Gib das Passwort ein, um das PDF zu öffnen." : {
 
     },
@@ -119,6 +122,9 @@
 
     },
     "Kein PDF geöffnet" : {
+
+    },
+    "Link öffnen?" : {
 
     },
     "Miniaturen" : {
@@ -181,7 +187,19 @@
     "Verkleinern" : {
 
     },
+    "Vorwärts" : {
+
+    },
+    "Vorwärts (⌘])" : {
+
+    },
     "Wie System" : {
+
+    },
+    "Zurück" : {
+
+    },
+    "Zurück (⌘[)" : {
 
     }
   },

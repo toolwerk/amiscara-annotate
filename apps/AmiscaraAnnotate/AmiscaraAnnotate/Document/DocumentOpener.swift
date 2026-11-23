@@ -1,11 +1,23 @@
 // Öffnen eines PDFs, ohne die erzeugten Typen des Kerns, damit die Tests Fenster und
 // Hälften mit einer Attrappe prüfen können (docs/app.md).
+import CoreGraphics
 import Foundation
 
-/// Ein offenes PDF: Kacheln und Inhaltsverzeichnis; in der App `CoreDocument`.
+/// Ziel eines Links, wie `CoreLink` des Kerns.
+enum DocumentLink: Equatable, Sendable {
+    /// Stelle im Dokument: Seite ab 0 und der Punkt der Seite oben links in der Ansicht,
+    /// `nil` lässt diese Achse.
+    case page(Int, left: CGFloat?, top: CGFloat?)
+    /// Adresse außerhalb, wird erst nach Rückfrage geöffnet.
+    case web(URL)
+}
+
+/// Ein offenes PDF: Kacheln, Inhaltsverzeichnis und Links; in der App `CoreDocument`.
 protocol OpenedDocument: TileRenderer {
     /// Inhaltsverzeichnis des Dokuments, außerhalb des Main Actors gelesen.
     func outline() async throws(CoreError) -> [OutlineItem]
+    /// Link an `point` (Punkte der Seite) mit `tolerance`, nil ohne Link.
+    func documentLink(page: Int, at point: CGPoint, tolerance: CGFloat) async -> DocumentLink?
 }
 
 /// Öffnet ein PDF; in der App `CoreSession` (`CoreOpener.swift`), in den Tests eine Attrappe.

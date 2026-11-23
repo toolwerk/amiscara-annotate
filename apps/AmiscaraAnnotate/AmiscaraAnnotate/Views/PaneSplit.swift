@@ -145,12 +145,20 @@ private struct PaneView: View {
                 document: document, settings: model.settings,
                 style: themes.theme(for: model.filePath).tileStyle,
                 startPage: model.currentPage, isActive: isActive,
+                navigation: model.navigation,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
                 onUserZoom: { zoom in model.userZoomed(zoom) },
+                onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
+                onLinkTap: { page, point, tolerance, generation in
+                    Task {
+                        await model.linkTapped(
+                            page: page, point: point, tolerance: tolerance, generation: generation)
+                    }
+                },
                 onActivate: { [window, id = pane.id] in
                     if !isActive { window.activate(id) }
                 },
-                queue: model.renderQueue, jump: model.jumpRequest
+                queue: model.renderQueue
             )
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in

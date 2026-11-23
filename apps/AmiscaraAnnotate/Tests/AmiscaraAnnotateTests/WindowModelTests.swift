@@ -3,6 +3,7 @@ import XCTest
 
 extension FakeRenderer: OpenedDocument {
     func outline() async throws(CoreError) -> [OutlineItem] { [] }
+    func documentLink(page: Int, at point: CGPoint, tolerance: CGFloat) async -> DocumentLink? { nil }
 }
 
 /// Merkt Passwörter im Speicher statt im Schlüsselbund.
