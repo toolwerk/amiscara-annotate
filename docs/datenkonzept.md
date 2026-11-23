@@ -177,8 +177,11 @@ in `schema/v1/annotation.schema.json` (Abschnitt 16).
 | `aa:pdf` | nein | `nm` (Wert für `/NM`) und `origin` (`app` oder `pdf`) |
 | `generator` | nein | Anbieter oder Agent und Modell eines angenommenen Vorschlags (W3C) |
 
-Unbekannte Felder, Motivationen, Arten und Selektoren einer neueren Version
-nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
+Unbekannte Felder, Motivationen, Arten, Herkünfte und Selektoren einer neueren
+Version nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
+Optionale Felder fehlen oder haben einen Wert, `null` steht nur in `patch`
+(6.2). Ganze Zahlen dürfen auch als Kommazahl geschrieben sein (`1.0`), wie
+JSON Schema sie zählt; die App schreibt sie ohne.
 Geometrie von Notiz, Textfeld, Formen, Freihand und Stempel kommt als neue
 optionale Felder hinzu (#28, #29), ohne neue Formatversion.
 
@@ -278,13 +281,13 @@ Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung. Das Beispiel
 `crates/annotate-model/tests/fixtures/valid/`:
 
 ```json
-{"v":1,"seq":4713,"op":"patch","t":"annotation","id":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f","doc":"urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b","hlc":[1795183542000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"data":{"modified":"2026-11-20T14:05:42Z","aa:style":{"kind":"highlight","color":"#34C759","opacity":0.4}},"crc":"dd5f35a2"}
+{"v":1,"seq":4713,"op":"patch","t":"annotation","id":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f","doc":"urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b","hlc":[1795183625000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"data":{"modified":"2026-11-20T14:07:05Z","aa:style":{"kind":"highlight","color":"#34C759","opacity":0.4}},"crc":"a6dc4862"}
 ```
 
 | Feld | Bedeutung |
 |---|---|
 | `v` | Formatversion der Zeile, derzeit 1 (Abschnitt 16) |
-| `seq` | fortlaufende Nummer je Gerät, ab 1 |
+| `seq` | fortlaufende Nummer je Gerät, ab 1, höchstens 2^53 - 1 |
 | `op` | `put` (Objekt anlegen oder ganz setzen), `patch` (einzelne Felder), `del` (in den Papierkorb), `restore` (aus dem Papierkorb), `purge` (endgültig löschen), `add` und `remove` (Element einer Menge) |
 | `t` | Typ: `library`, `device`, `document`, `annotation`, `anchor`, `readpos`, `excerpt`, `project`, `node`, `edge`, `card`, `review`, `suggestion`, `embed` |
 | `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments, je als `urn:uuid:`; `doc` ist Pflicht bei `annotation` und `anchor` |
@@ -296,7 +299,8 @@ Die Felder stehen in dieser Reihenfolge, kompakt ohne Leerzeichen, danach
 unbekannte Felder einer neueren Version und zuletzt `crc`. Die Prüfsumme ist
 CRC-32 wie bei ZIP über den Text der Zeile genau so, wie er in der Datei steht,
 nur ohne `,"crc":"…"`, geschrieben als acht Hex-Zeichen klein. Wer prüft, nimmt
-den Text vor `,"crc"`, hängt `}` an und rechnet darüber. Geprüft wird also nie
+den Text vor dem abschließenden `,"crc":"<8 Hex-Zeichen>"}` (die letzten 18 Zeichen
+der Zeile), hängt `}` an und rechnet darüber. Geprüft wird also nie
 eine neu erzeugte Zeile, sodass Zeilen neuerer Versionen mit unbekannten Feldern
 gültig bleiben. Eine Zeile ist höchstens 1 MB (1.048.576 Byte) lang und hat kein
 Zeilenende in sich.
