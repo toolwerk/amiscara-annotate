@@ -23,7 +23,7 @@ Dieser Ordner gehört zu Amiscara Annotate.
 
 Hier liegen die Markierungen, Notizen und anderen Begleitdaten zu den PDFs dieser
 Bibliothek. Jedes Gerät schreibt seine Änderungen in eigene Dateien, und die Geräte
-gleichen sich über diesen Ordner ab. Die PDFs selbst bleiben unverändert.
+gleichen sich über diesen Ordner ab.
 
 Bitte den Ordner nicht löschen, umbenennen oder verschieben und keine Datei darin
 ändern, sonst gehen die Annotationen auf allen Geräten verloren. Wer die Begleitdaten

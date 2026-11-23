@@ -47,6 +47,8 @@ Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, w
 | `library.json` liegt da, auch ausgelagert, kaputt oder aus einer neueren Version | nichts, auch keine `LIESMICH.txt` |
 | `library.json` lässt sich nicht lesen (anderer Fehler als „fehlt“ oder „nicht geladen“) | Fehler, nichts geschrieben |
 
+Die Formatversion wertet dieser Schritt nicht aus: Dass eine ältere App eine Bibliothek mit neuerer Hauptversion nur zum Lesen öffnet (Datenkonzept, Abschnitt 16), prüft der Store noch nicht.
+
 `LIESMICH.txt` kommt zuerst, damit `library.json` nur eine vollständig angelegte Bibliothek kennzeichnet: Bricht das Anlegen dazwischen ab, ergänzt das nächste Öffnen nur `library.json`. Danach schreibt der Store beide Dateien nie mehr. `LogStore::open` ruft die Funktion auf; die Bibliothek entsteht damit, sobald das erste Gerät in ihr schreibt, nicht schon beim Hinzufügen des Ordners in der App.
 
 ## Geräteeintrag
