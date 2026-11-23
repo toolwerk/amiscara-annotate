@@ -68,13 +68,19 @@ bekommt (Markierung, Lesestelle). Zu jeder Kennung merkt sich die App:
 
 | Feld | Zweck |
 |---|---|
-| Pfad relativ zur Bibliothek | schneller Normalfall |
-| PDF-Dokument-ID (`/ID` im Trailer, erster Teil) | bleibt bei Änderungen durch die meisten Programme gleich |
-| SHA-256 der Datei | erkennt die exakte Fassung, auch nach Umbenennen |
-| Größe und Seitenzahl | Vorfilter |
-| Text-Fingerabdruck | Hash über die ersten 2.000 Zeichen Text aus jeder der ersten drei Seiten; nur gültig, wenn mindestens 500 Zeichen Text gefunden wurden (sonst fehlt er, etwa bei Scans ohne Texterkennung) |
-| Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch, nur nach dem Einbetten) | sicherste Zuordnung |
-| Bekannte Fassungen | Liste der SHA-256 aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten) |
+| Pfad relativ zur Bibliothek (`path`) | schneller Normalfall |
+| PDF-Dokument-ID (`pdfid`, `/ID` im Trailer, erster Teil, als Hex-Ziffern klein) | bleibt bei Änderungen durch die meisten Programme gleich |
+| SHA-256 der Datei (`sha256`) | erkennt die exakte Fassung, auch nach Umbenennen |
+| Größe und Seitenzahl (`size`, `pages`) | Vorfilter |
+| Text-Fingerabdruck (`fingerprint`) | SHA-256 über den Text der ersten drei Seiten: je Seite in Unicode-Normalform C die ersten 2.000 Zeichen ohne Leerraum, Steuerzeichen und U+FFFD, die Seiten mit U+001E getrennt; nur gültig, wenn mindestens 500 Zeichen Text gefunden wurden (sonst fehlt er, etwa bei Scans ohne Texterkennung). Ohne Leerraum bleibt er gleich, wenn eine andere Engine Zeilen oder Abstände anders liest |
+| Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch als `urn:uuid:<uuid>`, nur nach dem Einbetten) | sicherste Zuordnung; die App übernimmt sie als Kennung, wenn sie die Datei zum ersten Mal erfasst und die Kennung in der Bibliothek noch frei ist |
+| Bekannte Fassungen (`versions`) | SHA-256 der ersten Fassung und aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten); eine Menge wie die Tags einer Annotation (6.3) |
+
+Diese Felder stehen als `put` vom Typ `document` im Log, Kennung der Zeile ist die
+Dokument-Kennung (Schema `schema/v1/document.schema.json`, Beispiele in
+`crates/annotate-model/tests/fixtures/valid/document.jsonl`). Pfade vergleicht die
+App in Unicode-Normalform C, weil Dateisysteme und Sync-Dienste Namen mit Umlauten
+in verschiedener Schreibweise liefern.
 
 Beim Öffnen sucht die App in dieser Reihenfolge: eingebettete Kennung, Pfad mit
 passendem Hash, Hash an anderem Ort (umbenannt), PDF-Dokument-ID,
@@ -83,17 +89,26 @@ Text-Fingerabdruck.
 | Ergebnis | Bedeutung |
 |---|---|
 | **Bekannt** | Pfad oder Hash passt zu einer bekannten Fassung. Auch Fassungen, die die App selbst erzeugt hat, gelten als bekannt und lösen keine Neu-Verankerung aus. |
-| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7). Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht, und die App fragt nach. |
-| **Kopie** | Eine zweite Datei mit demselben Hash oder derselben eingebetteten Kennung, während das Original noch existiert. Sie bekommt zunächst keine Begleitdaten. Der Nutzer kann sie als eigenes Dokument übernehmen (neue Kennung, Annotationen werden kopiert) oder als Kopie ignorieren. Konfliktkopien von Sync-Diensten erscheinen hier. |
-| **Fehlt** | Die Datei ist an keinem Ort mehr zu finden. Die Begleitdaten bleiben. |
+| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7). Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht: Passt der Fingerabdruck zu genau einem von ihnen, gilt dieses, sonst fragt die App nach. Dasselbe gilt, wenn mehrere Dokumente denselben Fingerabdruck haben. |
+| **Kopie** | Eine zweite Datei mit demselben Hash oder derselben eingebetteten Kennung, während das Original noch existiert; ebenso eine Datei, die nur über Dokument-ID oder Fingerabdruck passt, während das Original noch an seinem Pfad liegt. Sie bekommt zunächst keine Begleitdaten. Der Nutzer kann sie als eigenes Dokument übernehmen (neue Kennung, die Annotationen außerhalb des Papierkorbs werden mit neuer Kennung kopiert, ihre Anker nur in derselben Fassung) oder als Kopie ignorieren; das speichert nichts, die App fragt beim nächsten Öffnen wieder. Konfliktkopien von Sync-Diensten erscheinen hier. |
+| **Fehlt** | Die Datei ist an keinem Ort mehr zu finden. Die Begleitdaten bleiben. Gesucht wird beim Neueinlesen der Bibliothek unter den PDFs gleicher Größe, die noch kein Dokument nennen; eine ausgelagerte Datei an ihrem Pfad gilt als vorhanden. |
+
+Liegt das Dokument nicht mehr an seinem Pfad, aber über eingebettete Kennung oder
+Hash gefunden, gilt es als umbenannt oder verschoben: Die App schreibt den neuen
+Pfad (`patch` mit `path`); über die eingebettete Kennung mit unbekanntem Hash ist es
+zugleich eine neue Fassung. Ein Treffer nur über Dokument-ID oder Fingerabdruck
+schreibt erst mit dem Neu-Verankern etwas (#37).
 
 **Doppelte Kennungen:** Öffnen zwei Geräte dasselbe neue PDF offline und
 annotieren es, entstehen zwei Kennungen für eine Datei. Beim Zusammenführen
-erkennt die App das am gleichen Hash und schreibt eine Änderung
-`document.alias`: Die kleinere Kennung gilt, die größere verweist auf sie.
-Annotationen bleiben an beiden Kennungen gültig. Die Regel ist deterministisch,
-deshalb kommen alle Geräte zum selben Ergebnis, auch wenn mehrere den Alias
-schreiben.
+erkennt die App das am gleichen Hash und am gleichen Pfad und schreibt eine
+Änderung `document.alias` (`patch` mit `alias`): Die kleinere Kennung gilt, die
+größere verweist auf sie. Der Pfad muss gleich sein, damit eine bewusst als
+eigenes Dokument übernommene Kopie nicht wieder mit dem Original verschmilzt.
+Annotationen bleiben an beiden Kennungen gültig; Abfragen eines Dokuments
+umfassen alle Kennungen, die auf dieselbe verweisen. Die Regel ist
+deterministisch, deshalb kommen alle Geräte zum selben Ergebnis, auch wenn
+mehrere den Alias schreiben.
 
 ## 5. Annotationen
 
@@ -297,7 +312,7 @@ Jede Zeile in `log/<geraet>/<jjjj-mm>.jsonl` ist eine Änderung. Das Beispiel
 | `id`, `doc` | Kennung des Objekts und, wenn vorhanden, des Dokuments, je als `urn:uuid:`; `doc` ist Pflicht bei `annotation` und `anchor` |
 | `hlc` | Hybrid Logical Clock als Zahlen: Millisekunden (höchstens 2^53 - 1, damit jedes JSON-Werkzeug sie genau liest), Zähler, Gerätekennung ohne `urn:uuid:`. Ordnet Änderungen eindeutig, auch bei falsch gehender Uhr. Die HLC ist zugleich die Kennung der Zeile, etwa für `adds` und `base` |
 | `base` | bei Zeilen, die den Notiztext (`body`) einer Annotation setzen: die HLC der Fassungen, die diese Änderung ersetzt (6.3). Andere Zeilen schreiben es nicht, und beim Zusammenführen zählt es dort nicht |
-| `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` auf einer Annotation ein Tag als `{"value":"klausur"}`, bei `remove` zusätzlich `adds` mit den Kennungen der Hinzufügungen dieses Tags, die das Gerät gesehen hat (leer erlaubt, Kennung siehe 6.3); fehlt bei `del`, `restore` und `purge` |
+| `data` | Inhalt: bei `put` das ganze Objekt (bei `annotation` die Annotation aus 5.1 samt `@context`, bei `anchor` der Anker aus 5.2), bei `patch` die geänderten Felder (`null` entfernt ein optionales Feld, `@context`, `id` und `type` ändern sich nie), bei `add` und `remove` auf einer Annotation ein Tag als `{"value":"klausur"}`, auf einem Dokument eine bekannte Fassung als `{"value":"<sha256>"}`, bei `remove` zusätzlich `adds` mit den Kennungen der Hinzufügungen dieses Tags, die das Gerät gesehen hat (leer erlaubt, Kennung siehe 6.3); fehlt bei `del`, `restore` und `purge` |
 | `crc` | Prüfsumme, immer das letzte Feld |
 
 Die Felder stehen in dieser Reihenfolge, kompakt ohne Leerzeichen, danach
@@ -330,7 +345,7 @@ Stand.
 |---|---|
 | `put` | setzt alle Felder mit der HLC dieser Zeile. Felder mit früherer HLC, die er nicht nennt, gelten als entfernt. Felder mit späterer HLC bleiben |
 | `patch` | setzt die genannten Felder, je Feld gewinnt die spätere HLC (Last Writer Wins pro Feld). `null` entfernt das Feld. Gleiche HLC mit anderem Wert (nur in einem fehlerhaften Log möglich): der größere kompakte JSON-Text gewinnt, ein entferntes Feld zählt dabei als kleiner als jeder Wert. Ebenso gewinnt bei gleicher HLC `del` gegen `restore`, und zwei Zeilen, die Tags mit gleicher HLC als Ganzes setzen, ergeben beide Tags zusammen |
-| Mengen (`aa:tags`; die Dokumente eines Lernprojekts folgen mit dem Lernprojekt, #60) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Kennung ist die HLC der Zeile, die das Element hinzugefügt hat: der `add`-Zeile oder des `put` bzw. `patch`, der die Tags als Ganzes gesetzt hat. `remove` entfernt nur die Hinzufügungen, die es in `adds` nennt. Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen, und ein gleichzeitig auf einem anderen Gerät gesetzter gleicher Tag bleibt stehen. Ein `remove`, das vor seinem `add` eintrifft, wirkt trotzdem |
+| Mengen (`aa:tags`, die bekannten Fassungen `versions` eines Dokuments; die Dokumente eines Lernprojekts folgen mit dem Lernprojekt, #60) | `add` und `remove` je Element mit eigener Kennung (OR-Set). Kennung ist die HLC der Zeile, die das Element hinzugefügt hat: der `add`-Zeile oder des `put` bzw. `patch`, der die Tags als Ganzes gesetzt hat. `remove` entfernt nur die Hinzufügungen, die es in `adds` nennt. Gleichzeitiges Setzen verschiedener Tags auf zwei Geräten verliert keinen, und ein gleichzeitig auf einem anderen Gerät gesetzter gleicher Tag bleibt stehen. Ein `remove`, das vor seinem `add` eintrifft, wirkt trotzdem |
 | Tags als Ganzes | `aa:tags` in einem `put` (auch fehlend) oder `patch` (auch `null`) ersetzt alle Tags mit früherer HLC, spätere `add` bleiben. Die App setzt Tags nach dem Anlegen deshalb einzeln mit `add` und `remove` |
 | `del` gegen späteres `patch` | Das Objekt bleibt gelöscht, der `patch` ändert nur die Felder im Papierkorb |
 | `restore` | stellt ein gelöschtes Objekt wieder her, wenn seine HLC später als die des `del` ist |
@@ -341,7 +356,7 @@ Stand.
 | Verbindung (`edge`), deren Element gelöscht ist | gilt als gelöscht, solange das Element gelöscht ist |
 | `review` | Ereignisse, keine Felder. Alle werden behalten, der Lernstand wird aus der Folge nach HLC berechnet |
 | `readpos` | gilt je Gerät; angezeigt wird die jüngste über alle Geräte |
-| `document.alias` | Die kleinere Dokument-Kennung gewinnt (Abschnitt 4) |
+| `document.alias` | Die kleinste Dokument-Kennung, die eine Zeile je genannt hat, gewinnt, unabhängig von der HLC; ein späteres `put`, ein `patch` mit `null` und eine größere Kennung ändern sie nicht, eine Kennung, die nicht kleiner als die des Dokuments ist, verstößt gegen das Format (Abschnitt 4) |
 
 Diese Regeln sind als Eigenschaftstests festgeschrieben
 (`crates/annotate-model/tests/merge_properties.rs`): Zufällige Änderungsfolgen
@@ -349,9 +364,10 @@ von bis zu vier simulierten Geräten, in beliebiger Reihenfolge, doppelt und mit
 Lücken angewendet, ergeben auf jedem Gerät denselben Stand, und zwei Stände
 zusammenzuführen ist kommutativ, assoziativ und idempotent. Jeder Fall der
 Tabelle hat einen Tabellentest in `crates/annotate-model/tests/merge.rs`. Die
-Fälle Verbindung, `review`, `readpos` und `document.alias` bekommen ihre
-Tabellentests mit ihren Typen in #62, #67, #40 und #25, die Dokumente eines
-Lernprojekts als Menge in #60.
+Fälle Verbindung, `review` und `readpos` bekommen ihre Tabellentests mit ihren
+Typen in #62, #67 und #40, die Dokumente eines Lernprojekts als Menge in #60.
+`document.alias` und `versions` haben zusätzlich Eigenschaftstests mit Folgen auf
+einem Dokument.
 
 ### 6.4 Dateizugriff
 
