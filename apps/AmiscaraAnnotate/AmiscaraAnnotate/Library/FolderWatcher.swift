@@ -16,7 +16,8 @@ protocol FolderWatching: AnyObject {
 }
 
 /// Beobachtet `url` samt Unterordnern und ruft `onChange` kurz nach einer Änderung auf, auf
-/// einer eigenen Queue. Mehrere Änderungen kurz hintereinander ergeben einen Aufruf.
+/// einer eigenen Queue. Auf dem Mac sammelt FSEvents 0,3 s und meldet bei anhaltenden
+/// Änderungen höchstens alle 0,3 s; auf dem iPad kommt die Meldung 0,3 s nach der letzten.
 final class FolderWatcher: FolderWatching, @unchecked Sendable {
     /// So lange wird gesammelt, bevor `onChange` kommt.
     static let latency: TimeInterval = 0.3
