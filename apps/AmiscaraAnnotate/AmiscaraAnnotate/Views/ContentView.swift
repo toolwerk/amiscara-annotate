@@ -11,6 +11,8 @@ struct ContentView: View {
     /// Was der Dateidialog wählt. Bleibt nach dem Schließen stehen: SwiftUI setzt
     /// `showImporter` zurück, bevor es das Ergebnis meldet.
     @State private var importTarget = Importing.pdf
+    /// Auswahl der Bibliothek, bleibt beim Öffnen und Schließen eines Dokuments.
+    @State private var librarySelection: LibrarySelection?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
@@ -105,7 +107,7 @@ struct ContentView: View {
         } else if model.sessionError != nil {
             NavigationStack { window }
         } else {
-            LibraryView(library: library, actions: libraryActions)
+            LibraryView(library: library, actions: libraryActions, selection: $librarySelection)
                 .alert(
                     Text("„\(model.passwordPrompt?.fileName ?? "")“ ist geschützt"),
                     isPresented: Binding(get: { model.passwordPrompt != nil }, set: { _ in }),
@@ -159,6 +161,8 @@ struct ContentView: View {
         switch item.source {
         case .missing:
             library.message = String(localized: "Die Datei gibt es nicht mehr.")
+        case .unavailable:
+            library.message = String(localized: "Die Bibliothek ist nicht erreichbar.")
         case .document:
             guard item.document.isLocal else {
                 library.message = String(localized: "Die Datei liegt noch nicht auf diesem Gerät.")

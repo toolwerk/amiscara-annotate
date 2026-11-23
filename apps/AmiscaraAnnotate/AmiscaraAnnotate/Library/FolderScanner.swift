@@ -69,7 +69,10 @@ enum FolderScanner {
                 throw .unreadable("\(name): \(error.localizedDescription)")
             }
             if values.isDirectory == true { continue }
-            var parts = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            // Nur der Ordner wird aufgelöst (/var und /private/var), nicht die Datei selbst:
+            // ein Symlink in der Bibliothek steht unter seinem eigenen Namen.
+            var parts = url.deletingLastPathComponent().standardizedFileURL
+                .resolvingSymlinksInPath().appendingPathComponent(name).pathComponents
             guard parts.count > rootParts.count, Array(parts.prefix(rootParts.count)) == rootParts
             else { continue }
             if let real = placeholderName { parts[parts.count - 1] = real }

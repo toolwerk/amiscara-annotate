@@ -91,7 +91,7 @@
     "Die Datei liegt noch nicht auf diesem Gerät." : {
 
     },
-    "Die Liste der Bibliotheken lässt sich nicht speichern: %@" : {
+    "Die Liste der Bibliotheken, Favoriten und „Zuletzt“ lässt sich nicht lesen oder speichern: %@" : {
 
     },
     "Die Liste der Bibliotheken stammt von einer neueren Version der App." : {
@@ -197,6 +197,9 @@
 
     },
     "nicht erreichbar: %@" : {
+
+    },
+    "Nicht erreichbar" : {
 
     },
     "Nicht geladen" : {

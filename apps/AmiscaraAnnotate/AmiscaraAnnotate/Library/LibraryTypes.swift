@@ -96,7 +96,7 @@ enum ShelfFailure: Error, Equatable {
         case .unknownLibrary:
             String(localized: "Diese Bibliothek ist nicht mehr bekannt.")
         case .io(let detail):
-            String(localized: "Die Liste der Bibliotheken lässt sich nicht speichern: \(detail)")
+            String(localized: "Die Liste der Bibliotheken, Favoriten und „Zuletzt“ lässt sich nicht lesen oder speichern: \(detail)")
         }
     }
 }

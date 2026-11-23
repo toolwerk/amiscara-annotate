@@ -26,6 +26,8 @@ struct CatalogItem: Identifiable, Hashable {
         case single(bookmark: Data)
         /// Favorit oder „Zuletzt“, dessen Datei es in der Bibliothek nicht mehr gibt.
         case missing
+        /// Favorit oder „Zuletzt“ einer Bibliothek, die gerade lädt oder nicht erreichbar ist.
+        case unavailable
     }
 
     let id: String
@@ -36,6 +38,8 @@ struct CatalogItem: Identifiable, Hashable {
     let lastOpenedMs: UInt64
 
     var isMissing: Bool { source == .missing }
+    /// Lässt sich nicht öffnen: fehlt oder die Bibliothek ist gerade nicht da.
+    var isOpenable: Bool { source != .missing && source != .unavailable }
     var libraryID: String? {
         if case .document(let library) = source { return library }
         return nil
@@ -508,13 +512,17 @@ final class LibraryModel {
         }
     }
 
+    /// „Fehlt“ nur bei eingelesener Bibliothek; lädt sie noch oder ist sie nicht erreichbar,
+    /// ist die Datei womöglich da.
     private func missingItem(library: String, path: String) -> CatalogItem {
+        let known = entry(library)?.status == .ready
         let parts = path.split(separator: "/")
         let document = LibraryDocument(
             path: path, name: Self.displayName(String(parts.last ?? "")),
             folder: parts.dropLast().joined(separator: "/"), size: 0, modifiedMs: 0, isLocal: false)
         return CatalogItem(
-            id: "missing/\(library)/\(path)", source: .missing, document: document,
+            id: "missing/\(library)/\(path)", source: known ? .missing : .unavailable,
+            document: document,
             isFavorite: isFavorite(library: library, path: path), lastOpenedMs: 0)
     }
 

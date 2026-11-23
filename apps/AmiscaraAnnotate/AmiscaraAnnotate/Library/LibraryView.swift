@@ -17,7 +17,8 @@ struct LibraryActions {
 struct LibraryView: View {
     @Bindable var library: LibraryModel
     let actions: LibraryActions
-    @State private var selection: LibrarySelection?
+    /// Auswahl der Seitenleiste; das Fenster hält sie, damit sie nach einem Dokument bleibt.
+    @Binding var selection: LibrarySelection?
     @State private var tableSelection: Set<CatalogItem.ID> = []
 
     var body: some View {
@@ -56,8 +57,7 @@ struct LibraryView: View {
     }
 
     private var defaultSelection: LibrarySelection? {
-        if let first = library.libraries.first { return .library(first.id) }
-        return library.recent.isEmpty ? nil : .recent
+        library.libraries.first.map { .library($0.id) }
     }
 
     // MARK: Seitenleiste
@@ -225,6 +225,18 @@ struct LibraryView: View {
 
     private func list(_ items: [CatalogItem]) -> some View {
         Table(items, selection: $tableSelection, sortOrder: sortOrder) {
+            TableColumn("Name", value: \CatalogItem.name) { item in
+                HStack {
+                    Text(item.name)
+                    if item.isMissing {
+                        Text("Fehlt").foregroundStyle(.secondary)
+                    } else if item.source == .unavailable {
+                        Text("Nicht erreichbar").foregroundStyle(.secondary)
+                    } else if !item.document.isLocal {
+                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
+                    }
+                }
+            }
             TableColumn("★") { (item: CatalogItem) in
                 Button {
                     library.setFavorite(item, !item.isFavorite)
@@ -236,16 +248,6 @@ struct LibraryView: View {
                 .disabled(item.libraryID == nil)
             }
             .width(24)
-            TableColumn("Name", value: \CatalogItem.name) { item in
-                HStack {
-                    Text(item.name)
-                    if item.isMissing {
-                        Text("Fehlt").foregroundStyle(.secondary)
-                    } else if !item.document.isLocal {
-                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
-                    }
-                }
-            }
             TableColumn("Ordner") { (item: CatalogItem) in
                 Text(item.document.folder).foregroundStyle(.secondary)
             }
@@ -280,7 +282,8 @@ struct LibraryView: View {
                 }
             },
             set: { order in
-                guard let first = order.first else { return }
+                // „Zuletzt“ bleibt neueste zuerst; ein Spaltenklick dort ändert nichts.
+                guard selection != .recent, let first = order.first else { return }
                 let path = first.keyPath
                 let key: LibrarySortKey
                 if path == \CatalogItem.name {
@@ -301,14 +304,14 @@ struct LibraryView: View {
 
     @ViewBuilder private func itemMenu(_ item: CatalogItem) -> some View {
         Button("Öffnen") { actions.open(item) }
-            .disabled(item.isMissing)
+            .disabled(!item.isOpenable)
         if item.libraryID != nil {
             Button(item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten") {
                 library.setFavorite(item, !item.isFavorite)
             }
         }
         #if os(macOS)
-        if let url = library.url(of: item), !item.isMissing {
+        if let url = library.url(of: item), item.isOpenable {
             Button("Im Finder zeigen") {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
@@ -360,7 +363,7 @@ struct LibraryView: View {
     }
 
     static func size(_ item: CatalogItem) -> String {
-        guard item.document.isLocal, !item.isMissing else { return "-" }
+        guard item.document.isLocal, item.isOpenable else { return "-" }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file)
     }
 
@@ -439,12 +442,14 @@ struct LibraryGridCell: View {
 
     private var symbol: String {
         if item.isMissing { return "questionmark.folder" }
+        if item.source == .unavailable { return "exclamationmark.triangle" }
         if !item.document.isLocal { return "icloud.and.arrow.down" }
         return "doc"
     }
 
     private var note: LocalizedStringKey? {
         if item.isMissing { return "Fehlt" }
+        if item.source == .unavailable { return "Nicht erreichbar" }
         if !item.document.isLocal { return "Nicht geladen" }
         return nil
     }
