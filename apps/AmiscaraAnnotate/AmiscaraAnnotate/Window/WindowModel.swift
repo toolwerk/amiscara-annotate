@@ -29,6 +29,10 @@ final class WindowModel {
     private(set) var pendingOpen: DocumentModel?
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
     @ObservationIgnored private var newTabSettings: ViewSettings?
+    /// PDFs von außen (Finder, Teilen, Dateien-App), die noch nicht geöffnet sind.
+    @ObservationIgnored private var openQueue: [URL] = []
+    /// Die Reihe wird gerade abgearbeitet.
+    @ObservationIgnored private var draining = false
 
     /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
@@ -145,6 +149,31 @@ final class WindowModel {
         model.close()
     }
 
+    /// PDF von außen: öffnet wie „Öffnen…“, mehrere der Reihe nach. Ein geschütztes PDF
+    /// hält die Reihe an, bis sein Passwort eingegeben oder die Abfrage abgebrochen ist;
+    /// sonst schlösse jedes weitere Öffnen das noch wartende.
+    func openExternal(_ url: URL) {
+        guard url.isFileURL, !closed else { return }
+        openQueue.append(url)
+        resumeOpenQueue()
+    }
+
+    /// Setzt die Reihe fort, wenn sie nicht schon läuft.
+    private func resumeOpenQueue() {
+        guard !draining, !closed, !openQueue.isEmpty else { return }
+        draining = true
+        Task { await drainOpenQueue() }
+    }
+
+    /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt oder ein
+    /// neues Dokument auf sein Passwort wartet.
+    private func drainOpenQueue() async {
+        while !closed, !openQueue.isEmpty, pendingOpen?.passwordPrompt == nil {
+            await open(openQueue.removeFirst())
+        }
+        draining = false
+    }
+
     /// Hälfte oder neues Dokument mit Abfrage des Passworts, das die aktive Hälfte zeigt.
     var passwordModel: DocumentModel? {
         if let pendingOpen, pendingOpen.passwordPrompt != nil { return pendingOpen }
@@ -167,6 +196,7 @@ final class WindowModel {
         }
         pendingOpen = nil
         model.close()
+        resumeOpenQueue()
     }
 
     /// Die gewählte Datei ist schon in `pane`: ihr Tab und ihre Hälfte kommen nach vorn.
@@ -317,6 +347,7 @@ final class WindowModel {
                 models[result.pane] = model
             }
             loadActiveTab()
+            resumeOpenQueue()
         } else if let pane = models.first(where: { $0.value === model })?.key {
             state.update(pane) { $0.file = file }
         }
@@ -343,6 +374,7 @@ final class WindowModel {
 
     func close() {
         closed = true
+        openQueue = []
         pendingOpen?.close()
         pendingOpen = nil
         state = current

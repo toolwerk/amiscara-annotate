@@ -275,6 +275,62 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(other.models.isEmpty)
     }
 
+    /// PDFs von außen öffnen der Reihe nach, das erste im leeren Tab, keins schließt ein
+    /// noch wartendes.
+    func testOpenExternalOpensAllInOrder() async {
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        window.openExternal(url("c.pdf"))
+        await eventually { window.state.tabs.count == 3 }
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf", "c.pdf"])
+        let opened = await opener.opened
+        XCTAssertEqual(opened, ["a.pdf", "b.pdf", "c.pdf"])
+    }
+
+    /// Ein geschütztes PDF hält die Reihe an, bis sein Passwort eingegeben ist.
+    func testOpenExternalWaitsForPassword() async {
+        await opener.protect("b.pdf")
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        window.openExternal(url("c.pdf"))
+        await eventually { window.passwordModel?.passwordPrompt?.fileName == "b.pdf" }
+        XCTAssertEqual(names(window), ["a.pdf"])
+        let before = await opener.opened
+        XCTAssertFalse(before.contains("c.pdf"))
+
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.state.tabs.count == 3 }
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf", "c.pdf"])
+        XCTAssertNil(window.passwordModel)
+    }
+
+    /// Bricht der Nutzer die Abfrage ab, geht die Reihe ohne das geschützte PDF weiter.
+    func testOpenExternalContinuesAfterCancelledPassword() async {
+        await opener.protect("b.pdf")
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        window.openExternal(url("c.pdf"))
+        await eventually { window.passwordModel?.passwordPrompt?.fileName == "b.pdf" }
+        if let prompting = window.passwordModel { window.cancelPassword(prompting) }
+        await eventually { window.state.tabs.count == 2 }
+        XCTAssertEqual(names(window), ["a.pdf", "c.pdf"])
+        XCTAssertNil(window.passwordModel)
+    }
+
+    /// Eine Adresse, die keine Datei ist, öffnet nichts.
+    func testOpenExternalIgnoresNonFileURL() async throws {
+        let window = window()
+        window.openExternal(try XCTUnwrap(URL(string: "https://example.org/x.pdf")))
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let opened = await opener.opened
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(window.activeTab.isEmpty)
+    }
+
     /// Nach „Neuer Tab“ übernimmt das nächste Öffnen die Ansicht der Hälfte davor.
     func testNewTabKeepsViewOfPreviousPane() async {
         let window = window()
