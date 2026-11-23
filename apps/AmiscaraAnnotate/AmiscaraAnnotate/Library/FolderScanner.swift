@@ -25,7 +25,7 @@ enum FolderScanError: Error, Equatable {
 enum FolderScanner {
     private static let keys: [URLResourceKey] = [
         .isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
-        .ubiquitousItemDownloadingStatusKey,
+        .ubiquitousItemDownloadingStatusKey, .isSymbolicLinkKey,
     ]
 
     /// Läuft `root` rekursiv ab und liefert alle Dateien, nach Pfad sortiert.
@@ -59,7 +59,7 @@ enum FolderScanner {
                 enumerator.skipDescendants()
                 continue
             }
-            let values: URLResourceValues
+            var values: URLResourceValues
             do {
                 values = try url.resourceValues(forKeys: Set(keys))
             } catch {
@@ -67,6 +67,14 @@ enum FolderScanner {
                 // ein Fehler, denn ohne Werte wären Zustand und Größe geraten.
                 if isMissing(error as NSError) { continue }
                 throw .unreadable("\(name): \(error.localizedDescription)")
+            }
+            if values.isSymbolicLink == true {
+                // Größe, Datum und Art kommen vom Ziel; ein toter Link ist keine Datei.
+                // `fileExists` folgt dem Link: ohne Ziel ist er tot.
+                guard FileManager.default.fileExists(atPath: url.path),
+                    let target = try? url.resolvingSymlinksInPath().resourceValues(forKeys: Set(keys))
+                else { continue }
+                values = target
             }
             if values.isDirectory == true { continue }
             // Nur der Ordner wird aufgelöst (/var und /private/var), nicht die Datei selbst:

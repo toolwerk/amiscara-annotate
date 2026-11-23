@@ -94,8 +94,14 @@ final class FolderScannerTests: XCTestCase {
             withDestinationURL: root.appendingPathComponent("sub/b.pdf"))
         try FileManager.default.createSymbolicLink(
             at: root.appendingPathComponent("c.pdf"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("tot.pdf"),
+            withDestinationURL: root.appendingPathComponent("gibt-es-nicht.pdf"))
         let files = try FolderScanner.scan(root: root)
+        // Ein toter Link fehlt, Größe kommt vom Ziel.
         XCTAssertEqual(files.map(\.path), ["a.pdf", "c.pdf", "sub/b.pdf"])
+        XCTAssertEqual(files.first { $0.path == "c.pdf" }?.size, UInt64("aussen".utf8.count))
+        XCTAssertEqual(files.first { $0.path == "a.pdf" }?.size, 3)
     }
 
     /// 500 PDFs in 10 Ordnern liest der Scanner weit unter einer Sekunde ein.
