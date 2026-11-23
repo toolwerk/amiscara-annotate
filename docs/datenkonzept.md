@@ -54,7 +54,7 @@ Bibliothek/
 ```
 
 - **Der Ordner ist sichtbar.** Versteckte Ordner synchronisiert der Nextcloud-Client je nach Einstellung nicht, und die Dateien-App blendet sie aus. Ein sichtbarer Ordner synchronisiert mit jedem Dienst. Die App erkennt ihn an `library.json` und zeigt ihn in der Bibliothek nicht als Ordner mit Dokumenten an.
-- `library.json` entsteht beim Anlegen der Bibliothek und wird danach nie mehr geschrieben. Vorgaben der Bibliothek (Farbbedeutungen, KI-Obergrenze, Einbett-Gerät) stehen als Änderungen vom Typ `library` in den Logs.
+- `library.json` entsteht beim Anlegen der Bibliothek und wird danach nie mehr geschrieben. Sie enthält eine Zeile `{"v":1,"id":"<uuid>"}`: die Formatversion der Bibliothek (Abschnitt 16) und ihre Kennung (UUIDv7 ohne `urn:uuid:`). Vorgaben der Bibliothek (Farbbedeutungen, KI-Obergrenze, Einbett-Gerät) stehen als Änderungen vom Typ `library` in den Logs.
 - `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen, nur `{"v":1,"platform":"macos","format":1,"active":"2026-11-23"}`: Betriebssystem, Formatversion der Logzeilen und den Tag in UTC, an dem das Gerät zuletzt aktiv war. Bis zur Sync-Prüfung (6.6, #36) legt der Store die Datei nur einmal an (`docs/store.md`). Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
 - Die Logs sind nach Monat geteilt, damit keine einzelne Datei unbegrenzt wächst und Sync-Dienste nur kleine Dateien übertragen.
 - `assets/` ist inhaltsadressiert. Gleiche Bilder liegen nur einmal da, eine Datei wird nie geändert.
