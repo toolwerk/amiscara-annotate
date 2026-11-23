@@ -2,6 +2,7 @@
 //!
 //! Runs unchanged on macOS, iOS, Linux, Windows and Android.
 
+pub mod catalog;
 pub mod library;
 pub mod session;
 pub mod style;
@@ -9,6 +10,7 @@ pub mod style;
 pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Tile, TileRequest,
 };
+pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
 pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
