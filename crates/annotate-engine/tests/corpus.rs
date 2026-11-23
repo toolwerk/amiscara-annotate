@@ -1,5 +1,5 @@
 //! Corpus tests: real PDFs of `tests/corpus/pdf` against `tests/corpus/expected.txt`
-//! (text, search, page sizes) and against the reference images in `tests/corpus/reference`.
+//! (text, search, page sizes, outline) and against the reference images in `tests/corpus/reference`.
 //!
 //! The tests are ignored in a plain `cargo test` because they need the corpus (about 80 MB,
 //! not in the repository). `scripts/check.sh` loads it with `scripts/fetch-corpus.sh` and runs
@@ -92,6 +92,15 @@ enum Check {
         page: u32,
         scale: f32,
     },
+    Outline {
+        file: String,
+        entries: usize,
+    },
+    OutlineEntry {
+        file: String,
+        page: u32,
+        title: String,
+    },
 }
 
 impl Check {
@@ -102,7 +111,9 @@ impl Check {
             | Check::NonSpace { file, .. }
             | Check::Search { file, .. }
             | Check::Contains { file, .. }
-            | Check::Render { file, .. } => file,
+            | Check::Render { file, .. }
+            | Check::Outline { file, .. }
+            | Check::OutlineEntry { file, .. } => file,
         }
     }
 }
@@ -148,6 +159,15 @@ fn parse_expected() -> Result<Vec<Check>, Box<dyn Error>> {
                 file: file.to_string(),
                 page: page.parse().map_err(|_| at("bad page"))?,
                 scale: scale.parse().map_err(|_| at("bad scale"))?,
+            },
+            ["outline", file, entries] => Check::Outline {
+                file: file.to_string(),
+                entries: entries.parse().map_err(|_| at("bad entry count"))?,
+            },
+            ["outline-entry", file, page, title @ ..] if !title.is_empty() => Check::OutlineEntry {
+                file: file.to_string(),
+                page: page.parse().map_err(|_| at("bad page"))?,
+                title: title.join(" "),
             },
             _ => return Err(at(&format!("unknown or incomplete line '{}'", line.trim())).into()),
         };
@@ -283,6 +303,24 @@ fn text_check(corpus: &mut Corpus, document: DocumentId, check: &Check) -> Resul
                 .collect();
             if !got.contains(text.as_str()) {
                 return Err(format!("page {page} does not contain '{text}'"));
+            }
+        }
+        Check::Outline { entries, .. } => {
+            let got = engine.outline(document).map_err(err)?.len();
+            if got != *entries {
+                return Err(format!("{got} outline entries, expected {entries}"));
+            }
+        }
+        Check::OutlineEntry { page, title, .. } => {
+            let outline = engine.outline(document).map_err(err)?;
+            let Some(entry) = outline.iter().find(|e| e.title == *title) else {
+                return Err(format!("no outline entry '{title}'"));
+            };
+            let got = entry.target.map(|t| t.page);
+            if got != Some(*page) {
+                return Err(format!(
+                    "outline entry '{title}' leads to page {got:?}, expected {page}"
+                ));
             }
         }
         Check::Render { .. } => {}

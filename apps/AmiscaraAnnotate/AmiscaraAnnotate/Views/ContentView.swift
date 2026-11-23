@@ -27,6 +27,8 @@ private struct WindowView: View {
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
     @State private var importTarget = ImportTarget.window
+    /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
+    @State private var password = ""
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -40,7 +42,7 @@ private struct WindowView: View {
     }
 
     var body: some View {
-        NavigationStack { content }
+        frame
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf]) { result in
                 guard case .success(let url) = result else { return }
                 let target = importTarget
@@ -69,6 +71,21 @@ private struct WindowView: View {
             .onDisappear { window.close() }
     }
 
+    /// Mit Dokument in der aktiven Hälfte Seitenleiste (für diese Hälfte) und Tabs, sonst
+    /// nur die Tabs.
+    @ViewBuilder private var frame: some View {
+        if window.sessionError == nil, let model, let document = model.document {
+            NavigationSplitView {
+                Sidebar(model: model, document: document, style: theme.tileStyle)
+                    .navigationSplitViewColumnWidth(min: 150, ideal: 190, max: 320)
+            } detail: {
+                content
+            }
+        } else {
+            NavigationStack { content }
+        }
+    }
+
     private var content: some View {
         VStack(spacing: 0) {
             TabStrip(window: window, onClose: closeTab, onDetach: detachTab)
@@ -82,6 +99,34 @@ private struct WindowView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar { toolbar }
+        .alert(
+            Text("„\(window.passwordModel?.passwordPrompt?.fileName ?? "")“ ist geschützt"),
+            // Schließen geht nur über die Knöpfe, die die Abfrage selbst beenden.
+            isPresented: Binding(get: { window.passwordModel != nil }, set: { _ in }),
+            presenting: window.passwordModel?.passwordPrompt
+        ) { _ in
+            SecureField("Passwort", text: $password)
+            Button("Abbrechen", role: .cancel) {
+                password = ""
+                if let prompting = window.passwordModel { window.cancelPassword(prompting) }
+            }
+            Button("Öffnen und merken") { submitPassword(remember: true) }
+                .disabled(password.isEmpty)
+            Button("Öffnen") { submitPassword(remember: false) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(password.isEmpty)
+        } message: { prompt in
+            prompt.wrong
+                ? Text("Das Passwort ist falsch. Versuche es noch einmal.")
+                : Text("Gib das Passwort ein, um das PDF zu öffnen.")
+        }
+        .onChange(of: window.passwordModel?.passwordPrompt) { password = "" }
+    }
+
+    private func submitPassword(remember: Bool) {
+        let entered = password
+        password = ""
+        window.passwordModel?.submitPassword(entered, remember: remember)
     }
 
     private func showImporter(for target: ImportTarget) {

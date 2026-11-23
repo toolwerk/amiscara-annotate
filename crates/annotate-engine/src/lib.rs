@@ -1,6 +1,6 @@
 //! PDF engine abstraction for Amiscara Annotate.
 //!
-//! [`PdfEngine`] wraps rendering, image boxes, page text and search behind a trait so the core stays
+//! [`PdfEngine`] wraps rendering, image boxes, outline, page text and search behind a trait so the core stays
 //! engine-neutral. The trait exchanges only plain data ([`types`]): no pointers, tiles as
 //! bytes. That keeps it usable across a process boundary, for example when rendering moves
 //! into a separate service later.
@@ -21,7 +21,8 @@ use std::path::Path;
 pub use error::EngineError;
 pub use pdfium::PdfiumEngine;
 pub use types::{
-    DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    DocumentId, OutlineEntry, OutlineTarget, PageSize, PageText, Rect, SearchHit, SearchOptions,
+    TextChar, Tile, TileRequest,
 };
 pub use worker::{
     JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
@@ -62,6 +63,10 @@ pub trait PdfEngine: Send {
     /// Covers image objects on the page and inside form XObjects, each as the rectangle
     /// enclosing its transformed corners. Empty boxes are left out.
     fn image_rects(&self, document: DocumentId, page: u32) -> Result<Vec<Rect>, EngineError>;
+
+    /// The outline (bookmarks) of the document, flat in reading order: depth first, a child
+    /// right after its parent, `level` 0 for the top entries. Empty if the PDF has none.
+    fn outline(&self, document: DocumentId) -> Result<Vec<OutlineEntry>, EngineError>;
 
     /// All characters of a page with their boxes.
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError>;

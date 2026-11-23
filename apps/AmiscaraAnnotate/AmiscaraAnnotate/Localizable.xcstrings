@@ -4,10 +4,64 @@
     "%@ · S. %lld" : {
 
     },
+    "Datei nicht gefunden: %@" : {
+
+    },
+    "Fenster schließen" : {
+
+    },
+    "Hälfte schließen" : {
+
+    },
+    "Nächster Tab" : {
+
+    },
+    "Nebeneinander" : {
+
+    },
+    "Neuer Tab" : {
+
+    },
+    "Neuer Tab (⌘T)" : {
+
+    },
+    "PDF in dieser Hälfte öffnen" : {
+
+    },
+    "Tab in neuem Fenster" : {
+
+    },
+    "Tab schließen" : {
+
+    },
+    "Teilen" : {
+
+    },
+    "Teilung aufheben" : {
+
+    },
+    "Untereinander" : {
+
+    },
+    "Voriger Tab" : {
+
+    },
+    "„%@“ ist geschützt" : {
+
+    },
+    "Abbrechen" : {
+
+    },
     "Amiscara Annotate" : {
       "shouldTranslate" : false
     },
     "Darstellung" : {
+
+    },
+    "Das Inhaltsverzeichnis lässt sich nicht lesen." : {
+
+    },
+    "Das PDF ist mit einem Passwort geschützt." : {
 
     },
     "Das PDF lässt sich nicht öffnen" : {
@@ -16,7 +70,7 @@
     "Das PDF lässt sich nicht öffnen: %@" : {
 
     },
-    "Datei nicht gefunden: %@" : {
+    "Das Passwort ist falsch. Versuche es noch einmal." : {
 
     },
     "Deckblatt einzeln" : {
@@ -43,37 +97,34 @@
     "Erscheinungsbild" : {
 
     },
-    "Fenster schließen" : {
-
-    },
     "Fortlaufend" : {
 
     },
     "Ganze Seite" : {
 
     },
-    "Hälfte schließen" : {
+    "Gib das Passwort ein, um das PDF zu öffnen." : {
 
     },
     "Hell" : {
 
     },
+    "Inhalt" : {
+
+    },
+    "Inhalt nicht lesbar" : {
+
+    },
+    "Kein Inhaltsverzeichnis" : {
+
+    },
     "Kein PDF geöffnet" : {
 
     },
-    "Nächster Tab" : {
+    "Miniaturen" : {
 
     },
     "Nacht" : {
-
-    },
-    "Nebeneinander" : {
-
-    },
-    "Neuer Tab" : {
-
-    },
-    "Neuer Tab (⌘T)" : {
 
     },
     "Nur für dieses Dokument" : {
@@ -85,13 +136,16 @@
     "Öffnen" : {
 
     },
+    "Öffnen und merken" : {
+
+    },
     "Öffnen…" : {
 
     },
-    "Originalgröße" : {
+    "Ohne Titel" : {
 
     },
-    "PDF in dieser Hälfte öffnen" : {
+    "Originalgröße" : {
 
     },
     "PDF öffnen" : {
@@ -103,7 +157,10 @@
     "PDF-Engine nicht verfügbar" : {
 
     },
-    "PDFs mit Passwort werden noch nicht unterstützt." : {
+    "Passwort" : {
+
+    },
+    "Seite %lld" : {
 
     },
     "Seite %lld von %lld · %lld %%" : {
@@ -112,31 +169,16 @@
     "Seitenbreite" : {
 
     },
+    "Seitenleiste" : {
+
+    },
     "Sepia" : {
-
-    },
-    "Tab in neuem Fenster" : {
-
-    },
-    "Tab schließen" : {
-
-    },
-    "Teilen" : {
-
-    },
-    "Teilung aufheben" : {
-
-    },
-    "Untereinander" : {
 
     },
     "Vergrößern" : {
 
     },
     "Verkleinern" : {
-
-    },
-    "Voriger Tab" : {
 
     },
     "Wie System" : {

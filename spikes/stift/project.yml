@@ -48,6 +48,8 @@ targets:
           - "**/.DS_Store"
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreBridge.swift
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreError.swift
+      # Typ des Inhaltsverzeichnisses, den CoreBridge.swift kennt.
+      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/Outline.swift
       # Typ des Stils, den CoreBridge.swift kennt; der Spike rendert ohne Stil.
       - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileStyle.swift
       - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift

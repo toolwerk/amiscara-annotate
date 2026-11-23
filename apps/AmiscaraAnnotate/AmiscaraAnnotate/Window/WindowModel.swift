@@ -15,15 +15,22 @@ final class WindowModel {
     let sessionError: String?
 
     @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
+    @ObservationIgnored private let passwordStore: any PasswordStore
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
+    /// Ein neues Dokument, das noch auf sein Passwort wartet, bevor es einen Tab bekommt.
+    private(set) var pendingOpen: DocumentModel?
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
     @ObservationIgnored private var newTabSettings: ViewSettings?
 
     /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
-    init(stored: Data?, initialTab: TabState?, session: Result<any DocumentOpener, CoreError>) {
+    init(
+        stored: Data?, initialTab: TabState?, session: Result<any DocumentOpener, CoreError>,
+        passwordStore: any PasswordStore = KeychainPasswordStore()
+    ) {
         self.session = session
+        self.passwordStore = passwordStore
         if case .failure(let error) = session {
             sessionError = DocumentModel.message(for: error)
         } else {
@@ -109,24 +116,48 @@ final class WindowModel {
             await reopen(pane, with: url)
             return
         }
-        guard case .success(let core) = session else { return }
+        guard case .success = session, !closed else { return }
         // Ein neuer Tab übernimmt die Ansicht der aktiven Hälfte (nach ⌘T die davor).
         let mode = activeModel?.settings ?? newTabSettings ?? ViewSettings()
-        let model = DocumentModel(
-            session: .success(core), settings: ViewSettings(mode: mode.mode, coverAlone: mode.coverAlone))
-        guard await model.open(url), let file = model.file, !closed else {
-            if !closed { openError = model.openError }
+        let model = newModel(settings: ViewSettings(mode: mode.mode, coverAlone: mode.coverAlone))
+        // Bis das Dokument offen ist (`shown`), gehört das Modell zu keinem Tab.
+        pendingOpen?.close()
+        pendingOpen = model
+        let opened = await model.open(url)
+        guard !closed else {
             model.close()
             return
         }
-        let result = state.open(file, page: model.currentPage, settings: model.settings)
-        if result.existing {
-            model.close()
-        } else {
-            models[result.pane]?.close()
-            models[result.pane] = model
+        // Ein geschütztes PDF wartet auf das Passwort, danach meldet `shown` es.
+        guard model.passwordPrompt == nil else { return }
+        if pendingOpen === model { pendingOpen = nil }
+        guard !opened else { return }
+        if !closed { openError = model.openError }
+        model.close()
+    }
+
+    /// Hälfte oder neues Dokument mit Abfrage des Passworts, das die aktive Hälfte zeigt.
+    var passwordModel: DocumentModel? {
+        if let pendingOpen, pendingOpen.passwordPrompt != nil { return pendingOpen }
+        if let activeModel, activeModel.passwordPrompt != nil { return activeModel }
+        return nil
+    }
+
+    /// Abfrage abgebrochen: ein neues Dokument bekommt keinen Tab, eine Hälfte behält
+    /// ihr bisheriges Dokument.
+    func cancelPassword(_ model: DocumentModel) {
+        model.cancelPassword()
+        guard model === pendingOpen else {
+            if model.document == nil, let pane = models.first(where: { $0.value === model })?.key,
+                let name = state.allPanes.first(where: { $0.id == pane })?.file?.name
+            {
+                // Wiederherstellen ohne Passwort: die Hälfte zeigt die Datei als fehlend.
+                model.markMissing(name)
+            }
+            return
         }
-        loadActiveTab()
+        pendingOpen = nil
+        model.close()
     }
 
     /// Die gewählte Datei ist schon in `pane`: ihr Tab und ihre Hälfte kommen nach vorn.
@@ -138,7 +169,7 @@ final class WindowModel {
             activate(pane.id)
             return
         }
-        let model = existing ?? DocumentModel(session: session, settings: pane.settings)
+        let model = existing ?? newModel(settings: pane.settings)
         let page = existing?.currentPage ?? pane.page
         let settings = existing?.settings ?? pane.settings
         models[pane.id] = model
@@ -162,6 +193,8 @@ final class WindowModel {
             return
         }
         guard opened else {
+            // Ein geschütztes PDF wartet auf das Passwort, danach meldet `shown` es.
+            guard model.passwordPrompt == nil else { return }
             if let error = model.openError {
                 openError = error
                 model.openError = nil
@@ -230,21 +263,46 @@ final class WindowModel {
     /// Neues Modell für `pane`; hat die Hälfte eine Datei, wird sie wiederhergestellt.
     private func makeModel(for paneID: UUID) -> DocumentModel? {
         guard !closed, let pane = state.allPanes.first(where: { $0.id == paneID }) else { return nil }
-        let model = DocumentModel(session: session, settings: pane.settings)
+        let model = newModel(settings: pane.settings)
         model.currentPage = pane.page
         models[paneID] = model
         if let file = pane.file {
             Task {
                 await model.restore(file, page: pane.page, settings: pane.settings)
-                if closed {
-                    model.close()
-                    return
-                }
-                // Ein erneuertes Lesezeichen und ein neuer Pfad gehen in den Zustand.
-                if let file = model.file, models[paneID] === model { state.update(paneID) { $0.file = file } }
+                if closed { model.close() }
             }
         }
         return model
+    }
+
+    /// Neues Modell, dessen offenes Dokument `shown` meldet.
+    private func newModel(settings: ViewSettings) -> DocumentModel {
+        let model = DocumentModel(session: session, settings: settings, passwordStore: passwordStore)
+        model.onShow = { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.shown(model)
+        }
+        return model
+    }
+
+    /// Ein Modell hat ein Dokument geöffnet, auch nach der Abfrage des Passworts: ein
+    /// neues bekommt seinen Tab, eine Hälfte übernimmt Datei, Lesezeichen und Pfad.
+    private func shown(_ model: DocumentModel) {
+        guard !closed else { return }
+        guard let file = model.file else { return }
+        if model === pendingOpen {
+            pendingOpen = nil
+            let result = state.open(file, page: model.currentPage, settings: model.settings)
+            if result.existing {
+                model.close()
+            } else {
+                models[result.pane]?.close()
+                models[result.pane] = model
+            }
+            loadActiveTab()
+        } else if let pane = models.first(where: { $0.value === model })?.key {
+            state.update(pane) { $0.file = file }
+        }
     }
 
     /// Modelle von Hälften, die es nicht mehr gibt, schließen; den aktiven Tab laden.
@@ -261,6 +319,8 @@ final class WindowModel {
     /// bleiben im Zustand.
     func close() {
         closed = true
+        pendingOpen?.close()
+        pendingOpen = nil
         state = current
         for model in models.values { model.close() }
         models = [:]

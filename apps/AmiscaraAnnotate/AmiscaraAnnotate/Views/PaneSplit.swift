@@ -149,9 +149,13 @@ private struct PaneView: View {
                 onUserZoom: { zoom in model.userZoomed(zoom) },
                 onActivate: { [window, id = pane.id] in
                     if !isActive { window.activate(id) }
-                }
+                },
+                queue: model.renderQueue, jump: model.jumpRequest
             )
             .id(pane.id)
+            .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
+                model.thumbnails.setStyle(style)
+            }
             .ignoresSafeArea(edges: .bottom)
         } else if let missing = model?.missingFile {
             ContentUnavailableView {

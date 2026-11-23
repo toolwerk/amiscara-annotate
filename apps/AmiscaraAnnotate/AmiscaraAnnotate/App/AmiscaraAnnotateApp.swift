@@ -23,6 +23,7 @@ struct AmiscaraAnnotateApp: App {
         }
         .commands {
             WindowCommands()
+            SidebarCommands()
             ViewCommands()
         }
     }

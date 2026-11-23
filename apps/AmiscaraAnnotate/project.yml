@@ -89,9 +89,10 @@ targets:
   AmiscaraAnnotateTests:
     type: bundle.unit-test
     platform: macOS
-    # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange,
-    # Erscheinungsbild, Tabs und Öffnen, gerendert und geöffnet von Attrappen
-    # (TileRenderer, DocumentOpener).
+    # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange, Miniaturen,
+    # Inhaltsverzeichnis, Erscheinungsbild, Tabs und Öffnen, gerendert und geöffnet von
+    # Attrappen (TileRenderer, DocumentOpener), dazu die Ablage gemerkter Passwörter im
+    # Schlüsselbund.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -100,8 +101,11 @@ targets:
       - path: AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
       - path: AmiscaraAnnotate/TileView/TileRenderQueue.swift
       - path: AmiscaraAnnotate/TileView/TileStyle.swift
+      - path: AmiscaraAnnotate/TileView/ThumbnailStore.swift
+      - path: AmiscaraAnnotate/Document/Outline.swift
       - path: AmiscaraAnnotate/Views/PageTheme.swift
       - path: AmiscaraAnnotate/Document/CoreError.swift
+      - path: AmiscaraAnnotate/Document/PasswordStore.swift
       - path: AmiscaraAnnotate/Window/WorkspaceState.swift
       - path: AmiscaraAnnotate/Window/WindowModel.swift
       - path: AmiscaraAnnotate/Document/DocumentModel.swift

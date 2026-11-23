@@ -1,11 +1,31 @@
 import Foundation
 import XCTest
 
+extension FakeRenderer: OpenedDocument {
+    func outline() async throws(CoreError) -> [OutlineItem] { [] }
+}
+
+/// Merkt Passwörter im Speicher statt im Schlüsselbund.
+final class MemoryPasswordStore: PasswordStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var saved: [String: String] = [:]
+
+    func password(for fingerprint: String) -> String? { lock.withLock { saved[fingerprint] } }
+    func save(_ password: String, for fingerprint: String, label: String) {
+        lock.withLock { saved[fingerprint] = password }
+    }
+    func remove(for fingerprint: String) { lock.withLock { saved[fingerprint] = nil } }
+}
+
 /// Öffnet jede vorhandene Datei als `FakeRenderer`; fehlt sie oder steht sie in `failing`,
-/// scheitert es. `hold()` hält das nächste Öffnen an, bis `release()` kommt.
+/// scheitert es, eine in `protected` braucht das Passwort „geheim“. `hold()` hält das
+/// nächste Öffnen an, bis `release()` kommt.
 actor FakeOpener: DocumentOpener {
     private(set) var opened: [String] = []
     private var failing: Set<String> = []
+    private var protected: Set<String> = []
+
+    func protect(_ name: String) { protected.insert(name) }
     private var held = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var arrived: [CheckedContinuation<Void, Never>] = []
@@ -27,7 +47,7 @@ actor FakeOpener: DocumentOpener {
         await withCheckedContinuation { arrived.append($0) }
     }
 
-    func openDocument(at url: URL) async throws(CoreError) -> any TileRenderer {
+    func openDocument(at url: URL, password: String?) async throws(CoreError) -> any OpenedDocument {
         if held {
             await withCheckedContinuation { continuation in
                 waiting.append(continuation)
@@ -40,6 +60,7 @@ actor FakeOpener: DocumentOpener {
         guard FileManager.default.fileExists(atPath: url.path), !failing.contains(url.lastPathComponent) else {
             throw .notAPDF
         }
+        if protected.contains(url.lastPathComponent), password != "geheim" { throw .passwordProtected }
         return FakeRenderer(pages: 20)
     }
 }
@@ -67,7 +88,7 @@ final class WindowModelTests: XCTestCase {
     private func url(_ name: String) -> URL { folder.appendingPathComponent(name) }
 
     private func window(stored: Data? = nil, tab: TabState? = nil) -> WindowModel {
-        WindowModel(stored: stored, initialTab: tab, session: .success(opener))
+        WindowModel(stored: stored, initialTab: tab, session: .success(opener), passwordStore: MemoryPasswordStore())
     }
 
     private func names(_ window: WindowModel) -> [String] {
@@ -189,6 +210,39 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(window.models.isEmpty)
         XCTAssertTrue(window.activeTab.isEmpty)
         XCTAssertNil(window.openError)
+    }
+
+    /// Ein geschütztes PDF bekommt seinen Tab erst nach dem richtigen Passwort; Abbrechen
+    /// legt keinen an.
+    func testProtectedFileGetsTabAfterPassword() async {
+        await opener.protect("b.pdf")
+        let window = window()
+        await window.open(url("a.pdf"))
+        await window.open(url("b.pdf"))
+        XCTAssertEqual(names(window), ["a.pdf"])
+        XCTAssertEqual(window.passwordModel?.passwordPrompt?.fileName, "b.pdf")
+
+        window.passwordModel?.submitPassword("falsch", remember: false)
+        await eventually { window.passwordModel?.passwordPrompt?.wrong == true }
+        XCTAssertEqual(names(window), ["a.pdf"])
+
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.state.tabs.count == 2 }
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf"])
+        XCTAssertNil(window.passwordModel)
+        XCTAssertNotNil(window.activeModel?.document)
+
+        await window.open(url("c.pdf"))
+        await opener.protect("c.pdf")
+        await window.open(url("a.pdf"))
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf", "c.pdf"])
+
+        let other = self.window()
+        await other.open(url("b.pdf"))
+        if let prompting = other.passwordModel { other.cancelPassword(prompting) }
+        XCTAssertNil(other.passwordModel)
+        XCTAssertTrue(other.activeTab.isEmpty)
+        XCTAssertTrue(other.models.isEmpty)
     }
 
     /// Nach „Neuer Tab“ übernimmt das nächste Öffnen die Ansicht der Hälfte davor.

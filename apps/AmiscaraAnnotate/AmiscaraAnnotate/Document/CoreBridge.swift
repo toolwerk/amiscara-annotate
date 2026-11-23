@@ -49,12 +49,13 @@ final class CoreSession: Sendable {
     }
 
     /// Öffnet ein PDF außerhalb des Main Actors und liest die Größen aller Seiten.
-    func open(url: URL) async throws(CoreError) -> CoreDocument {
+    /// Ist es geschützt, wirft es ohne oder mit falschem `password` `.passwordProtected`.
+    func open(url: URL, password: String? = nil) async throws(CoreError) -> CoreDocument {
         let session = session
         let result = await Task.detached(priority: .userInitiated) {
             () -> Result<CoreDocument, CoreError> in
             do {
-                let document = try session.open(path: url.path, password: nil)
+                let document = try session.open(path: url.path, password: password)
                 var sizes: [CGSize] = []
                 sizes.reserveCapacity(Int(document.pageCount()))
                 for page in 0..<document.pageCount() {
@@ -95,6 +96,27 @@ final class CoreDocument: TileRenderer {
         async throws(CoreError) -> CGImage
     {
         try await render(page: page, rect: rect, scale: scale, style: Self.pageStyle(style))
+    }
+
+    /// Die Gliederung des PDFs, flach in Lesereihenfolge, außerhalb des Main Actors gelesen.
+    func outline() async throws(CoreError) -> [OutlineItem] {
+        let document = document
+        let result = await Task.detached(priority: .userInitiated) {
+            () -> Result<[OutlineItem], CoreError> in
+            do {
+                let entries = try document.outline()
+                return .success(
+                    entries.enumerated().map { index, entry in
+                        OutlineItem(
+                            id: index, title: entry.title, level: Int(entry.level),
+                            page: entry.page.map(Int.init),
+                            top: entry.top.flatMap { $0.isFinite ? CGFloat($0) : nil })
+                    })
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }.value
+        return try result.get()
     }
 
     /// Wie oben in den Farben des PDFs; der Stift-Spike rendert mit seiner eigenen Kopie
