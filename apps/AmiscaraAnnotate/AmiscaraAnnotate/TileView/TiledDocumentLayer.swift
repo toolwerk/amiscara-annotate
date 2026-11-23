@@ -44,7 +44,7 @@ final class TiledDocumentLayer: TileJobSource {
     private var rescaleTask: Task<Void, Never>?
     /// Skala, auf die `rescaleTask` wartet; Scrollen allein startet die Pause nicht neu.
     private var scheduledScale: CGFloat?
-    private lazy var queue = TileRenderQueue(source: self)
+    private let queue: TileRenderQueue
 
     /// Ein Eintrag der Warteschlange: Vorschau einer Seite oder eine Kachel.
     private enum Wish {
@@ -52,8 +52,12 @@ final class TiledDocumentLayer: TileJobSource {
         case tile(TileSpec)
     }
 
-    init() {
+    /// `queue` ist die Warteschlange des Fensters (Rang 0, vor den Miniaturen); ohne
+    /// legt die Ebene eine eigene an (Tests, Stift-Spike).
+    init(queue: TileRenderQueue? = nil) {
+        self.queue = queue ?? TileRenderQueue()
         root.actions = Self.noAnimations
+        self.queue.register(self, rank: 0)
     }
 
     /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen und Vorschauen.

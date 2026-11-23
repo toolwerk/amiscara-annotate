@@ -13,6 +13,9 @@
     "Darstellung" : {
 
     },
+    "Das Inhaltsverzeichnis lässt sich nicht lesen." : {
+
+    },
     "Das PDF ist mit einem Passwort geschützt." : {
 
     },
@@ -61,7 +64,19 @@
     "Hell" : {
 
     },
+    "Inhalt" : {
+
+    },
+    "Inhalt nicht lesbar" : {
+
+    },
+    "Kein Inhaltsverzeichnis" : {
+
+    },
     "Kein PDF geöffnet" : {
+
+    },
+    "Miniaturen" : {
 
     },
     "Nacht" : {
@@ -82,6 +97,9 @@
     "Öffnen…" : {
 
     },
+    "Ohne Titel" : {
+
+    },
     "Originalgröße" : {
 
     },
@@ -97,10 +115,16 @@
     "Passwort" : {
 
     },
+    "Seite %lld" : {
+
+    },
     "Seite %lld von %lld · %lld %%" : {
 
     },
     "Seitenbreite" : {
+
+    },
+    "Seitenleiste" : {
 
     },
     "Sepia" : {

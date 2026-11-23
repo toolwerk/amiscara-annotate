@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::{
-    PdfBitmap, PdfBitmapFormat, PdfColor, PdfDocument, PdfMatrix, PdfPage, PdfPageObject,
+    PdfActionType, PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination,
+    PdfDestinationViewSettings, PdfDocument, PdfMatrix, PdfPage, PdfPageObject,
     PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, PdfPageRenderRotation,
     PdfPageText, PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError,
     PdfiumInternalError,
@@ -14,7 +15,8 @@ use pdfium_render::prelude::{
 use crate::PdfEngine;
 use crate::error::EngineError;
 use crate::types::{
-    DocumentId, PageSize, PageText, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    DocumentId, OutlineEntry, OutlineTarget, PageSize, PageText, Rect, SearchHit, SearchOptions,
+    TextChar, Tile, TileRequest,
 };
 
 /// Largest tile edge in pixels.
@@ -28,6 +30,10 @@ const MAX_FORM_DEPTH: usize = 16;
 /// Most image boxes reported per page; a page with more is not searched further, so a
 /// crafted PDF cannot make the night mode slow. Images beyond it are inverted.
 const MAX_IMAGE_BOXES: usize = 1024;
+/// Most outline entries read; a larger (or cyclic) outline is cut off there without an error.
+const MAX_OUTLINE_ENTRIES: usize = 10_000;
+/// Deepest outline level read; deeper entries are left out.
+const MAX_OUTLINE_DEPTH: u32 = 64;
 
 /// PDFium is initialised once per process. Every engine shares this instance.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
@@ -228,6 +234,53 @@ impl PdfEngine for PdfiumEngine {
         Ok(boxes)
     }
 
+    fn outline(&self, document: DocumentId) -> Result<Vec<OutlineEntry>, EngineError> {
+        let count = self.page_count(document)?;
+        let mut frames: HashMap<u32, Option<PageFrame>> = HashMap::new();
+        let mut entries = Vec::new();
+        // Depth first: the stack holds the next bookmark of every open level, the deepest last.
+        let mut stack: Vec<(PdfBookmark, u32)> = self
+            .document(document)?
+            .bookmarks()
+            .root()
+            .map(|root| (root, 0))
+            .into_iter()
+            .collect();
+        while let Some((bookmark, level)) = stack.pop() {
+            if entries.len() >= MAX_OUTLINE_ENTRIES {
+                break;
+            }
+            if let Some(sibling) = bookmark.next_sibling() {
+                stack.push((sibling, level));
+            }
+            if level + 1 < MAX_OUTLINE_DEPTH
+                && let Some(child) = bookmark.first_child()
+            {
+                stack.push((child, level + 1));
+            }
+            let target = bookmark_target(&bookmark).and_then(|(page, y)| {
+                let page = u32::try_from(page).ok().filter(|p| *p < count)?;
+                // The page is loaded only for a top edge, once per page.
+                let top = y.and_then(|y| {
+                    frames
+                        .entry(page)
+                        .or_insert_with(|| {
+                            self.page(document, page).ok().map(|p| PageFrame::of(&p))
+                        })
+                        .as_ref()?
+                        .top(y)
+                });
+                Some(OutlineTarget { page, top })
+            });
+            entries.push(OutlineEntry {
+                title: bookmark.title().unwrap_or_default().trim().to_string(),
+                level,
+                target,
+            });
+        }
+        Ok(entries)
+    }
+
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError> {
         let page = self.page(document, page)?;
         let frame = PageFrame::of(&page);
@@ -363,6 +416,45 @@ fn collect_images(
         }
         _ => {}
     }
+}
+
+/// Page index and top edge (y in PDF page space, if the target names one) of the target of
+/// `bookmark`: its destination, else the destination of a go-to action in the same document.
+///
+/// An entry whose action leads elsewhere (another file, an embedded file, a web address) has
+/// no target: `FPDFBookmark_GetDest` falls back to the destination of such an action too,
+/// and its page number would then count in this document.
+fn bookmark_target(bookmark: &PdfBookmark) -> Option<(i32, Option<f32>)> {
+    let action = bookmark.action();
+    if action
+        .as_ref()
+        .is_some_and(|a| a.action_type() != PdfActionType::GoToDestinationInSameDocument)
+    {
+        return None;
+    }
+    if let Some(destination) = bookmark.destination() {
+        return destination_target(&destination);
+    }
+    let action = action?;
+    let local = action.as_local_destination_action()?;
+    let destination = local.destination().ok()?;
+    destination_target(&destination)
+}
+
+/// Page index and top edge of a destination; the top edge only for views that name one
+/// (`/XYZ` with a top, `/FitH`, `/FitBH`). PDFium reports `/FitH null` as a top of 0, the
+/// bottom of the page, so 0 counts as no top there.
+fn destination_target(destination: &PdfDestination) -> Option<(i32, Option<f32>)> {
+    let page = destination.page_index().ok()?;
+    let top = match destination.view_settings() {
+        Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, Some(y), _)) => Some(y.value),
+        Ok(
+            PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(y))
+            | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(Some(y)),
+        ) if y.value != 0.0 => Some(y.value),
+        _ => None,
+    };
+    Some((page, top))
 }
 
 /// `rect` clipped to the displayed page, `None` if nothing of it is left.
@@ -526,6 +618,20 @@ impl PageFrame {
             PdfPageRenderRotation::Degrees180 => (w - u, v),
             PdfPageRenderRotation::Degrees270 => (h - v, w - u),
         }
+    }
+
+    /// The displayed y of `y` in PDF page space, clamped to the page; `None` on a page turned
+    /// by 90 or 270 degrees, where a PDF y is a displayed x and names no top edge.
+    fn top(&self, y: f32) -> Option<f32> {
+        if !y.is_finite() {
+            return None;
+        }
+        let height = match self.rotation {
+            PdfPageRenderRotation::None | PdfPageRenderRotation::Degrees180 => self.height,
+            PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270 => return None,
+        };
+        let (_, top) = self.point(self.x0, y);
+        Some(top.clamp(0.0, height.max(0.0)))
     }
 
     fn to_display(&self, r: &PdfRect) -> Rect {
@@ -971,6 +1077,83 @@ mod tests {
         let (engine, id) = open_sample()?;
         assert!(engine.image_rects(id, 0)?.is_empty());
         assert_eq!(engine.image_rects(id, 3), Err(EngineError::PageOutOfRange));
+        Ok(())
+    }
+
+    /// Two pages of 200 x 300 points, the second turned by 90 degrees, with an outline:
+    /// "Kapitel 1" (XYZ on page 1) with the child "Abschnitt 1.1" (go-to action, FitH on
+    /// page 1), "Kapitel 2" (Fit on page 2), "Gedreht" (XYZ on the turned page 2) and
+    /// "Ohne Ziel" without a target, "Andere Datei" leading into another file and
+    /// "FitH null" (FitH without a top on page 1).
+    fn outline_pdf() -> Vec<u8> {
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Rotate 90 >>".to_string(),
+            stream("", ""),
+            "<< /Type /Outlines /First 7 0 R /Last 13 0 R /Count 7 >>".to_string(),
+            "<< /Title (Kapitel 1) /Parent 6 0 R /Next 9 0 R /First 8 0 R /Last 8 0 R /Count 1 \
+             /Dest [3 0 R /XYZ 0 250 0] >>"
+                .to_string(),
+            "<< /Title (Abschnitt 1.1) /Parent 7 0 R /A << /S /GoTo /D [3 0 R /FitH 120] >> >>"
+                .to_string(),
+            "<< /Title (Kapitel 2) /Parent 6 0 R /Prev 7 0 R /Next 10 0 R /Dest [4 0 R /Fit] >>"
+                .to_string(),
+            "<< /Title (Gedreht) /Parent 6 0 R /Prev 9 0 R /Next 11 0 R \
+             /Dest [4 0 R /XYZ 0 250 0] >>"
+                .to_string(),
+            "<< /Title (Ohne Ziel) /Parent 6 0 R /Prev 10 0 R /Next 12 0 R >>".to_string(),
+            "<< /Title (Andere Datei) /Parent 6 0 R /Prev 11 0 R /Next 13 0 R \
+             /A << /S /GoToR /F (andere.pdf) /D [1 /Fit] >> >>"
+                .to_string(),
+            "<< /Title (FitH null) /Parent 6 0 R /Prev 12 0 R /Dest [3 0 R /FitH null] >>"
+                .to_string(),
+        ])
+    }
+
+    #[test]
+    fn outline_lists_entries_depth_first_with_targets() -> TestResult {
+        let mut engine = engine()?;
+        let id = engine.open_bytes(outline_pdf(), None)?;
+        let outline = engine.outline(id)?;
+        let target = |page, top| Some(OutlineTarget { page, top });
+        let expected = [
+            ("Kapitel 1", 0, target(0, Some(50.0))),
+            ("Abschnitt 1.1", 1, target(0, Some(180.0))),
+            ("Kapitel 2", 0, target(1, None)),
+            // A PDF y on a page turned by 90 degrees names no top edge.
+            ("Gedreht", 0, target(1, None)),
+            ("Ohne Ziel", 0, None),
+            // Page 1 of another file is no target in this one.
+            ("Andere Datei", 0, None),
+            // No top given: the top of the page, not its bottom.
+            ("FitH null", 0, target(0, None)),
+        ];
+        assert_eq!(outline.len(), expected.len(), "{outline:?}");
+        for (entry, (title, level, target)) in outline.iter().zip(expected) {
+            assert_eq!(entry.title, title);
+            assert_eq!(entry.level, level, "{title}");
+            match (entry.target, target) {
+                (Some(got), Some(want)) => {
+                    assert_eq!(got.page, want.page, "{title}");
+                    match (got.top, want.top) {
+                        (Some(a), Some(b)) => assert_close(a, b),
+                        (a, b) => assert_eq!(a, b, "{title}"),
+                    }
+                }
+                (got, want) => assert_eq!(got, want, "{title}"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn document_without_outline_has_an_empty_one() -> TestResult {
+        let (mut engine, id) = open_sample()?;
+        assert!(engine.outline(id)?.is_empty());
+        engine.close(id)?;
+        assert_eq!(engine.outline(id), Err(EngineError::UnknownDocument));
         Ok(())
     }
 

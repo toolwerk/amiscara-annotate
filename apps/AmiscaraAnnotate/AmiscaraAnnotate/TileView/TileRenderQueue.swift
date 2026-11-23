@@ -1,6 +1,8 @@
 // Warteschlange der Kacheln: ein Aufruf des Kerns zur Zeit, immer die erste noch
 // gewünschte Kachel. Was beim Blättern aus dem Bild läuft, wird gar nicht erst
-// gerendert. Den Render-Worker des Kerns mit echtem Abbruch schließt #113 an.
+// gerendert. Eine Warteschlange je Fenster: Ansicht (Rang 0) und Miniaturen der
+// Seitenleiste (Rang 1) teilen sie. Den Render-Worker des Kerns mit echtem Abbruch
+// schließt #113 an.
 import CoreGraphics
 import os
 
@@ -38,14 +40,36 @@ protocol TileJobSource: AnyObject {
 final class TileRenderQueue {
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "tiles")
 
-    private weak var source: (any TileJobSource)?
+    /// Eine Quelle mit Rang, schwach gehalten: eine freigegebene Quelle fällt heraus.
+    private struct Entry {
+        weak var source: (any TileJobSource)?
+        let rank: Int
+    }
+
+    /// Quellen nach Rang, bei gleichem Rang in der Reihenfolge der Anmeldung.
+    private var sources: [Entry] = []
     private var running = false
 
     /// Ob gerade eine Abarbeitung läuft.
     var isRunning: Bool { running }
 
-    init(source: any TileJobSource) {
-        self.source = source
+    init() {}
+
+    /// Meldet eine Quelle an. Die Warteschlange fragt Quellen mit kleinerem Rang zuerst:
+    /// eine Quelle kommt erst dran, wenn alle davor nichts mehr wollen.
+    func register(_ source: any TileJobSource, rank: Int) {
+        sources.removeAll { $0.source == nil || $0.source === source }
+        let position = sources.firstIndex { $0.rank > rank } ?? sources.endIndex
+        sources.insert(Entry(source: source, rank: rank), at: position)
+    }
+
+    /// Nächster Auftrag: die erste Quelle nach Rang, die einen hat, mit ihrem Eintrag;
+    /// der hält die Quelle während des Renderns nur schwach.
+    private func nextJob() -> (job: TileJob, entry: Entry)? {
+        for entry in sources {
+            if let job = entry.source?.nextTileJob() { return (job, entry) }
+        }
+        return nil
     }
 
     /// Startet die Abarbeitung, falls sie nicht schon läuft.
@@ -58,7 +82,8 @@ final class TileRenderQueue {
     private func run() async {
         // Die Wahl der nächsten Kachel und das Ende laufen auf dem Main Actor ohne
         // Unterbrechung, ein kick() dazwischen geht also nicht verloren.
-        while let job = source?.nextTileJob() {
+        while let next = nextJob() {
+            let (job, entry) = next
             let result: Result<CGImage, CoreError>
             do {
                 result = .success(
@@ -68,7 +93,8 @@ final class TileRenderQueue {
             } catch {
                 result = .failure(error)
             }
-            source?.deliver(result, for: job)
+            // Ergebnis an die Quelle des Auftrags, solange es sie noch gibt.
+            entry.source?.deliver(result, for: job)
         }
         running = false
     }

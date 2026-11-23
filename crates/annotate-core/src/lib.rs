@@ -6,7 +6,7 @@ pub mod library;
 pub mod session;
 pub mod style;
 
-pub use annotate_engine::{EngineError, PageSize, Tile, TileRequest};
+pub use annotate_engine::{EngineError, OutlineEntry, OutlineTarget, PageSize, Tile, TileRequest};
 pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
