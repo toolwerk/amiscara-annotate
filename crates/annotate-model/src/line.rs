@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::anchor::Anchor;
 use crate::annotation::{Annotation, text_enum};
+use crate::document::{Document, is_sha256};
 use crate::hlc::Hlc;
 use crate::id::ObjectId;
 use crate::serde_util::WholeNumber;
@@ -346,16 +347,36 @@ impl LogLine {
             (Op::Add | Op::Remove, ObjectType::Annotation, Some(_)) => {
                 set_element(&self.op, data).map_err(invalid)?;
             }
+            (Op::Put, ObjectType::Document, _) => {
+                let document: Document = from_value("data", Value::Object(data.clone()))?;
+                document
+                    .validate(self.id)
+                    .map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Patch, ObjectType::Document, _) => {
+                Document::validate_patch(data, self.id).map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Add | Op::Remove, ObjectType::Document, _) => {
+                let element = set_element(&self.op, data).map_err(invalid)?;
+                if !is_sha256(&element.value) {
+                    return Err(invalid(format!(
+                        "{} of a document version {:?} that is no SHA-256",
+                        self.op.as_str(),
+                        element.value
+                    )));
+                }
+            }
             _ => {}
         }
         Ok(())
     }
 }
 
-/// Element of an `add` or `remove` line on the tags of an annotation (data concept, 6.3).
+/// Element of an `add` or `remove` line on the tags of an annotation or the versions of a
+/// document (data concept, 6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SetElement {
-    /// The tag.
+    /// The tag, or the SHA-256 of a document version.
     pub(crate) value: String,
     /// For `remove`: the additions of this tag the device has seen, by the time of the
     /// line that added it (`add`, or `put` or `patch` with `aa:tags`); their elements are

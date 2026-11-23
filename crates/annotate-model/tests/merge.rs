@@ -1,9 +1,9 @@
 //! Table tests of the merge rules of data concept 6.3. Every case applies its lines in
 //! every order and expects the same state each time.
 //!
-//! The cases for connections on the canvas (`edge`), reviews, the reading position and
-//! `document.alias` follow with their types in #62, #67, #40 and #25, the documents of a
-//! study project as a set in #60.
+//! The cases for connections on the canvas (`edge`), reviews and the reading position
+//! follow with their types in #62, #67 and #40, the documents of a study project as a set
+//! in #60.
 
 use annotate_model::{
     DeviceId, Hlc, LogLine, MergeError, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
@@ -537,6 +537,97 @@ fn position_on_the_canvas_is_one_field() {
         field(&state, "position"),
         Some(json!({ "x": 0, "y": 80, "w": 100, "h": 50 }))
     );
+}
+
+/// Three document ids, `DOC_1` the smallest.
+const DOC_1: &str = "urn:uuid:01937c1d-0000-7000-8000-000000000001";
+const DOC_2: &str = "urn:uuid:01937c1d-0000-7000-8000-000000000002";
+const DOC_3: &str = "urn:uuid:01937c1d-0000-7000-8000-000000000003";
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+/// A line on the document `DOC_3`.
+fn document(op: Op, hlc: Hlc, data: Option<Value>) -> LogLine {
+    line(op, ObjectType::Document, DOC_3, hlc, data)
+}
+
+fn document_data(path: &str) -> Value {
+    json!({ "path": path, "sha256": SHA_A, "size": 1200, "pages": 3, "versions": [SHA_A] })
+}
+
+#[test]
+fn document_alias_keeps_the_smallest_id_whatever_the_time() {
+    let lines = [
+        document(Op::Put, at(5, 1), Some(document_data("a.pdf"))),
+        // Two devices point the document to two other ids; the later points higher.
+        document(Op::Patch, at(30, 2), Some(json!({ "alias": DOC_2 }))),
+        document(Op::Patch, at(10, 1), Some(json!({ "alias": DOC_1 }))),
+        // A later `put` and `null` do not remove it.
+        document(Op::Put, at(50, 3), Some(document_data("b.pdf"))),
+        document(Op::Patch, at(60, 3), Some(json!({ "alias": null }))),
+    ];
+    for line in &lines {
+        line.validate().expect("valid line");
+    }
+    let state = merged(&lines);
+    assert_eq!(state.alias(), Some(id(DOC_1)));
+    assert_eq!(field(&state, "alias"), Some(Value::from(DOC_1)));
+    assert_eq!(field(&state, "path"), Some(Value::from("b.pdf")));
+    assert_eq!(state.status(), ObjectStatus::Live);
+
+    // Joining the states of two devices gives the same id, in both directions.
+    let mut first = merged(&lines[..2]);
+    let second = merged(&lines[2..]);
+    let mut back = second.clone();
+    first.join(&second).expect("join");
+    back.join(&merged(&lines[..2])).expect("join");
+    assert_eq!(first, state);
+    assert_eq!(back, state);
+
+    // An alias to a larger id or to itself breaks the format and is not merged.
+    for bad in [DOC_3, "urn:uuid:01937c1d-0000-7000-8000-000000000004"] {
+        let wrong = document(Op::Patch, at(70, 1), Some(json!({ "alias": bad })));
+        assert!(wrong.validate().is_err(), "{bad}");
+        let mut copy = state.clone();
+        assert!(matches!(copy.apply(&wrong), Err(MergeError::Invalid(_))));
+        assert_eq!(copy, state);
+    }
+    // After `purge` the alias is gone with the rest.
+    let mut purged = state;
+    purged
+        .apply(&document(Op::Purge, at(80, 1), None))
+        .expect("purge");
+    assert_eq!(purged.alias(), None);
+}
+
+#[test]
+fn document_versions_of_two_devices_are_a_set() {
+    let lines = [
+        document(Op::Put, at(10, 1), Some(document_data("a.pdf"))),
+        document(Op::Add, at(20, 1), Some(json!({ "value": SHA_B }))),
+        document(Op::Add, at(20, 2), Some(json!({ "value": SHA_C }))),
+        document(
+            Op::Remove,
+            at(25, 2),
+            Some(json!({ "value": SHA_A, "adds": [at(10, 1)] })),
+        ),
+        // Renaming on a third device keeps the versions.
+        document(Op::Patch, at(30, 3), Some(json!({ "path": "neu/a.pdf" }))),
+    ];
+    for line in &lines {
+        line.validate().expect("valid line");
+    }
+    let state = merged(&lines);
+    assert_eq!(state.tags(), [SHA_B, SHA_C]);
+    assert_eq!(field(&state, "versions"), Some(json!([SHA_B, SHA_C])));
+    assert_eq!(field(&state, "path"), Some(Value::from("neu/a.pdf")));
+    assert_eq!(state.alias(), None);
+    assert_eq!(field(&state, "alias"), None);
+
+    // A version that is no SHA-256 breaks the format.
+    let wrong = document(Op::Add, at(40, 1), Some(json!({ "value": "klausur" })));
+    assert!(wrong.validate().is_err());
 }
 
 #[test]

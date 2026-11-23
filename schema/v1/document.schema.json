@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/document.schema.json",
+  "title": "Amiscara Annotate document",
+  "description": "What the app knows about one PDF of the library under its document id, as in a put line of type document (docs/datenkonzept.md, 4). The reader checks that alias is smaller than the id of the line. Unknown fields are allowed and kept.",
+  "type": "object",
+  "required": ["path", "sha256", "size", "pages"],
+  "properties": {
+    "path": { "$ref": "#/$defs/path" },
+    "sha256": { "$ref": "#/$defs/sha256" },
+    "size": { "$ref": "#/$defs/size" },
+    "pages": { "$ref": "#/$defs/pages" },
+    "pdfid": { "$ref": "#/$defs/pdfid" },
+    "fingerprint": { "$ref": "#/$defs/fingerprint" },
+    "versions": { "$ref": "#/$defs/versions" },
+    "alias": { "$ref": "#/$defs/alias" }
+  },
+  "$defs": {
+    "path": {
+      "description": "Path relative to the root of the library, parts separated by /, no empty part, no . or .. part.",
+      "type": "string",
+      "minLength": 1,
+      "not": { "pattern": "(^|/)\\.{0,2}(/|$)" }
+    },
+    "sha256": {
+      "description": "SHA-256 of the file as last seen.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "size": {
+      "description": "Size of the file in bytes.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "pages": {
+      "description": "Number of pages.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "pdfid": {
+      "description": "First part of /ID in the trailer, 1 to 256 bytes as hex digits in lower case.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}){1,256}$"
+    },
+    "fingerprint": {
+      "description": "SHA-256 over the text of the first three pages (at most 2000 characters each, without white space, control characters and U+FFFD, pages separated by U+001E); missing below 500 characters.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "versions": {
+      "description": "SHA-256 of the versions that count as known; a set, changed with add and remove.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/sha256" }
+    },
+    "alias": {
+      "description": "The smaller document id this one points to; the smallest one any line names counts.",
+      "$ref": "annotation.schema.json#/$defs/urn"
+    },
+    "patch": {
+      "description": "Fields of a patch: path, sha256, size and pages cannot be removed, the others can (null).",
+      "type": "object",
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "size": { "$ref": "#/$defs/size" },
+        "pages": { "$ref": "#/$defs/pages" },
+        "pdfid": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/pdfid" }] },
+        "fingerprint": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/fingerprint" }] },
+        "versions": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/versions" }] },
+        "alias": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/alias" }] }
+      }
+    }
+  }
+}
