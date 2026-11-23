@@ -59,7 +59,7 @@ struct SimpleCatalog: LibraryCatalog {
             return LibraryDocument(
                 path: file.path, name: String(parts.last ?? "").replacingOccurrences(of: ".pdf", with: ""),
                 folder: parts.dropLast().joined(separator: "/"), size: file.size,
-                modifiedMs: file.modifiedMs, isLocal: file.isLocal)
+                modifiedMs: file.modifiedMs, availability: file.availability)
         }
     }
 
@@ -83,12 +83,50 @@ struct SimpleCatalog: LibraryCatalog {
     }
 }
 
+/// Beobachter, der nichts beobachtet; der Test löst den Rückruf selbst aus.
+final class FakeWatcher: FolderWatching, @unchecked Sendable {
+    let url: URL
+    let onChange: @Sendable () -> Void
+    private(set) var stopped = false
+
+    init(url: URL, onChange: @escaping @Sendable () -> Void) {
+        self.url = url
+        self.onChange = onChange
+    }
+
+    func stop() { stopped = true }
+}
+
+/// Laden aus iCloud ohne iCloud: lokal ist, was der Test als lokal setzt.
+final class FakeDownloads: DownloadControl, @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [String: DownloadState] = [:]
+    private var startError: (any Error)?
+    private(set) var started: [String] = []
+
+    func failStart(_ error: any Error) { lock.withLock { startError = error } }
+    func set(_ name: String, _ state: DownloadState) { lock.withLock { states[name] = state } }
+
+    func start(_ url: URL) throws {
+        try lock.withLock {
+            if let startError { throw startError }
+            started.append(url.lastPathComponent)
+        }
+    }
+
+    func state(_ url: URL) -> DownloadState {
+        lock.withLock { states[url.lastPathComponent] ?? .pending }
+    }
+}
+
 @MainActor
 final class LibraryModelTests: XCTestCase {
     private var root = URL(fileURLWithPath: "/")
     private var suiteName = ""
     private var defaults = UserDefaults.standard
     private var shelf = MemoryShelf()
+    private var watchers: [FakeWatcher] = []
+    private var downloads = FakeDownloads()
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory
@@ -98,6 +136,8 @@ final class LibraryModelTests: XCTestCase {
         suiteName = "LibraryModelTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         shelf = MemoryShelf()
+        watchers = []
+        downloads = FakeDownloads()
     }
 
     override func tearDown() async throws {
@@ -113,7 +153,27 @@ final class LibraryModelTests: XCTestCase {
     }
 
     private func model() -> LibraryModel {
-        LibraryModel(shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults)
+        LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { [weak self] url, onChange in
+                let watcher = FakeWatcher(url: url, onChange: onChange)
+                self?.watchers.append(watcher)
+                return watcher
+            },
+            downloads: downloads)
+    }
+
+    /// Wartet bis zu `seconds`, bis `condition` gilt.
+    private func eventually(
+        within seconds: Double = 2, _ what: String, file: StaticString = #filePath, line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        if !condition() { XCTFail("nicht eingetreten: \(what)", file: file, line: line) }
     }
 
     /// Wartet, bis die Bibliothek `id` den Zustand `status` hat.
@@ -252,6 +312,150 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(path, "Statistik/a.pdf")
         XCTAssertEqual(model.items(for: .recent).map(\.name), ["a"])
         XCTAssertGreaterThan(model.items(for: .recent).first?.lastOpenedMs ?? 0, 0)
+    }
+
+    /// Jede Bibliothek bekommt einen Beobachter ihres Ordners; sein Rückruf liest neu ein, beim
+    /// Entfernen stoppt er.
+    func testWatcherFollowsLibraryAndRescans() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let watcher = try XCTUnwrap(watchers.last)
+        XCTAssertEqual(LibraryModel.canonicalPath(watcher.url), LibraryModel.canonicalPath(root))
+        XCTAssertFalse(watcher.stopped)
+
+        try put("Statistik/neu.pdf")
+        watcher.onChange()
+        await eventually("neues PDF erscheint") { model.entry(id)?.documents.count == 2 }
+        XCTAssertEqual(model.entry(id)?.folders.map(\.path), ["Statistik"])
+
+        model.removeLibrary(id)
+        XCTAssertTrue(watcher.stopped)
+    }
+
+    /// Wird der Ordner selbst umbenannt, folgt die Bibliothek ihm über das Bookmark, mit
+    /// neuem Beobachter.
+    func testRenamedRootIsFollowed() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let first = try XCTUnwrap(watchers.last)
+        let renamed = root.deletingLastPathComponent().appendingPathComponent("Studium neu")
+        try FileManager.default.moveItem(at: root, to: renamed)
+        first.onChange()
+        await eventually(within: 4, "neuer Beobachter am neuen Ort") {
+            watchers.count == 2 && model.entry(id)?.status == .ready
+        }
+        XCTAssertTrue(first.stopped)
+        XCTAssertEqual(
+            LibraryModel.canonicalPath(try XCTUnwrap(watchers.last).url), LibraryModel.canonicalPath(renamed))
+        XCTAssertEqual(model.entry(id)?.documents.map(\.path), ["a.pdf"])
+    }
+
+    /// Liegt der Ordner nach einer Meldung im Papierkorb, folgt die Bibliothek ihm nicht.
+    func testTrashedRootIsUnreachable() async throws {
+        // `.Trash` im Benutzerordner, `.Trashes/<uid>` auf externen Volumes.
+        for trashPath in [".Trash", ".Trashes/501"] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try put("a.pdf")
+            shelf = MemoryShelf()
+            watchers = []
+            let model = model()
+            let id = try await addedLibrary(model)
+            let trash = root.deletingLastPathComponent().appendingPathComponent(trashPath)
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
+            try XCTUnwrap(watchers.last).onChange()
+            await eventually(within: 4, "nicht erreichbar in \(trashPath)") {
+                model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
+            }
+            XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+        }
+    }
+
+    /// Wird der Ordner umbenannt, während eine Datei lädt, wartet sie weiter.
+    func testDownloadSurvivesRenamedRoot() async throws {
+        try put(".x.pdf.icloud")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let item = try XCTUnwrap(model.items(for: .library(id)).first)
+        XCTAssertTrue(model.download(item))
+        let renamed = root.deletingLastPathComponent().appendingPathComponent("Studium neu")
+        try FileManager.default.moveItem(at: root, to: renamed)
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "am neuen Ort eingelesen") {
+            watchers.count == 2 && model.entry(id)?.status == .ready
+        }
+        XCTAssertEqual(model.pending[id], ["x.pdf"])
+        XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .downloading)
+    }
+
+    /// Viele Meldungen kurz hintereinander: am Ende ist der neueste Stand da.
+    func testManyChangesEndWithLatestState() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let watcher = try XCTUnwrap(watchers.last)
+        for index in 0..<20 {
+            try put("neu-\(index).pdf")
+            watcher.onChange()
+        }
+        await eventually(within: 4, "alle 21 PDFs") { model.entry(id)?.documents.count == 21 }
+    }
+
+    /// Ein Platzhalter lädt auf Wunsch, zeigt dabei „wird geladen“ und ist danach lokal.
+    func testDownloadOfPlaceholderUntilLocal() async throws {
+        try put(".x.pdf.icloud")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let item = try XCTUnwrap(model.items(for: .library(id)).first)
+        XCTAssertEqual(item.document.availability, .notDownloaded)
+
+        XCTAssertTrue(model.download(item))
+        XCTAssertEqual(downloads.started, ["x.pdf"])
+        XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .downloading)
+        // Ein zweiter Wunsch stößt nichts neu an.
+        XCTAssertTrue(model.download(item))
+        XCTAssertEqual(downloads.started, ["x.pdf"])
+
+        try put("x.pdf")
+        downloads.set("x.pdf", .local)
+        // Bis das Einlesen die Datei lokal liefert, bleibt sie „wird geladen“, nie wieder
+        // „nicht geladen“; sonst gäbe die Ansicht das Öffnen danach auf.
+        await eventually(within: 4, "lokal nach dem Laden") {
+            let availability = model.items(for: .library(id)).first?.document.availability
+            XCTAssertNotEqual(availability, .notDownloaded)
+            return availability == .local
+        }
+        XCTAssertTrue(model.pending.isEmpty)
+    }
+
+    /// Lehnt das System das Laden ab, steht der Grund da und die Datei bleibt nicht geladen.
+    func testDownloadFailureIsReported() async throws {
+        try put(".x.pdf.icloud")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let item = try XCTUnwrap(model.items(for: .library(id)).first)
+        let error = NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "kein Netz"])
+        downloads.failStart(error)
+
+        XCTAssertFalse(model.download(item))
+        XCTAssertEqual(model.message, String(localized: "Die Datei lässt sich nicht laden: \("kein Netz")"))
+        XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .notDownloaded)
+        XCTAssertTrue(model.pending.isEmpty)
+    }
+
+    /// Scheitert das Laden unterwegs, hört das Warten auf und der Grund steht da.
+    func testDownloadFailingLaterIsReported() async throws {
+        try put(".x.pdf.icloud")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let item = try XCTUnwrap(model.items(for: .library(id)).first)
+        XCTAssertTrue(model.download(item))
+        downloads.set("x.pdf", .failed("voll"))
+        await eventually(within: 4, "Warten endet") { model.pending.isEmpty }
+        XCTAssertEqual(model.message, String(localized: "Die Datei lässt sich nicht laden: \("voll")"))
+        XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .notDownloaded)
     }
 
     /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.

@@ -52,6 +52,18 @@
     "%lld Dokumente" : {
 
     },
+    "Die Datei lässt sich nicht laden: %@" : {
+
+    },
+    "Laden" : {
+
+    },
+    "Ordner im Papierkorb" : {
+
+    },
+    "Wird geladen" : {
+
+    },
     "Abbrechen" : {
 
     },

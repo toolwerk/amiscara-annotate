@@ -1,8 +1,13 @@
-// Zustand der Bibliotheken der App: Ordner, Zugriff, eingelesene PDFs, Favoriten,
-// „Zuletzt“ und wie die Ansicht sortiert (docs/app.md, Abschnitt „Bibliothek“).
+// Zustand der Bibliotheken der App: Ordner, Zugriff, Beobachter, eingelesene PDFs, Laden
+// aus iCloud, Favoriten, „Zuletzt“ und wie die Ansicht sortiert (docs/app.md, Abschnitt
+// „Bibliothek“).
 import Foundation
 import Observation
 import OSLog
+
+#if os(iOS)
+import UIKit
+#endif
 
 /// Was in der Seitenleiste gewählt ist.
 enum LibrarySelection: Hashable {
@@ -80,6 +85,8 @@ final class LibraryModel {
     private(set) var recent: [ShelfRecent] = []
     /// Zuletzt geöffnet je Bibliothek und Pfad, aus „Zuletzt“.
     private(set) var lastOpened: [String: [String: UInt64]] = [:]
+    /// Pfade, deren Laden angestoßen ist und noch läuft, je Bibliothek.
+    private(set) var pending: [String: Set<String>] = [:]
     /// Meldung, wenn sich das Regal nicht lesen lässt; dann gibt es keine Bibliotheken.
     private(set) var shelfError: String?
     /// Meldung zur letzten Aktion (Hinzufügen, Öffnen).
@@ -109,15 +116,38 @@ final class LibraryModel {
     @ObservationIgnored private var accessed: [String: URL] = [:]
     /// Zähler je Bibliothek: ein älteres Einlesen überschreibt kein neueres.
     @ObservationIgnored private var scans: [String: Int] = [:]
+    /// Bibliotheken mit laufendem Einlesen; je Bibliothek läuft höchstens eins.
+    @ObservationIgnored private var scanning: Set<String> = []
+    /// Bibliotheken, die nach dem laufenden Einlesen noch einmal dran sind.
+    @ObservationIgnored private var rescanQueued: Set<String> = []
+    @ObservationIgnored private let watch: (URL, @escaping @Sendable () -> Void) -> any FolderWatching
+    @ObservationIgnored private let downloads: any DownloadControl
+    /// Laufender Beobachter je Bibliothek mit Ordner.
+    @ObservationIgnored private var watchers: [String: any FolderWatching] = [:]
+    /// Pfade aus `pending`, die laut Nachsehen da oder weg sind; sie warten weiter, bis das
+    /// nächste Einlesen sie liefert, damit sie nicht kurz als nicht geladen erscheinen.
+    @ObservationIgnored private var arrived: [String: Set<String>] = [:]
+    /// Sieht jede Sekunde nach, solange `pending` nicht leer ist.
+    @ObservationIgnored private var polling: Task<Void, Never>?
+    @ObservationIgnored private var lifecycle: [any NSObjectProtocol] = []
+    /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung.
+    @ObservationIgnored private var watchingSuspended = false
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
-    /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt.
+    /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt. `watch`
+    /// beobachtet einen Ordner, `downloads` lädt ausgelagerte Dateien.
     init(
         shelf: Result<any ShelfStore, ShelfFailure>, catalog: any LibraryCatalog,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        watch: @escaping (URL, @escaping @Sendable () -> Void) -> any FolderWatching = {
+            FolderWatcher(url: $0, onChange: $1)
+        },
+        downloads: any DownloadControl = SystemDownloads()
     ) {
         self.defaults = defaults
         self.catalog = catalog
+        self.watch = watch
+        self.downloads = downloads
         viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(LibraryViewMode.init) ?? .grid
         sortKey = defaults.string(forKey: Self.sortKeyKey).flatMap(LibrarySortKey.init) ?? .name
         sortAscending = defaults.object(forKey: Self.sortAscendingKey) as? Bool ?? true
@@ -129,6 +159,27 @@ final class LibraryModel {
             self.shelf = nil
             shelfError = error.message
         }
+        observeLifecycle()
+    }
+
+    /// Nur iPad: Im Hintergrund ruht jeder Beobachter, denn ein Presenter einer angehaltenen
+    /// App kann die Dateikoordination anderer Programme aufhalten.
+    private func observeLifecycle() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        lifecycle = [
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stopWatching() }
+            },
+            center.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.resumeWatching() }
+            },
+        ]
+        #endif
     }
 
     var hasLibraries: Bool { !libraries.isEmpty }
@@ -203,7 +254,7 @@ final class LibraryModel {
         guard let shelf,
             let record = record ?? (try? shelf.libraries())?.first(where: { $0.id == id })
         else { return }
-        releaseAccess(id)
+        releaseAccess(id, keepDownloads: true)
         let resolved: (url: URL, stale: Bool)
         do {
             resolved = try FolderBookmark.resolve(record.bookmark)
@@ -212,6 +263,12 @@ final class LibraryModel {
             return
         }
         let url = resolved.url
+        // Ein Bookmark folgt dem Ordner auch in den Papierkorb (`.Trash`, auf externen Volumes
+        // `.Trashes`); dort gilt er als weg.
+        if !Set(url.standardizedFileURL.pathComponents).isDisjoint(with: [".Trash", ".Trashes"]) {
+            setStatus(id, .unreachable(String(localized: "Ordner im Papierkorb")), url: nil)
+            return
+        }
         let accessing = url.startAccessingSecurityScopedResource()
         // Ohne Sandbox gibt der Mac den Zugriff auch ohne Freigabe; dann zählt, ob der
         // Ordner da ist.
@@ -230,13 +287,60 @@ final class LibraryModel {
             }
         }
         setStatus(id, .loading, url: url)
+        startWatching(id, url: url)
         scan(id)
     }
 
+    // MARK: Beobachten
+
+    private func startWatching(_ id: String, url: URL) {
+        watchers.removeValue(forKey: id)?.stop()
+        guard !watchingSuspended else { return }
+        watchers[id] = watch(url) { [weak self] in
+            Task { @MainActor in self?.folderChanged(id) }
+        }
+    }
+
+    /// Meldung des Beobachters: neu einlesen. Ist der Ordner selbst weg (umbenannt oder
+    /// verschoben), wird das Bookmark neu aufgelöst, das ihm folgt, samt neuem Beobachter.
+    private func folderChanged(_ id: String) {
+        guard let url = entry(id)?.url else { return refresh(id) }
+        if (try? url.checkResourceIsReachable()) == true {
+            refresh(id)
+        } else {
+            resolve(id)
+        }
+    }
+
+    private func stopWatching() {
+        watchingSuspended = true
+        for watcher in watchers.values { watcher.stop() }
+        watchers = [:]
+    }
+
+    /// Startet die Beobachter jeder Bibliothek mit Ordner wieder.
+    private func resumeWatching() {
+        watchingSuspended = false
+        for entry in libraries {
+            if let url = entry.url, watchers[entry.id] == nil { startWatching(entry.id, url: url) }
+        }
+    }
+
+    /// Liest die Bibliothek ein. Läuft schon ein Einlesen, gilt dessen Ergebnis nicht mehr und
+    /// danach kommt genau ein weiteres, egal wie viele Meldungen inzwischen kamen.
     private func scan(_ id: String) {
-        guard let url = entry(id)?.url else { return }
-        let generation = (scans[id] ?? 0) + 1
-        scans[id] = generation
+        guard entry(id)?.url != nil else { return }
+        scans[id, default: 0] += 1
+        if scanning.contains(id) {
+            rescanQueued.insert(id)
+            return
+        }
+        runScan(id)
+    }
+
+    private func runScan(_ id: String) {
+        guard let url = entry(id)?.url, let generation = scans[id] else { return }
+        scanning.insert(id)
         let catalog = catalog
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -250,6 +354,8 @@ final class LibraryModel {
                 let documents = catalog.documents(files)
                 return .success((documents, catalog.folders(documents)))
             }.value
+            scanning.remove(id)
+            if rescanQueued.remove(id) != nil { runScan(id) }
             guard scans[id] == generation, let index = libraries.firstIndex(where: { $0.id == id })
             else { return }
             switch result {
@@ -257,10 +363,23 @@ final class LibraryModel {
                 libraries[index].documents = documents
                 libraries[index].folders = folders
                 libraries[index].status = .ready
+                // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
+                // sollte, aber fehlt oder nicht lokal ist, auch nicht.
+                if let waiting = pending[id] {
+                    let local = Set(documents.lazy.filter(\.isLocal).map(\.path))
+                    let present = Set(documents.lazy.map(\.path))
+                    // Laut Nachsehen da, aber nicht eingelesen: weg. Eingelesen, aber nicht
+                    // lokal (wieder ausgelagert): weiter warten und nachsehen.
+                    let gone = (arrived.removeValue(forKey: id) ?? []).subtracting(present)
+                    setPending(id, waiting.subtracting(local).subtracting(gone))
+                    if pending[id] != nil { startPolling() }
+                }
             case .failure(let error):
                 libraries[index].documents = []
                 libraries[index].folders = []
                 libraries[index].status = .unreachable(Self.reason(error))
+                pending[id] = nil
+                arrived[id] = nil
             }
         }
     }
@@ -272,10 +391,17 @@ final class LibraryModel {
         if url == nil {
             libraries[index].documents = []
             libraries[index].folders = []
+            pending[id] = nil
+            arrived[id] = nil
         }
     }
 
-    private func releaseAccess(_ id: String) {
+    /// Gibt Zugriff und Beobachter frei. Wartende Ladevorgänge vergisst sie nur, wenn die
+    /// Bibliothek geht; beim erneuten Auflösen gelten die relativen Pfade weiter.
+    private func releaseAccess(_ id: String, keepDownloads: Bool = false) {
+        watchers.removeValue(forKey: id)?.stop()
+        if !keepDownloads { pending[id] = nil }
+        arrived[id] = nil
         accessed.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
     }
 
@@ -284,6 +410,86 @@ final class LibraryModel {
         case .unreadable(let detail): String(localized: "Nicht lesbar: \(detail)")
         case .unknownSize(let path): String(localized: "Größe unbekannt: \(path)")
         }
+    }
+
+    // MARK: Laden aus iCloud
+
+    /// Stößt das Laden eines nicht lokalen Dokuments an und sieht danach jede Sekunde nach,
+    /// bis es da ist. `true`, wenn es geladen wird (auch schon vorher); sonst `false` mit
+    /// Meldung in `message`.
+    func download(_ item: CatalogItem) -> Bool {
+        guard let library = item.libraryID, !item.document.isLocal else { return false }
+        let path = item.document.path
+        if pending[library]?.contains(path) == true { return true }
+        guard let url = url(of: item) else {
+            message = String(localized: "Die Bibliothek ist nicht erreichbar.")
+            return false
+        }
+        do {
+            try downloads.start(url)
+        } catch {
+            message = Self.downloadFailed(error.localizedDescription)
+            return false
+        }
+        pending[library, default: []].insert(path)
+        startPolling()
+        return true
+    }
+
+    private static func downloadFailed(_ reason: String) -> String {
+        String(localized: "Die Datei lässt sich nicht laden: \(reason)")
+    }
+
+    private func setPending(_ library: String, _ paths: Set<String>) {
+        pending[library] = paths.isEmpty ? nil : paths
+    }
+
+    private func startPolling() {
+        guard polling == nil else { return }
+        let downloads = downloads
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let targets = self?.pendingTargets(), !targets.isEmpty else { break }
+                let states = await Task.detached(priority: .utility) {
+                    targets.map { ($0.library, $0.path, downloads.state($0.url)) }
+                }.value
+                self?.apply(states)
+            }
+            self?.polling = nil
+        }
+    }
+
+    private func pendingTargets() -> [(library: String, path: String, url: URL)] {
+        pending.flatMap { library, paths in
+            paths.subtracting(arrived[library] ?? []).compactMap { path -> (library: String, path: String, url: URL)? in
+                guard let root = entry(library)?.url else { return nil }
+                let url = path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
+                return (library, path, url)
+            }
+        }
+    }
+
+    /// Übernimmt den Stand: Für fertige und verschwundene wird die Bibliothek einmal neu
+    /// eingelesen, erst das beendet ihr Warten; gescheiterte hören auf zu warten und melden
+    /// sich.
+    private func apply(_ states: [(String, String, DownloadState)]) {
+        var rescan: Set<String> = []
+        for (library, path, state) in states {
+            guard var waiting = pending[library], waiting.contains(path) else { continue }
+            switch state {
+            case .pending:
+                continue
+            case .local, .gone:
+                arrived[library, default: []].insert(path)
+                rescan.insert(library)
+            case .failed(let reason):
+                message = Self.downloadFailed(reason)
+                waiting.remove(path)
+                setPending(library, waiting)
+            }
+        }
+        for library in rescan { scan(library) }
     }
 
     // MARK: Bibliotheken verwalten
@@ -510,7 +716,13 @@ final class LibraryModel {
     }
 
     private func documentItem(_ document: LibraryDocument, library: String) -> CatalogItem {
-        CatalogItem(
+        // Was die App gerade lädt, zeigt sie als ladend, auch wenn das System es (noch) nicht
+        // meldet.
+        var document = document
+        if !document.isLocal, pending[library]?.contains(document.path) == true {
+            document = document.with(.downloading)
+        }
+        return CatalogItem(
             id: "\(library)/\(document.path)", source: .document(library: library),
             document: document, isFavorite: isFavorite(library: library, path: document.path),
             lastOpenedMs: lastOpened[library]?[document.path] ?? 0)
@@ -534,7 +746,7 @@ final class LibraryModel {
             keyed.append(
                 LibraryDocument(
                     path: key, name: document.name, folder: document.folder, size: document.size,
-                    modifiedMs: document.modifiedMs, isLocal: document.isLocal))
+                    modifiedMs: document.modifiedMs, availability: document.availability))
             opened[key] = lastOpened[favorite.library]?[document.path]
         }
         let order = catalog.sort(keyed, by: sortKey, ascending: sortAscending, lastOpened: opened)
@@ -551,7 +763,7 @@ final class LibraryModel {
         case .single(let name, let bookmark):
             let document = LibraryDocument(
                 path: name, name: Self.displayName(name), folder: "", size: recent.size,
-                modifiedMs: recent.modifiedMs, isLocal: true)
+                modifiedMs: recent.modifiedMs, availability: .local)
             return CatalogItem(
                 id: "single/\(bookmark.base64EncodedString())", source: .single(bookmark: bookmark),
                 document: document, isFavorite: false, lastOpenedMs: recent.openedMs)
@@ -565,7 +777,8 @@ final class LibraryModel {
         let parts = path.split(separator: "/")
         let document = LibraryDocument(
             path: path, name: Self.displayName(String(parts.last ?? "")),
-            folder: parts.dropLast().joined(separator: "/"), size: 0, modifiedMs: 0, isLocal: false)
+            folder: parts.dropLast().joined(separator: "/"), size: 0, modifiedMs: 0,
+            availability: .notDownloaded)
         return CatalogItem(
             id: "missing/\(library)/\(path)", source: status == .ready ? .missing : status == .loading ? .loading : .unavailable,
             document: document,
@@ -576,5 +789,43 @@ final class LibraryModel {
     /// Dateiname ohne `.pdf`.
     private static func displayName(_ file: String) -> String {
         file.lowercased().hasSuffix(".pdf") ? String(file.dropLast(4)) : file
+    }
+}
+
+extension LibraryDocument {
+    /// Dasselbe Dokument mit anderem Zustand.
+    func with(_ availability: FileAvailability) -> LibraryDocument {
+        LibraryDocument(
+            path: path, name: name, folder: folder, size: size, modifiedMs: modifiedMs,
+            availability: availability)
+    }
+}
+
+/// Lädt über `FileManager` aus iCloud.
+struct SystemDownloads: DownloadControl {
+    func start(_ url: URL) throws {
+        try FileManager.default.startDownloadingUbiquitousItem(at: url)
+    }
+
+    func state(_ url: URL) -> DownloadState {
+        // Frische URL, damit keine zwischengespeicherten Werte gelten.
+        let url = URL(fileURLWithPath: url.path)
+        // Auch für eine ausgelagerte Datei, von der nur der Platzhalter da ist, liefert das
+        // System die Werte unter ihrem echten Namen, wenn es sie kennt.
+        let values = try? url.resourceValues(forKeys: [
+            .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
+        ])
+        if let error = values?.ubiquitousItemDownloadingError {
+            return .failed(error.localizedDescription)
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            // Ohne Werte lieber weiter warten als raten; ohne Status liegt die Datei nicht
+            // in iCloud und ist lokal.
+            guard let values else { return .pending }
+            return values.ubiquitousItemDownloadingStatus == .notDownloaded ? .pending : .local
+        }
+        let placeholder = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).icloud")
+        return FileManager.default.fileExists(atPath: placeholder.path) ? .pending : .gone
     }
 }

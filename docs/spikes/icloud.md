@@ -93,6 +93,8 @@ Zwei Arbeitspakete setzen auf diesen Spike auf: M2-08 (#17, Dateibeobachter und 
 6. **Ausgelagerte Datei vor dem Lesen abfangen.** Ein koordinierter Lesezugriff auf eine ausgelagerte Datei wartet, bis iCloud sie geliefert hat, ohne Zeitgrenze, und der Kern hält dabei sein Lock. `ICloudFiles.readFrom` prüft deshalb vorher den Downloadstatus (und auf dem Mac den `.icloud`-Nachbarn) und meldet `NotDownloaded`; der Kern stößt dann das Laden an und fragt beim nächsten Durchlauf wieder. M2-08 muss das genauso halten, sonst friert die App für die Dauer eines Downloads ein.
 7. **Security-Scoped Bookmark von Anfang an.** Ohne Bookmark ist die Bibliothek nach jedem Start neu zu wählen; der Spike verzichtet darauf und ist deshalb bei jedem Start neu zu richten. Das Bookmark gehört zu M2-07 (#16, Ordner wählen), wo auch das Erledigt-Kriterium „Zugriff auf den Ordner bleibt nach Neustart erhalten“ steht. M2-08 und M4-03 bauen darauf.
 
+Stand nach M2-08: #17 hat nur Beobachten und das Laden ausgelagerter PDFs gebaut. Die Swift-Seite des Traits (Punkte 1, 3, 5 und 6) kommt mit der Suche (#127) bzw. dem Abgleich (#35).
+
 ## Was offen bleibt
 
 | Punkt | Woher die Antwort kommt |

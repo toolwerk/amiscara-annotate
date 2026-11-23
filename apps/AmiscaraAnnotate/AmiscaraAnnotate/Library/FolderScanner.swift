@@ -1,6 +1,7 @@
 // Liest einen Bibliotheksordner ein, ohne den Kern: Pfad, Größe, Änderungsdatum und ob
-// die Datei auf dem Gerät liegt (docs/app.md, Abschnitt „Bibliothek“). Ohne
-// NSFileCoordinator; das koordinierte Lesen kommt mit #17.
+// die Datei auf dem Gerät liegt (docs/app.md, Abschnitt „Bibliothek“). Bewusst ohne
+// NSFileCoordinator: gelesen werden nur Metadaten, kein Inhalt; das koordinierte Lesen der
+// Begleitdaten kommt mit dem Abgleich (#35).
 import Foundation
 
 /// Eine Datei des Ordners, Pfad relativ zur Wurzel, Teile mit `/`.
@@ -10,8 +11,11 @@ struct ScannedFile: Equatable, Sendable {
     let size: UInt64
     /// Letzte Änderung in Millisekunden seit 1970, 0 wenn unbekannt.
     let modifiedMs: UInt64
-    /// Liegt der Inhalt auf dem Gerät? Sonst nur der Platzhalter aus iCloud.
-    let isLocal: Bool
+    /// Liegt der Inhalt auf dem Gerät? Sonst nur der Platzhalter aus iCloud, vielleicht
+    /// schon im Laden.
+    let availability: FileAvailability
+
+    var isLocal: Bool { availability == .local }
 }
 
 /// Fehler beim Einlesen. Lieber ein Fehler als eine Bibliothek, der still etwas fehlt.
@@ -25,7 +29,7 @@ enum FolderScanError: Error, Equatable {
 enum FolderScanner {
     private static let keys: [URLResourceKey] = [
         .isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
-        .ubiquitousItemDownloadingStatusKey, .isSymbolicLinkKey,
+        .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsDownloadingKey, .isSymbolicLinkKey,
     ]
 
     /// Läuft `root` rekursiv ab und liefert alle Dateien, nach Pfad sortiert.
@@ -85,7 +89,8 @@ enum FolderScanner {
             else { continue }
             if let real = placeholderName { parts[parts.count - 1] = real }
             let path = parts.dropFirst(rootParts.count).joined(separator: "/")
-            if let existing = found[path], existing.isLocal { continue }
+            // Der echte Name gewinnt gegen den Platzhalter, in welcher Reihenfolge auch immer.
+            if found[path] != nil, placeholderName != nil { continue }
             found[path] = try file(
                 path: path, url: url, values: values, isPlaceholder: placeholderName != nil)
         }
@@ -98,14 +103,17 @@ enum FolderScanner {
     ) throws(FolderScanError) -> ScannedFile {
         let modifiedMs = values.contentModificationDate.map(milliseconds) ?? 0
         // `.current` und `.downloaded` sind lesbar, ohne Status liegt die Datei nicht in
-        // iCloud und ist lokal.
-        let isLocal = !isPlaceholder && values.ubiquitousItemDownloadingStatus != .notDownloaded
-        guard isLocal else {
-            return ScannedFile(path: path, size: 0, modifiedMs: modifiedMs, isLocal: false)
+        // iCloud und ist lokal. Ein Platzhalter `.icloud` sagt nichts über das Laden und
+        // zählt immer als nicht geladen.
+        if isPlaceholder || values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            let downloading = !isPlaceholder && values.ubiquitousItemIsDownloading == true
+            return ScannedFile(
+                path: path, size: 0, modifiedMs: modifiedMs,
+                availability: downloading ? .downloading : .notDownloaded)
         }
         guard let size = values.fileSize else { throw .unknownSize(path) }
         return ScannedFile(
-            path: path, size: UInt64(max(size, 0)), modifiedMs: modifiedMs, isLocal: true)
+            path: path, size: UInt64(max(size, 0)), modifiedMs: modifiedMs, availability: .local)
     }
 
     /// Millisekunden seit 1970, vor 1970 als 0.

@@ -2,6 +2,16 @@
 // CoreBridge.swift (docs/app.md, Abschnitt „Bibliothek“).
 import Foundation
 
+/// Liegt der Inhalt einer Datei auf dem Gerät?
+enum FileAvailability: Hashable, Sendable {
+    /// Lesbar.
+    case local
+    /// Nur der Platzhalter aus iCloud liegt da.
+    case notDownloaded
+    /// Das Laden ist angestoßen, der Inhalt noch nicht da.
+    case downloading
+}
+
 /// Ein PDF einer Bibliothek.
 struct LibraryDocument: Hashable, Sendable {
     /// Pfad relativ zur Wurzel der Bibliothek, Teile mit `/`.
@@ -13,8 +23,10 @@ struct LibraryDocument: Hashable, Sendable {
     let size: UInt64
     /// Letzte Änderung in Millisekunden seit 1970, 0 wenn unbekannt.
     let modifiedMs: UInt64
+    let availability: FileAvailability
+
     /// Liegt der Inhalt auf dem Gerät?
-    let isLocal: Bool
+    var isLocal: Bool { availability == .local }
 }
 
 /// Ein Ordner einer Bibliothek mit PDFs darin oder darunter.
@@ -129,4 +141,24 @@ protocol LibraryCatalog: Sendable {
         _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
         lastOpened: [String: UInt64]
     ) -> [LibraryDocument]
+}
+
+/// Stand des Ladens einer Datei aus iCloud.
+enum DownloadState: Equatable, Sendable {
+    /// Die Datei liegt auf dem Gerät.
+    case local
+    /// Noch nicht da.
+    case pending
+    /// Das Laden ist gescheitert, mit Grund.
+    case failed(String)
+    /// Weder Datei noch Platzhalter sind da.
+    case gone
+}
+
+/// Lädt ausgelagerte Dateien; in der App `SystemDownloads`, in den Tests eine Attrappe.
+protocol DownloadControl: Sendable {
+    /// Stößt das Laden von `url` an; wirft, wenn das System es ablehnt.
+    func start(_ url: URL) throws
+    /// Wie weit `url` ist. Blockiert, also nicht auf dem Main Actor aufrufen.
+    func state(_ url: URL) -> DownloadState
 }
