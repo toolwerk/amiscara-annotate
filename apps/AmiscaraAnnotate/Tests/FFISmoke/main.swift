@@ -1,6 +1,7 @@
 // Probelauf der Swift-Anbindung: öffnet ein PDF über den Kern, holt eine Kachel
 // und macht daraus ein CGImage. Aufruf: ffi-smoke <Pfad zu libpdfium.dylib>
 import CoreGraphics
+import CoreText
 import Foundation
 
 /// Temp folder of this run, removed again on every exit.
@@ -135,10 +136,13 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
     /// Pfade, deren Lesen mit `NotFound` fehlschlägt (Datei zwischen Auflisten und Lesen weg).
     private var vanished: Set<String> = []
     private(set) var downloads: [String] = []
+    /// Zählt die Schreibvorgänge je Pfad, gemeldet als `modified`.
+    private var writes: [String: UInt64] = [:]
 
     init(evicted: [String: Data] = [:]) {
         for (path, data) in evicted {
             contents[path] = data
+            writes[path] = 1
             self.evicted.insert(path)
         }
     }
@@ -166,7 +170,7 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
             return FileEntry(
                 path: path,
                 size: away ? 0 : UInt64(contents[path]?.count ?? 0),
-                modifiedMs: 0,
+                modified: writes[path] ?? 0,
                 state: away ? .notDownloaded : .local)
         }
     }
@@ -185,6 +189,7 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         guardLock.lock()
         defer { guardLock.unlock() }
         contents[path, default: Data()].append(data)
+        writes[path, default: 0] += 1
     }
 
     func startDownload(path: String) throws {
@@ -268,10 +273,10 @@ do {
 
 do {
     let listing = [
-        FileEntry(path: "Statistik/Blatt 10.pdf", size: 3, modifiedMs: 2, state: .local),
-        FileEntry(path: "Statistik/Blatt 2.PDF", size: 5, modifiedMs: 1, state: .notDownloaded),
-        FileEntry(path: "\(libraryDataFolder())assets/bild.pdf", size: 1, modifiedMs: 0, state: .local),
-        FileEntry(path: "notizen.txt", size: 1, modifiedMs: 0, state: .local),
+        FileEntry(path: "Statistik/Blatt 10.pdf", size: 3, modified: 2, state: .local),
+        FileEntry(path: "Statistik/Blatt 2.PDF", size: 5, modified: 1, state: .notDownloaded),
+        FileEntry(path: "\(libraryDataFolder())assets/bild.pdf", size: 1, modified: 0, state: .local),
+        FileEntry(path: "notizen.txt", size: 1, modified: 0, state: .local),
     ]
     // Ohne Begleitordner und ohne Nicht-PDF.
     let documents = catalogDocuments(files: listing)
@@ -334,6 +339,67 @@ do {
     }
 } catch {
     fail("Lesestelle: \(error)")
+}
+
+// --- Volltextindex: ein Text-PDF indizieren und finden (docs/index.md) ---
+
+/// Ein PDF mit einer Zeile Text auf einer Seite, als Daten.
+func textPDF(_ text: String) -> Data {
+    let data = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: 400, height: 100)
+    guard let consumer = CGDataConsumer(data: data as CFMutableData),
+          let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+    else { fail("Text-PDF lässt sich nicht anlegen") }
+    context.beginPDFPage(nil)
+    let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+    let line = CTLineCreateWithAttributedString(
+        NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+    context.textPosition = CGPoint(x: 20, y: 50)
+    CTLineDraw(line, context)
+    context.endPDFPage()
+    context.closePDF()
+    return data as Data
+}
+
+do {
+    let indexDir = dir.appendingPathComponent("index")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let files = MemoryFiles()
+    let pdfPath = "Bibliothek/probe.pdf"
+    try files.append(path: pdfPath, data: textPDF("Ein Probewort für den Index"))
+    let session = try AnnotateSession(pdfiumLibrary: pdfiumLibrary)
+    let index = try session.openIndex(files: files, dir: indexDir.path)
+    index.update(files: try files.list())
+    let deadline = Date().addingTimeInterval(30)
+    while index.status().busy {
+        if Date() > deadline { fail("Index wird nicht fertig: \(index.status())") }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    let status = index.status()
+    guard status.indexed == 1, status.pending == 0, status.failed == 0 else {
+        fail("Indexstand \(status)")
+    }
+    let result = try index.search(query: "probe", maxDocuments: 10)
+    guard result.documentCount == 1, result.notSearched == 0,
+          let document = result.documents.first, document.path == pdfPath,
+          let hit = document.pages.first
+    else { fail("Suche ohne Treffer: \(result)") }
+    guard hit.page == 0, hit.charStart == 4, hit.charCount == 9 else {
+        fail("Treffer an Seite \(hit.page), Stelle \(hit.charStart), Länge \(hit.charCount)")
+    }
+    // Bereiche zählen Unicode-Skalarwerte, nicht Grapheme.
+    let snippet = Array(hit.snippet.unicodeScalars)
+    guard let mark = hit.highlights.first,
+          String(String.UnicodeScalarView(snippet[Int(mark.start)..<Int(mark.start + mark.count)]))
+              == "Probewort"
+    else { fail("Ausschnitt \(hit.snippet) mit \(hit.highlights)") }
+    let pages = try index.searchDocument(query: "INDEX", path: pdfPath)
+    guard pages.map(\.page) == [0] else { fail("Suche im Dokument: \(pages)") }
+    guard try index.search(query: "fehltganz", maxDocuments: 10).documents.isEmpty else {
+        fail("Treffer für ein fehlendes Wort")
+    }
+} catch {
+    fail("Index: \(error)")
 }
 
 print("annotate-ffi ok: \(version)")

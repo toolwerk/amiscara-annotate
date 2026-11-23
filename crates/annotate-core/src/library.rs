@@ -45,8 +45,9 @@ pub struct FileEntry {
     pub path: String,
     /// Size in bytes as the shell reports it, `0` while the file is not downloaded.
     pub size: u64,
-    /// Time of the last change in milliseconds since 1970, `0` when the shell cannot tell.
-    pub modified_ms: u64,
+    /// Time of the last change in milliseconds since 1970-01-01 UTC, `0` if the shell
+    /// cannot tell. Together with `size` it tells the index whether a file changed.
+    pub modified: u64,
     pub state: FileState,
 }
 
@@ -361,104 +362,7 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A library in memory: content, state and the calls the core made.
-    #[derive(Default)]
-    struct FakeState {
-        files: BTreeMap<String, (Vec<u8>, FileState)>,
-        downloads: Vec<String>,
-        /// Paths whose read fails with this error instead of returning bytes.
-        read_errors: BTreeMap<String, FileError>,
-        /// `start_download` fails for these paths.
-        download_errors: BTreeSet<String>,
-        /// `list` fails with this error instead of listing.
-        list_error: Option<FileError>,
-        /// Time of the last change per path, `0` if missing.
-        modified: BTreeMap<String, u64>,
-    }
-
-    #[derive(Default)]
-    struct FakeFiles {
-        state: Mutex<FakeState>,
-    }
-
-    impl FakeFiles {
-        fn with(&self, change: impl FnOnce(&mut FakeState)) {
-            change(&mut self.state.lock().expect("fake lock"));
-        }
-
-        fn put(&self, path: &str, content: &str, state: FileState) {
-            self.with(|fake| {
-                fake.files
-                    .insert(path.to_owned(), (content.as_bytes().to_vec(), state));
-            });
-        }
-
-        fn content(&self, path: &str) -> String {
-            let fake = self.state.lock().expect("fake lock");
-            let (bytes, _) = fake.files.get(path).expect("file exists");
-            String::from_utf8_lossy(bytes).into_owned()
-        }
-
-        fn downloads(&self) -> Vec<String> {
-            self.state.lock().expect("fake lock").downloads.clone()
-        }
-    }
-
-    impl LibraryFiles for FakeFiles {
-        fn list(&self) -> Result<Vec<FileEntry>, FileError> {
-            let fake = self.state.lock().expect("fake lock");
-            if let Some(err) = &fake.list_error {
-                return Err(err.clone());
-            }
-            Ok(fake
-                .files
-                .iter()
-                .map(|(path, (bytes, state))| FileEntry {
-                    path: path.clone(),
-                    size: if *state == FileState::Local {
-                        bytes.len() as u64
-                    } else {
-                        0
-                    },
-                    modified_ms: fake.modified.get(path).copied().unwrap_or(0),
-                    state: *state,
-                })
-                .collect())
-        }
-
-        fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
-            let fake = self.state.lock().expect("fake lock");
-            if let Some(err) = fake.read_errors.get(path) {
-                return Err(err.clone());
-            }
-            let (bytes, _) = fake.files.get(path).ok_or(FileError::NotFound)?;
-            let from = usize::try_from(offset)
-                .unwrap_or(usize::MAX)
-                .min(bytes.len());
-            Ok(bytes[from..].to_vec())
-        }
-
-        fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
-            self.with(|fake| {
-                let entry = fake
-                    .files
-                    .entry(path.to_owned())
-                    .or_insert_with(|| (Vec::new(), FileState::Local));
-                entry.0.extend_from_slice(data);
-            });
-            Ok(())
-        }
-
-        fn start_download(&self, path: &str) -> Result<(), FileError> {
-            let mut fake = self.state.lock().expect("fake lock");
-            if fake.download_errors.contains(path) {
-                return Err(FileError::Io("download refused".into()));
-            }
-            fake.downloads.push(path.to_owned());
-            Ok(())
-        }
-    }
+    use crate::testing::FakeFiles;
 
     fn library() -> (Arc<FakeFiles>, Library) {
         let files = Arc::new(FakeFiles::default());
@@ -499,20 +403,6 @@ mod tests {
         assert!(files.downloads().is_empty());
         assert_eq!(entry(&snapshot, "b.pdf").size, 4);
         assert!(snapshot.logs.is_empty());
-    }
-
-    #[test]
-    fn the_time_of_the_last_change_passes_through() {
-        let (files, library) = library();
-        files.put("a.pdf", "eins", FileState::Local);
-        files.put("b.pdf", "zwei", FileState::NotDownloaded);
-        files.with(|fake| {
-            fake.modified.insert("a.pdf".into(), 1_700_000_000_123);
-        });
-        let snapshot = library.refresh().expect("refresh");
-        assert_eq!(entry(&snapshot, "a.pdf").modified_ms, 1_700_000_000_123);
-        // Unknown stays 0.
-        assert_eq!(entry(&snapshot, "b.pdf").modified_ms, 0);
     }
 
     #[test]

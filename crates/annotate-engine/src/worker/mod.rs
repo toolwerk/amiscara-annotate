@@ -552,13 +552,22 @@ impl RenderWorker {
 
     /// Opens a PDF from memory (priority [`Priority::Visible`]).
     pub fn open_bytes(&self, bytes: Vec<u8>, password: Option<String>) -> Ticket<WorkerDocument> {
+        self.open_bytes_with(bytes, password, Priority::Visible)
+    }
+
+    /// Opens a PDF from memory at `priority`. The index opens its documents at
+    /// [`Priority::Background`], so they never delay a document on screen.
+    pub fn open_bytes_with(
+        &self,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        priority: Priority,
+    ) -> Ticket<WorkerDocument> {
         let source = Source::Bytes(bytes);
-        self.enqueue(self.open_slot(), Priority::Visible.rank(), |slot| {
-            Job::Open {
-                source,
-                password,
-                slot,
-            }
+        self.enqueue(self.open_slot(), priority.rank(), |slot| Job::Open {
+            source,
+            password,
+            slot,
         })
     }
 
@@ -590,10 +599,12 @@ impl RenderWorker {
 
     /// Number of pages (priority [`Priority::Visible`]).
     pub fn page_count(&self, doc: WorkerDocument) -> Ticket<u32> {
-        self.submit(Priority::Visible.rank(), |slot| Job::PageCount {
-            doc,
-            slot,
-        })
+        self.page_count_with(doc, Priority::Visible)
+    }
+
+    /// Number of pages at `priority`.
+    pub fn page_count_with(&self, doc: WorkerDocument, priority: Priority) -> Ticket<u32> {
+        self.submit(priority.rank(), |slot| Job::PageCount { doc, slot })
     }
 
     /// Size of a displayed page in points (priority [`Priority::Visible`]).

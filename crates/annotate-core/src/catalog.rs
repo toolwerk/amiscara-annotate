@@ -82,7 +82,7 @@ pub fn documents(files: &[FileEntry]) -> Vec<CatalogDocument> {
                 name: file[..file.len() - 4].to_owned(),
                 folder: folder.to_owned(),
                 size: entry.size,
-                modified_ms: entry.modified_ms,
+                modified_ms: entry.modified,
                 state: entry.state,
             }
         })
@@ -297,7 +297,7 @@ mod tests {
         FileEntry {
             path: path.to_owned(),
             size: 1,
-            modified_ms: 0,
+            modified: 0,
             state: FileState::Local,
         }
     }
@@ -342,7 +342,7 @@ mod tests {
         let listing = [FileEntry {
             path: "a/b.pdf".into(),
             size: 42,
-            modified_ms: 7,
+            modified: 7,
             state: FileState::NotDownloaded,
         }];
         let found = documents(&listing);

@@ -1,0 +1,231 @@
+//! Helpers shared by the tests of the core: a library in memory, the PDFium library and
+//! small PDFs with text.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::library::{FileEntry, FileError, FileState, LibraryFiles};
+
+/// A library in memory: content, state and the calls the core made.
+#[derive(Default)]
+pub(crate) struct FakeState {
+    pub(crate) files: BTreeMap<String, (Vec<u8>, FileState)>,
+    /// Counts the writes per path, reported as `modified`.
+    pub(crate) writes: BTreeMap<String, u64>,
+    pub(crate) downloads: Vec<String>,
+    /// Number of `read_from` calls.
+    pub(crate) reads: usize,
+    /// Paths whose read fails with this error instead of returning bytes.
+    pub(crate) read_errors: BTreeMap<String, FileError>,
+    /// `start_download` fails for these paths.
+    pub(crate) download_errors: BTreeSet<String>,
+    /// `list` fails with this error instead of listing.
+    pub(crate) list_error: Option<FileError>,
+}
+
+#[derive(Default)]
+pub(crate) struct FakeFiles {
+    state: Mutex<FakeState>,
+}
+
+impl FakeFiles {
+    pub(crate) fn with<T>(&self, change: impl FnOnce(&mut FakeState) -> T) -> T {
+        change(&mut self.state.lock().expect("fake lock"))
+    }
+
+    pub(crate) fn put(&self, path: &str, content: &str, state: FileState) {
+        self.put_bytes(path, content.as_bytes().to_vec(), state);
+    }
+
+    pub(crate) fn put_bytes(&self, path: &str, content: Vec<u8>, state: FileState) {
+        self.with(|fake| {
+            fake.files.insert(path.to_owned(), (content, state));
+            *fake.writes.entry(path.to_owned()).or_default() += 1;
+        });
+    }
+
+    pub(crate) fn remove(&self, path: &str) {
+        self.with(|fake| fake.files.remove(path));
+    }
+
+    pub(crate) fn content(&self, path: &str) -> String {
+        let fake = self.state.lock().expect("fake lock");
+        let (bytes, _) = fake.files.get(path).expect("file exists");
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    pub(crate) fn downloads(&self) -> Vec<String> {
+        self.state.lock().expect("fake lock").downloads.clone()
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.state.lock().expect("fake lock").reads
+    }
+}
+
+impl LibraryFiles for FakeFiles {
+    fn list(&self) -> Result<Vec<FileEntry>, FileError> {
+        let fake = self.state.lock().expect("fake lock");
+        if let Some(err) = &fake.list_error {
+            return Err(err.clone());
+        }
+        Ok(fake
+            .files
+            .iter()
+            .map(|(path, (bytes, state))| FileEntry {
+                path: path.clone(),
+                size: if *state == FileState::Local {
+                    bytes.len() as u64
+                } else {
+                    0
+                },
+                modified: fake.writes.get(path).copied().unwrap_or(0),
+                state: *state,
+            })
+            .collect())
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        let mut fake = self.state.lock().expect("fake lock");
+        fake.reads += 1;
+        if let Some(err) = fake.read_errors.get(path) {
+            return Err(err.clone());
+        }
+        let (bytes, _) = fake.files.get(path).ok_or(FileError::NotFound)?;
+        let from = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        Ok(bytes[from..].to_vec())
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.with(|fake| {
+            let entry = fake
+                .files
+                .entry(path.to_owned())
+                .or_insert_with(|| (Vec::new(), FileState::Local));
+            entry.0.extend_from_slice(data);
+            *fake.writes.entry(path.to_owned()).or_default() += 1;
+        });
+        Ok(())
+    }
+
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        let mut fake = self.state.lock().expect("fake lock");
+        if fake.download_errors.contains(path) {
+            return Err(FileError::Io("download refused".into()));
+        }
+        fake.downloads.push(path.to_owned());
+        Ok(())
+    }
+}
+
+/// PDFium library: folder from `AMISCARA_PDFIUM_DIR`, else the package that
+/// `scripts/fetch-pdfium.sh` unpacks for this platform.
+pub(crate) fn pdfium_library() -> Result<PathBuf, Box<dyn Error>> {
+    let file = match std::env::consts::OS {
+        "macos" => "libpdfium.dylib",
+        "windows" => "pdfium.dll",
+        _ => "libpdfium.so",
+    };
+    let dir = match std::env::var_os("AMISCARA_PDFIUM_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let package = match (std::env::consts::OS, std::env::consts::ARCH) {
+                ("macos", _) => "mac-univ",
+                ("linux", "aarch64") => "linux-arm64",
+                ("linux", "x86_64") => "linux-x64",
+                (os, arch) => return Err(format!("no PDFium package for {os}/{arch}").into()),
+            };
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../vendor")
+                .join(format!("pdfium-{package}"))
+                .join("lib")
+        }
+    };
+    let library = dir.join(file);
+    if !library.is_file() {
+        return Err(format!(
+            "PDFium missing at {}: run scripts/fetch-pdfium.sh or set AMISCARA_PDFIUM_DIR",
+            library.display()
+        )
+        .into());
+    }
+    Ok(library)
+}
+
+/// A PDF with one page per entry of `pages`, each showing its text in one line of
+/// Helvetica. Characters outside WinAnsi become `?`.
+pub(crate) fn text_pdf(pages: &[&str]) -> Vec<u8> {
+    let count = pages.len();
+    // Objects: 1 catalog, 2 pages, 3 font, then per page the page and its content.
+    let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {count} >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    ];
+    for (i, text) in pages.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                5 + 2 * i
+            )
+            .into_bytes(),
+        );
+        let mut content = b"BT /F1 10 Tf 20 100 Td (".to_vec();
+        content.extend(win_ansi(text));
+        content.extend_from_slice(b") Tj ET\n");
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend(content);
+        stream.extend_from_slice(b"endstream");
+        objects.push(stream);
+    }
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", i + 1).into_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").into_bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .into_bytes(),
+    );
+    pdf
+}
+
+/// `text` as a PDF string body in WinAnsi (Latin-1 for the letters used here), escaped.
+fn win_ansi(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for c in text.chars() {
+        match c {
+            '(' | ')' | '\\' => {
+                bytes.push(b'\\');
+                bytes.push(c as u8);
+            }
+            c if (' '..='~').contains(&c) || ('\u{a0}'..='\u{ff}').contains(&c) => {
+                bytes.push(u32::from(c) as u8);
+            }
+            _ => bytes.push(b'?'),
+        }
+    }
+    bytes
+}

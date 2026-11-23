@@ -21,7 +21,8 @@ extension CoreError {
         case .InvalidPdf: self = .notAPDF
         case .Password: self = .passwordProtected
         case .UnknownDocument(let message), .PageOutOfRange(let message),
-            .InvalidTile(let message), .Engine(let message), .Storage(let message):
+            .InvalidTile(let message), .Engine(let message), .Storage(let message),
+            .Index(let message):
             self = .other(message)
         }
     }
@@ -337,7 +338,7 @@ struct CoreCatalog: LibraryCatalog {
         catalogDocuments(
             files: files.map {
                 FileEntry(
-                    path: $0.path, size: $0.size, modifiedMs: $0.modifiedMs,
+                    path: $0.path, size: $0.size, modified: $0.modifiedMs,
                     state: $0.isLocal ? .local : .notDownloaded)
             }
         ).map(Self.document)

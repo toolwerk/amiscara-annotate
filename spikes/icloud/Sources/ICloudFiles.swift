@@ -152,17 +152,20 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
                 state = .local
             }
         }
-        // Millisekunden seit 1970, 0 wenn das System kein Datum meldet.
-        let modifiedMs = values.contentModificationDate.map {
-            UInt64(max(0, ($0.timeIntervalSince1970 * 1000).rounded()))
-        } ?? 0
+        let modified = Self.milliseconds(values.contentModificationDate)
         guard state == .local else {
-            return FileEntry(path: path, size: 0, modifiedMs: modifiedMs, state: state)
+            return FileEntry(path: path, size: 0, modified: modified, state: state)
         }
         guard let size = try size(of: url, values: values) else {
             throw FileAccessError.Io(detail: "\(path): Größe nicht feststellbar")
         }
-        return FileEntry(path: path, size: size, modifiedMs: modifiedMs, state: .local)
+        return FileEntry(path: path, size: size, modified: modified, state: .local)
+    }
+
+    /// Änderungszeit in Millisekunden seit 1970, `0` wenn das System keine meldet.
+    private static func milliseconds(_ date: Date?) -> UInt64 {
+        guard let date else { return 0 }
+        return UInt64(max(date.timeIntervalSince1970 * 1000, 0))
     }
 
     /// Größe einer lokalen Datei. `nil` heißt: nicht feststellbar, also ein Fehler.
