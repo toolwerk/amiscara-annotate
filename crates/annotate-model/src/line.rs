@@ -73,7 +73,9 @@ text_enum! {
 }
 
 /// Field names a line defines itself; `extra` never holds them.
-const KNOWN_FIELDS: [&str; 9] = ["v", "seq", "op", "t", "id", "doc", "hlc", "data", "crc"];
+const KNOWN_FIELDS: [&str; 10] = [
+    "v", "seq", "op", "t", "id", "doc", "hlc", "base", "data", "crc",
+];
 
 /// One change.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,8 +94,11 @@ pub struct LogLine {
     pub doc: Option<ObjectId>,
     /// Time of the change.
     pub hlc: Hlc,
+    /// Versions of the note text this change replaces, by the time of their lines
+    /// (data concept, 6.3). Only on lines that set `body`; `None` when missing.
+    pub base: Option<Vec<Hlc>>,
     /// Content: the object for `put`, the fields for `patch`, the element for `add` and
-    /// `remove`; none for `del`, `restore` and `purge`.
+    /// `remove` (`value`, for `remove` also `adds`); none for `del`, `restore` and `purge`.
     pub data: Option<Map<String, Value>>,
     /// Fields of a newer version, written back after `data` in the same order.
     pub extra: Map<String, Value>,
@@ -166,6 +171,9 @@ impl Serialize for Fields<'_> {
             map.serialize_entry("doc", doc)?;
         }
         map.serialize_entry("hlc", &line.hlc)?;
+        if let Some(base) = &line.base {
+            map.serialize_entry("base", base)?;
+        }
         if let Some(data) = &line.data {
             map.serialize_entry("data", data)?;
         }
@@ -180,7 +188,7 @@ impl Serialize for Fields<'_> {
 
 impl LogLine {
     /// The line as written to the file: compact JSON in the order `v, seq, op, t, id,
-    /// doc, hlc, data`, then `extra`, then `crc`; without line end. Keys of `extra` that
+    /// doc, hlc, base, data`, then `extra`, then `crc`; without line end. Keys of `extra` that
     /// the line defines itself are left out.
     #[must_use]
     pub fn encode(&self) -> String {
@@ -258,6 +266,10 @@ impl LogLine {
             Some(value) => Some(from_value("doc", value)?),
         };
         let hlc: Hlc = take(&mut fields, "hlc")?;
+        let base: Option<Vec<Hlc>> = match fields.shift_remove("base") {
+            None => None,
+            Some(value) => Some(from_value("base", value)?),
+        };
         let data = match fields.shift_remove("data") {
             None => None,
             Some(Value::Object(map)) => Some(map),
@@ -271,6 +283,7 @@ impl LogLine {
             id,
             doc,
             hlc,
+            base,
             data,
             extra: fields,
         })
@@ -330,10 +343,42 @@ impl LogLine {
             (Op::Patch, ObjectType::Annotation, Some(doc)) => {
                 Annotation::validate_patch(data, doc).map_err(|err| invalid(err.to_string()))?;
             }
+            (Op::Add | Op::Remove, ObjectType::Annotation, Some(_)) => {
+                set_element(&self.op, data).map_err(invalid)?;
+            }
             _ => {}
         }
         Ok(())
     }
+}
+
+/// Element of an `add` or `remove` line on the tags of an annotation (data concept, 6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetElement {
+    /// The tag.
+    pub(crate) value: String,
+    /// For `remove`: the additions of this tag the device has seen, by the time of the
+    /// line that added it (`add`, or `put` or `patch` with `aa:tags`); their elements are
+    /// removed, an addition the device did not see stays.
+    pub(crate) adds: Vec<Hlc>,
+}
+
+/// Reads `data` of an `add` or `remove` line: `value` as a text that is not empty, for
+/// `remove` also `adds` as a list of times (may be empty). Other fields pass.
+pub(crate) fn set_element(op: &Op, data: &Map<String, Value>) -> Result<SetElement, String> {
+    let value = match data.get("value") {
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        _ => return Err(format!("{} without data.value as a text", op.as_str())),
+    };
+    let adds = if *op == Op::Remove {
+        let list = data
+            .get("adds")
+            .ok_or_else(|| "remove without data.adds".to_owned())?;
+        Vec::<Hlc>::deserialize(list).map_err(|err| format!("data.adds: {err}"))?
+    } else {
+        Vec::new()
+    };
+    Ok(SetElement { value, adds })
 }
 
 fn from_value<T: serde::de::DeserializeOwned>(key: &str, value: Value) -> Result<T, LineError> {
@@ -375,6 +420,7 @@ mod tests {
                 counter: 0,
                 device: DEVICE.parse().expect("device"),
             },
+            base: None,
             data: None,
             extra: Map::new(),
         }

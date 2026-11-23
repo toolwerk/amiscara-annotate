@@ -93,7 +93,7 @@ fn read_line(text: &str) -> Result<LogLine, LineError> {
 fn valid_lines_are_read_written_back_and_match_the_schema() {
     let schemas = schemas();
     let files = files_in("valid");
-    assert!(files.len() >= 7, "valid fixtures missing");
+    assert!(files.len() >= 8, "valid fixtures missing");
     let mut ops = Vec::new();
     for path in files {
         for (index, text) in lines_of(&path).iter().enumerate() {
@@ -157,6 +157,20 @@ fn unknown_fields_operations_and_types_are_kept() {
     assert_eq!(sketch.t, ObjectType::Other("sketch".into()));
 }
 
+#[test]
+fn base_names_the_replaced_versions_and_is_written_after_hlc() {
+    let lines = lines_of(&fixtures().join("valid/patch-body-base.jsonl"));
+    let dismiss = read_line(&lines[1]).expect("dismiss");
+    let base = dismiss.base.clone().expect("base");
+    assert_eq!(base.len(), 2);
+    assert_eq!(base[0], read_line(&lines[0]).expect("change").hlc);
+    assert!(lines[1].contains(r#"],"base":[["#), "base right after hlc");
+    // Without base the field is not written.
+    let mut plain = dismiss;
+    plain.base = None;
+    assert!(!plain.encode().contains("\"base\""));
+}
+
 /// What the reader and the schema say about an invalid line.
 #[derive(Debug, Clone, Copy)]
 enum Schema {
@@ -190,9 +204,12 @@ fn kind(error: &LineError) -> Error {
 }
 
 const INVALID: &[(&str, Error, Schema)] = &[
+    ("add-value-empty", Error::Invalid, Schema::Rejects),
     ("add-without-data", Error::Invalid, Schema::Rejects),
     ("anchor-without-doc", Error::Invalid, Schema::Rejects),
+    ("base-not-hlc", Error::Invalid, Schema::Rejects),
     ("patch-without-data", Error::Invalid, Schema::Rejects),
+    ("remove-without-adds", Error::Invalid, Schema::Rejects),
     ("remove-without-data", Error::Invalid, Schema::Rejects),
     ("annotation-without-doc", Error::Invalid, Schema::Rejects),
     ("crc-missing", Error::MissingCrc, Schema::Rejects),
