@@ -395,6 +395,19 @@ do {
     else { fail("Ausschnitt \(hit.snippet) mit \(hit.highlights)") }
     let pages = try index.searchDocument(query: "INDEX", path: pdfPath)
     guard pages.map(\.page) == [0] else { fail("Suche im Dokument: \(pages)") }
+    // Vorschau der Trefferseite mit dem Rechteck des Treffers, und dasselbe Rechteck über
+    // das offene Dokument.
+    let previewFile = dir.appendingPathComponent("vorschau.pdf")
+    try files.readFrom(path: pdfPath, offset: 0).write(to: previewFile)
+    let range = CharRange(start: hit.charStart, count: hit.charCount)
+    let preview = try session.pagePreview(path: previewFile.path, page: hit.page, maxEdgePx: 400, hit: range)
+    guard abs(Int(preview.tile.width) - 400) <= 1, preview.tile.rgba.count > 0,
+          abs(preview.width - 400) < 0.5, preview.rects.count == 1,
+          let box = preview.rects.first, box.right > box.left, box.bottom > box.top
+    else { fail("Vorschau \(preview.tile.width) x \(preview.tile.height) mit \(preview.rects)") }
+    let opened = try session.open(path: previewFile.path, password: nil)
+    let rects = try opened.textRects(page: hit.page, start: hit.charStart, count: hit.charCount)
+    guard rects == preview.rects else { fail("Rechtecke \(rects) statt \(preview.rects)") }
     guard try index.search(query: "fehltganz", maxDocuments: 10).documents.isEmpty else {
         fail("Treffer für ein fehlendes Wort")
     }

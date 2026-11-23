@@ -320,6 +320,65 @@ impl AnnotateSession {
     pub fn thumbnail(&self, path: String, max_edge_px: u32) -> Result<Tile, AnnotateError> {
         Ok(self.inner.thumbnail(Path::new(&path), max_edge_px)?.into())
     }
+
+    /// Renders `page` of the PDF at `path` whole, its longer edge `max_edge_px` pixels
+    /// long, for the preview of a search hit; with `hit` (characters of the page text) also
+    /// the boxes of the hit, one per line.
+    pub fn page_preview(
+        &self,
+        path: String,
+        page: u32,
+        max_edge_px: u32,
+        hit: Option<CharRange>,
+    ) -> Result<PagePreview, AnnotateError> {
+        Ok(self
+            .inner
+            .page_preview(Path::new(&path), page, max_edge_px, hit.map(Into::into))?
+            .into())
+    }
+}
+
+/// A box on a page in points of the displayed page, mirrors `annotate_core::Rect`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct PageRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl From<annotate_core::Rect> for PageRect {
+    fn from(rect: annotate_core::Rect) -> Self {
+        Self {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+}
+
+/// A page rendered whole with the boxes of a hit, mirrors `annotate_core::PagePreview`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PagePreview {
+    pub tile: Tile,
+    /// Width of the displayed page in points.
+    pub width: f32,
+    /// Height of the displayed page in points.
+    pub height: f32,
+    /// Boxes of the hit in points of the displayed page, one per line.
+    pub rects: Vec<PageRect>,
+}
+
+impl From<annotate_core::PagePreview> for PagePreview {
+    fn from(preview: annotate_core::PagePreview) -> Self {
+        Self {
+            tile: preview.tile.into(),
+            width: preview.size.width,
+            height: preview.size.height,
+            rects: preview.rects.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// An open document, wraps `annotate_core::Document`. Released, it closes the document.
@@ -348,6 +407,22 @@ impl AnnotateDocument {
             .outline()?
             .into_iter()
             .map(OutlineEntry::from)
+            .collect())
+    }
+
+    /// Boxes of the characters `start .. start + count` of the text of `page`, one per
+    /// line, in points of the displayed page; character indexes as in a hit of the index.
+    pub fn text_rects(
+        &self,
+        page: u32,
+        start: u32,
+        count: u32,
+    ) -> Result<Vec<PageRect>, AnnotateError> {
+        Ok(self
+            .inner
+            .text_rects(page, start, count)?
+            .into_iter()
+            .map(Into::into)
             .collect())
     }
 
@@ -825,6 +900,15 @@ pub struct CharRange {
 
 impl From<annotate_core::CharRange> for CharRange {
     fn from(range: annotate_core::CharRange) -> Self {
+        Self {
+            start: range.start,
+            count: range.count,
+        }
+    }
+}
+
+impl From<CharRange> for annotate_core::CharRange {
+    fn from(range: CharRange) -> Self {
         Self {
             start: range.start,
             count: range.count,
