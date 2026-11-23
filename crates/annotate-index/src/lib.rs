@@ -205,11 +205,15 @@ impl TextIndex {
     /// deleted and the index starts empty.
     pub fn open(dir: &Path) -> Result<Self, IndexError> {
         fs::create_dir_all(dir)?;
-        if let Some(index) = Self::open_existing(dir) {
+        if let Some(index) = Self::open_existing(dir)? {
             match Self::start(&index) {
                 Ok(this) => return Ok(this),
-                // Another writer holds the folder: never clear an index in use.
-                Err(err @ tantivy::TantivyError::LockFailure(..)) => return Err(err.into()),
+                // Another writer holds the folder, or the disk answers with an error that
+                // may pass (no access yet, full, too many files): never clear for that.
+                Err(
+                    err @ (tantivy::TantivyError::LockFailure(..)
+                    | tantivy::TantivyError::IoError(_)),
+                ) => return Err(err.into()),
                 // A missing or broken segment shows only here: build anew below.
                 Err(_) => {}
             }
@@ -238,14 +242,24 @@ impl TextIndex {
     }
 
     /// The index in `dir` if it has the current version and the expected fields.
-    fn open_existing(dir: &Path) -> Option<Index> {
-        let version = fs::read_to_string(dir.join(VERSION_FILE)).ok()?;
-        if version.trim() != SCHEMA_VERSION.to_string() {
-            return None;
+    /// `None` means: build anew. An error reading `schema-version` other than "missing"
+    /// may pass and is returned instead, so the index is not thrown away for it.
+    fn open_existing(dir: &Path) -> Result<Option<Index>, IndexError> {
+        let version = match fs::read(dir.join(VERSION_FILE)) {
+            Ok(version) => version,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        if String::from_utf8_lossy(&version).trim() != SCHEMA_VERSION.to_string() {
+            return Ok(None);
         }
-        let index = Index::open_in_dir(dir).ok()?;
+        let index = match Index::open_in_dir(dir) {
+            Ok(index) => index,
+            Err(err @ tantivy::TantivyError::IoError(_)) => return Err(err.into()),
+            Err(_) => return Ok(None),
+        };
         let (expected, _) = schema();
-        (index.schema() == expected).then_some(index)
+        Ok((index.schema() == expected).then_some(index))
     }
 
     fn writer(&self) -> MutexGuard<'_, Option<IndexWriter>> {
