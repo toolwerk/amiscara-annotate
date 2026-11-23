@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::{
-    PdfActionType, PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination,
-    PdfDestinationViewSettings, PdfDocument, PdfMatrix, PdfPage, PdfPageObject,
+    PdfAction, PdfActionType, PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination,
+    PdfDestinationViewSettings, PdfDocument, PdfLink, PdfMatrix, PdfPage, PdfPageObject,
     PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, PdfPageRenderRotation,
     PdfPageText, PdfRect, PdfRenderConfig, PdfSearchOptions, Pdfium, PdfiumError,
     PdfiumInternalError,
@@ -15,8 +15,8 @@ use pdfium_render::prelude::{
 use crate::PdfEngine;
 use crate::error::EngineError;
 use crate::types::{
-    DocumentId, OutlineEntry, OutlineTarget, PageSize, PageText, Rect, SearchHit, SearchOptions,
-    TextChar, Tile, TileRequest,
+    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageLink, PageSize, PageText, Rect,
+    SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 
 /// Largest tile edge in pixels.
@@ -34,6 +34,13 @@ const MAX_IMAGE_BOXES: usize = 1024;
 const MAX_OUTLINE_ENTRIES: usize = 10_000;
 /// Deepest outline level read; deeper entries are left out.
 const MAX_OUTLINE_DEPTH: u32 = 64;
+/// Most link annotations read per page. Each target page with a point to place is loaded
+/// once per call to read its frame.
+const MAX_PAGE_LINKS: usize = 1024;
+
+/// Frame and size of each target page read during one `page_links` call, `None` if the
+/// page cannot be loaded.
+type TargetFrames = HashMap<u32, Option<(PageFrame, PageSize)>>;
 
 /// PDFium is initialised once per process. Every engine shares this instance.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
@@ -103,6 +110,87 @@ impl PdfiumEngine {
         }
         let index = i32::try_from(page).map_err(|_| EngineError::PageOutOfRange)?;
         pages.get(index).map_err(engine_error)
+    }
+
+    /// Target of a link, `None` for actions the app does not follow (other files, programs,
+    /// scripts), for an empty address and for a target page beyond the document.
+    ///
+    /// The action decides first: PDFium also reports a destination for a link to another
+    /// file (`/GoToR`), which would otherwise jump inside this document.
+    fn link_target(
+        &self,
+        document: DocumentId,
+        link: &PdfLink,
+        pages: u32,
+        frames: &mut TargetFrames,
+    ) -> Option<LinkTarget> {
+        match link.action() {
+            Some(PdfAction::LocalDestination(action)) => {
+                self.page_target(document, &action.destination().ok()?, pages, frames)
+            }
+            Some(PdfAction::Uri(action)) => {
+                let uri = action.uri().ok()?;
+                let uri = uri.trim();
+                (!uri.is_empty()).then(|| LinkTarget::Uri(uri.to_owned()))
+            }
+            Some(_) => None,
+            None => self.page_target(document, &link.destination()?, pages, frames),
+        }
+    }
+
+    /// Page and top left point of a destination in the document (see [`LinkTarget::Page`]).
+    ///
+    /// The zoom of the destination is never used: the zoom the reader chose stays. `frames`
+    /// keeps the frame of each target page, so a page is loaded once per call.
+    fn page_target(
+        &self,
+        document: DocumentId,
+        destination: &PdfDestination,
+        pages: u32,
+        frames: &mut TargetFrames,
+    ) -> Option<LinkTarget> {
+        let page = u32::try_from(destination.page_index().ok()?).ok()?;
+        if page >= pages {
+            return None;
+        }
+        let no_point = LinkTarget::Page {
+            page,
+            left: None,
+            top: None,
+        };
+        let Some(view) = destination_view(destination) else {
+            // No point to place: the target page need not be loaded.
+            return Some(no_point);
+        };
+        let frame = frames
+            .entry(page)
+            .or_insert_with(|| {
+                self.page(document, page).ok().map(|target| {
+                    let size = PageSize {
+                        width: target.width().value,
+                        height: target.height().value,
+                    };
+                    (PageFrame::of(&target), size)
+                })
+            })
+            .as_ref();
+        let Some((frame, size)) = frame else {
+            return Some(no_point);
+        };
+        let (left, top) = match view {
+            DestinationView::Point { x, y } => frame.anchor(x, y, *size),
+            DestinationView::Rect(rect) => {
+                // Top left of the displayed rectangle: on a turned page another corner of
+                // the PDF rectangle.
+                let shown = frame.to_display(&rect);
+                let on_page = |v: f32, max: f32| v.is_finite().then(|| v.clamp(0.0, max));
+                (
+                    on_page(shown.left, size.width),
+                    on_page(shown.top, size.height),
+                )
+            }
+        };
+        Some(LinkTarget::Page { page, left, top })
     }
 }
 
@@ -232,6 +320,31 @@ impl PdfEngine for PdfiumEngine {
             collect_images(&object, &mut Vec::new(), &display, &mut boxes);
         }
         Ok(boxes)
+    }
+
+    fn page_links(&self, document: DocumentId, page: u32) -> Result<Vec<PageLink>, EngineError> {
+        let pages = self.page_count(document)?;
+        let page = self.page(document, page)?;
+        let frame = PageFrame::of(&page);
+        let size = PageSize {
+            width: page.width().value,
+            height: page.height().value,
+        };
+        let mut links = Vec::new();
+        let mut frames = TargetFrames::new();
+        for link in page.links().iter().take(MAX_PAGE_LINKS) {
+            let Some(rect) = link
+                .rect()
+                .ok()
+                .and_then(|r| clip_to_page(frame.to_display(&r), size))
+            else {
+                continue;
+            };
+            if let Some(target) = self.link_target(document, &link, pages, &mut frames) {
+                links.push(PageLink { rect, target });
+            }
+        }
+        Ok(links)
     }
 
     fn outline(&self, document: DocumentId) -> Result<Vec<OutlineEntry>, EngineError> {
@@ -441,20 +554,46 @@ fn bookmark_target(bookmark: &PdfBookmark) -> Option<(i32, Option<f32>)> {
     destination_target(&destination)
 }
 
-/// Page index and top edge of a destination; the top edge only for views that name one
-/// (`/XYZ` with a top, `/FitH`, `/FitBH`). PDFium reports `/FitH null` as a top of 0, the
-/// bottom of the page, so 0 counts as no top there.
+/// Page index and top edge of a destination (y in PDF page space), the top edge only for
+/// views that name one (`/XYZ` with a top, `/FitH`, `/FitBH`; see [`destination_view`]).
 fn destination_target(destination: &PdfDestination) -> Option<(i32, Option<f32>)> {
     let page = destination.page_index().ok()?;
-    let top = match destination.view_settings() {
-        Ok(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, Some(y), _)) => Some(y.value),
-        Ok(
-            PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(y))
-            | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(Some(y)),
-        ) if y.value != 0.0 => Some(y.value),
+    let top = match destination_view(destination) {
+        Some(DestinationView::Point { y, .. }) => y,
         _ => None,
     };
     Some((page, top))
+}
+
+/// What a destination names to place at the top left of the view, in PDF page space.
+/// Outline and links read destinations through it alike.
+enum DestinationView {
+    /// `x` and `y`, each only if the view gives it: `/XYZ`, `/FitH` and `/FitBH` (y),
+    /// `/FitV` and `/FitBV` (x). At least one is set.
+    Point { x: Option<f32>, y: Option<f32> },
+    /// The rectangle of `/FitR`.
+    Rect(PdfRect),
+}
+
+/// The point or rectangle of a destination; `None` for views without one (`/Fit`, `/FitB`,
+/// unknown or unreadable) and when no coordinate is given. PDFium reports `/FitH null` as
+/// a top of 0, the bottom of the page, so 0 counts as no top there. The zoom is never read.
+fn destination_view(destination: &PdfDestination) -> Option<DestinationView> {
+    let value = |p: Option<pdfium_render::prelude::PdfPoints>| p.map(|p| p.value);
+    let (x, y) = match destination.view_settings().ok()? {
+        PdfDestinationViewSettings::SpecificCoordinatesAndZoom(x, y, _) => (value(x), value(y)),
+        PdfDestinationViewSettings::FitPageHorizontallyToWindow(y)
+        | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(y) => {
+            (None, value(y).filter(|y| *y != 0.0))
+        }
+        PdfDestinationViewSettings::FitPageVerticallyToWindow(x)
+        | PdfDestinationViewSettings::FitBoundsVerticallyToWindow(x) => (value(x), None),
+        PdfDestinationViewSettings::FitPageToRectangle(rect) => {
+            return Some(DestinationView::Rect(rect));
+        }
+        _ => return None,
+    };
+    (x.is_some() || y.is_some()).then_some(DestinationView::Point { x, y })
 }
 
 /// `rect` clipped to the displayed page, `None` if nothing of it is left.
@@ -618,6 +757,25 @@ impl PageFrame {
             PdfPageRenderRotation::Degrees180 => (w - u, v),
             PdfPageRenderRotation::Degrees270 => (h - v, w - u),
         }
+    }
+
+    /// Displayed point for the coordinates `x` and `y` of a destination in PDF page space,
+    /// each axis on the page. Only the displayed axes a coordinate is given for are set:
+    /// upright and upside down `x` gives `left` and `y` gives `top`, turned by 90 or 270
+    /// degrees the other way round.
+    fn anchor(&self, x: Option<f32>, y: Option<f32>, size: PageSize) -> (Option<f32>, Option<f32>) {
+        let (x, y) = (x.filter(|v| v.is_finite()), y.filter(|v| v.is_finite()));
+        // A missing coordinate is the left or top edge of the box; its axis is not set.
+        let (left, top) = self.point(x.unwrap_or(self.x0), y.unwrap_or(self.y0 + self.height));
+        let turned = matches!(
+            self.rotation,
+            PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270
+        );
+        let (for_left, for_top) = if turned { (y, x) } else { (x, y) };
+        (
+            for_left.map(|_| left.clamp(0.0, size.width)),
+            for_top.map(|_| top.clamp(0.0, size.height)),
+        )
     }
 
     /// The displayed y of `y` in PDF page space, clamped to the page; `None` on a page turned
@@ -1080,6 +1238,21 @@ mod tests {
         Ok(())
     }
 
+    /// Two pages of 200 x 100 points, the second turned by 90 degrees (displayed 100 x 200).
+    /// Page 1 carries the links in `annots` (dictionaries of `/Annots`), page 2 one link with
+    /// `/FitH 80` to itself. The catalog names the destination `/kap5` in `/Dests`.
+    fn link_pdf(annots: &str) -> Vec<u8> {
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Dests << /kap5 [4 0 R /XYZ null 30 null] >> >>"
+                .to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [{annots}] >>"),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 \
+             /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 50 50] /Dest [4 0 R /FitH 80] >>] >>"
+                .to_string(),
+        ])
+    }
+
     /// Two pages of 200 x 300 points, the second turned by 90 degrees, with an outline:
     /// "Kapitel 1" (XYZ on page 1) with the child "Abschnitt 1.1" (go-to action, FitH on
     /// page 1), "Kapitel 2" (Fit on page 2), "Gedreht" (XYZ on the turned page 2) and
@@ -1110,6 +1283,82 @@ mod tests {
             "<< /Title (FitH null) /Parent 6 0 R /Prev 12 0 R /Dest [3 0 R /FitH null] >>"
                 .to_string(),
         ])
+    }
+
+    fn link(rect: &str, target: &str) -> String {
+        format!("<< /Type /Annot /Subtype /Link /Rect [{rect}] {target} >>")
+    }
+
+    #[test]
+    fn links_lead_to_pages_and_addresses() -> TestResult {
+        let mut engine = engine()?;
+        let annots = [
+            link("10 80 40 90", "/Dest [3 0 R /XYZ 50 80 0]"),
+            link("50 80 80 90", "/A << /S /GoTo /D [4 0 R /Fit] >>"),
+            link("90 80 120 90", "/Dest /kap5"),
+            link(
+                "130 80 160 90",
+                "/A << /S /URI /URI (https://example.org/norm) >>",
+            ),
+            link("170 80 190 90", "/A << /S /Launch /F (calc.exe) >>"),
+            link(
+                "10 10 40 20",
+                "/A << /S /GoToR /F (other.pdf) /D [0 /Fit] >>",
+            ),
+            link("50 10 80 20", "/Dest [7 /Fit]"),
+            link("180 40 220 60", "/A << /S /URI /URI ( ) >>"),
+            link("180 0 220 20", "/Dest [4 0 R /FitR 10 20 60 70]"),
+        ]
+        .join(" ");
+        let id = engine.open_bytes(link_pdf(&annots), None)?;
+        let links = engine.page_links(id, 0)?;
+        let targets: Vec<&LinkTarget> = links.iter().map(|l| &l.target).collect();
+        assert_eq!(
+            targets,
+            [
+                &LinkTarget::Page {
+                    page: 0,
+                    left: Some(50.0),
+                    top: Some(20.0)
+                },
+                &LinkTarget::Page {
+                    page: 1,
+                    left: None,
+                    top: None
+                },
+                // Turned page: PDF y 30 is the displayed left edge.
+                &LinkTarget::Page {
+                    page: 1,
+                    left: Some(30.0),
+                    top: None
+                },
+                &LinkTarget::Uri("https://example.org/norm".into()),
+                // FitR 10 20 60 70 on the turned page: displayed x 20..70, y 10..60.
+                &LinkTarget::Page {
+                    page: 1,
+                    left: Some(20.0),
+                    top: Some(10.0)
+                },
+            ]
+        );
+        assert_rect(&links[0].rect, [10.0, 10.0, 40.0, 20.0]);
+        // Half outside the page: clipped to its right edge.
+        assert_rect(&links[4].rect, [180.0, 80.0, 200.0, 100.0]);
+
+        // FitH on the turned page sets only the displayed left edge.
+        let turned = engine.page_links(id, 1)?;
+        assert_eq!(turned.len(), 1, "{turned:?}");
+        assert_eq!(
+            turned[0].target,
+            LinkTarget::Page {
+                page: 1,
+                left: Some(80.0),
+                top: None
+            }
+        );
+        assert_rect(&turned[0].rect, [0.0, 0.0, 50.0, 50.0]);
+        assert_eq!(engine.page_links(id, 2), Err(EngineError::PageOutOfRange));
+        Ok(())
     }
 
     #[test]
@@ -1145,6 +1394,13 @@ mod tests {
                 (got, want) => assert_eq!(got, want, "{title}"),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn page_without_links_has_none() -> TestResult {
+        let (engine, id) = open_sample()?;
+        assert!(engine.page_links(id, 0)?.is_empty());
         Ok(())
     }
 

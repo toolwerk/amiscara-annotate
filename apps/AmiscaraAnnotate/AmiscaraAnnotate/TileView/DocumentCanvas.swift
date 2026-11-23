@@ -10,19 +10,22 @@ struct DocumentCanvas: NSViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
     let style: TileStyle
+    /// Jüngster Auftrag für Links, Zurück und Vorwärts; jede `id` wirkt einmal.
+    let navigation: CanvasNavigation?
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Ob es Ziele für Zurück und Vorwärts gibt.
+    let onHistoryChange: (Bool, Bool) -> Void
+    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
+    /// `CanvasController.viewGeneration` beim Klick.
+    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
     /// Warteschlange des Fensters, geteilt mit den Miniaturen.
     let queue: TileRenderQueue
-    /// Letzter Sprung aus der Seitenleiste.
-    let jump: JumpRequest?
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeNSView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
-        // Ein Sprung von vor dieser Ansicht gilt als erledigt.
-        view.handledJump = jump?.id
         updateNSView(view, context: context)
         return view
     }
@@ -30,7 +33,9 @@ struct DocumentCanvas: NSViewRepresentable {
     func updateNSView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style, jump: jump)
+        context.coordinator.onHistoryChange = onHistoryChange
+        view.onLinkTap = onLinkTap
+        view.show(document, settings: settings, style: style, navigation: navigation)
     }
 }
 
@@ -50,8 +55,13 @@ final class CanvasScrollView: NSScrollView {
     private var gestureFlipped = false
     private var ignoreMomentum = false
     private var lastWheelFlip: TimeInterval = 0
-    /// Nummer des zuletzt ausgeführten Sprungs.
-    var handledJump: Int?
+    /// Dokument für die Abfrage der Links unter dem Zeiger.
+    private var document: CoreDocument?
+    /// Zählt die Abfragen unter dem Zeiger; nur die jüngste setzt den Zeiger.
+    private var hoverQuery = 0
+    /// Prüft den Zeiger erst, wenn das Scrollen 150 ms ruht.
+    private var cursorCheck: Task<Void, Never>?
+    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -81,30 +91,72 @@ final class CanvasScrollView: NSScrollView {
             self, selector: #selector(liveMagnifyDidEnd),
             name: NSScrollView.didEndLiveMagnifyNotification, object: self)
         canvas.onBackingChange = { [weak self] in self?.refresh() }
+        canvas.onClick = { [weak self] point in self?.clicked(at: point) }
+        canvas.onHover = { [weak self] point in self?.hovered(at: point) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen, Farben und Sprung aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, jump: JumpRequest?) {
+    /// Dokument, Einstellungen, Farben und der jüngste Auftrag zum Springen aus SwiftUI.
+    func show(
+        _ document: CoreDocument, settings: ViewSettings, style: TileStyle, navigation: CanvasNavigation?
+    ) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
         if controller.setDocument(document, settings: settings) {
-            handledJump = jump?.id
+            self.document = document
+            canvas.showsLink = false
+            controller.skip(navigation)
             relayout(anchor: .top)
             window?.makeFirstResponder(self)
             return
         }
-        switch controller.apply(settings) {
+        let change = controller.apply(settings)
+        if let navigation, let target = controller.perform(navigation) {
+            relayout(to: target)
+            return
+        }
+        switch change {
         case .none: refresh()
         case .layout: relayout(anchor: .top)
         case .zoom: applyZoom()
         }
-        if let jump, jump.id != handledJump {
-            handledJump = jump.id
-            if let y = controller.jump(page: jump.page, top: jump.top) { relayout(anchor: .point(y)) }
+    }
+
+    /// Nach einem Sprung: Layout und Zoom wie beim Anordnen, dann an die Stelle.
+    private func relayout(to target: CanvasLocation) {
+        refreshing = true
+        relayout(anchor: .top)
+        if let point = controller.scrollPoint(for: target) {
+            contentView.scroll(to: NSPoint(x: point.x ?? contentView.bounds.minX, y: point.y))
+            reflectScrolledClipView(contentView)
+        }
+        refreshing = false
+        refresh()
+    }
+
+    // MARK: Links
+
+    /// Ein einfacher Klick in eine Seite fragt nach einem Link genau an dieser Stelle.
+    private func clicked(at point: CGPoint) {
+        guard let hit = controller.layout?.page(at: point) else { return }
+        onLinkTap(hit.page, hit.point, 0, controller.viewGeneration)
+    }
+
+    /// Hand über einem Link, sonst Pfeil, nach der jüngsten Abfrage.
+    private func hovered(at point: CGPoint) {
+        hoverQuery += 1
+        let query = hoverQuery
+        guard let document, let hit = controller.layout?.page(at: point) else {
+            canvas.showsLink = false
+            return
+        }
+        Task { [weak self] in
+            let link = await document.link(page: hit.page, at: hit.point, tolerance: 0)
+            guard let self, query == self.hoverQuery, document === self.document else { return }
+            self.canvas.showsLink = link != nil
         }
     }
 
@@ -117,6 +169,16 @@ final class CanvasScrollView: NSScrollView {
 
     @objc private func viewportDidChange(_ note: Notification) {
         refresh()
+        // Scrollen oder ein Sprung schiebt anderes unter den Zeiger: Zeiger neu bestimmen,
+        // aber erst, wenn das Scrollen ruht, damit die Abfragen nicht mit den Kacheln
+        // um die Engine konkurrieren.
+        cursorCheck?.cancel()
+        cursorCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let window = self.window, window.isKeyWindow else { return }
+            let point = self.canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if self.canvas.visibleRect.contains(point) { self.hovered(at: point) }
+        }
     }
 
     @objc private func liveMagnifyWillStart(_ note: Notification) {
@@ -138,6 +200,7 @@ final class CanvasScrollView: NSScrollView {
     /// Größe, Zoom und Lage neu, etwa nach anderer Ansicht oder nach dem Blättern.
     private func relayout(anchor: CanvasAnchor) {
         guard let layout = controller.layout else { return }
+        let nested = refreshing
         refreshing = true
         canvas.setFrameSize(layout.contentSize)
         if let zoom = controller.targetZoom(viewport: contentView.frame.size) {
@@ -145,6 +208,7 @@ final class CanvasScrollView: NSScrollView {
             appliedZoom = magnification
         }
         scrollToRow(anchor)
+        guard !nested else { return }
         refreshing = false
         refresh()
     }
@@ -167,7 +231,6 @@ final class CanvasScrollView: NSScrollView {
         switch anchor {
         case .top: y = frame.minY - TileLayout.margin
         case .bottom: y = frame.maxY + TileLayout.margin - height
-        case .point(let point): y = point
         }
         contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: y))
         reflectScrolledClipView(contentView)
@@ -195,8 +258,12 @@ final class CanvasScrollView: NSScrollView {
             contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: top))
             reflectScrolledClipView(contentView)
         }
+        // Die Stelle für Zurück ist der Ursprung der Clip-View, an den `scroll(to:)` geht.
+        let visible = documentVisibleRect
+        controller.readingInset = CGPoint(
+            x: contentView.bounds.minX - visible.minX, y: contentView.bounds.minY - visible.minY)
         controller.viewportChanged(
-            displayScale: displayScale, zoom: magnification, visible: documentVisibleRect,
+            displayScale: displayScale, zoom: magnification, visible: visible,
             liveZoom: liveZoom)
     }
 
@@ -289,8 +356,23 @@ final class CenteringClipView: NSClipView {
 
 /// Gekippte Fläche des Dokuments: y wächst nach unten wie in TileLayout.
 final class CanvasDocumentView: NSView {
+    /// Weg in Punkten, ab dem ein Klick als Ziehen gilt und keinem Link folgt.
+    private static let clickSlop: CGFloat = 3
+
     private let root: CALayer
     var onBackingChange: () -> Void = {}
+    /// Einfacher Klick ohne Ziehen, Punkt im Dokument.
+    var onClick: (CGPoint) -> Void = { _ in }
+    /// Der Zeiger bewegt sich über dem Dokument, Punkt im Dokument.
+    var onHover: (CGPoint) -> Void = { _ in }
+    /// Ob der Zeiger über einem Link steht: dann eine Hand.
+    var showsLink = false {
+        didSet {
+            guard showsLink != oldValue else { return }
+            (showsLink ? NSCursor.pointingHand : NSCursor.arrow).set()
+        }
+    }
+    private var mouseDownPoint: CGPoint?
 
     init(root: CALayer) {
         self.root = root
@@ -318,11 +400,50 @@ final class CanvasDocumentView: NSView {
         onBackingChange()
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+                owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onHover(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        // Eine noch laufende Abfrage setzt den Zeiger danach nicht mehr.
+        onHover(CGPoint(x: CGFloat.nan, y: CGFloat.nan))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (showsLink ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+
     /// Ein Klick in die Seite gibt der Scroll-Ansicht den Fokus zurück, für die Tasten
     /// zum Blättern.
     override func mouseDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        mouseDownPoint = event.clickCount == 1 && plain ? convert(event.locationInWindow, from: nil) : nil
         if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
+        // Ein einfacher Klick bleibt hier, damit kein Responder darüber das Loslassen
+        // abfängt; den Fokus hat die Scroll-Ansicht schon.
+        guard mouseDownPoint == nil else { return }
         super.mouseDown(with: event)
+    }
+
+    /// Ein einfacher Klick ohne Ziehen folgt dem Link an der Stelle.
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        guard let start = mouseDownPoint, event.clickCount == 1 else { return }
+        mouseDownPoint = nil
+        let point = convert(event.locationInWindow, from: nil)
+        // Weg im Bildschirm, nicht im Dokument: beim Zoom bleibt die Schwelle gleich.
+        let zoom = enclosingScrollView?.magnification ?? 1
+        guard hypot(point.x - start.x, point.y - start.y) * zoom < Self.clickSlop else { return }
+        onClick(point)
     }
 }
 
@@ -333,19 +454,22 @@ struct DocumentCanvas: UIViewRepresentable {
     let document: CoreDocument
     let settings: ViewSettings
     let style: TileStyle
+    /// Jüngster Auftrag für Links, Zurück und Vorwärts; jede `id` wirkt einmal.
+    let navigation: CanvasNavigation?
     let onViewChange: (Int, CGFloat) -> Void
     let onUserZoom: (CGFloat) -> Void
+    /// Ob es Ziele für Zurück und Vorwärts gibt.
+    let onHistoryChange: (Bool, Bool) -> Void
+    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
+    /// `CanvasController.viewGeneration` beim Klick.
+    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
     /// Warteschlange des Fensters, geteilt mit den Miniaturen.
     let queue: TileRenderQueue
-    /// Letzter Sprung aus der Seitenleiste.
-    let jump: JumpRequest?
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
     func makeUIView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
-        // Ein Sprung von vor dieser Ansicht gilt als erledigt.
-        view.handledJump = jump?.id
         updateUIView(view, context: context)
         return view
     }
@@ -353,7 +477,9 @@ struct DocumentCanvas: UIViewRepresentable {
     func updateUIView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
-        view.show(document, settings: settings, style: style, jump: jump)
+        context.coordinator.onHistoryChange = onHistoryChange
+        view.onLinkTap = onLinkTap
+        view.show(document, settings: settings, style: style, navigation: navigation)
     }
 }
 
@@ -361,10 +487,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private let controller: CanvasController
     private let canvas = UIView()
     private let swipeGate = SwipeGate()
+    private let tapGate = TapGate()
     private var refreshing = false
     private var liveZoom = false
-    /// Nummer des zuletzt ausgeführten Sprungs.
-    var handledJump: Int?
+    /// Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
+    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -384,6 +511,14 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             swipe.delegate = swipeGate
             addGestureRecognizer(swipe)
         }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        // Ein Tippen, das einen Schwung anhält, folgt keinem Link.
+        tapGate.shouldReceive = { [weak self] in
+            guard let self else { return false }
+            return !self.isDecelerating && !self.isDragging
+        }
+        tap.delegate = tapGate
+        canvas.addGestureRecognizer(tap)
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
@@ -392,26 +527,38 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
-    /// Dokument, Einstellungen, Farben und Sprung aus SwiftUI.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, jump: JumpRequest?) {
+    /// Dokument, Einstellungen, Farben und der jüngste Auftrag zum Springen aus SwiftUI.
+    func show(
+        _ document: CoreDocument, settings: ViewSettings, style: TileStyle, navigation: CanvasNavigation?
+    ) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
         if controller.setDocument(document, settings: settings) {
-            handledJump = jump?.id
+            controller.skip(navigation)
             relayout(anchor: .top)
             if window != nil { becomeFirstResponder() }
             return
         }
-        switch controller.apply(settings) {
+        let change = controller.apply(settings)
+        if let navigation, let target = controller.perform(navigation) {
+            relayout(to: target)
+            return
+        }
+        switch change {
         case .none: setNeedsLayout()
         case .layout: relayout(anchor: .top)
         case .zoom: applyZoom()
         }
-        if let jump, jump.id != handledJump {
-            handledJump = jump.id
-            if let y = controller.jump(page: jump.page, top: jump.top) { relayout(anchor: .point(y)) }
-        }
+    }
+
+    /// Tippen in eine Seite fragt nach einem Link in der Nähe: 6 Bildschirmpunkte, in
+    /// Punkte des Dokuments umgerechnet.
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended,
+            let hit = controller.layout?.page(at: recognizer.location(in: canvas))
+        else { return }
+        onLinkTap(hit.page, hit.point, 6 / zoomScale, controller.viewGeneration)
     }
 
     override func didMoveToWindow() {
@@ -491,11 +638,29 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     /// Größe, Zoom und Lage neu, etwa nach anderer Ansicht oder nach dem Blättern.
     private func relayout(anchor: CanvasAnchor) {
         guard let layout = controller.layout else { return }
+        let nested = refreshing
         refreshing = true
         setCanvasSize(layout.contentSize)
         if let zoom = controller.targetZoom(viewport: viewport) { setZoomScale(zoom, animated: false) }
         centerContent()
         scrollToRow(anchor)
+        guard !nested else { return }
+        refreshing = false
+        refresh()
+    }
+
+    /// Nach einem Sprung: Layout und Zoom wie beim Anordnen, dann an die Stelle, oben
+    /// links unter den Leisten.
+    private func relayout(to target: CanvasLocation) {
+        refreshing = true
+        relayout(anchor: .top)
+        if let point = controller.scrollPoint(for: target) {
+            let insets = adjustedContentInset
+            contentOffset = clampedOffset(
+                CGPoint(
+                    x: point.x.map { $0 * zoomScale - insets.left } ?? contentOffset.x,
+                    y: point.y * zoomScale - insets.top))
+        }
         refreshing = false
         refresh()
     }
@@ -521,7 +686,6 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         switch anchor {
         case .top: y = (frame.minY - TileLayout.margin) * zoomScale - insets.top
         case .bottom: y = (frame.maxY + TileLayout.margin) * zoomScale + insets.bottom - bounds.height
-        case .point(let point): y = point * zoomScale - insets.top
         }
         contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
     }
@@ -542,6 +706,8 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
         }
         centerContent()
+        let insets = systemInsets
+        controller.readingInset = CGPoint(x: insets.left / zoomScale, y: insets.top / zoomScale)
         controller.viewportChanged(
             displayScale: traitCollection.displayScale, zoom: zoomScale,
             visible: convert(bounds, to: canvas), liveZoom: liveZoom)
@@ -585,6 +751,15 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private func flip(by delta: Int) {
         guard controller.flip(by: delta) else { return }
         relayout(anchor: .top)
+    }
+}
+
+/// Lässt das Tippen auf einen Link nur zu, wenn `shouldReceive` es erlaubt.
+private final class TapGate: NSObject, UIGestureRecognizerDelegate {
+    var shouldReceive: () -> Bool = { true }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        shouldReceive()
     }
 }
 

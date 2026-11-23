@@ -97,6 +97,7 @@ targets:
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
       - path: AmiscaraAnnotate/TileView/ViewSettings.swift
       - path: AmiscaraAnnotate/TileView/CanvasController.swift
+      - path: AmiscaraAnnotate/TileView/NavigationHistory.swift
       - path: AmiscaraAnnotate/TileView/TiledDocumentLayer.swift
       - path: AmiscaraAnnotate/TileView/TileRenderQueue.swift
       - path: AmiscaraAnnotate/TileView/TileStyle.swift

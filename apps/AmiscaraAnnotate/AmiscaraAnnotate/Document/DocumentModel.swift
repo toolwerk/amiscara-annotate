@@ -30,14 +30,19 @@ final class DocumentModel {
     var openError: String?
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
+    /// Ob Zurück und Vorwärts ein Ziel haben (Sprünge über Links, docs/app.md).
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
+    /// Jüngster Auftrag an die Kachelansicht: Link folgen, zurück, vorwärts.
+    private(set) var navigation: CanvasNavigation?
+    /// Webadresse eines angeklickten Links, die auf die Rückfrage wartet.
+    var pendingURL: URL?
     /// Warteschlange des Fensters: erst die Kachelansicht, dann die Miniaturen.
     let renderQueue: TileRenderQueue
     /// Miniaturen der Seitenleiste.
     let thumbnails: ThumbnailStore
     /// Inhaltsverzeichnis des offenen Dokuments, geladen beim ersten Anzeigen.
     private(set) var outline: OutlineState = .idle
-    /// Letzter Sprung aus der Seitenleiste; die Kachelansicht führt jeden einmal aus.
-    private(set) var jumpRequest: JumpRequest?
 
     /// Abfrage des Passworts, solange ein geschütztes PDF darauf wartet.
     private(set) var passwordPrompt: PasswordPrompt?
@@ -72,7 +77,7 @@ final class DocumentModel {
         }
     }
 
-    @ObservationIgnored private var jumps = 0
+    @ObservationIgnored private var navigationCount = 0
 
     init(
         session: Result<CoreSession, CoreError> = CoreSession.shared,
@@ -115,6 +120,52 @@ final class DocumentModel {
             guard attempt == opening else { return }
             openError = Self.message(for: error)
         }
+    }
+
+    // MARK: Links, Zurück und Vorwärts
+
+    func goBack() {
+        guard canGoBack else { return }
+        navigate(.back)
+    }
+
+    func goForward() {
+        guard canGoForward else { return }
+        navigate(.forward)
+    }
+
+    /// Meldung der Kachelansicht: ob Zurück und Vorwärts ein Ziel haben.
+    func historyChanged(back: Bool, forward: Bool) {
+        canGoBack = back
+        canGoForward = forward
+    }
+
+    /// Klick oder Tippen an `point` der Seite `page`: ein Link im Dokument springt, eine
+    /// Webadresse wartet auf die Rückfrage. Ist inzwischen ein anderes Dokument offen,
+    /// gilt der Klick nicht; hat sich die Ansicht seit dem Klick bewegt (`generation`),
+    /// verwirft die Kachelansicht den Sprung.
+    func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat, generation: Int) async {
+        guard let document else { return }
+        let link = await document.link(page: page, at: point, tolerance: tolerance)
+        guard document === self.document, let link else { return }
+        switch link {
+        case .page(let page, let left, let top):
+            navigate(.follow(CanvasLocation(page: page, left: left, top: top), generation: generation))
+        case .web(let url):
+            pendingURL = url
+        }
+    }
+
+    private func navigate(_ action: CanvasNavigation.Action) {
+        navigationCount += 1
+        navigation = CanvasNavigation(id: navigationCount, action: action)
+    }
+
+    private func resetNavigation() {
+        navigation = nil
+        pendingURL = nil
+        canGoBack = false
+        canGoForward = false
     }
 
     /// Geschütztes PDF: erst ein gemerktes Passwort versuchen, sonst danach fragen.
@@ -206,7 +257,7 @@ final class DocumentModel {
         filePath = url.standardizedFileURL.path
         currentPage = 0
         outline = .idle
-        jumpRequest = nil
+        resetNavigation()
         thumbnails.setDocument(document)
         // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
         settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
@@ -221,11 +272,10 @@ final class DocumentModel {
     // MARK: Seitenleiste
 
     /// Springt auf `page`, mit `top` (Punkte der Seite) an diese Stelle; eine Seite, die es
-    /// nicht gibt, ändert nichts.
+    /// nicht gibt, ändert nichts. Der Sprung kommt wie ein Link in den Verlauf für Zurück.
     func jump(page: Int, top: CGFloat? = nil) {
         guard (0..<pageCount).contains(page) else { return }
-        jumps += 1
-        jumpRequest = JumpRequest(id: jumps, page: page, top: top)
+        navigate(.follow(CanvasLocation(page: page, top: top)))
     }
 
     /// Lädt das Inhaltsverzeichnis, einmal je Dokument.
@@ -295,8 +345,8 @@ final class DocumentModel {
         fileName = nil
         filePath = nil
         currentPage = 0
+        resetNavigation()
         outline = .idle
-        jumpRequest = nil
         thumbnails.setDocument(nil)
         releaseAccess()
         releasePending()

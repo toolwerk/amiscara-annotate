@@ -102,6 +102,28 @@ pub struct SearchHit {
     pub rects: Vec<Rect>,
 }
 
+/// Where a link leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTarget {
+    /// A place in the same document. `left` and `top` are the point of the target page that
+    /// belongs at the top left of the view, in points of the displayed page; `None` keeps
+    /// that axis of the view as it is.
+    Page {
+        page: u32,
+        left: Option<f32>,
+        top: Option<f32>,
+    },
+    /// An address outside the document, as written in the PDF.
+    Uri(String),
+}
+
+/// A link on a page: the area to click, in points of the displayed page, and its target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLink {
+    pub rect: Rect,
+    pub target: LinkTarget,
+}
+
 /// One entry of the document outline (the bookmarks of the PDF), in reading order.
 ///
 /// The outline is a tree; [`crate::PdfEngine::outline`] lists it flat, depth first, with the
