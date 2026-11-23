@@ -28,6 +28,20 @@
     },
     "id": { "$ref": "annotation.schema.json#/$defs/urn" },
     "doc": { "$ref": "annotation.schema.json#/$defs/urn" },
+    "hlc": { "$ref": "#/$defs/hlc" },
+    "base": {
+      "description": "Versions of the note text this change replaces, by the time of their lines (docs/datenkonzept.md, 6.3).",
+      "type": "array",
+      "items": { "$ref": "#/$defs/hlc" }
+    },
+    "data": { "type": "object" },
+    "crc": {
+      "description": "CRC-32 (as in ZIP) of the line without this field, eight hex digits in lower case.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    }
+  },
+  "$defs": {
     "hlc": {
       "description": "Hybrid Logical Clock: milliseconds (at most 2^53 - 1), counter, device id without urn:uuid:.",
       "type": "array",
@@ -41,12 +55,6 @@
       ],
       "minItems": 3,
       "items": false
-    },
-    "data": { "type": "object" },
-    "crc": {
-      "description": "CRC-32 (as in ZIP) of the line without this field, eight hex digits in lower case.",
-      "type": "string",
-      "pattern": "^[0-9a-f]{8}$"
     }
   },
   "allOf": [
@@ -81,6 +89,29 @@
           {
             "if": { "properties": { "op": { "const": "patch" }, "t": { "const": "annotation" } } },
             "then": { "properties": { "data": { "$ref": "annotation.schema.json#/$defs/patch" } } }
+          },
+          {
+            "if": { "properties": { "op": { "enum": ["add", "remove"] }, "t": { "const": "annotation" } } },
+            "then": {
+              "properties": {
+                "data": {
+                  "description": "One tag; remove also names the times of the add lines of this tag the device has seen.",
+                  "required": ["value"],
+                  "properties": { "value": { "type": "string", "minLength": 1 } }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "op": { "const": "remove" }, "t": { "const": "annotation" } } },
+            "then": {
+              "properties": {
+                "data": {
+                  "required": ["adds"],
+                  "properties": { "adds": { "type": "array", "items": { "$ref": "#/$defs/hlc" } } }
+                }
+              }
+            }
           }
         ]
       }
