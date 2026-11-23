@@ -229,6 +229,10 @@ pub struct ObjectState {
     versions: BTreeMap<Hlc, Option<Value>>,
     /// Times of the versions named in `base`.
     replaced: BTreeSet<Hlc>,
+    /// Time of the latest version of each device, also when that version is replaced,
+    /// so that an earlier one of the device arriving later counts as replaced.
+    #[serde(with = "pairs")]
+    latest: BTreeMap<DeviceId, Hlc>,
     /// Earliest `purge`.
     purged: Option<Hlc>,
 }
@@ -251,6 +255,7 @@ impl ObjectState {
             trash: None,
             versions: BTreeMap::new(),
             replaced: BTreeSet::new(),
+            latest: BTreeMap::new(),
             purged: None,
         }
     }
@@ -317,6 +322,9 @@ impl ObjectState {
             next.merge_version(*hlc, value.clone());
         }
         next.replaced.extend(other.replaced.iter().copied());
+        for hlc in other.latest.values() {
+            next.note_latest(*hlc);
+        }
         next.purged = min_some(next.purged, other.purged);
         next.normalize();
         Ok(self.replace_with(next))
@@ -496,12 +504,20 @@ impl ObjectState {
 
     /// A version per time; the same time twice keeps the larger JSON text.
     fn merge_version(&mut self, hlc: Hlc, value: Option<Value>) {
+        self.note_latest(hlc);
         match self.versions.get(&hlc) {
             Some(current) if text(current.as_ref()) >= text(value.as_ref()) => {}
             _ => {
                 self.versions.insert(hlc, value);
             }
         }
+    }
+
+    fn note_latest(&mut self, hlc: Hlc) {
+        self.latest
+            .entry(hlc.device)
+            .and_modify(|at| *at = (*at).max(hlc))
+            .or_insert(hlc);
     }
 
     /// Removes what can no longer count, so that equal sets of lines give equal states:
@@ -519,16 +535,10 @@ impl ObjectState {
             self.fields.retain(|_, register| register.hlc >= put);
             self.versions.retain(|hlc, _| *hlc >= put);
             self.replaced.retain(|hlc| *hlc >= put);
+            self.latest.retain(|_, hlc| *hlc >= put);
         }
         self.tags.normalize();
-        let mut latest: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
-        for hlc in self.versions.keys() {
-            latest
-                .entry(hlc.device)
-                .and_modify(|at| *at = (*at).max(*hlc))
-                .or_insert(*hlc);
-        }
-        let replaced = &self.replaced;
+        let (replaced, latest) = (&self.replaced, &self.latest);
         self.versions
             .retain(|hlc, _| !replaced.contains(hlc) && latest.get(&hlc.device) == Some(hlc));
     }
