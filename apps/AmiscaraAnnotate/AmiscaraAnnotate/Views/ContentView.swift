@@ -15,9 +15,12 @@ struct ContentView: View {
         } else {
             Color.clear
                 .onAppear {
-                    window = WindowModel(
+                    let model = WindowModel(
                         stored: stored, initialTab: initialTab, session: CoreSession.opener,
                         readingStore: CoreReadingStore.shared)
+                    let library = LibraryModel.shared
+                    model.onOpened = { url in library.noteOpened(file: url) }
+                    window = model
                 }
         }
     }
@@ -29,6 +32,7 @@ private struct WindowView: View {
     let window: WindowModel
     @Binding var stored: Data?
     @State private var themes = ThemeStore.shared
+    @State private var library = LibraryModel.shared
     @State private var showImporter = false
     @State private var importTarget = ImportTarget.window
     @Environment(\.openURL) private var openURL
@@ -49,16 +53,31 @@ private struct WindowView: View {
 
     var body: some View {
         frame
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf]) { result in
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: importTarget.choosesFolder ? [.folder] : [.pdf]
+            ) { result in
                 guard case .success(let url) = result else { return }
                 let target = importTarget
-                Task {
-                    switch target {
-                    case .window: await window.open(url)
-                    case .pane(let pane): await window.replace(pane, with: url)
-                    }
+                switch target {
+                case .window: Task { await window.open(url) }
+                case .pane(let pane): Task { await window.replace(pane, with: url) }
+                case .newLibrary: library.addLibrary(url)
+                case .libraryFolder(let id): library.rechoose(id, folder: url)
                 }
             }
+            .alert(
+                "Bibliothek",
+                isPresented: Binding(
+                    get: { library.message != nil },
+                    set: { if !$0 { library.message = nil } }),
+                presenting: library.message
+            ) { _ in
+                Button("OK") { library.message = nil }
+            } message: { message in
+                Text(message)
+            }
+            .focusedSceneValue(\.libraryCommands, libraryCommands)
             .alert(
                 "Das PDF lässt sich nicht öffnen",
                 isPresented: Binding(
@@ -95,6 +114,7 @@ private struct WindowView: View {
             // sie geschrieben sind, weil das System die App danach jederzeit anhalten kann.
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { window.flushReadingPlaces() }
+                if phase == .active { library.refreshAll() }
             }
             #if os(macOS)
             // Beim Beenden mit ⌘Q kommen weder onDisappear noch scenePhase zuverlässig:
@@ -217,6 +237,15 @@ private struct WindowView: View {
             unsplit: { window.unsplit() })
     }
 
+    /// Befehle der Bibliothek, nil wenn sich das Regal nicht lesen lässt.
+    private var libraryCommands: LibraryCommandActions? {
+        guard library.shelfError == nil else { return nil }
+        let library = library
+        return LibraryCommandActions(
+            addLibrary: { showImporter(for: .newLibrary) },
+            refresh: { library.refreshAll() })
+    }
+
     /// Befehle des Menüs „Gehe zu“, nil ohne Dokument.
     private var navigationActions: NavigationActions? {
         guard let model, model.document != nil else { return nil }
@@ -228,6 +257,12 @@ private struct WindowView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if let model, model.document != nil {
             ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    window.newTab()
+                } label: {
+                    Label("Bibliothek", systemImage: "books.vertical")
+                }
+                .help("Bibliothek in einem neuen Tab")
                 Button {
                     model.goBack()
                 } label: {

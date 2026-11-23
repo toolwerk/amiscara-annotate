@@ -20,6 +20,11 @@ final class WindowModel {
     @ObservationIgnored private let readingStore: (any ReadingPlaceStore)?
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
+    /// Meldet jede Datei, die eine Hälfte auf Wunsch des Nutzers zeigt (nicht beim
+    /// Wiederherstellen); die Bibliothek merkt sie in „Zuletzt“.
+    @ObservationIgnored var onOpened: ((URL) -> Void)?
+    /// Modelle, die gerade eine gemerkte Datei wiederherstellen.
+    @ObservationIgnored private var restoring: Set<ObjectIdentifier> = []
     /// Ein neues Dokument, das noch auf sein Passwort wartet, bevor es einen Tab bekommt.
     private(set) var pendingOpen: DocumentModel?
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
@@ -177,6 +182,7 @@ final class WindowModel {
         let page = existing?.currentPage ?? pane.page
         let settings = existing?.settings ?? pane.settings
         models[pane.id] = model
+        restoring.remove(ObjectIdentifier(model))
         activate(pane.id)
         await load(url, into: model, pane: pane.id, page: page, settings: settings)
     }
@@ -185,6 +191,8 @@ final class WindowModel {
     /// deren Datei.
     func replace(_ pane: UUID, with url: URL) async {
         guard !closed, let model = models[pane] ?? makeModel(for: pane) else { return }
+        // Gewählt, nicht wiederhergestellt: zählt für „Zuletzt“.
+        restoring.remove(ObjectIdentifier(model))
         await load(url, into: model, pane: pane, page: 0, settings: nil)
     }
 
@@ -271,6 +279,7 @@ final class WindowModel {
         model.currentPage = pane.page
         models[paneID] = model
         if let file = pane.file {
+            restoring.insert(ObjectIdentifier(model))
             Task {
                 await model.restore(file, page: pane.page, settings: pane.settings)
                 if closed { model.close() }
@@ -295,6 +304,9 @@ final class WindowModel {
     private func shown(_ model: DocumentModel) {
         guard !closed else { return }
         guard let file = model.file else { return }
+        if restoring.remove(ObjectIdentifier(model)) == nil {
+            onOpened?(URL(fileURLWithPath: file.path))
+        }
         if model === pendingOpen {
             pendingOpen = nil
             let result = state.open(file, page: model.currentPage, settings: model.settings)
@@ -314,6 +326,7 @@ final class WindowModel {
     private func sync() {
         let ids = Set(state.allPanes.map(\.id))
         for (id, model) in models where !ids.contains(id) {
+            restoring.remove(ObjectIdentifier(model))
             model.close()
             models[id] = nil
         }

@@ -49,11 +49,50 @@
     "„%@“ ist geschützt" : {
 
     },
+    "%lld Dokumente" : {
+
+    },
     "Abbrechen" : {
+
+    },
+    "Absteigend" : {
 
     },
     "Amiscara Annotate" : {
       "shouldTranslate" : false
+    },
+    "Ansicht" : {
+
+    },
+    "Aufsteigend" : {
+
+    },
+    "Aus Favoriten entfernen" : {
+
+    },
+    "Bibliothek" : {
+
+    },
+    "Bibliothek hinzufügen…" : {
+
+    },
+    "Bibliothek in einem neuen Tab" : {
+
+    },
+    "Bibliothek nicht erreichbar" : {
+
+    },
+    "Bibliothek wählen" : {
+
+    },
+    "Bibliotheken" : {
+
+    },
+    "Bibliotheken neu einlesen" : {
+
+    },
+    "Bibliotheken nicht verfügbar" : {
+
     },
     "Darstellung" : {
 
@@ -76,13 +115,46 @@
     "Deckblatt einzeln" : {
 
     },
+    "Der Datenordner der App fehlt." : {
+
+    },
+    "Der Ordner lässt sich nicht merken." : {
+
+    },
+    "Der Ordner liegt in der Bibliothek „%@“ oder enthält sie. Bibliotheken dürfen nicht ineinander liegen." : {
+
+    },
+    "Die Bibliothek ist nicht erreichbar." : {
+
+    },
+    "Die Bibliothek wird noch eingelesen." : {
+
+    },
+    "Die Datei gibt es nicht mehr." : {
+
+    },
     "Die Datei ist kein lesbares PDF." : {
 
     },
     "Die Datei lässt sich nicht lesen." : {
 
     },
+    "Die Datei liegt noch nicht auf diesem Gerät." : {
+
+    },
+    "Die Liste der Bibliotheken, Favoriten und „Zuletzt“ lässt sich nicht lesen oder speichern: %@" : {
+
+    },
+    "Die Liste der Bibliotheken stammt von einer neueren Version der App." : {
+
+    },
     "Die PDF-Engine lässt sich nicht laden: %@" : {
+
+    },
+    "Diese Bibliothek ist nicht mehr bekannt." : {
+
+    },
+    "Dieser Ordner ist schon eine Bibliothek." : {
 
     },
     "Doppelseite" : {
@@ -94,7 +166,16 @@
     "Einzelseite" : {
 
     },
+    "Entfernen" : {
+
+    },
     "Erscheinungsbild" : {
+
+    },
+    "Favoriten" : {
+
+    },
+    "Fehlt" : {
 
     },
     "Fortlaufend" : {
@@ -103,13 +184,25 @@
     "Ganze Seite" : {
 
     },
+    "Geändert" : {
+
+    },
     "Gehe zu" : {
 
     },
     "Gib das Passwort ein, um das PDF zu öffnen." : {
 
     },
+    "Größe" : {
+
+    },
+    "Größe unbekannt: %@" : {
+
+    },
     "Hell" : {
+
+    },
+    "Im Finder zeigen" : {
 
     },
     "Inhalt" : {
@@ -124,13 +217,52 @@
     "Kein PDF geöffnet" : {
 
     },
+    "Kein Zugriff" : {
+
+    },
+    "Keine Bibliothek" : {
+
+    },
+    "Keine Favoriten" : {
+
+    },
+    "Keine PDFs" : {
+
+    },
     "Link öffnen?" : {
+
+    },
+    "Liste" : {
+
+    },
+    "Markiere ein Dokument über sein Kontextmenü als Favorit." : {
 
     },
     "Miniaturen" : {
 
     },
     "Nacht" : {
+
+    },
+    "Name" : {
+
+    },
+    "Neu einlesen" : {
+
+    },
+    "nicht erreichbar: %@" : {
+
+    },
+    "Nicht erreichbar" : {
+
+    },
+    "Nicht geladen" : {
+
+    },
+    "Nicht lesbar: %@" : {
+
+    },
+    "Noch nichts geöffnet" : {
 
     },
     "Nur für dieses Dokument" : {
@@ -151,6 +283,15 @@
     "Ohne Titel" : {
 
     },
+    "Ordner" : {
+
+    },
+    "Ordner neu wählen…" : {
+
+    },
+    "Ordner nicht gefunden" : {
+
+    },
     "Originalgröße" : {
 
     },
@@ -164,6 +305,15 @@
 
     },
     "Passwort" : {
+
+    },
+    "Raster" : {
+
+    },
+    "Raster oder Liste" : {
+
+    },
+    "Reihenfolge" : {
 
     },
     "Seite %lld" : {
@@ -181,6 +331,12 @@
     "Sepia" : {
 
     },
+    "Sortieren" : {
+
+    },
+    "Sortieren nach" : {
+
+    },
     "Vergrößern" : {
 
     },
@@ -193,7 +349,19 @@
     "Vorwärts (⌘])" : {
 
     },
+    "Wähle einen Ordner mit PDFs als Bibliothek oder öffne ein einzelnes PDF." : {
+
+    },
     "Wie System" : {
+
+    },
+    "Zu Favoriten" : {
+
+    },
+    "Zuletzt" : {
+
+    },
+    "Zuletzt geöffnet" : {
 
     },
     "Zurück" : {
@@ -201,6 +369,12 @@
     },
     "Zurück (⌘[)" : {
 
+    },
+    "Zurück zur Bibliothek" : {
+
+    },
+    "★" : {
+      "shouldTranslate" : false
     }
   },
   "version" : "1.0"

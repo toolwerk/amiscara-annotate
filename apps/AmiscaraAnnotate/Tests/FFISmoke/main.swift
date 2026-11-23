@@ -94,6 +94,12 @@ do {
     let white = pixel(of: image, x: 150, y: 50)
     guard white[0..<3].allSatisfy({ $0 > 223 }) else { fail("Pixel rechts nicht weiß: \(white)") }
 
+    // Titelseite für das Raster: längere Kante 320 Pixel, das Seitenverhältnis bleibt.
+    let thumbnail = try session.thumbnail(path: file.path, maxEdgePx: 320)
+    guard abs(Int(thumbnail.width) - 320) <= 1, abs(Int(thumbnail.height) - 160) <= 1 else {
+        fail("Titelseite \(thumbnail.width) x \(thumbnail.height) statt 320 x 160")
+    }
+
     do {
         _ = try session.open(path: dir.appendingPathComponent("fehlt.pdf").path, password: nil)
         fail("fehlende Datei geöffnet")
@@ -261,6 +267,58 @@ do {
     guard after.logs.isEmpty else { fail("verschwundenes Log noch im Abbild") }
 } catch {
     fail("Bibliothek: \(error)")
+}
+
+// --- Bibliotheksansicht: Katalog und Regal ---
+
+do {
+    let listing = [
+        FileEntry(path: "Statistik/Blatt 10.pdf", size: 3, modified: 2, state: .local),
+        FileEntry(path: "Statistik/Blatt 2.PDF", size: 5, modified: 1, state: .notDownloaded),
+        FileEntry(path: "\(libraryDataFolder())assets/bild.pdf", size: 1, modified: 0, state: .local),
+        FileEntry(path: "notizen.txt", size: 1, modified: 0, state: .local),
+    ]
+    // Ohne Begleitordner und ohne Nicht-PDF.
+    let documents = catalogDocuments(files: listing)
+    guard documents.map(\.path) == ["Statistik/Blatt 10.pdf", "Statistik/Blatt 2.PDF"] else {
+        fail("Katalog \(documents.map(\.path))")
+    }
+    let sorted = catalogSort(documents: documents, key: .name, ascending: true, lastOpened: [:])
+    guard sorted.map(\.name) == ["Blatt 2", "Blatt 10"] else {
+        fail("Sortierung \(sorted.map(\.name))")
+    }
+    let folders = catalogFolders(documents: documents)
+    guard folders.count == 1, folders[0].path == "Statistik", folders[0].count == 2 else {
+        fail("Ordner \(folders)")
+    }
+
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let shelfFolder = dir.appendingPathComponent("daten")
+    let shelf = try AnnotateShelf.open(dataFolder: shelfFolder.path)
+    try shelf.addLibrary(id: "a", name: "Studium", path: "/x/Studium", bookmark: Data([1, 2]))
+    do {
+        try shelf.addLibrary(id: "b", name: "Innen", path: "/x/Studium/Statistik", bookmark: Data([3]))
+        fail("verschachtelte Bibliothek angenommen")
+    } catch ShelfError.Nested(let name) {
+        guard name == "Studium" else { fail("verschachtelt mit \(name)") }
+    }
+    try shelf.setFavorite(library: "a", path: "Statistik/Blatt 2.PDF", favorite: true)
+    try shelf.noteOpened(
+        recent: Recent(
+            target: .library(library: "a", path: "Statistik/Blatt 10.pdf"),
+            size: 3, modifiedMs: 2, openedMs: 100))
+    // Favorit und Zuletzt überstehen das Neuöffnen.
+    let again = try AnnotateShelf.open(dataFolder: shelfFolder.path)
+    guard try again.libraries().map(\.bookmark) == [Data([1, 2])] else { fail("Bookmark verloren") }
+    guard try again.favorites() == [Favorite(library: "a", path: "Statistik/Blatt 2.PDF")] else {
+        fail("Favoriten \(try again.favorites())")
+    }
+    guard try again.lastOpened(library: "a") == ["Statistik/Blatt 10.pdf": 100] else {
+        fail("Zuletzt \(try again.lastOpened(library: "a"))")
+    }
+} catch {
+    fail("Bibliotheksansicht: \(error)")
 }
 
 // --- Lesestellen im Datenordner der App ---

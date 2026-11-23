@@ -104,7 +104,40 @@ impl Session {
             links: Mutex::new(HashMap::new()),
         })
     }
+
+    /// Renders the first page of the PDF at `path` whole, its longer edge `max_edge_px`
+    /// pixels long (at most 4096), for the grid of the library. Opens the document and
+    /// closes it again.
+    pub fn thumbnail(&self, path: &Path, max_edge_px: u32) -> Result<Tile, EngineError> {
+        let document = self.open(path, None)?;
+        let size = document.page_size(0)?;
+        let longer = size.width.max(size.height);
+        if !longer.is_finite() || longer <= 0.0 {
+            return Err(EngineError::InvalidTile(format!(
+                "page size {} x {}",
+                size.width, size.height
+            )));
+        }
+        let edge = max_edge_px.clamp(1, THUMBNAIL_MAX_EDGE) as f32;
+        let scale = (edge / longer).clamp(THUMBNAIL_MIN_SCALE, THUMBNAIL_MAX_SCALE);
+        let pixels = |points: f32| ((points * scale).round() as u32).clamp(1, THUMBNAIL_MAX_EDGE);
+        document.render_tile(&TileRequest {
+            page: 0,
+            x: 0,
+            y: 0,
+            width: pixels(size.width),
+            height: pixels(size.height),
+            scale,
+        })
+    }
 }
+
+/// Longest edge of a thumbnail in pixels, the largest tile the engine renders.
+const THUMBNAIL_MAX_EDGE: u32 = 4096;
+/// Scale bounds of a thumbnail: a huge page still gets a few pixels, a tiny one is not
+/// scaled past what the engine accepts.
+const THUMBNAIL_MIN_SCALE: f32 = 0.01;
+const THUMBNAIL_MAX_SCALE: f32 = 64.0;
 
 /// An open document. Dropping it closes the document in the engine.
 pub struct Document {
@@ -517,6 +550,37 @@ mod tests {
             Err(EngineError::FileNotFound) => Ok(()),
             Err(other) => Err(format!("expected FileNotFound, got {other:?}").into()),
             Ok(_) => Err("missing file opened".into()),
+        }
+    }
+
+    #[test]
+    fn thumbnail_fits_the_longer_edge() -> TestResult {
+        let path = sample_file("thumbnail")?;
+        let session = session()?;
+        let tile = session.thumbnail(&path, 320)?;
+        // 200 x 100 points: the width is the longer edge.
+        assert!(tile.width.abs_diff(320) <= 1, "width {}", tile.width);
+        assert!(tile.height.abs_diff(160) <= 1, "height {}", tile.height);
+        assert_eq!(
+            tile.rgba.len(),
+            tile.width as usize * tile.height as usize * 4
+        );
+        let dark = pixel(&tile, 40, 80);
+        assert!(dark[..3].iter().all(|&c| c < 32), "left {dark:?}");
+        let small = session.thumbnail(&path, 0)?;
+        assert!(small.width >= 1 && small.height >= 1);
+        // The document is closed again: the file can go.
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn thumbnail_of_a_missing_file_fails() -> TestResult {
+        let path = std::env::temp_dir().join("amiscara-annotate-core-thumbnail-missing.pdf");
+        match session()?.thumbnail(&path, 320) {
+            Err(EngineError::FileNotFound) => Ok(()),
+            Err(other) => Err(format!("expected FileNotFound, got {other:?}").into()),
+            Ok(_) => Err("missing file rendered".into()),
         }
     }
 

@@ -2,10 +2,20 @@
 // verschiebbarer Trennlinie (docs/app.md, Abschnitt „Tabs und Fenster“).
 import SwiftUI
 
-/// Wohin ein gewähltes PDF geht: „Öffnen…“ des Fensters oder in eine Hälfte.
+/// Was der Dateidialog wählt: ein PDF für „Öffnen…“ des Fensters oder eine Hälfte, einen
+/// Ordner als neue Bibliothek oder als neuen Ordner der Bibliothek mit dieser Kennung.
 enum ImportTarget: Equatable {
     case window
     case pane(UUID)
+    case newLibrary
+    case libraryFolder(String)
+
+    var choosesFolder: Bool {
+        switch self {
+        case .window, .pane: false
+        case .newLibrary, .libraryFolder: true
+        }
+    }
 }
 
 struct PaneSplit: View {
@@ -187,14 +197,24 @@ private struct PaneView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { window.activate(pane.id) }
         } else {
-            ContentUnavailableView {
-                Label("Kein PDF geöffnet", systemImage: "doc")
-            } actions: {
-                Button("PDF öffnen") { onImport(showsHeader ? .pane(pane.id) : .window) }
-                    .buttonStyle(.borderedProminent)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { window.activate(pane.id) }
+            // Ohne Dokument die Bibliothek; ein PDF daraus öffnet in dieser Hälfte.
+            LibraryView(library: LibraryModel.shared, actions: libraryActions)
+                .simultaneousGesture(TapGesture().onEnded { window.activate(pane.id) })
         }
+    }
+
+    private var libraryActions: LibraryActions {
+        let window = window
+        let id = pane.id
+        let library = LibraryModel.shared
+        return LibraryActions(
+            open: { item in
+                guard let url = library.openableURL(of: item) else { return }
+                window.activate(id)
+                Task { await window.replace(id, with: url) }
+            },
+            openPDF: { onImport(showsHeader ? .pane(id) : .window) },
+            addLibrary: { onImport(.newLibrary) },
+            rechoose: { library in onImport(.libraryFolder(library)) })
     }
 }

@@ -23,6 +23,7 @@ struct AmiscaraAnnotateApp: App {
         }
         .commands {
             WindowCommands()
+            LibraryCommands()
             SidebarCommands()
             ViewCommands()
             GoCommands()
@@ -108,6 +109,29 @@ struct GoCommands: Commands {
 
 extension FocusedValues {
     @Entry var windowActions: WindowActions?
+    @Entry var libraryCommands: LibraryCommandActions?
     @Entry var viewCommands: ViewActions?
     @Entry var navigationCommands: NavigationActions?
+}
+
+/// „Bibliothek hinzufügen…“ (⇧⌘O) und „Bibliotheken neu einlesen“ (⌘R) im Menü Ablage.
+struct LibraryCommands: Commands {
+    @FocusedValue(\.libraryCommands) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Bibliothek hinzufügen…") { actions?.addLibrary() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Button("Bibliotheken neu einlesen") { actions?.refresh() }
+                .keyboardShortcut("r")
+                .disabled(actions == nil)
+        }
+    }
+}
+
+/// Befehle der Bibliothek für das Fenster im Vordergrund.
+struct LibraryCommandActions {
+    let addLibrary: () -> Void
+    let refresh: () -> Void
 }

@@ -1,0 +1,484 @@
+// Bibliotheksansicht in einer Hälfte ohne Dokument: links Zuletzt, Favoriten und die
+// Bibliotheken samt Ordnern, rechts die PDFs als Raster mit Titelseite oder als Liste
+// (docs/app.md, Abschnitt „Bibliothek“). Ohne eigene Werkzeugleiste, weil eine geteilte
+// Ansicht zwei Bibliotheken zeigen kann; Ansicht und Sortierung stehen in einer Kopfzeile.
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#endif
+
+/// Was die Ansicht vom Fenster braucht.
+struct LibraryActions {
+    let open: (CatalogItem) -> Void
+    let openPDF: () -> Void
+    let addLibrary: () -> Void
+    let rechoose: (String) -> Void
+}
+
+struct LibraryView: View {
+    @Bindable var library: LibraryModel
+    let actions: LibraryActions
+    /// Auswahl der Seitenleiste, je Hälfte; sie beginnt mit der zuletzt gewählten der App,
+    /// damit die Bibliothek nach einem Dokument dort steht, wo sie war.
+    @State private var selection: LibrarySelection?
+    @State private var tableSelection: Set<CatalogItem.ID> = []
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 240)
+            Divider()
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            if selection == nil {
+                let last = library.selection.flatMap {
+                    isValid($0, ids: library.libraries.map(\.id)) ? $0 : nil
+                }
+                selection = last ?? defaultSelection
+            }
+        }
+        .onChange(of: library.libraries.map(\.id)) { old, new in
+            // Eine neue Bibliothek wird gewählt, eine entfernte gibt die Auswahl frei.
+            if let added = new.first(where: { !old.contains($0) }) {
+                selection = .library(added)
+            } else if let current = selection, !isValid(current, ids: new) {
+                selection = defaultSelection
+            } else if selection == nil {
+                selection = defaultSelection
+            }
+        }
+        .onChange(of: selection) { _, new in
+            library.selection = new
+            switch new {
+            case .library(let id), .folder(let id, _): library.refresh(id)
+            default: break
+            }
+        }
+    }
+
+    private func isValid(_ selection: LibrarySelection, ids: [String]) -> Bool {
+        switch selection {
+        case .recent, .favorites: true
+        case .library(let id), .folder(let id, _): ids.contains(id)
+        }
+    }
+
+    private var defaultSelection: LibrarySelection? {
+        library.libraries.first.map { .library($0.id) }
+    }
+
+    // MARK: Seitenleiste
+
+    private var sidebar: some View {
+        List(selection: $selection) {
+            Section {
+                Label("Zuletzt", systemImage: "clock")
+                    .badge(library.recent.count)
+                    .tag(LibrarySelection.recent)
+                Label("Favoriten", systemImage: "star")
+                    .badge(library.favorites.count)
+                    .tag(LibrarySelection.favorites)
+            }
+            Section("Bibliotheken") {
+                ForEach(library.libraries) { entry in
+                    libraryRows(entry)
+                }
+                Button {
+                    actions.addLibrary()
+                } label: {
+                    Label("Bibliothek hinzufügen…", systemImage: "plus")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    @ViewBuilder private func libraryRows(_ entry: LibraryModel.Entry) -> some View {
+        switch entry.status {
+        case .unreachable(let reason):
+            VStack(alignment: .leading, spacing: 2) {
+                Label(entry.name, systemImage: "exclamationmark.triangle")
+                Text("nicht erreichbar: \(reason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Ordner neu wählen…") { actions.rechoose(entry.id) }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+            }
+            .contextMenu { libraryMenu(entry) }
+        case .loading, .ready:
+            Label {
+                HStack {
+                    Text(entry.name)
+                    if entry.status == .loading { ProgressView().controlSize(.small) }
+                }
+            } icon: {
+                Image(systemName: "books.vertical")
+            }
+            .badge(entry.documents.count)
+            .tag(LibrarySelection.library(entry.id))
+            .contextMenu { libraryMenu(entry) }
+            ForEach(entry.folders, id: \.path) { folder in
+                Label(folder.name, systemImage: "folder")
+                    .badge(folder.count)
+                    .padding(.leading, CGFloat(folder.depth + 1) * 14)
+                    .tag(LibrarySelection.folder(id: entry.id, path: folder.path))
+            }
+        }
+    }
+
+    @ViewBuilder private func libraryMenu(_ entry: LibraryModel.Entry) -> some View {
+        Button("Neu einlesen") { library.refresh(entry.id) }
+        Button("Ordner neu wählen…") { actions.rechoose(entry.id) }
+        Divider()
+        Button("Entfernen", role: .destructive) {
+            library.removeLibrary(entry.id)
+        }
+    }
+
+    // MARK: Inhalt
+
+    @ViewBuilder private var detail: some View {
+        if let error = library.shelfError {
+            ContentUnavailableView {
+                Label("Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("PDF öffnen") { actions.openPDF() }
+            }
+        } else if let selection {
+            let items = library.items(for: selection)
+            VStack(spacing: 0) {
+                header(selection, count: items.count)
+                Divider()
+                content(items, selection: selection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Keine Bibliothek", systemImage: "books.vertical")
+            } description: {
+                Text("Wähle einen Ordner mit PDFs als Bibliothek oder öffne ein einzelnes PDF.")
+            } actions: {
+                Button("Bibliothek wählen") { actions.addLibrary() }
+                    .buttonStyle(.borderedProminent)
+                Button("PDF öffnen") { actions.openPDF() }
+            }
+        }
+    }
+
+    private func countLabel(_ count: Int) -> String {
+        String(localized: "\(count) Dokumente")
+    }
+
+    @ViewBuilder private func content(_ items: [CatalogItem], selection: LibrarySelection) -> some View {
+        if items.isEmpty {
+            emptyContent(selection)
+        } else {
+            switch library.viewMode {
+            case .grid: grid(items)
+            case .list: list(items)
+            }
+        }
+    }
+
+    @ViewBuilder private func emptyContent(_ selection: LibrarySelection) -> some View {
+        switch selection {
+        case .recent:
+            ContentUnavailableView("Noch nichts geöffnet", systemImage: "clock")
+        case .favorites:
+            ContentUnavailableView {
+                Label("Keine Favoriten", systemImage: "star")
+            } description: {
+                Text("Markiere ein Dokument über sein Kontextmenü als Favorit.")
+            }
+        case .library(let id), .folder(let id, _):
+            switch library.entry(id)?.status {
+            case .loading:
+                ProgressView()
+            case .unreachable(let reason):
+                ContentUnavailableView {
+                    Label("Bibliothek nicht erreichbar", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(reason)
+                } actions: {
+                    Button("Ordner neu wählen…") { actions.rechoose(id) }
+                }
+            case .ready, nil:
+                ContentUnavailableView("Keine PDFs", systemImage: "doc")
+            }
+        }
+    }
+
+    private func grid(_ items: [CatalogItem]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 24) {
+                ForEach(items) { item in
+                    LibraryGridCell(item: item, request: request(for: item))
+                        #if os(macOS)
+                        .onTapGesture(count: 2) { actions.open(item) }
+                        #else
+                        .onTapGesture { actions.open(item) }
+                        #endif
+                        .contextMenu { itemMenu(item) }
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func list(_ items: [CatalogItem]) -> some View {
+        Table(items, selection: $tableSelection, sortOrder: sortOrder) {
+            TableColumn("Name", value: \CatalogItem.name) { item in
+                HStack {
+                    Text(item.name)
+                    if item.isMissing {
+                        Text("Fehlt").foregroundStyle(.secondary)
+                    } else if item.source == .unavailable {
+                        Text("Nicht erreichbar").foregroundStyle(.secondary)
+                    } else if item.source == .loading {
+                        ProgressView().controlSize(.small)
+                    } else if !item.document.isLocal {
+                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            TableColumn("★") { (item: CatalogItem) in
+                Button {
+                    library.setFavorite(item, !item.isFavorite)
+                } label: {
+                    Image(systemName: item.isFavorite ? "star.fill" : "star")
+                        .foregroundStyle(item.isFavorite ? Color.yellow : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(item.libraryID == nil && item.favoriteLibrary == nil)
+            }
+            .width(24)
+            TableColumn("Ordner") { (item: CatalogItem) in
+                Text(item.document.folder).foregroundStyle(.secondary)
+            }
+            TableColumn("Größe", value: \CatalogItem.size) { item in
+                Text(Self.size(item)).monospacedDigit()
+            }
+            .width(min: 60, ideal: 80)
+            TableColumn("Geändert", value: \CatalogItem.modifiedMs) { item in
+                Text(Self.date(item.modifiedMs)).monospacedDigit()
+            }
+            TableColumn("Zuletzt geöffnet", value: \CatalogItem.lastOpenedMs) { item in
+                Text(Self.date(item.lastOpenedMs)).monospacedDigit()
+            }
+        }
+        .contextMenu(forSelectionType: CatalogItem.ID.self) { ids in
+            if let item = items.first(where: { ids.contains($0.id) }) { itemMenu(item) }
+        } primaryAction: { ids in
+            if let item = items.first(where: { ids.contains($0.id) }) { actions.open(item) }
+        }
+    }
+
+    /// Spaltenklick der Liste: setzt Sortierung und Richtung im Modell, sortiert wird im Kern.
+    private var sortOrder: Binding<[KeyPathComparator<CatalogItem>]> {
+        Binding(
+            get: {
+                // „Zuletzt“ steht immer neueste zuerst, der Spaltenkopf zeigt das.
+                if selection == .recent {
+                    return [KeyPathComparator(\CatalogItem.lastOpenedMs, order: .reverse)]
+                }
+                let order: SortOrder = library.sortAscending ? .forward : .reverse
+                switch library.sortKey {
+                case .name: return [KeyPathComparator(\CatalogItem.name, order: order)]
+                case .size: return [KeyPathComparator(\CatalogItem.size, order: order)]
+                case .modified: return [KeyPathComparator(\CatalogItem.modifiedMs, order: order)]
+                case .lastOpened: return [KeyPathComparator(\CatalogItem.lastOpenedMs, order: order)]
+                }
+            },
+            set: { order in
+                // „Zuletzt“ bleibt neueste zuerst; ein Spaltenklick dort ändert nichts.
+                guard selection != .recent, let first = order.first else { return }
+                let path = first.keyPath
+                let key: LibrarySortKey
+                if path == \CatalogItem.name {
+                    key = .name
+                } else if path == \CatalogItem.size {
+                    key = .size
+                } else if path == \CatalogItem.modifiedMs {
+                    key = .modified
+                } else if path == \CatalogItem.lastOpenedMs {
+                    key = .lastOpened
+                } else {
+                    return
+                }
+                library.sortKey = key
+                library.sortAscending = first.order == .forward
+            })
+    }
+
+    @ViewBuilder private func itemMenu(_ item: CatalogItem) -> some View {
+        Button("Öffnen") { actions.open(item) }
+            .disabled(!item.isOpenable)
+        if item.libraryID != nil || item.favoriteLibrary != nil {
+            Button(item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten") {
+                library.setFavorite(item, !item.isFavorite)
+            }
+        }
+        #if os(macOS)
+        if let url = library.url(of: item), item.isOpenable {
+            Button("Im Finder zeigen") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+        #endif
+    }
+
+    /// Kopfzeile: Titel und Zahl der Auswahl, Raster oder Liste, Sortierung, PDF öffnen.
+    private func header(_ selection: LibrarySelection, count: Int) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(library.title(of: selection))
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(countLabel(count))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Picker("Ansicht", selection: $library.viewMode) {
+                Label("Raster", systemImage: "square.grid.2x2").tag(LibraryViewMode.grid)
+                Label("Liste", systemImage: "list.bullet").tag(LibraryViewMode.list)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Raster oder Liste")
+            Menu {
+                Picker("Sortieren nach", selection: $library.sortKey) {
+                    ForEach(LibrarySortKey.allCases, id: \.self) { key in
+                        Text(key.title).tag(key)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Reihenfolge", selection: $library.sortAscending) {
+                    Text("Aufsteigend").tag(true)
+                    Text("Absteigend").tag(false)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label(String(localized: library.sortKey.title), systemImage: "arrow.up.arrow.down")
+            }
+            .fixedSize()
+            .help("Sortieren")
+            .disabled(selection == .recent)
+            Button {
+                actions.openPDF()
+            } label: {
+                Label("PDF öffnen", systemImage: "doc.badge.plus")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("PDF öffnen")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func request(for item: CatalogItem) -> ThumbnailRequest? {
+        guard let id = item.libraryID, let url = library.url(of: item) else { return nil }
+        return ThumbnailRequest(library: id, document: item.document, url: url)
+    }
+
+    static func size(_ item: CatalogItem) -> String {
+        guard item.document.isLocal, item.isOpenable else { return "-" }
+        return ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file)
+    }
+
+    static func date(_ ms: UInt64) -> String {
+        guard ms > 0 else { return "-" }
+        return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .numeric, time: .shortened)
+    }
+}
+
+/// Eine Zelle des Rasters: Titelseite, Name, Stern.
+struct LibraryGridCell: View {
+    let item: CatalogItem
+    let request: ThumbnailRequest?
+    @State private var image: CGImage?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            cover
+                .frame(width: 140, height: 180)
+                .overlay(alignment: .topTrailing) {
+                    if item.isFavorite {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(.yellow)
+                            .shadow(radius: 1)
+                            .padding(6)
+                    }
+                }
+            Text(item.name)
+                .font(.callout)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(width: 140)
+        }
+        .contentShape(Rectangle())
+        .task(id: request?.key) {
+            guard let request else { return }
+            image = ThumbnailCache.shared.cached(for: request)
+            if image == nil {
+                image = await ThumbnailCache.shared.image(for: request)
+            }
+        }
+    }
+
+    @ViewBuilder private var cover: some View {
+        if let image {
+            Image(decorative: image, scale: 2)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .background(Color.white)
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                .frame(maxWidth: 140, maxHeight: 180, alignment: .bottom)
+        } else {
+            placeholder
+        }
+    }
+
+    private var placeholder: some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(.quaternary)
+            .overlay {
+                VStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    if let note {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 120, height: 160)
+    }
+
+    private var symbol: String {
+        if item.isMissing { return "questionmark.folder" }
+        if item.source == .unavailable { return "exclamationmark.triangle" }
+        if item.source == .loading { return "hourglass" }
+        if !item.document.isLocal { return "icloud.and.arrow.down" }
+        return "doc"
+    }
+
+    private var note: LocalizedStringKey? {
+        if item.isMissing { return "Fehlt" }
+        if item.source == .unavailable { return "Nicht erreichbar" }
+        if !item.document.isLocal { return "Nicht geladen" }
+        return nil
+    }
+}

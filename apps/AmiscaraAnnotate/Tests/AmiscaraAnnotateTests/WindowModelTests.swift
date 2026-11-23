@@ -164,6 +164,35 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(restored.activeModel?.currentPage, 7)
     }
 
+    /// „Zuletzt“ bekommt nur, was der Nutzer öffnet: nicht das Wiederherstellen nach dem
+    /// Neustart, wohl aber das erneute Öffnen einer fehlenden Datei und „Ersetzen“.
+    func testOnOpenedReportsChosenFilesButNotRestoredOnes() async throws {
+        var reported: [String] = []
+        let first = window()
+        first.onOpened = { reported.append($0.lastPathComponent) }
+        await first.open(url("a.pdf"))
+        await first.open(url("b.pdf"))
+        XCTAssertEqual(reported, ["a.pdf", "b.pdf"])
+        let snapshot = first.snapshot
+        first.close()
+
+        reported = []
+        try FileManager.default.removeItem(at: url("a.pdf"))
+        let restored = window(stored: snapshot)
+        restored.onOpened = { reported.append($0.lastPathComponent) }
+        await eventually { restored.activeModel?.document != nil }
+        restored.selectPrevious()
+        await eventually { restored.activeModel?.missingFile != nil }
+        XCTAssertEqual(reported, [])
+
+        try write("a.pdf")
+        await restored.open(url("a.pdf"))
+        XCTAssertEqual(reported, ["a.pdf"])
+        let pane = restored.activeTab.active.id
+        await restored.replace(pane, with: url("c.pdf"))
+        XCTAssertEqual(reported, ["a.pdf", "c.pdf"])
+    }
+
     /// Ein Tab aus einem anderen Fenster öffnet seine Datei; ein gespeicherter Zustand geht vor.
     func testInitialTabAndStoredState() async {
         let source = window()

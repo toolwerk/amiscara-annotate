@@ -29,6 +29,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 ### Changed
 
 - `FileEntry` (Kern und Swift) trägt die Änderungszeit `modified` in Millisekunden seit 1970 (`0`: unbekannt), der iCloud-Spike liefert sie aus `contentModificationDateKey`; `RenderWorker::open_bytes_with` und `page_count_with` nehmen einen Vorrang (#18)
+- Bibliothek: Ordner als Bibliothek wählen (Security-Scoped Bookmark auf dem Mac, Bookmark auf dem iPad, Zugriff bleibt nach dem Neustart), in jeder Hälfte ohne Dokument mit „Zuletzt“, „Favoriten“ und den Bibliotheken samt Ordnern, PDFs als Raster mit gerenderter Titelseite (Cache im Speicher und auf der Platte, Platzhalter für nicht geladene iCloud-Dateien) oder als Liste mit Spalten zum Sortieren nach Name, zuletzt geöffnet, geändert und Größe; Katalog und natürliche Sortierung in `annotate_core::catalog`, Bibliotheken, Favoriten und „Zuletzt“ im Datenordner der App (`libraries.json`, `shelf.json`) über `annotate_core::shelf`, Titelseite über `Session::thumbnail`; „Bibliothek hinzufügen…“ (⇧⌘O), „Bibliotheken neu einlesen“ (⌘R) und Knopf „Bibliothek“ im Dokument (neuer Tab mit der Bibliothek); „Zuletzt“ merkt, was ein Tab auf Wunsch öffnet, nicht das Wiederherstellen; `scripts/make-test-library.sh` legt eine Testbibliothek mit 500 PDFs an, beschrieben in `docs/app.md` (#16)
+
+### Changed
+
+- `docs/datenkonzept.md`, Abschnitt 10: Felder von `libraries.json` und neue Datei `shelf.json` für Favoriten und „Zuletzt“ je Gerät (#16)
 - `docs/datenkonzept.md`, Abschnitt 6.4: Beobachten ist keine Methode des Dateizugriff-Traits, die Hülle lässt den Kern neu einlesen (#8)
 - `docs/datenkonzept.md` 5.3: Freihand speichert zu den Punkten mit Druck und Zeit eine Breite je Strich (für den Stift geprüft im Stift-Spike, Marker und Füller folgen mit #29) (#9)
 - `scripts/fetch-pdfium.sh` lädt zusätzlich die Linux-Pakete von PDFium und läuft auch unter Linux; `scripts/check.sh`, `setup.sh` und `scripts/test-linux.sh` laden PDFium vor den Tests, `cargo deny` erlaubt die Lizenz ISC und übergeht RUSTSEC-2026-0543 (chrono unmaintained, nur über `pdfium-render`), `annotate-engine` hängt nicht mehr von `annotate-core` ab (#3)

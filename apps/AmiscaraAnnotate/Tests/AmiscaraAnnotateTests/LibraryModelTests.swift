@@ -1,0 +1,263 @@
+import Foundation
+import XCTest
+
+/// Regal im Speicher, wie `CoreShelf` es tut, nur ohne Dateien.
+@MainActor
+final class MemoryShelf: ShelfStore {
+    var records: [ShelfLibrary] = []
+    var favoriteList: [ShelfFavorite] = []
+    var recentList: [ShelfRecent] = []
+
+    func libraries() throws(ShelfFailure) -> [ShelfLibrary] { records }
+
+    func addLibrary(id: String, name: String, path: String, bookmark: Data) throws(ShelfFailure) {
+        if records.contains(where: { $0.path == path }) { throw .alreadyKnown }
+        records.append(ShelfLibrary(id: id, name: name, path: path, bookmark: bookmark))
+    }
+
+    func updateLibrary(id: String, path: String, bookmark: Data) throws(ShelfFailure) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { throw .unknownLibrary }
+        records[index] = ShelfLibrary(id: id, name: records[index].name, path: path, bookmark: bookmark)
+    }
+
+    func removeLibrary(id: String) throws(ShelfFailure) {
+        records.removeAll { $0.id == id }
+        favoriteList.removeAll { $0.library == id }
+    }
+
+    func setFavorite(library: String, path: String, _ favorite: Bool) throws(ShelfFailure) {
+        favoriteList.removeAll { $0.library == library && $0.path == path }
+        if favorite { favoriteList.append(ShelfFavorite(library: library, path: path)) }
+    }
+
+    func favorites() throws(ShelfFailure) -> [ShelfFavorite] { favoriteList }
+
+    func noteOpened(_ recent: ShelfRecent) throws(ShelfFailure) {
+        recentList.removeAll { $0.target == recent.target }
+        recentList.insert(recent, at: 0)
+    }
+
+    func recent() throws(ShelfFailure) -> [ShelfRecent] { recentList }
+
+    func lastOpened(library: String) throws(ShelfFailure) -> [String: UInt64] {
+        var opened: [String: UInt64] = [:]
+        for recent in recentList {
+            if case .library(let id, let path) = recent.target, id == library, opened[path] == nil {
+                opened[path] = recent.openedMs
+            }
+        }
+        return opened
+    }
+}
+
+/// Katalog ohne Kern: PDFs nach Endung, Ordner der ersten Ebene, Sortierung nach Name
+/// bzw. Größe, wie es der Kern für diese einfachen Fälle auch tut.
+struct SimpleCatalog: LibraryCatalog {
+    func documents(_ files: [ScannedFile]) -> [LibraryDocument] {
+        files.filter { $0.path.lowercased().hasSuffix(".pdf") }.map { file in
+            let parts = file.path.split(separator: "/")
+            return LibraryDocument(
+                path: file.path, name: String(parts.last ?? "").replacingOccurrences(of: ".pdf", with: ""),
+                folder: parts.dropLast().joined(separator: "/"), size: file.size,
+                modifiedMs: file.modifiedMs, isLocal: file.isLocal)
+        }
+    }
+
+    func folders(_ documents: [LibraryDocument]) -> [LibraryFolder] {
+        let names = Set(documents.map(\.folder).filter { !$0.isEmpty }).sorted()
+        return names.map { name in
+            LibraryFolder(
+                path: name, name: name, depth: 0,
+                count: documents.filter { $0.folder == name }.count)
+        }
+    }
+
+    func sort(
+        _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
+        lastOpened: [String: UInt64]
+    ) -> [LibraryDocument] {
+        let sorted = documents.sorted {
+            key == .size ? $0.size < $1.size : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        return ascending ? sorted : sorted.reversed()
+    }
+}
+
+@MainActor
+final class LibraryModelTests: XCTestCase {
+    private var root = URL(fileURLWithPath: "/")
+    private var suiteName = ""
+    private var defaults = UserDefaults.standard
+    private var shelf = MemoryShelf()
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LibraryModelTests-\(UUID().uuidString)")
+            .appendingPathComponent("Studium")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        suiteName = "LibraryModelTests-\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        shelf = MemoryShelf()
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
+    }
+
+    private func put(_ path: String, bytes: Int = 1) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x25, count: bytes).write(to: url)
+    }
+
+    private func model() -> LibraryModel {
+        LibraryModel(shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults)
+    }
+
+    /// Wartet, bis die Bibliothek `id` den Zustand `status` hat.
+    private func wait(
+        _ model: LibraryModel, _ id: String, for status: LibraryModel.Status,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        for _ in 0..<200 {
+            if model.entry(id)?.status == status { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Zustand \(String(describing: model.entry(id)?.status)) statt \(status)", file: file, line: line)
+    }
+
+    private func addedLibrary(_ model: LibraryModel) async throws -> String {
+        let id = try XCTUnwrap(model.addLibrary(root))
+        await wait(model, id, for: .ready)
+        return id
+    }
+
+    /// Hinzufügen liest den Ordner ein: Dokumente, Ordner, Sortierung nach Größe.
+    func testAddedLibraryIsScannedAndSorted() async throws {
+        try put("b.pdf", bytes: 30)
+        try put("Statistik/a.pdf", bytes: 10)
+        try put("notizen.txt")
+        let model = model()
+        let id = try await addedLibrary(model)
+        XCTAssertEqual(model.entry(id)?.documents.count, 2)
+        XCTAssertEqual(model.entry(id)?.folders.map(\.path), ["Statistik"])
+        XCTAssertEqual(model.items(for: .library(id)).map(\.name), ["a", "b"])
+        model.sortKey = .size
+        model.sortAscending = false
+        XCTAssertEqual(model.items(for: .library(id)).map(\.name), ["b", "a"])
+        XCTAssertEqual(model.items(for: .folder(id: id, path: "Statistik")).map(\.name), ["a"])
+        // Ansicht und Sortierung stehen in UserDefaults.
+        XCTAssertEqual(defaults.string(forKey: LibraryModel.sortKeyKey), "size")
+        XCTAssertEqual(defaults.object(forKey: LibraryModel.sortAscendingKey) as? Bool, false)
+    }
+
+    /// Derselbe Ordner zweimal: Meldung statt zweiter Bibliothek.
+    func testAddingTheSameFolderTwiceReports() async throws {
+        let model = model()
+        _ = try await addedLibrary(model)
+        XCTAssertNil(model.addLibrary(root))
+        XCTAssertEqual(model.message, ShelfFailure.alreadyKnown.message)
+        XCTAssertEqual(model.libraries.count, 1)
+    }
+
+    /// Ein gelöschter Favorit steht nach dem Einlesen als „Fehlt“ da, öffnet nicht und
+    /// lässt sich entfernen.
+    func testMissingFavoriteShowsAndCanBeRemoved() async throws {
+        try put("a.pdf")
+        try put("b.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let a = try XCTUnwrap(model.items(for: .library(id)).first { $0.name == "a" })
+        model.setFavorite(a, true)
+        XCTAssertEqual(model.items(for: .favorites).map(\.source), [.document(library: id)])
+
+        try FileManager.default.removeItem(at: root.appendingPathComponent("a.pdf"))
+        model.refresh(id)
+        for _ in 0..<200 where model.entry(id)?.documents.count != 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let missing = try XCTUnwrap(model.items(for: .favorites).first)
+        XCTAssertEqual(missing.source, .missing)
+        XCTAssertFalse(missing.isOpenable)
+        XCTAssertNil(model.openableURL(of: missing))
+        XCTAssertEqual(model.message, String(localized: "Die Datei gibt es nicht mehr."))
+
+        model.setFavorite(missing, false)
+        XCTAssertTrue(model.items(for: .favorites).isEmpty)
+    }
+
+    /// Solange eine Bibliothek eingelesen wird, ist ein Favorit „wird eingelesen“, nicht
+    /// „Fehlt“; ist sie nicht erreichbar, „Nicht erreichbar“.
+    func testFavoriteWhileLoadingAndWhenUnreachable() async throws {
+        try put("a.pdf")
+        let first = model()
+        let id = try await addedLibrary(first)
+        let a = try XCTUnwrap(first.items(for: .library(id)).first)
+        first.setFavorite(a, true)
+
+        // Ein neues Modell (wie nach dem Neustart) liest erst noch ein.
+        let restarted = model()
+        XCTAssertEqual(restarted.items(for: .favorites).first?.source, .loading)
+        await wait(restarted, id, for: .ready)
+        XCTAssertEqual(restarted.items(for: .favorites).first?.source, .document(library: id))
+
+        try FileManager.default.removeItem(at: root)
+        restarted.refresh(id)
+        for _ in 0..<200 {
+            if case .unreachable = restarted.entry(id)?.status { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .unreachable = restarted.entry(id)?.status else {
+            return XCTFail("nicht als unerreichbar erkannt: \(String(describing: restarted.entry(id)?.status))")
+        }
+        let item = try XCTUnwrap(restarted.items(for: .favorites).first)
+        XCTAssertEqual(item.source, .unavailable)
+        XCTAssertNil(restarted.openableURL(of: item))
+        XCTAssertEqual(restarted.message, String(localized: "Die Bibliothek ist nicht erreichbar."))
+    }
+
+    /// Favoriten zweier Bibliotheken sortieren gemeinsam, fehlende stehen hinten.
+    func testFavoritesSortAcrossLibrariesWithMissingLast() async throws {
+        try put("Kapitel 10.pdf")
+        try put("Kapitel 2.pdf")
+        let other = root.deletingLastPathComponent().appendingPathComponent("Arbeit")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data([0x25]).write(to: other.appendingPathComponent("Bericht.pdf"))
+        let model = model()
+        let id = try await addedLibrary(model)
+        let otherID = try XCTUnwrap(model.addLibrary(other))
+        await wait(model, otherID, for: .ready)
+        for item in model.items(for: .library(id)) + model.items(for: .library(otherID)) {
+            model.setFavorite(item, true)
+        }
+        try shelf.setFavorite(library: id, path: "weg.pdf", true)
+        model.refreshAll()
+        XCTAssertEqual(
+            model.items(for: .favorites).map(\.name), ["Bericht", "Kapitel 2", "Kapitel 10", "weg"])
+        XCTAssertEqual(model.items(for: .favorites).last?.source, .missing)
+    }
+
+    /// Eine geöffnete Datei aus einer Bibliothek kommt als deren Dokument in „Zuletzt“.
+    func testOpenedFileOfALibraryIsNotedAsItsDocument() async throws {
+        try put("Statistik/a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        model.noteOpened(file: root.appendingPathComponent("Statistik/a.pdf"))
+        guard case .library(let library, let path) = shelf.recentList.first?.target else {
+            return XCTFail("kein Eintrag der Bibliothek: \(shelf.recentList)")
+        }
+        XCTAssertEqual(library, id)
+        XCTAssertEqual(path, "Statistik/a.pdf")
+        XCTAssertEqual(model.items(for: .recent).map(\.name), ["a"])
+        XCTAssertGreaterThan(model.items(for: .recent).first?.lastOpenedMs ?? 0, 0)
+    }
+
+    /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.
+    func testShelfFailureIsReported() {
+        let model = LibraryModel(shelf: .failure(.newerFormat), catalog: SimpleCatalog(), defaults: defaults)
+        XCTAssertEqual(model.shelfError, ShelfFailure.newerFormat.message)
+        XCTAssertFalse(model.hasLibraries)
+    }
+}
