@@ -91,14 +91,16 @@ final class FolderWatcher: FolderWatching, @unchecked Sendable {
             guard let info else { return }
             Unmanaged<ChangeSink>.fromOpaque(info).takeUnretainedValue().fire()
         }
-        // Mit aufgelösten Symlinks, denn die Ereignisse tragen den echten Pfad.
+        // Mit aufgelösten Symlinks, denn die Ereignisse tragen den echten Pfad. `WatchRoot`
+        // meldet auch, wenn der Ordner selbst umbenannt oder verschoben wird.
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
         guard
             let stream = FSEventStreamCreate(
                 kCFAllocatorDefault, callback, &context, [path] as CFArray,
                 FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
                 FSEventStreamCreateFlags(
-                    kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes))
+                    kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
+                        | kFSEventStreamCreateFlagWatchRoot))
         else {
             log.error("Kein Dateibeobachter für den Ordner")
             return nil
