@@ -111,8 +111,8 @@ impl LibraryStore {
     /// time of every other device, live documents with the same hash at the same path are
     /// joined (`alias` to the smaller id, [`Refreshed::joined`]), and every object of the types with a trash that lies
     /// there for [`TRASH_DAYS`] is deleted for good (`purge`). Every device does that,
-    /// so the time limit does not hang on the device that deleted. Deleting for good
-    /// waits while a log is evicted or cannot be read ([`Refreshed::evicted`],
+    /// so the time limit does not hang on the device that deleted. Joining and deleting
+    /// for good wait while a log is evicted or cannot be read ([`Refreshed::evicted`],
     /// [`Refreshed::unreadable`]): a `restore` of another device in it would otherwise be
     /// overtaken by a `purge` that cannot be taken back.
     ///
@@ -129,12 +129,14 @@ impl LibraryStore {
         for latest in result.latest.values() {
             self.log.observe(latest)?;
         }
-        let (joined, join_error) = self.join_documents();
-        result.joined = joined;
-        result.join_error = join_error;
+        // Like deleting for good, joining waits while a log is missing: a `patch` of the
+        // path in it could part two documents, and an `alias` cannot be taken back.
         if !result.evicted.is_empty() || !result.unreadable.is_empty() {
             return Ok(result);
         }
+        let (joined, join_error) = self.join_documents();
+        result.joined = joined;
+        result.join_error = join_error;
         let cutoff = self.clock.now_ms().saturating_sub(TRASH_MS);
         let expired = self.lock()?.expired(cutoff)?;
         for entry in expired {

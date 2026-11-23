@@ -59,8 +59,12 @@ pub(crate) fn file_id(document: &PdfDocument<'_>) -> Option<Vec<u8>> {
 }
 
 /// The text under `key` in the info dictionary, `None` if the PDF has none, it is empty,
-/// or it is no valid UTF-16.
+/// or it is no valid UTF-16. A key with a zero byte names no entry.
 pub(crate) fn info_text(document: &PdfDocument<'_>, key: &str) -> Option<String> {
+    // `pdfium-render` turns the key into a C string and panics on a zero byte.
+    if key.contains('\0') {
+        return None;
+    }
     let bindings = document.bindings();
     let handle = bindings.get_handle_from_document(document);
     // SAFETY: `handle` belongs to the borrowed, open `document`. A null buffer of length 0

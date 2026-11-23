@@ -12,7 +12,8 @@
 //! Live documents also stand in the table `documents` with their known versions in
 //! `doc_versions`, so that recognizing a file (#25) needs no pass over all objects. A
 //! document that points to a smaller id (`alias`) forms a group with it; queries of a
-//! document ask the whole group ([`LocalState::canonical`], [`LocalState::group`]).
+//! document ask the whole group ([`LocalState::root`], [`LocalState::group`]); the id that
+//! counts is its smallest live document ([`LocalState::canonical`]).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -875,7 +876,7 @@ impl LocalState {
     ///
     /// [`StoreError::Cache`].
     pub fn annotations(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
-        let root = self.canonical(doc)?;
+        let root = self.root(doc)?;
         self.states(
             &format!(
                 "{GROUP} SELECT state FROM objects
@@ -893,7 +894,7 @@ impl LocalState {
     ///
     /// [`StoreError::Cache`].
     pub fn anchors(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
-        let root = self.canonical(doc)?;
+        let root = self.root(doc)?;
         self.states(
             &format!(
                 "{GROUP} SELECT a.state FROM objects a
@@ -912,7 +913,7 @@ impl LocalState {
     ///
     /// [`StoreError::Cache`].
     pub fn find_by_pdf_nm(&self, doc: ObjectId, nm: &str) -> Result<Vec<ObjectState>, StoreError> {
-        let root = self.canonical(doc)?;
+        let root = self.root(doc)?;
         self.states(
             &format!(
                 "{GROUP} SELECT state FROM objects
@@ -931,17 +932,39 @@ impl LocalState {
     ///
     /// [`StoreError::Cache`].
     pub fn trash(&self, doc: Option<ObjectId>) -> Result<Vec<TrashEntry>, StoreError> {
-        let root = doc.map(|doc| self.canonical(doc)).transpose()?;
+        let root = doc.map(|doc| self.root(doc)).transpose()?;
         self.trash_where(root, None)
     }
 
-    /// The document id that counts for `doc`: following `alias` as long as the table
-    /// `documents` names one. `doc` itself if it points nowhere or is no live document.
+    /// The document id that counts for `doc`: the root of its group ([`Self::root`]) if it
+    /// is a live document, else the smallest live document of the group (the root went to
+    /// the trash), else `doc` itself.
     ///
     /// # Errors
     ///
     /// [`StoreError::Cache`].
     pub fn canonical(&self, doc: ObjectId) -> Result<ObjectId, StoreError> {
+        let root = self.root(doc)?;
+        if self.document(root)?.is_some() {
+            return Ok(root);
+        }
+        // Every member of the group but the root has a row in `documents`, so it is live.
+        Ok(self
+            .group(root)?
+            .into_iter()
+            .find(|id| *id != root)
+            .unwrap_or(doc))
+    }
+
+    /// The root of the group of `doc`: following `alias` as long as the table `documents`
+    /// names one, also to a document that is no longer live. `doc` itself if it points
+    /// nowhere or is no live document. Groups and the joining of two ids (`alias`) go by
+    /// the root, so every device ends with the same groups.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn root(&self, doc: ObjectId) -> Result<ObjectId, StoreError> {
         let mut current = doc;
         // Every step goes to a smaller id, so the chain ends; the set guards a broken cache.
         let mut seen = HashSet::new();
@@ -962,8 +985,8 @@ impl LocalState {
         Ok(current)
     }
 
-    /// The documents of the group whose id that counts is `root`: `root` and every live
-    /// document that points to it, also through others, ordered by id.
+    /// The documents of the group with the root `root` ([`Self::root`]): `root` and every
+    /// live document that points to it, also through others, ordered by id.
     ///
     /// # Errors
     ///

@@ -13,7 +13,7 @@ use std::fmt;
 
 use annotate_engine::{JobError, Priority, RenderWorker};
 use annotate_model::document::hex;
-use annotate_model::{EMBEDDED_ID_KEY, ObjectId};
+use annotate_model::{EMBEDDED_ID_KEY, MAX_PDF_ID_BYTES, ObjectId};
 use annotate_store::{
     DocumentFacts, FINGERPRINT_PAGES, LibraryStore, Recognition, StoreError, sha256_hex,
     text_fingerprint,
@@ -76,7 +76,8 @@ impl From<StoreError> for DocumentError {
 /// the engine of `worker` at [`Priority::Background`].
 ///
 /// The embedded id counts only as `urn:uuid:` with a UUID; any other text in
-/// `/AmiscaraDocID` is ignored.
+/// `/AmiscaraDocID` is ignored. A PDF id longer than [`MAX_PDF_ID_BYTES`] counts as
+/// missing, as the format takes no longer one.
 ///
 /// # Errors
 ///
@@ -110,6 +111,7 @@ pub fn document_facts(
         let pdfid = worker
             .file_id(doc, Priority::Background)
             .wait()?
+            .filter(|bytes| bytes.len() <= MAX_PDF_ID_BYTES)
             .map(|bytes| hex(&bytes));
         let embedded = worker
             .info_text(doc, EMBEDDED_ID_KEY, Priority::Background)
@@ -291,10 +293,11 @@ mod tests {
         assert_eq!(facts.fingerprint, text_fingerprint(&texts));
         assert!(facts.fingerprint.is_some());
 
-        // No ids, an embedded text that is no document id, too little text.
+        // A PDF id longer than the format takes, an embedded text that is no document id,
+        // too little text.
         fs::write(
             root.join("kurz.pdf"),
-            text_pdf_with(&["Kurz"], None, Some("irgendwas")),
+            text_pdf_with(&["Kurz"], Some(&[1; 300]), Some("irgendwas")),
         )?;
         let facts = session.document_facts(&files, "kurz.pdf")?;
         assert_eq!(

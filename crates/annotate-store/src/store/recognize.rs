@@ -22,18 +22,27 @@ use crate::files::FileEntry;
 use crate::log::{Change, StoreError};
 use crate::state::{DocumentRow, LocalState};
 
-/// Matching documents by the id that counts, each with its matching rows.
+/// Matching documents by the root of their group ([`LocalState::root`]), each with its
+/// matching rows.
 type Groups<'a> = BTreeMap<ObjectId, Vec<&'a DocumentRow>>;
 
 fn groups<'a>(state: &LocalState, rows: &'a [DocumentRow]) -> Result<Groups<'a>, StoreError> {
     let mut groups: Groups<'a> = BTreeMap::new();
     for row in rows {
-        groups
-            .entry(state.canonical(row.id)?)
-            .or_default()
-            .push(row);
+        groups.entry(state.root(row.id)?).or_default().push(row);
     }
     Ok(groups)
+}
+
+/// The ids that count of several groups, ordered and each once.
+fn candidates(state: &LocalState, found: Groups<'_>) -> Result<Recognition, StoreError> {
+    let mut candidates = Vec::new();
+    for root in found.into_keys() {
+        candidates.push(state.canonical(root)?);
+    }
+    candidates.sort();
+    candidates.dedup();
+    Ok(Recognition::Ambiguous { candidates })
 }
 
 fn new_id() -> ObjectId {
@@ -87,18 +96,23 @@ impl LibraryStore {
         let here = normalize_path(&facts.path);
         let present = listed(listing);
 
+        let by_hash = state.documents_with_hash(&facts.sha256)?;
         if let Some(embedded) = facts.embedded {
-            let root = state.canonical(embedded)?;
+            let root = state.root(embedded)?;
             let mut rows = Vec::new();
             for id in state.group(root)? {
                 rows.extend(state.document(id)?);
             }
-            if !rows.is_empty() {
+            // A document of its own at this path with this hash (a copy taken over, or a
+            // second registration of the embedded id) is this file, not the embedded one.
+            let own = !rows.iter().any(|row| row.path_nfc == here)
+                && by_hash.iter().any(|row| row.path_nfc == here);
+            if !rows.is_empty() && !own {
                 let known = rows.iter().any(|row| row.knows(&facts.sha256));
                 return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
             }
         }
-        let rows = state.documents_with_hash(&facts.sha256)?;
+        let rows = by_hash;
         if !rows.is_empty() {
             return self.sure_hit(&mut state, facts, &here, &present, &rows, true);
         }
@@ -106,7 +120,7 @@ impl LibraryStore {
             let rows = state.documents_with_pdfid(pdfid)?;
             let found = groups(&state, &rows)?;
             if found.len() == 1 {
-                return Ok(weak_hit(&found, &here, &present));
+                return weak_hit(&state, &found, &here, &present);
             }
             if found.len() > 1 {
                 // A template: the PDF id alone does not count, the fingerprint may decide.
@@ -119,23 +133,19 @@ impl LibraryStore {
                     .collect();
                 let decided = groups(&state, &fitting)?;
                 if decided.len() == 1 {
-                    return Ok(weak_hit(&decided, &here, &present));
+                    return weak_hit(&state, &decided, &here, &present);
                 }
-                return Ok(Recognition::Ambiguous {
-                    candidates: found.into_keys().collect(),
-                });
+                return candidates(&state, found);
             }
         }
         if let Some(fingerprint) = &facts.fingerprint {
             let rows = state.documents_with_fingerprint(fingerprint)?;
             let found = groups(&state, &rows)?;
             if found.len() == 1 {
-                return Ok(weak_hit(&found, &here, &present));
+                return weak_hit(&state, &found, &here, &present);
             }
             if found.len() > 1 {
-                return Ok(Recognition::Ambiguous {
-                    candidates: found.into_keys().collect(),
-                });
+                return candidates(&state, found);
             }
         }
         Ok(Recognition::Unknown)
@@ -154,10 +164,11 @@ impl LibraryStore {
         let found = groups(state, rows)?;
         for (root, members) in &found {
             if members.iter().any(|row| row.path_nfc == here) {
+                let doc = state.canonical(*root)?;
                 return Ok(if known {
-                    Recognition::Known { doc: *root }
+                    Recognition::Known { doc }
                 } else {
-                    Recognition::NewVersion { doc: *root }
+                    Recognition::NewVersion { doc }
                 });
             }
         }
@@ -166,31 +177,45 @@ impl LibraryStore {
             .iter()
             .find(|(_, members)| members.iter().all(|row| !present.contains(&row.path_nfc)));
         let Some((root, members)) = moved else {
-            let original = found
+            let root = found
                 .keys()
                 .next()
                 .copied()
                 .ok_or_else(|| StoreError::Cache("a hit without a document".into()))?;
-            return Ok(Recognition::Copy { original });
+            return Ok(Recognition::Copy {
+                original: state.canonical(root)?,
+            });
         };
-        // The path goes to the document that counts if it is live, else to the hit.
-        let target = match state.document(*root)? {
-            Some(row) => row,
-            None => (*members[0]).clone(),
+        let doc = state.canonical(*root)?;
+        let from = match state.document(doc)? {
+            Some(row) => row.path,
+            None => members[0].path.clone(),
         };
-        let mut data = Map::new();
-        data.insert("path".into(), Value::from(facts.path.clone()));
-        if known && target.sha256 != facts.sha256 {
-            data.insert("sha256".into(), Value::from(facts.sha256.clone()));
-            data.insert("size".into(), Value::from(facts.size));
-        }
-        let written = self.write_locked(state, patch(target.id, data))?;
-        if let Some(err) = written.cache_error {
-            return Err(err);
+        // Every live document of the group gets the new path, so no old path of the group
+        // stays behind to be taken for this file later.
+        for id in state.group(*root)? {
+            let Some(row) = state.document(id)? else {
+                continue;
+            };
+            let mut data = Map::new();
+            if row.path_nfc != here {
+                data.insert("path".into(), Value::from(facts.path.clone()));
+            }
+            if known && row.sha256 != facts.sha256 {
+                data.insert("sha256".into(), Value::from(facts.sha256.clone()));
+                data.insert("size".into(), Value::from(facts.size));
+            }
+            if data.is_empty() {
+                continue;
+            }
+            let written = self.write_locked(state, patch(row.id, data))?;
+            if let Some(err) = written.cache_error {
+                return Err(err);
+            }
         }
         Ok(Recognition::Moved {
-            doc: *root,
-            from: target.path,
+            doc,
+            from,
             new_version: !known,
         })
     }
@@ -262,9 +287,8 @@ impl LibraryStore {
         facts: &DocumentFacts,
     ) -> Result<ObjectId, StoreError> {
         let mut state = self.lock()?;
-        let root = state.canonical(original)?;
-        let annotations = state.annotations(root)?;
-        let anchors = state.anchors(root)?;
+        let annotations = state.annotations(original)?;
+        let anchors = state.anchors(original)?;
         let id = new_id();
         self.put_document(&mut state, id, facts)?;
         let mut copied: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
@@ -364,9 +388,10 @@ impl LibraryStore {
             if members.iter().any(|row| present.contains(&row.path_nfc)) {
                 continue;
             }
+            let doc = state.canonical(root)?;
             let main = members
                 .iter()
-                .find(|row| row.id == root)
+                .find(|row| row.id == doc)
                 .unwrap_or(&members[0]);
             let mut candidates: Vec<String> = listing
                 .iter()
@@ -380,7 +405,7 @@ impl LibraryStore {
                 .collect();
             candidates.sort();
             missing.push(MissingDocument {
-                doc: root,
+                doc,
                 path: main.path.clone(),
                 candidates,
             });
@@ -410,7 +435,7 @@ impl LibraryStore {
         for ids in state.same_files()? {
             let mut roots: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
             for id in &ids {
-                roots.entry(state.canonical(*id)?).or_insert(*id);
+                roots.entry(state.root(*id)?).or_insert(*id);
             }
             let mut sorted = roots.into_iter();
             let (Some((smallest, _)), Some((larger, member))) = (sorted.next(), sorted.next_back())
@@ -430,7 +455,7 @@ impl LibraryStore {
             if let Some(err) = written.cache_error {
                 return Err(err);
             }
-            if state.canonical(target)? != smallest {
+            if state.root(target)? != smallest {
                 return Err(StoreError::Cache(format!(
                     "document {target} does not point to {smallest}"
                 )));
@@ -443,17 +468,23 @@ impl LibraryStore {
 
 /// A hit by PDF id or fingerprint, with exactly one group: a new version, or a copy if the
 /// document still lies at a path that is not this one.
-fn weak_hit(found: &Groups<'_>, here: &str, present: &HashSet<String>) -> Recognition {
+fn weak_hit(
+    state: &LocalState,
+    found: &Groups<'_>,
+    here: &str,
+    present: &HashSet<String>,
+) -> Result<Recognition, StoreError> {
     let Some((root, members)) = found.iter().next() else {
-        return Recognition::Unknown;
+        return Ok(Recognition::Unknown);
     };
+    let doc = state.canonical(*root)?;
     let elsewhere = !members.iter().any(|row| row.path_nfc == here)
         && members.iter().any(|row| present.contains(&row.path_nfc));
-    if elsewhere {
-        Recognition::Copy { original: *root }
+    Ok(if elsewhere {
+        Recognition::Copy { original: doc }
     } else {
-        Recognition::NewVersion { doc: *root }
-    }
+        Recognition::NewVersion { doc }
+    })
 }
 
 #[cfg(test)]

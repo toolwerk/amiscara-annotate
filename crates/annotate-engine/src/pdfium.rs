@@ -996,6 +996,7 @@ mod tests {
         // UTF-16 text with a byte order mark.
         assert_eq!(engine.info_text(id, "Title")?.as_deref(), Some("Über"));
         assert_eq!(engine.info_text(id, "Author")?, None);
+        assert_eq!(engine.info_text(id, "Amiscara\0DocID")?, None);
         engine.close(id)?;
 
         // Without `/ID` and without an info dictionary.

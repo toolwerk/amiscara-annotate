@@ -406,7 +406,8 @@ fn the_embedded_id_finds_the_document_first() {
     // A second registration with the same embedded id gets an id of its own.
     let mut other = facts("x.pdf", SHA3);
     other.embedded = Some(id(EMBEDDED));
-    assert_ne!(store.register(&other).expect("second"), doc);
+    let second = store.register(&other).expect("second");
+    assert_ne!(second, doc);
 
     // Changed by another program and moved: found by the embedded id, a new version.
     let mut changed = embedded.clone();
@@ -435,6 +436,13 @@ fn the_embedded_id_finds_the_document_first() {
     assert_eq!(
         store.recognize(&same, &listing(&["b.pdf"])).expect("known"),
         Recognition::Known { doc }
+    );
+    // The second registration is known as itself at its path.
+    assert_eq!(
+        store
+            .recognize(&other, &listing(&["b.pdf", "x.pdf"]))
+            .expect("own"),
+        Recognition::Known { doc: second }
     );
     // An embedded id the library does not know: the other steps decide.
     let mut foreign = facts("f.pdf", SHA3);
@@ -601,4 +609,139 @@ fn a_document_in_the_trash_is_neither_recognized_nor_missing() {
         .restore(ObjectType::Document, doc, None)
         .expect("restore");
     assert_eq!(path_of(&store, doc), "a.pdf");
+}
+
+/// A store with its own document at `Skript.pdf` and the same file taken up offline by
+/// device 2 under the smaller id it returns.
+fn joined_pair(setup: &Setup, store: &LibraryStore) -> (ObjectId, ObjectId) {
+    let own = store.register(&facts("Skript.pdf", SHA)).expect("register");
+    let other = id("urn:uuid:01937c1d-0000-7000-8000-000000000001");
+    Writer::new(2).write(
+        &*setup.files,
+        Change {
+            op: Op::Put,
+            t: ObjectType::Document,
+            id: other,
+            doc: None,
+            base: None,
+            data: Some(object(json!({ "path": "Skript.pdf", "sha256": SHA, "size": 4096, "pages": 3, "versions": [SHA] }))),
+        },
+        NOV + 10,
+    );
+    (own, other)
+}
+
+#[test]
+fn joining_waits_while_a_log_is_missing() {
+    let setup = Setup::new("doc-join-wait");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    // A third device's log is evicted: it could hold a new path of one of them.
+    let third = Writer::new(3).write(
+        &*setup.files,
+        Change {
+            op: Op::Del,
+            t: ObjectType::Annotation,
+            id: id("urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e77"),
+            doc: Some(own),
+            base: None,
+            data: None,
+        },
+        NOV + 11,
+    );
+    let path = log_path(third.hlc.device, &month_of(NOV + 11));
+    setup.files.set_state(&path, FileState::NotDownloaded);
+    let refreshed = store.refresh().expect("refresh");
+    assert_eq!(refreshed.evicted, std::slice::from_ref(&path));
+    assert_eq!(refreshed.joined, 0);
+    assert_eq!(store.canonical(own).expect("canonical"), own);
+    setup.files.set_state(&path, FileState::Local);
+    assert_eq!(store.refresh().expect("refresh").joined, 1);
+    assert_eq!(store.canonical(own).expect("canonical"), other);
+}
+
+#[test]
+fn a_move_reaches_every_document_of_the_group() {
+    let setup = Setup::new("doc-join-move");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    assert_eq!(store.refresh().expect("refresh").joined, 1);
+    let found = store
+        .recognize(&facts("Neu/Skript.pdf", SHA), &listing(&["Neu/Skript.pdf"]))
+        .expect("moved");
+    assert_eq!(
+        found,
+        Recognition::Moved {
+            doc: other,
+            from: "Skript.pdf".into(),
+            new_version: false
+        }
+    );
+    assert_eq!(path_of(&store, own), "Neu/Skript.pdf");
+    assert_eq!(path_of(&store, other), "Neu/Skript.pdf");
+    // A copy put back at the old path is a copy, not the moved document.
+    assert_eq!(
+        store
+            .recognize(
+                &facts("Skript.pdf", SHA),
+                &listing(&["Neu/Skript.pdf", "Skript.pdf"])
+            )
+            .expect("copy"),
+        Recognition::Copy { original: other }
+    );
+}
+
+#[test]
+fn the_id_that_counts_is_live_when_the_smaller_one_went_to_the_trash() {
+    let setup = Setup::new("doc-join-trash");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    let annotation = annotate(&store, own, 1);
+    assert_eq!(store.refresh().expect("refresh").joined, 1);
+    store
+        .delete(ObjectType::Document, other, None)
+        .expect("delete");
+    assert_eq!(store.canonical(own).expect("canonical"), own);
+    assert_eq!(store.canonical(other).expect("canonical"), own);
+    assert_eq!(
+        store
+            .recognize(&facts("Skript.pdf", SHA), &listing(&["Skript.pdf"]))
+            .expect("known"),
+        Recognition::Known { doc: own }
+    );
+    let missing = store.missing(&[]).expect("missing");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].doc, own);
+    assert_eq!(
+        store.annotations(own).expect("annotations")[0].id(),
+        annotation
+    );
+    // Nothing to join any more: the group still has its root.
+    assert_eq!(store.refresh().expect("again").joined, 0);
+}
+
+#[test]
+fn a_file_of_its_own_with_an_embedded_id_of_another_is_known_as_itself() {
+    let setup = Setup::new("doc-embedded-own");
+    let store = setup.open();
+    let mut original = facts("a.pdf", SHA);
+    original.embedded = Some(id(EMBEDDED));
+    let doc = store.register(&original).expect("register");
+    // The copy carries the same embedded id and is taken over as a document of its own.
+    let mut copy = original.clone();
+    copy.path = "x.pdf".into();
+    let both = listing(&["a.pdf", "x.pdf"]);
+    assert_eq!(
+        store.recognize(&copy, &both).expect("copy"),
+        Recognition::Copy { original: doc }
+    );
+    let adopted = store.adopt_copy(doc, &copy).expect("adopt");
+    assert_eq!(
+        store.recognize(&copy, &both).expect("own"),
+        Recognition::Known { doc: adopted }
+    );
+    assert_eq!(
+        store.recognize(&original, &both).expect("original"),
+        Recognition::Known { doc }
+    );
 }
