@@ -77,8 +77,11 @@ struct ContentView: View {
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
                 onUserZoom: { zoom in model.userZoomed(zoom) },
                 onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
-                onLinkTap: { page, point, tolerance in
-                    Task { await model.linkTapped(page: page, point: point, tolerance: tolerance) }
+                onLinkTap: { page, point, tolerance, generation in
+                    Task {
+                        await model.linkTapped(
+                            page: page, point: point, tolerance: tolerance, generation: generation)
+                    }
                 }
             )
             .ignoresSafeArea(edges: .bottom)

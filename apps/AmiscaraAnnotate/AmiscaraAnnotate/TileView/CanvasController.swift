@@ -43,6 +43,8 @@ final class CanvasController {
     private(set) var history = NavigationHistory()
     /// Id des zuletzt ausgeführten oder übergangenen Auftrags.
     private var lastNavigation: Int?
+    /// Zählt, wie oft sich der Ausschnitt bewegt hat (Ursprung, nicht Größe).
+    private(set) var viewGeneration = 0
 
     /// Ergebnis neuer Einstellungen für die Scroll-Ansicht.
     enum Change {
@@ -161,6 +163,7 @@ final class CanvasController {
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         guard let layout else { return }
+        if self.visible?.origin != visible.origin { viewGeneration += 1 }
         self.visible = visible
         if !isPaged, let current = layout.currentRow(visible: visible), current != row {
             if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
@@ -200,7 +203,10 @@ final class CanvasController {
         guard navigation.id != lastNavigation else { return nil }
         lastNavigation = navigation.id
         switch navigation.action {
-        case .follow(let target): return follow(target)
+        case .follow(let target, let generation):
+            // Seit dem Klick weitergescrollt: der Sprung kommt zu spät.
+            if let generation, generation != viewGeneration { return nil }
+            return follow(target)
         case .back: return goBack()
         case .forward: return goForward()
         }

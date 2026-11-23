@@ -15,8 +15,9 @@ struct CanvasLocation: Equatable, Sendable {
 /// einmal ausführt, auch wenn SwiftUI sie mehrmals mit demselben Stand aktualisiert.
 struct CanvasNavigation: Equatable, Sendable {
     enum Action: Equatable, Sendable {
-        /// Einem Link an die Stelle folgen.
-        case follow(CanvasLocation)
+        /// Einem Link an die Stelle folgen. `generation` ist `CanvasController.viewGeneration`
+        /// beim Klick: hat sich die Ansicht seitdem bewegt, entfällt der Sprung.
+        case follow(CanvasLocation, generation: Int? = nil)
         case back
         case forward
     }

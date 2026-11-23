@@ -97,14 +97,15 @@ final class DocumentModel {
 
     /// Klick oder Tippen an `point` der Seite `page`: ein Link im Dokument springt, eine
     /// Webadresse wartet auf die Rückfrage. Ist inzwischen ein anderes Dokument offen,
-    /// gilt der Klick nicht.
-    func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat) async {
+    /// gilt der Klick nicht; hat sich die Ansicht seit dem Klick bewegt (`generation`),
+    /// verwirft die Kachelansicht den Sprung.
+    func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat, generation: Int) async {
         guard let document else { return }
         let link = await document.link(page: page, at: point, tolerance: tolerance)
         guard document === self.document, let link else { return }
         switch link {
         case .page(let page, let left, let top):
-            navigate(.follow(CanvasLocation(page: page, left: left, top: top)))
+            navigate(.follow(CanvasLocation(page: page, left: left, top: top), generation: generation))
         case .web(let url):
             pendingURL = url
         }

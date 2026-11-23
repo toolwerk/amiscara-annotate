@@ -204,6 +204,17 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertNil(controller.perform(back))
         XCTAssertTrue(controller.history.canGoBack)
 
+        // Ein Sprung, nach dessen Klick die Ansicht weitergescrollt ist, entfällt.
+        let generation = controller.viewGeneration
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 5), liveZoom: false)
+        let late = CanvasNavigation(
+            id: 3, action: .follow(CanvasLocation(page: 8), generation: generation))
+        XCTAssertNil(controller.perform(late))
+        let current = CanvasNavigation(
+            id: 4, action: .follow(CanvasLocation(page: 8), generation: controller.viewGeneration))
+        XCTAssertEqual(controller.perform(current), CanvasLocation(page: 8))
+        XCTAssertEqual(controller.history.backStack.count, 2)
+
         XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 3), settings: ViewSettings()))
         XCTAssertFalse(controller.history.canGoBack)
         XCTAssertNil(controller.goBack())
