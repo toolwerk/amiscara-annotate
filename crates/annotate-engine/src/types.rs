@@ -101,3 +101,47 @@ pub struct SearchHit {
     /// Boxes covering the match, one per line or text run.
     pub rects: Vec<Rect>,
 }
+
+/// Where a link leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTarget {
+    /// A place in the same document. `left` and `top` are the point of the target page that
+    /// belongs at the top left of the view, in points of the displayed page; `None` keeps
+    /// that axis of the view as it is.
+    Page {
+        page: u32,
+        left: Option<f32>,
+        top: Option<f32>,
+    },
+    /// An address outside the document, as written in the PDF.
+    Uri(String),
+}
+
+/// A link on a page: the area to click, in points of the displayed page, and its target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLink {
+    pub rect: Rect,
+    pub target: LinkTarget,
+}
+
+/// One entry of the document outline (the bookmarks of the PDF), in reading order.
+///
+/// The outline is a tree; [`crate::PdfEngine::outline`] lists it flat, depth first, with the
+/// depth in `level` (0 for the top entries). A child directly follows its parent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineEntry {
+    /// Title of the entry, empty if the PDF has none.
+    pub title: String,
+    /// Depth in the tree, 0 for the top entries.
+    pub level: u32,
+    /// Where the entry leads, `None` if it has no target in this document.
+    pub target: Option<OutlineTarget>,
+}
+
+/// Target of an outline entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineTarget {
+    pub page: u32,
+    /// Top edge of the target in points of the displayed page, `None` for the top of the page.
+    pub top: Option<f32>,
+}

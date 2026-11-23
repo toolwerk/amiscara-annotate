@@ -578,4 +578,36 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertFalse(layer.showsPreview(page: 3))
         XCTAssertTrue(layer.showsCurrentPreview(page: 4))
     }
+
+    /// Ansicht und Miniaturen teilen die Warteschlange: eine laufende Miniatur rendert zu
+    /// Ende, danach kommen erst alle Vorschauen und Kacheln der Ansicht, dann die übrigen
+    /// Miniaturen; jedes Ergebnis geht an die Quelle seines Auftrags.
+    func testThumbnailsWaitForTheView() async {
+        let renderer = FakeRenderer(pages: 10)
+        let queue = TileRenderQueue()
+        let layer = TiledDocumentLayer(queue: queue)
+        let thumbnails = ThumbnailStore(queue: queue)
+        layer.setDocument(renderer)
+        thumbnails.setDocument(renderer)
+        let thumbnailScale = Double(
+            TileLayout.previewScale(pageSize: renderer.pageSizes[0], longEdge: ThumbnailStore.longEdge))
+
+        await renderer.hold()
+        for page in 0..<3 { thumbnails.request(page) }
+        await waitFor { await renderer.waitingCount == 1 }
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await renderer.release()
+        await waitUntilIdle(layer)
+
+        let calls = await renderer.calls
+        let isThumbnail = calls.map { $0.scale == thumbnailScale }
+        XCTAssertEqual(isThumbnail.filter { $0 }.count, 3)
+        XCTAssertEqual(isThumbnail.first, true)
+        // Nach der ersten Miniatur erst alles der Ansicht, dann die Miniaturen.
+        let view = isThumbnail.dropFirst().prefix { !$0 }
+        XCTAssertEqual(view.count, calls.count - 3)
+        XCTAssertEqual(Set(thumbnails.images.keys), [0, 1, 2])
+        XCTAssertEqual(layer.renderedTiles, Set(layout.wantedTiles(visible: visible, renderScale: 1).map(\.key)))
+    }
 }

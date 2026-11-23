@@ -1,16 +1,76 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "%@ · S. %lld" : {
+
+    },
+    "Datei nicht gefunden: %@" : {
+
+    },
+    "Fenster schließen" : {
+
+    },
+    "Hälfte schließen" : {
+
+    },
+    "Nächster Tab" : {
+
+    },
+    "Nebeneinander" : {
+
+    },
+    "Neuer Tab" : {
+
+    },
+    "Neuer Tab (⌘T)" : {
+
+    },
+    "PDF in dieser Hälfte öffnen" : {
+
+    },
+    "Tab in neuem Fenster" : {
+
+    },
+    "Tab schließen" : {
+
+    },
+    "Teilen" : {
+
+    },
+    "Teilung aufheben" : {
+
+    },
+    "Untereinander" : {
+
+    },
+    "Voriger Tab" : {
+
+    },
+    "„%@“ ist geschützt" : {
+
+    },
+    "Abbrechen" : {
+
+    },
     "Amiscara Annotate" : {
       "shouldTranslate" : false
     },
     "Darstellung" : {
 
     },
+    "Das Inhaltsverzeichnis lässt sich nicht lesen." : {
+
+    },
+    "Das PDF ist mit einem Passwort geschützt." : {
+
+    },
     "Das PDF lässt sich nicht öffnen" : {
 
     },
     "Das PDF lässt sich nicht öffnen: %@" : {
+
+    },
+    "Das Passwort ist falsch. Versuche es noch einmal." : {
 
     },
     "Deckblatt einzeln" : {
@@ -43,10 +103,31 @@
     "Ganze Seite" : {
 
     },
+    "Gehe zu" : {
+
+    },
+    "Gib das Passwort ein, um das PDF zu öffnen." : {
+
+    },
     "Hell" : {
 
     },
+    "Inhalt" : {
+
+    },
+    "Inhalt nicht lesbar" : {
+
+    },
+    "Kein Inhaltsverzeichnis" : {
+
+    },
     "Kein PDF geöffnet" : {
+
+    },
+    "Link öffnen?" : {
+
+    },
+    "Miniaturen" : {
 
     },
     "Nacht" : {
@@ -61,7 +142,13 @@
     "Öffnen" : {
 
     },
+    "Öffnen und merken" : {
+
+    },
     "Öffnen…" : {
+
+    },
+    "Ohne Titel" : {
 
     },
     "Originalgröße" : {
@@ -76,13 +163,19 @@
     "PDF-Engine nicht verfügbar" : {
 
     },
-    "PDFs mit Passwort werden noch nicht unterstützt." : {
+    "Passwort" : {
+
+    },
+    "Seite %lld" : {
 
     },
     "Seite %lld von %lld · %lld %%" : {
 
     },
     "Seitenbreite" : {
+
+    },
+    "Seitenleiste" : {
 
     },
     "Sepia" : {
@@ -94,7 +187,19 @@
     "Verkleinern" : {
 
     },
+    "Vorwärts" : {
+
+    },
+    "Vorwärts (⌘])" : {
+
+    },
     "Wie System" : {
+
+    },
+    "Zurück" : {
+
+    },
+    "Zurück (⌘[)" : {
 
     }
   },

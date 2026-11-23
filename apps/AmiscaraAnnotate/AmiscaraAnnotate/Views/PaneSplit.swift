@@ -1,0 +1,200 @@
+// Inhalt eines Tabs: eine Hälfte oder zwei nebeneinander bzw. untereinander mit
+// verschiebbarer Trennlinie (docs/app.md, Abschnitt „Tabs und Fenster“).
+import SwiftUI
+
+/// Wohin ein gewähltes PDF geht: „Öffnen…“ des Fensters oder in eine Hälfte.
+enum ImportTarget: Equatable {
+    case window
+    case pane(UUID)
+}
+
+struct PaneSplit: View {
+    let window: WindowModel
+    let tab: TabState
+    let themes: ThemeStore
+    let onImport: (ImportTarget) -> Void
+
+    /// Breite der Fläche, an der die Trennlinie greift; sie liegt zwischen den Hälften,
+    /// nicht über ihnen, weil AppKit und UIKit dort die Klicks bekommen.
+    private static let handle: CGFloat = 8
+
+    var body: some View {
+        if tab.isSplit {
+            GeometryReader { proxy in
+                let sideBySide = tab.axis == .sideBySide
+                let total = sideBySide ? proxy.size.width : proxy.size.height
+                let first = max(0, (total - Self.handle) * tab.fraction)
+                let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                layout {
+                    pane(tab.panes[0], index: 0)
+                        .frame(width: sideBySide ? first : nil, height: sideBySide ? nil : first)
+                    divider(sideBySide: sideBySide, total: total)
+                    pane(tab.panes[1], index: 1)
+                }
+                .coordinateSpace(.named(PaneSplit.space))
+            }
+        } else {
+            pane(tab.panes[0], index: 0)
+        }
+    }
+
+    private func pane(_ pane: PaneState, index: Int) -> some View {
+        PaneView(
+            window: window, pane: pane, isActive: tab.activePane == index, showsHeader: tab.isSplit,
+            themes: themes, onImport: onImport)
+    }
+
+    /// Trennlinie; Ziehen setzt den Anteil der ersten Hälfte (0,2 bis 0,8).
+    private func divider(sideBySide: Bool, total: CGFloat) -> some View {
+        Rectangle()
+            .fill(.separator)
+            .frame(width: sideBySide ? 1 : nil, height: sideBySide ? nil : 1)
+            .frame(width: sideBySide ? Self.handle : nil, height: sideBySide ? nil : Self.handle)
+            .background(.bar)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .pointerStyle(sideBySide ? .columnResize : .rowResize)
+            #endif
+            .gesture(
+                DragGesture(coordinateSpace: .named(PaneSplit.space))
+                    .onChanged { value in
+                        guard total > Self.handle else { return }
+                        let position = (sideBySide ? value.location.x : value.location.y) - Self.handle / 2
+                        window.setFraction(Double(position / (total - Self.handle)))
+                    })
+            .accessibilityHidden(true)
+    }
+
+    static let space = "paneSplit"
+}
+
+/// Eine Hälfte: geteilt mit Kopf (Titel, Seite, Ordner, Schließen, aktive mit
+/// Akzentstrich), darunter Dokument, Hinweis oder Leerzustand.
+private struct PaneView: View {
+    let window: WindowModel
+    let pane: PaneState
+    let isActive: Bool
+    let showsHeader: Bool
+    let themes: ThemeStore
+    let onImport: (ImportTarget) -> Void
+
+    private var model: DocumentModel? { window.models[pane.id] }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsHeader { header }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Rectangle()
+                .fill(isActive ? Color.accentColor : Color.clear)
+                .frame(width: 3)
+            Text(headerTitle)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(isActive ? .primary : .secondary)
+            Spacer(minLength: 4)
+            Button {
+                window.activate(pane.id)
+                onImport(.pane(pane.id))
+            } label: {
+                Label("PDF in dieser Hälfte öffnen", systemImage: "folder")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("PDF in dieser Hälfte öffnen")
+            .disabled(window.sessionError != nil)
+            Button {
+                window.closePane(pane.id)
+            } label: {
+                Label("Hälfte schließen", systemImage: "xmark")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Hälfte schließen")
+        }
+        .padding(.trailing, 8)
+        .frame(height: 26)
+        .background(.bar)
+        .contentShape(Rectangle())
+        .onTapGesture { window.activate(pane.id) }
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    /// „Name · S. 47“, leer „Kein PDF geöffnet“.
+    private var headerTitle: String {
+        guard let name = window.title(of: pane) else { return String(localized: "Kein PDF geöffnet") }
+        guard let model, model.document != nil else { return name }
+        return String(localized: "\(name) · S. \(model.currentPage + 1)")
+    }
+
+    @ViewBuilder private var content: some View {
+        if let error = window.sessionError {
+            ContentUnavailableView {
+                Label("PDF-Engine nicht verfügbar", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            }
+        } else if let model, let document = model.document {
+            DocumentCanvas(
+                document: document, settings: model.settings,
+                style: themes.theme(for: model.filePath).tileStyle,
+                startPage: model.currentPage, isActive: isActive,
+                navigation: model.navigation,
+                onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
+                onUserZoom: { zoom in model.userZoomed(zoom) },
+                onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
+                onLinkTap: { page, point, tolerance, generation in
+                    Task {
+                        await model.linkTapped(
+                            page: page, point: point, tolerance: tolerance, generation: generation)
+                    }
+                },
+                onActivate: { [window, id = pane.id] in
+                    if !isActive { window.activate(id) }
+                },
+                queue: model.renderQueue,
+                start: model.start,
+                onPositionChange: { page, offset in
+                    model.positionChanged(page: page, offset: offset, from: document)
+                }
+            )
+            .id(pane.id)
+            .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
+                model.thumbnails.setStyle(style)
+            }
+            .ignoresSafeArea(edges: .bottom)
+        } else if let missing = model?.missingFile {
+            ContentUnavailableView {
+                Label("Datei nicht gefunden: \(missing)", systemImage: "questionmark.folder")
+            } description: {
+                if let reason = model?.missingReason { Text(reason) }
+            } actions: {
+                Button("PDF öffnen") { onImport(.pane(pane.id)) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { window.activate(pane.id) }
+        } else if pane.file != nil {
+            // Wird gerade wiederhergestellt.
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { window.activate(pane.id) }
+        } else {
+            ContentUnavailableView {
+                Label("Kein PDF geöffnet", systemImage: "doc")
+            } actions: {
+                Button("PDF öffnen") { onImport(showsHeader ? .pane(pane.id) : .window) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { window.activate(pane.id) }
+        }
+    }
+}

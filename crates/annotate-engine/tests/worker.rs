@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use annotate_engine::worker::{CacheUsage, TILE_SIZE, TileRect};
 use annotate_engine::{
-    DocumentId, EngineError, JobError, PageSize, PageText, PdfEngine, Priority, Rect, RenderWorker,
-    SearchHit, SearchOptions, Tile, TileCoord, TileGrid, TileRequest, WorkerConfig, WorkerDocument,
+    DocumentId, EngineError, JobError, OutlineEntry, PageLink, PageSize, PageText, PdfEngine,
+    Priority, Rect, RenderWorker, SearchHit, SearchOptions, Tile, TileCoord, TileGrid, TileRequest,
+    WorkerConfig, WorkerDocument,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -142,6 +143,14 @@ impl PdfEngine for TestEngine {
 
     fn image_rects(&self, _: DocumentId, _: u32) -> Result<Vec<Rect>, EngineError> {
         Ok(vec![])
+    }
+
+    fn outline(&self, _: DocumentId) -> Result<Vec<OutlineEntry>, EngineError> {
+        Ok(vec![])
+    }
+
+    fn page_links(&self, _: DocumentId, _: u32) -> Result<Vec<PageLink>, EngineError> {
+        Ok(Vec::new())
     }
 
     fn page_text(&self, _: DocumentId, page: u32) -> Result<PageText, EngineError> {

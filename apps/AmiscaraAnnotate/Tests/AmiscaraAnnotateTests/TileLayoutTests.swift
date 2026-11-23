@@ -150,6 +150,29 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertNil(layout.row(of: 7))
     }
 
+    /// Die Seite unter einem Punkt und der Punkt in ihr; Rand und Lücken treffen keine.
+    func testPageAtPoint() {
+        let small = CGSize(width: 400, height: 500)
+        // Breite 1060: das Deckblatt ab x 224, darunter 1 ab (16, 824) und 2 ab (644, 970).
+        let layout = TileLayout(pageSizes: [letter, letter, small], spreads: [[0], [1, 2]])
+        let cover = layout.page(at: CGPoint(x: 234, y: 36))
+        XCTAssertEqual(cover?.page, 0)
+        XCTAssertEqual(cover?.point, CGPoint(x: 10, y: 20))
+        let right = layout.page(at: CGPoint(x: 649, y: 977))
+        XCTAssertEqual(right?.page, 2)
+        XCTAssertEqual(right?.point, CGPoint(x: 5, y: 7))
+        XCTAssertEqual(layout.page(at: CGPoint(x: 20, y: 830))?.page, 1)
+        for outside in [
+            CGPoint(x: 5, y: 5),  // Rand
+            CGPoint(x: 636, y: 900),  // zwischen den Seiten
+            CGPoint(x: 700, y: 900),  // über der niedrigeren Seite, in der Zeile
+            CGPoint(x: 100, y: 5000),  // unter dem Dokument
+            CGPoint(x: CGFloat.nan, y: 36),
+        ] {
+            XCTAssertNil(layout.page(at: outside), "\(outside)")
+        }
+    }
+
     /// Geblättert steht nur die aktuelle Zeile im Layout.
     func testPagedLayoutHasOneRow() {
         let layout = TileLayout(pageSizes: Array(repeating: letter, count: 9), spreads: [[3, 4]])

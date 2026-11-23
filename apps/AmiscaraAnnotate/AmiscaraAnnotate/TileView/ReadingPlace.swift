@@ -21,3 +21,14 @@ struct ReadingPlace: Equatable, Sendable {
         return result
     }
 }
+
+/// Ablage der Lesestellen; in der App `CoreReadingStore` (Kern), in den Tests eine im
+/// Speicher.
+protocol ReadingPlaceStore: Sendable {
+    /// Gemerkte Stelle des Dokuments am Pfad `path`.
+    func position(for path: String) -> ReadingPlace?
+    /// Merkt die Stelle, mit `wait` erst zurück, wenn sie geschrieben ist.
+    func save(_ place: ReadingPlace, for path: String, wait: Bool)
+    /// Wartet, bis alles angestoßene Speichern geschrieben ist.
+    func waitForPendingSaves()
+}

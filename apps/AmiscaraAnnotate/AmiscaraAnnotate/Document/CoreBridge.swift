@@ -53,12 +53,13 @@ final class CoreSession: Sendable {
     }
 
     /// Öffnet ein PDF außerhalb des Main Actors und liest die Größen aller Seiten.
-    func open(url: URL) async throws(CoreError) -> CoreDocument {
+    /// Ist es geschützt, wirft es ohne oder mit falschem `password` `.passwordProtected`.
+    func open(url: URL, password: String? = nil) async throws(CoreError) -> CoreDocument {
         let session = session
         let result = await Task.detached(priority: .userInitiated) {
             () -> Result<CoreDocument, CoreError> in
             do {
-                let document = try session.open(path: url.path, password: nil)
+                let document = try session.open(path: url.path, password: password)
                 var sizes: [CGSize] = []
                 sizes.reserveCapacity(Int(document.pageCount()))
                 for page in 0..<document.pageCount() {
@@ -82,6 +83,15 @@ final class CoreSession: Sendable {
     }
 }
 
+/// Ziel eines Links. Webadressen kommen nur mit `http`, `https` und `mailto` aus dem Kern.
+enum CoreLink: Equatable, Sendable {
+    /// Stelle im Dokument: Seite ab 0 und der Punkt der Seite oben links in der Ansicht,
+    /// `nil` lässt diese Achse.
+    case page(Int, left: CGFloat?, top: CGFloat?)
+    /// Adresse außerhalb, wird erst nach Rückfrage geöffnet.
+    case web(URL)
+}
+
 /// Ein offenes Dokument. Wird es freigegeben, schließt der Kern es.
 final class CoreDocument: TileRenderer {
     private let document: AnnotateDocument
@@ -101,10 +111,62 @@ final class CoreDocument: TileRenderer {
         try await render(page: page, rect: rect, scale: scale, style: Self.pageStyle(style))
     }
 
+    /// Die Gliederung des PDFs, flach in Lesereihenfolge, außerhalb des Main Actors gelesen.
+    func outline() async throws(CoreError) -> [OutlineItem] {
+        let document = document
+        let result = await Task.detached(priority: .userInitiated) {
+            () -> Result<[OutlineItem], CoreError> in
+            do {
+                let entries = try document.outline()
+                return .success(
+                    entries.enumerated().map { index, entry in
+                        OutlineItem(
+                            id: index, title: entry.title, level: Int(entry.level),
+                            page: entry.page.map(Int.init),
+                            top: entry.top.flatMap { $0.isFinite ? CGFloat($0) : nil })
+                    })
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }.value
+        return try result.get()
+    }
+
     /// Wie oben in den Farben des PDFs; der Stift-Spike rendert mit seiner eigenen Kopie
     /// der Kachelansicht nur so.
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {
         try await render(page: page, rect: rect, scale: scale, style: .normal)
+    }
+
+    private static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "links")
+
+    /// Link an `point` der Seite `page` (Punkte der Seite, oben links 0) oder höchstens
+    /// `tolerance` Punkte daneben; nil ohne Link und bei einem Fehler des Kerns. Läuft
+    /// außerhalb des Main Actors, weil der Kern die Engine während jeder Kachel sperrt.
+    func link(page: Int, at point: CGPoint, tolerance: CGFloat) async -> CoreLink? {
+        guard page >= 0, page <= Int(UInt32.max) else { return nil }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> CoreLink? in
+            do {
+                let target = try document.linkAt(
+                    page: UInt32(page), x: Float(point.x), y: Float(point.y),
+                    tolerance: Float(tolerance))
+                switch target {
+                case .none: return nil
+                case .page(let page, let left, let top):
+                    return .page(Int(page), left: left.map { CGFloat($0) }, top: top.map { CGFloat($0) })
+                case .web(let uri):
+                    guard let url = URL(string: uri) else {
+                        Self.logger.notice("Link mit ungültiger Adresse übergangen")
+                        return nil
+                    }
+                    return .web(url)
+                }
+            } catch {
+                Self.logger.error("Link nicht lesbar: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+        }.value
     }
 
     private static func pageStyle(_ style: TileStyle) -> PageStyle {
@@ -154,7 +216,7 @@ final class CoreDocument: TileRenderer {
 
 /// Lesestellen dieses Geräts im Datenordner der App (docs/datenkonzept.md, Abschnitte 2
 /// und 10), eine Ablage für die ganze App.
-final class CoreReadingStore: Sendable {
+final class CoreReadingStore: ReadingPlaceStore {
     static let shared = CoreReadingStore()
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "reading")
 
@@ -198,7 +260,7 @@ final class CoreReadingStore: Sendable {
 
     /// Merkt die Stelle und schreibt die Datei außerhalb des Main Actors, mit `wait`
     /// bis sie geschrieben ist (beim Beenden der App); ein Fehler steht nur im Log.
-    func save(_ position: ReadingPlace, for path: String, wait: Bool = false) {
+    func save(_ position: ReadingPlace, for path: String, wait: Bool) {
         let store = store
         let record = Self.record(position)
         let work: @Sendable () -> Void = {

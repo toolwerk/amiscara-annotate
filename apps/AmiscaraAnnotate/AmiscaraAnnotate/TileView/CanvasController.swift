@@ -6,7 +6,7 @@ import CoreGraphics
 /// aktuelle Zeile, Layout und Blättern.
 @MainActor
 final class CanvasController {
-    let tiled = TiledDocumentLayer()
+    let tiled: TiledDocumentLayer
     /// Aktuelle Seite und Zoom, gemeldet außerhalb des Updates von SwiftUI.
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
@@ -16,6 +16,12 @@ final class CanvasController {
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Kleinste Änderung der Stelle in der Seite, die gemeldet wird.
     static let positionStep: CGFloat = 0.005
+    /// Ob es Ziele für Zurück und Vorwärts gibt, gemeldet außerhalb des Updates von SwiftUI.
+    var onHistoryChange: (Bool, Bool) -> Void = { _, _ in }
+    /// Versatz in Punkten des Dokuments von der Ecke oben links des gemeldeten Ausschnitts
+    /// zu dem Punkt, an den die Ansicht scrollt (iPad: die Leisten über dem Inhalt, Mac:
+    /// die Einzüge der Clip-View). Damit führt Zurück genau an die alte Lage.
+    var readingInset = CGPoint.zero
 
     private(set) var settings = ViewSettings()
     /// Layout der Ansicht: fortlaufend alle Zeilen, geblättert nur die aktuelle.
@@ -41,6 +47,14 @@ final class CanvasController {
     private(set) var pendingStart: (page: Int, offset: CGFloat)?
     /// Zuletzt gemeldete Lesestelle.
     private(set) var reportedPosition: (page: Int, offset: CGFloat)?
+    /// Zuletzt gemeldeter Ausschnitt in Punkten des Dokuments.
+    private var visible: CGRect?
+    /// Sprünge über Links in diesem Dokument.
+    private(set) var history = NavigationHistory()
+    /// Id des zuletzt ausgeführten oder übergangenen Auftrags.
+    private var lastNavigation: Int?
+    /// Zählt, wie oft sich der Ausschnitt bewegt hat (Ursprung, nicht Größe).
+    private(set) var viewGeneration = 0
 
     /// Ergebnis neuer Einstellungen für die Scroll-Ansicht.
     enum Change {
@@ -51,15 +65,21 @@ final class CanvasController {
         case zoom
     }
 
+    /// `queue` ist die Warteschlange des Fensters, ohne legt die Ansicht eine eigene an.
+    init(queue: TileRenderQueue? = nil) {
+        tiled = TiledDocumentLayer(queue: queue)
+    }
+
     var isPaged: Bool { settings.mode.isPaged }
 
     /// Erste Seite der aktuellen Zeile.
     var currentPage: Int { spreads.indices.contains(row) ? spreads[row].first ?? 0 : 0 }
 
-    /// Neues Dokument mit `settings`, mit `start` an einer gemerkten Lesestelle; false,
-    /// wenn es dasselbe ist. Die Scroll-Ansicht scrollt dann mit `.position` dorthin.
+    /// Neues Dokument mit `settings`, die Zeile mit `page` (begrenzt auf das Dokument) wird
+    /// die aktuelle; mit `start` die Zeile einer gemerkten Lesestelle, an die die
+    /// Scroll-Ansicht dann mit `.position` scrollt. false, wenn es dasselbe ist.
     func setDocument(
-        _ document: any TileRenderer, settings: ViewSettings,
+        _ document: any TileRenderer, settings: ViewSettings, page: Int = 0,
         start: (page: Int, offset: CGFloat)? = nil
     ) -> Bool {
         guard document !== self.document else { return false }
@@ -69,10 +89,17 @@ final class CanvasController {
         lastZoom = nil
         gestureZoom = nil
         reportedPosition = nil
+        visible = nil
         row = 0
         tiled.setDocument(document)
-        rebuild(keeping: start?.page ?? 0)
+        let last = max(document.pageSizes.count - 1, 0)
+        let start = start.map { (page: min(max($0.page, 0), last), offset: $0.offset) }
+        rebuild(keeping: min(max(start?.page ?? page, 0), last))
         pendingStart = start
+        if history != NavigationHistory() {
+            history = NavigationHistory()
+            reportHistory()
+        }
         return true
     }
 
@@ -182,13 +209,23 @@ final class CanvasController {
         return true
     }
 
+    /// Sprung auf `page` aus der Seitenleiste, wie ein Link (`follow`): Ergebnis ist das y im
+    /// Dokument, das oben im Fenster steht, die Oberkante der Seite plus `top` (Punkte der
+    /// Seite), ohne `top` mit dem Rand darüber; nil bei einer Seite, die es nicht gibt.
+    func jump(page: Int, top: CGFloat?) -> CGFloat? {
+        guard let target = follow(CanvasLocation(page: page, top: top)) else { return nil }
+        return scrollPoint(for: target)?.y
+    }
+
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt. Die
-    /// Lesestelle rechnet mit der Oberkante `visible.minY + topInset`, damit sie dieselbe
-    /// ist, an die die Scroll-Ansicht mit `.position` scrollt.
-    func viewportChanged(
-        displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool, topInset: CGFloat = 0
-    ) {
-        guard let layout else { return }
+    /// Lesestelle rechnet mit der Oberkante `visible.minY + readingInset.y`, an die die
+    /// Scroll-Ansicht auch mit `.position` scrollt.
+    func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
+        // Ohne Fläche (die Ansicht hat noch keine Größe) bleiben Zeile und Ankerseite,
+        // sonst rückte der Start an einer Seite auf die nächste.
+        guard let layout, !visible.isEmpty else { return }
+        if self.visible?.origin != visible.origin { viewGeneration += 1 }
+        self.visible = visible
         // Bis die Lesestelle angewandt ist, bleibt ihre Zeile die aktuelle.
         if !isPaged, pendingStart == nil, let current = layout.currentRow(visible: visible), current != row {
             if holdAnchor, layout.rows.indices.contains(row), layout.rows[row].intersects(visible) {
@@ -202,7 +239,7 @@ final class CanvasController {
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
             prefetch: neighbors(), liveZoom: liveZoom)
-        reportPosition(layout: layout, top: visible.minY + topInset)
+        reportPosition(layout: layout, top: visible.minY + readingInset.y)
         let page = currentPage
         guard page != lastPage || zoom != lastZoom else { return }
         lastPage = page
@@ -217,7 +254,7 @@ final class CanvasController {
     /// `positionStep`.
     private func reportPosition(layout: TileLayout, top: CGFloat) {
         guard pendingStart == nil,
-            let page = layout.page(at: top),
+            let page = layout.firstPage(atY: top),
             let frame = layout.pageFrames[page], frame.height > 0
         else { return }
         let offset = min(max((top - frame.minY) / frame.height, 0), 1)
@@ -227,6 +264,109 @@ final class CanvasController {
         reportedPosition = (page: page, offset: offset)
         let onPositionChange = onPositionChange
         Task { onPositionChange(page, offset) }
+    }
+
+    // MARK: Links, Zurück und Vorwärts
+
+    /// Aktuelle Stelle: erste Seite der aktuellen Zeile und der Punkt, an den die Ansicht
+    /// gescrollt ist, relativ zu ihr; nil vor dem ersten Ausschnitt.
+    var location: CanvasLocation? {
+        guard let visible, let frame = layout?.pageFrames[currentPage] else { return nil }
+        return CanvasLocation(
+            page: currentPage, left: visible.minX + readingInset.x - frame.minX,
+            top: visible.minY + readingInset.y - frame.minY)
+    }
+
+    /// Führt `navigation` aus, wenn ihre `id` neu ist; die Stelle, an die die Ansicht nun
+    /// scrollt (`scrollPoint(for:)`), sonst nil.
+    func perform(_ navigation: CanvasNavigation) -> CanvasLocation? {
+        guard navigation.id != lastNavigation else { return nil }
+        lastNavigation = navigation.id
+        switch navigation.action {
+        case .follow(let target, let generation):
+            // Seit dem Klick weitergescrollt: der Sprung kommt zu spät.
+            if let generation, generation != viewGeneration { return nil }
+            return follow(target)
+        case .back: return goBack()
+        case .forward: return goForward()
+        }
+    }
+
+    /// Merkt `navigation` als erledigt, ohne sie auszuführen (neues Dokument, neue Ansicht).
+    func skip(_ navigation: CanvasNavigation?) {
+        if let navigation { lastNavigation = navigation.id }
+    }
+
+    /// Springt an `target` und merkt die aktuelle Stelle für Zurück; nil bei einer Seite
+    /// außerhalb des Dokuments.
+    func follow(_ target: CanvasLocation) -> CanvasLocation? {
+        guard isValid(target) else { return nil }
+        let size = document?.pageSizes[target.page] ?? .zero
+        let target = CanvasLocation(
+            page: target.page, left: Self.onPage(target.left, size.width),
+            top: Self.onPage(target.top, size.height))
+        let from = location ?? CanvasLocation(page: currentPage)
+        history.push(from)
+        show(target)
+        return target
+    }
+
+    /// Zurück an die Stelle vor dem letzten Sprung; nil ohne.
+    func goBack() -> CanvasLocation? {
+        guard let target = history.back(from: location ?? CanvasLocation(page: currentPage)) else {
+            return nil
+        }
+        show(target)
+        return target
+    }
+
+    /// Wieder vorwärts an die Stelle, von der Zurück kam; nil ohne.
+    func goForward() -> CanvasLocation? {
+        guard let target = history.forward(from: location ?? CanvasLocation(page: currentPage)) else {
+            return nil
+        }
+        show(target)
+        return target
+    }
+
+    /// Punkt des Dokuments, an den die Ansicht für `target` scrollt (oben links). Ohne
+    /// `top` die Oberkante der Seite mit Rand, ohne `left` nil: x bleibt, wie es ist.
+    func scrollPoint(for target: CanvasLocation) -> (x: CGFloat?, y: CGFloat)? {
+        guard let frame = layout?.pageFrames[target.page] else { return nil }
+        return (
+            target.left.map { frame.minX + $0 },
+            target.top.map { frame.minY + $0 } ?? frame.minY - TileLayout.margin
+        )
+    }
+
+    /// `value` auf `0...length` begrenzt; nil bleibt nil, nicht Endliches wird nil.
+    private static func onPage(_ value: CGFloat?, _ length: CGFloat) -> CGFloat? {
+        guard let value, value.isFinite else { return nil }
+        return min(max(value, 0), max(length, 0))
+    }
+
+    private func isValid(_ target: CanvasLocation) -> Bool {
+        document?.pageSizes.indices.contains(target.page) ?? false
+    }
+
+    /// Die Zeile mit der Seite von `target` wird die aktuelle; geblättert mit neuem Layout.
+    private func show(_ target: CanvasLocation) {
+        // Ein Sprung vor dem Anwenden verwirft die Lesestelle.
+        pendingStart = nil
+        if isPaged {
+            rebuild(keeping: target.page)
+        } else if let index = spreads.firstIndex(where: { $0.contains(target.page) }) {
+            row = index
+            anchorPage = target.page
+            holdAnchor = true
+        }
+        reportHistory()
+    }
+
+    private func reportHistory() {
+        let (back, forward) = (history.canGoBack, history.canGoForward)
+        let onHistoryChange = onHistoryChange
+        Task { onHistoryChange(back, forward) }
     }
 
     /// Die Zoom-Geste ist zu Ende.

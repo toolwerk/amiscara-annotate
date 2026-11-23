@@ -1,8 +1,9 @@
-// Ansicht und Zoom eines Fensters, ohne AppKit und UIKit (docs/app.md).
+// Ansicht und Zoom einer Hälfte, ohne AppKit und UIKit (docs/app.md); gespeichert mit
+// dem Zustand des Fensters (WorkspaceState).
 import CoreGraphics
 
 /// Wie die Seiten stehen: fortlaufend untereinander oder geblättert.
-enum ViewMode: String, CaseIterable, Sendable {
+enum ViewMode: String, CaseIterable, Codable, Sendable {
     /// Alle Seiten untereinander, gescrollt.
     case continuous
     /// Eine Seite füllt das Fenster, weiter geht es per Blättern.
@@ -15,7 +16,7 @@ enum ViewMode: String, CaseIterable, Sendable {
 }
 
 /// Zoom als Bildschirmpunkte je PDF-Punkt; 1 entspricht 100 %.
-enum ZoomMode: Equatable, Sendable {
+enum ZoomMode: Hashable, Codable, Sendable {
     /// Die breiteste Zeile füllt die Fensterbreite.
     case fitWidth
     /// Die aktuelle Zeile passt ganz ins Fenster, fortlaufend jede Zeile.
@@ -24,8 +25,8 @@ enum ZoomMode: Equatable, Sendable {
     case free(CGFloat)
 }
 
-/// Ansicht, Deckblatt und Zoom eines Fensters.
-struct ViewSettings: Equatable, Sendable {
+/// Ansicht, Deckblatt und Zoom einer Hälfte.
+struct ViewSettings: Hashable, Codable, Sendable {
     var mode: ViewMode
     /// Doppelseite: die erste Seite steht allein, dann 2|3, 4|5 …
     var coverAlone: Bool

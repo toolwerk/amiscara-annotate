@@ -107,6 +107,31 @@ impl From<Tile> for annotate_core::Tile {
     }
 }
 
+/// One entry of the document outline, flat: UniFFI has no recursive records. Mirrors
+/// `annotate_core::OutlineEntry` with the target spread into `page` and `top`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OutlineEntry {
+    /// Title, empty if the PDF has none.
+    pub title: String,
+    /// Depth in the tree, 0 for the top entries. A child directly follows its parent.
+    pub level: u32,
+    /// Target page (from 0), `None` if the entry leads nowhere in this document.
+    pub page: Option<u32>,
+    /// Top edge of the target in points of the displayed page, `None` for the top of the page.
+    pub top: Option<f32>,
+}
+
+impl From<annotate_core::OutlineEntry> for OutlineEntry {
+    fn from(entry: annotate_core::OutlineEntry) -> Self {
+        Self {
+            title: entry.title,
+            level: entry.level,
+            page: entry.target.map(|t| t.page),
+            top: entry.target.and_then(|t| t.top),
+        }
+    }
+}
+
 /// How a page is coloured, mirrors `annotate_core::PageStyle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PageStyle {
@@ -134,6 +159,29 @@ impl From<PageStyle> for annotate_core::PageStyle {
             PageStyle::Normal => Self::Normal,
             PageStyle::Sepia => Self::Sepia,
             PageStyle::Night => Self::Night,
+        }
+    }
+}
+
+/// Where a link leads, mirrors `annotate_core::LinkTarget`.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum LinkTarget {
+    /// A place in the document: `left` and `top` belong at the top left of the view, in
+    /// points of the displayed page; `None` keeps that axis of the view.
+    Page {
+        page: u32,
+        left: Option<f32>,
+        top: Option<f32>,
+    },
+    /// A web or mail address (`http`, `https`, `mailto`), to be opened only after asking.
+    Web { uri: String },
+}
+
+impl From<annotate_core::LinkTarget> for LinkTarget {
+    fn from(target: annotate_core::LinkTarget) -> Self {
+        match target {
+            annotate_core::LinkTarget::Page { page, left, top } => Self::Page { page, left, top },
+            annotate_core::LinkTarget::Uri(uri) => Self::Web { uri },
         }
     }
 }
@@ -259,6 +307,17 @@ impl AnnotateDocument {
         Ok(self.inner.page_size(page)?.into())
     }
 
+    /// The outline (bookmarks) of the document, flat in reading order. Empty if the PDF has
+    /// none.
+    pub fn outline(&self) -> Result<Vec<OutlineEntry>, AnnotateError> {
+        Ok(self
+            .inner
+            .outline()?
+            .into_iter()
+            .map(OutlineEntry::from)
+            .collect())
+    }
+
     /// Renders a tile of a page as RGBA pixels.
     pub fn render_tile(&self, request: TileRequest) -> Result<Tile, AnnotateError> {
         Ok(self.inner.render_tile(&request.into())?.into())
@@ -274,6 +333,18 @@ impl AnnotateDocument {
             .inner
             .render_tile_styled(&request.into(), style.into())?
             .into())
+    }
+
+    /// Target of the link at the point `x`, `y` of `page` (points of the displayed page),
+    /// or the nearest link at most `tolerance` points away; `None` without one.
+    pub fn link_at(
+        &self,
+        page: u32,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Result<Option<LinkTarget>, AnnotateError> {
+        Ok(self.inner.link_at(page, x, y, tolerance)?.map(Into::into))
     }
 }
 

@@ -123,12 +123,12 @@ struct TileLayout: Equatable, Sendable {
         return min(rounded(scale), maxRenderScale)
     }
 
-    /// Skala einer Vorschau: die längere Kante hat höchstens 512 Pixel (abgerundet auf
-    /// Tausendstel, höchstens 64); 0 bei unbrauchbarem Maß.
-    static func previewScale(pageSize: CGSize) -> CGFloat {
+    /// Skala einer Vorschau: die längere Kante hat höchstens `longEdge` Pixel (512,
+    /// abgerundet auf Tausendstel, höchstens 64); 0 bei unbrauchbarem Maß.
+    static func previewScale(pageSize: CGSize, longEdge: CGFloat = previewPixels) -> CGFloat {
         let longer = max(pageSize.width, pageSize.height)
-        guard longer.isFinite, longer > 0 else { return 0 }
-        return min((previewPixels / longer * 1000).rounded(.down) / 1000, maxRenderScale)
+        guard longer.isFinite, longer > 0, longEdge > 0 else { return 0 }
+        return min((longEdge / longer * 1000).rounded(.down) / 1000, maxRenderScale)
     }
 
     /// Zoom, bei dem die breiteste Zeile samt Rand die Breite von `viewport` füllt.
@@ -194,9 +194,12 @@ struct TileLayout: Equatable, Sendable {
         return result
     }
 
-    /// Die ganze Seite in einem Bild bei `previewScale(pageSize:)`; nil bei unbrauchbarem Maß.
-    static func preview(page: Int, pageSize: CGSize) -> (spec: TileSpec, scale: CGFloat)? {
-        let scale = previewScale(pageSize: pageSize)
+    /// Die ganze Seite in einem Bild bei `previewScale(pageSize:longEdge:)`; nil bei
+    /// unbrauchbarem Maß. Die Miniaturen der Seitenleiste nehmen `longEdge` 256.
+    static func preview(page: Int, pageSize: CGSize, longEdge: CGFloat = previewPixels)
+        -> (spec: TileSpec, scale: CGFloat)?
+    {
+        let scale = previewScale(pageSize: pageSize, longEdge: longEdge)
         guard scale > 0 else { return nil }
         let width = (pageSize.width * scale).rounded()
         let height = (pageSize.height * scale).rounded()
@@ -286,6 +289,19 @@ struct TileLayout: Equatable, Sendable {
         currentRow(visible: visible).flatMap { spreads[$0].first }
     }
 
+    /// Seite unter `point` (Punkte des Dokuments) und der Punkt relativ zu ihr, oben links
+    /// 0; nil im Rand und zwischen den Seiten.
+    func page(at point: CGPoint) -> (page: Int, point: CGPoint)? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        let row = firstRow(endingBelow: point.y)
+        guard row < rows.count, rows[row].minY <= point.y else { return nil }
+        for page in spreads[row] {
+            guard let frame = pageFrames[page], frame.contains(point) else { continue }
+            return (page, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
+        }
+        return nil
+    }
+
     /// Zeile, die `page` enthält; nil, wenn die Seite nicht im Layout steht.
     func row(of page: Int) -> Int? {
         spreads.firstIndex { $0.contains(page) }
@@ -293,7 +309,7 @@ struct TileLayout: Equatable, Sendable {
 
     /// Erste Seite der Zeile an der Höhe `y`: die Zeile, in der `y` liegt, in einem
     /// Abstand und an der Unterkante einer Zeile die nächste, unter der letzten die letzte.
-    func page(at y: CGFloat) -> Int? {
+    func firstPage(atY y: CGFloat) -> Int? {
         guard !rows.isEmpty else { return nil }
         return spreads[min(firstRow(endingBelow: y), rows.count - 1)].first
     }

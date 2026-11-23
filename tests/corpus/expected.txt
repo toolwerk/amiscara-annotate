@@ -4,6 +4,8 @@
 #   nonspace <datei> <n>               Zeichen ohne Leerraum im ganzen Dokument
 #   search <datei> <treffer> <text>    Trefferzahl im Dokument (Standardoptionen)
 #   contains <datei> <seite> <text>    Text steht auf der Seite (Leerraum wird ignoriert)
+#   outline <datei> <n>                Einträge der Gliederung (Lesezeichen des PDFs)
+#   outline-entry <datei> <seite> <t>  Eintrag mit Titel <t> springt auf die Seite (ab 0)
 #   render <datei> <seite> <scale>     Bildvergleich mit tests/corpus/reference/<name>_p<seite>.png
 # generated/* entsteht nur auf macOS (scripts/fetch-corpus.sh), ohne Bildvergleich.
 
@@ -84,6 +86,14 @@ contains generated/cjk.pdf 0 中文文本提取测试
 contains generated/cjk.pdf 0 한국어 텍스트 추출 테스트
 contains generated/cjk.pdf 0 Latin mixed
 contains generated/cjk.pdf 0 縦書きの日本語テキストです。
+
+# Gliederung
+outline iso32000.pdf 823
+outline-entry iso32000.pdf 8 1 Scope
+outline-entry iso32000.pdf 372 12.3 Document-Level Navigation
+outline-entry iso32000.pdf 650 Annex A (informative) Operator Summary
+outline fw9.pdf 0
+outline scan_cu31924028972333.pdf 0
 
 # Bildvergleich
 render annots/annotation-button-widget.pdf 0 1
