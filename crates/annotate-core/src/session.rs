@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use annotate_engine::{
     DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PdfEngine, PdfiumEngine,
-    Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
+    Rect, RenderWorker, TextChar, Tile, TileRequest, WorkerConfig,
 };
 
-use crate::index::{IndexError, LibraryIndex};
+use crate::index::{CharRange, IndexError, LibraryIndex};
 use crate::library::LibraryFiles;
 use crate::style::{self, PageStyle};
 
@@ -110,26 +110,97 @@ impl Session {
     /// closes it again.
     pub fn thumbnail(&self, path: &Path, max_edge_px: u32) -> Result<Tile, EngineError> {
         let document = self.open(path, None)?;
-        let size = document.page_size(0)?;
-        let longer = size.width.max(size.height);
-        if !longer.is_finite() || longer <= 0.0 {
-            return Err(EngineError::InvalidTile(format!(
-                "page size {} x {}",
-                size.width, size.height
-            )));
-        }
-        let edge = max_edge_px.clamp(1, THUMBNAIL_MAX_EDGE) as f32;
-        let scale = (edge / longer).clamp(THUMBNAIL_MIN_SCALE, THUMBNAIL_MAX_SCALE);
-        let pixels = |points: f32| ((points * scale).round() as u32).clamp(1, THUMBNAIL_MAX_EDGE);
-        document.render_tile(&TileRequest {
-            page: 0,
-            x: 0,
-            y: 0,
-            width: pixels(size.width),
-            height: pixels(size.height),
-            scale,
-        })
+        Ok(render_whole(&document, 0, max_edge_px)?.0)
     }
+
+    /// Renders `page` of the PDF at `path` whole like [`Session::thumbnail`], for the
+    /// preview of a search hit. With `hit`, a range of characters of the page text, the
+    /// preview also carries the boxes of the hit, one per line (see [`Document::text_rects`]).
+    /// Opens the document and closes it again.
+    pub fn page_preview(
+        &self,
+        path: &Path,
+        page: u32,
+        max_edge_px: u32,
+        hit: Option<CharRange>,
+    ) -> Result<PagePreview, EngineError> {
+        let document = self.open(path, None)?;
+        let (tile, size) = render_whole(&document, page, max_edge_px)?;
+        let rects = match hit {
+            Some(range) => document.text_rects(page, range.start, range.count)?,
+            None => Vec::new(),
+        };
+        Ok(PagePreview { tile, size, rects })
+    }
+}
+
+/// A page rendered whole for the preview of a search hit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PagePreview {
+    /// The page, its longer edge as long as asked for.
+    pub tile: Tile,
+    /// Size of the displayed page in points; `rects` are in these points.
+    pub size: PageSize,
+    /// Boxes of the hit in points of the displayed page, one per line; empty without a hit.
+    pub rects: Vec<Rect>,
+}
+
+/// Renders `page` of `document` whole, its longer edge `max_edge_px` pixels long (at most
+/// [`THUMBNAIL_MAX_EDGE`]), together with the size of the page.
+fn render_whole(
+    document: &Document,
+    page: u32,
+    max_edge_px: u32,
+) -> Result<(Tile, PageSize), EngineError> {
+    let size = document.page_size(page)?;
+    let longer = size.width.max(size.height);
+    if !longer.is_finite() || longer <= 0.0 {
+        return Err(EngineError::InvalidTile(format!(
+            "page size {} x {}",
+            size.width, size.height
+        )));
+    }
+    let edge = max_edge_px.clamp(1, THUMBNAIL_MAX_EDGE) as f32;
+    let scale = (edge / longer).clamp(THUMBNAIL_MIN_SCALE, THUMBNAIL_MAX_SCALE);
+    let pixels = |points: f32| ((points * scale).round() as u32).clamp(1, THUMBNAIL_MAX_EDGE);
+    let tile = document.render_tile(&TileRequest {
+        page,
+        x: 0,
+        y: 0,
+        width: pixels(size.width),
+        height: pixels(size.height),
+        scale,
+    })?;
+    Ok((tile, size))
+}
+
+/// Boxes of the lines that `chars` cover, in their order. Characters without a box
+/// (generated ones) are left out. A character joins the box being built if it overlaps it
+/// vertically by at least half the smaller of both heights and the horizontal gap between
+/// them is at most its own height; otherwise it starts a new box.
+pub(crate) fn line_rects(chars: &[TextChar]) -> Vec<Rect> {
+    let mut rects: Vec<Rect> = Vec::new();
+    for bounds in chars.iter().filter_map(|c| c.bounds) {
+        if let Some(line) = rects.last_mut()
+            && same_line(line, &bounds)
+        {
+            line.left = line.left.min(bounds.left);
+            line.top = line.top.min(bounds.top);
+            line.right = line.right.max(bounds.right);
+            line.bottom = line.bottom.max(bounds.bottom);
+        } else {
+            rects.push(bounds);
+        }
+    }
+    rects
+}
+
+/// Whether `next` continues the line `line` (see [`line_rects`]).
+fn same_line(line: &Rect, next: &Rect) -> bool {
+    let overlap = line.bottom.min(next.bottom) - line.top.max(next.top);
+    let smaller = line.height().min(next.height());
+    let gap = (next.left - line.right).max(line.left - next.right);
+    overlap >= 0.5 * smaller && gap <= next.height()
 }
 
 /// Longest edge of a thumbnail in pixels, the largest tile the engine renders.
@@ -169,6 +240,20 @@ impl Document {
     /// (see [`PdfEngine::outline`]). Empty if the PDF has none.
     pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {
         lock(&self.engine)?.outline(self.id)
+    }
+
+    /// Boxes of the characters `start .. start + count` of the text of `page`, one per
+    /// line, in points of the displayed page (see [`line_rects`]). Character indexes are
+    /// those of the page text of the engine, as the index reports them in a hit. The range
+    /// is cut at the end of the text; a range beyond it gives no box.
+    pub fn text_rects(&self, page: u32, start: u32, count: u32) -> Result<Vec<Rect>, EngineError> {
+        let text = lock(&self.engine)?.page_text(self.id, page)?;
+        let len = text.chars.len();
+        let from = usize::try_from(start).unwrap_or(usize::MAX).min(len);
+        let to = from
+            .saturating_add(usize::try_from(count).unwrap_or(usize::MAX))
+            .min(len);
+        Ok(line_rects(&text.chars[from..to]))
     }
 
     /// Renders a tile of a page as RGBA pixels.
@@ -582,6 +667,147 @@ mod tests {
             Err(other) => Err(format!("expected FileNotFound, got {other:?}").into()),
             Ok(_) => Err("missing file rendered".into()),
         }
+    }
+
+    fn char_at(left: f32, top: f32) -> TextChar {
+        TextChar {
+            ch: 'x',
+            bounds: Some(Rect {
+                left,
+                top,
+                right: left + 5.0,
+                bottom: top + 10.0,
+            }),
+            generated: false,
+        }
+    }
+
+    #[test]
+    fn line_rects_join_a_line_and_split_lines() {
+        assert!(line_rects(&[]).is_empty());
+        let space = TextChar {
+            ch: ' ',
+            bounds: None,
+            generated: true,
+        };
+        // One line: the space has no box, the gap of 5 points is below the height.
+        let one = line_rects(&[char_at(10.0, 20.0), space, char_at(20.0, 21.0)]);
+        assert_eq!(
+            one,
+            [Rect {
+                left: 10.0,
+                top: 20.0,
+                right: 25.0,
+                bottom: 31.0
+            }]
+        );
+        // The next line starts left again, below the first.
+        let two = line_rects(&[
+            char_at(10.0, 20.0),
+            char_at(15.0, 20.0),
+            char_at(10.0, 32.0),
+        ]);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert_eq!((two[1].left, two[1].top), (10.0, 32.0));
+        // Same height, but far apart: two boxes.
+        assert_eq!(
+            line_rects(&[char_at(10.0, 20.0), char_at(100.0, 20.0)]).len(),
+            2
+        );
+    }
+
+    /// Writes a PDF with text on each of `pages` to a file of its own.
+    fn text_file(name: &str, pages: &[&str]) -> Result<PathBuf, Box<dyn Error>> {
+        write_file(name, &crate::testing::text_pdf(pages))
+    }
+
+    #[test]
+    fn text_rects_of_a_word() -> TestResult {
+        let path = text_file("text-rects", &["Ein Wort hier"])?;
+        let document = session()?.open(&path, None)?;
+        let rects = document.text_rects(0, 4, 4)?;
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        let rect = rects[0];
+        // Helvetica 10 pt from x 20 at baseline 100 of 200: the word lies right of 20,
+        // around y 100 in the displayed page.
+        assert!(rect.left > 20.0 && rect.right > rect.left, "{rect:?}");
+        assert!(rect.top < 100.0 && rect.bottom > 90.0, "{rect:?}");
+        // Cut at the end, beyond it nothing.
+        assert_eq!(document.text_rects(0, 9, 100)?.len(), 1);
+        assert!(document.text_rects(0, 100, 4)?.is_empty());
+        assert_eq!(
+            document.text_rects(1, 0, 4),
+            Err(EngineError::PageOutOfRange)
+        );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn page_preview_of_the_second_page() -> TestResult {
+        let path = text_file("preview", &["Erste Seite", "Zweite Seite mit Wort"])?;
+        let session = session()?;
+        let preview = session.page_preview(
+            &path,
+            1,
+            300,
+            Some(CharRange {
+                start: 17,
+                count: 4,
+            }),
+        )?;
+        // 600 x 200 points: the width is the longer edge.
+        assert!(
+            preview.tile.width.abs_diff(300) <= 1,
+            "width {}",
+            preview.tile.width
+        );
+        assert!((preview.size.width - 600.0).abs() < 0.5);
+        assert_eq!(preview.rects.len(), 1, "{:?}", preview.rects);
+        let plain = session.page_preview(&path, 1, 300, None)?;
+        assert!(plain.rects.is_empty());
+        assert_eq!(plain.tile, preview.tile);
+        assert_eq!(
+            session.page_preview(&path, 2, 300, None),
+            Err(EngineError::PageOutOfRange)
+        );
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_hit_of_the_index_gives_a_box() -> TestResult {
+        use crate::library::{FileState, LibraryFiles};
+        use crate::testing::{FakeFiles, text_pdf};
+
+        let content = text_pdf(&["Vorne", "Hier steht das Suchwort drin"]);
+        let path = write_file("index-hit", &content)?;
+        let files = Arc::new(FakeFiles::default());
+        files.put_bytes("a.pdf", content, FileState::Local);
+        let dir = std::env::temp_dir().join(format!(
+            "amiscara-annotate-core-session-index-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let session = session()?;
+        let hit = {
+            let index = session.open_index(Arc::clone(&files) as Arc<dyn LibraryFiles>, &dir)?;
+            index.update(files.list()?);
+            if !index.wait_idle(std::time::Duration::from_secs(60)) {
+                return Err("index did not become idle".into());
+            }
+            let result = index.search("suchwort", 10)?;
+            result
+                .documents
+                .first()
+                .and_then(|document| document.pages.first().cloned())
+                .ok_or("no hit")?
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(hit.page, 1);
+        let document = session.open(&path, None)?;
+        let rects = document.text_rects(hit.page, hit.char_start, hit.char_count)?;
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        cleanup(document, path)
     }
 
     #[test]
