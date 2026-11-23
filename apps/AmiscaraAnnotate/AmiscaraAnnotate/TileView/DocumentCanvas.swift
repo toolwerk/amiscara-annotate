@@ -7,7 +7,7 @@ import SwiftUI
 import AppKit
 
 struct DocumentCanvas: NSViewRepresentable {
-    let document: CoreDocument
+    let document: any TileRenderer
     let settings: ViewSettings
     let style: TileStyle
     /// Seite, an der ein neues Dokument beginnt; danach ohne Wirkung.
@@ -103,7 +103,7 @@ final class CanvasScrollView: NSScrollView {
 
     /// Dokument, Einstellungen und Farben aus SwiftUI; `startPage` gilt nur für ein
     /// neues Dokument.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, startPage: Int) {
+    func show(_ document: any TileRenderer, settings: ViewSettings, style: TileStyle, startPage: Int) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
@@ -346,7 +346,7 @@ final class CanvasDocumentView: NSView {
 import UIKit
 
 struct DocumentCanvas: UIViewRepresentable {
-    let document: CoreDocument
+    let document: any TileRenderer
     let settings: ViewSettings
     let style: TileStyle
     /// Seite, an der ein neues Dokument beginnt; danach ohne Wirkung.
@@ -431,7 +431,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
 
     /// Dokument, Einstellungen und Farben aus SwiftUI; `startPage` gilt nur für ein
     /// neues Dokument.
-    func show(_ document: CoreDocument, settings: ViewSettings, style: TileStyle, startPage: Int) {
+    func show(_ document: any TileRenderer, settings: ViewSettings, style: TileStyle, startPage: Int) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }

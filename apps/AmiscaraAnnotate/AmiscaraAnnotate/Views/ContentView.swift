@@ -14,7 +14,7 @@ struct ContentView: View {
             WindowView(window: window, stored: $stored)
         } else {
             Color.clear
-                .onAppear { window = WindowModel(stored: stored, initialTab: initialTab) }
+                .onAppear { window = WindowModel(stored: stored, initialTab: initialTab, session: CoreSession.opener) }
         }
     }
 }

@@ -14,7 +14,7 @@ final class WindowModel {
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
 
-    @ObservationIgnored private let session: Result<CoreSession, CoreError>
+    @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
@@ -22,7 +22,7 @@ final class WindowModel {
 
     /// Der gespeicherte Zustand gilt vor `initialTab` (ein Tab, der aus einem anderen
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
-    init(stored: Data?, initialTab: TabState?, session: Result<CoreSession, CoreError> = CoreSession.shared) {
+    init(stored: Data?, initialTab: TabState?, session: Result<any DocumentOpener, CoreError>) {
         self.session = session
         if case .failure(let error) = session {
             sessionError = DocumentModel.message(for: error)

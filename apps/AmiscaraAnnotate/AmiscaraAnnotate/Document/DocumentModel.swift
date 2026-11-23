@@ -8,7 +8,7 @@ import os
 @MainActor
 @Observable
 final class DocumentModel {
-    private(set) var document: CoreDocument?
+    private(set) var document: (any TileRenderer)?
     private(set) var fileName: String?
     /// Pfad der offenen Datei, an ihm hängt die Ausnahme des Erscheinungsbilds.
     private(set) var filePath: String?
@@ -30,7 +30,7 @@ final class DocumentModel {
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
 
-    @ObservationIgnored private let session: CoreSession?
+    @ObservationIgnored private let session: (any DocumentOpener)?
     /// Datei mit Security-Scoped-Zugriff: PDFium liest beim Rendern nach, der Zugriff
     /// bleibt deshalb, bis ein anderes Dokument kommt oder das Fenster schließt.
     @ObservationIgnored private var accessedURL: URL?
@@ -38,7 +38,7 @@ final class DocumentModel {
 
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
 
-    init(session: Result<CoreSession, CoreError> = CoreSession.shared, settings: ViewSettings = ViewSettings()) {
+    init(session: Result<any DocumentOpener, CoreError>, settings: ViewSettings = ViewSettings()) {
         self.settings = settings
         switch session {
         case .success(let session):
@@ -62,7 +62,7 @@ final class DocumentModel {
         let attempt = opening
         let accessing = url.startAccessingSecurityScopedResource()
         do {
-            let document = try await session.open(url: url)
+            let document = try await session.openDocument(at: url)
             guard attempt == opening else {
                 // Inzwischen wurde eine andere Datei gewählt.
                 if accessing { url.stopAccessingSecurityScopedResource() }
