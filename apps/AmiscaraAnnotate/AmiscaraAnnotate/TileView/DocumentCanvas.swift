@@ -16,8 +16,9 @@ struct DocumentCanvas: NSViewRepresentable {
     let onUserZoom: (CGFloat) -> Void
     /// Ob es Ziele für Zurück und Vorwärts gibt.
     let onHistoryChange: (Bool, Bool) -> Void
-    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
-    let onLinkTap: (Int, CGPoint, CGFloat) -> Void
+    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
+    /// `CanvasController.viewGeneration` beim Klick.
+    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
 
     func makeCoordinator() -> CanvasController { CanvasController() }
 
@@ -56,7 +57,9 @@ final class CanvasScrollView: NSScrollView {
     private var document: CoreDocument?
     /// Zählt die Abfragen unter dem Zeiger; nur die jüngste setzt den Zeiger.
     private var hoverQuery = 0
-    var onLinkTap: (Int, CGPoint, CGFloat) -> Void = { _, _, _ in }
+    /// Prüft den Zeiger erst, wenn das Scrollen 150 ms ruht.
+    private var cursorCheck: Task<Void, Never>?
+    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -137,7 +140,7 @@ final class CanvasScrollView: NSScrollView {
     /// Ein einfacher Klick in eine Seite fragt nach einem Link genau an dieser Stelle.
     private func clicked(at point: CGPoint) {
         guard let hit = controller.layout?.page(at: point) else { return }
-        onLinkTap(hit.page, hit.point, 0)
+        onLinkTap(hit.page, hit.point, 0, controller.viewGeneration)
     }
 
     /// Hand über einem Link, sonst Pfeil, nach der jüngsten Abfrage.
@@ -164,10 +167,15 @@ final class CanvasScrollView: NSScrollView {
 
     @objc private func viewportDidChange(_ note: Notification) {
         refresh()
-        // Scrollen oder ein Sprung schiebt anderes unter den Zeiger: Zeiger neu bestimmen.
-        if let window, window.isKeyWindow {
-            let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if canvas.visibleRect.contains(point) { hovered(at: point) }
+        // Scrollen oder ein Sprung schiebt anderes unter den Zeiger: Zeiger neu bestimmen,
+        // aber erst, wenn das Scrollen ruht, damit die Abfragen nicht mit den Kacheln
+        // um die Engine konkurrieren.
+        cursorCheck?.cancel()
+        cursorCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let window = self.window, window.isKeyWindow else { return }
+            let point = self.canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if self.canvas.visibleRect.contains(point) { self.hovered(at: point) }
         }
     }
 
@@ -450,8 +458,9 @@ struct DocumentCanvas: UIViewRepresentable {
     let onUserZoom: (CGFloat) -> Void
     /// Ob es Ziele für Zurück und Vorwärts gibt.
     let onHistoryChange: (Bool, Bool) -> Void
-    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
-    let onLinkTap: (Int, CGPoint, CGFloat) -> Void
+    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
+    /// `CanvasController.viewGeneration` beim Klick.
+    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
 
     func makeCoordinator() -> CanvasController { CanvasController() }
 
@@ -478,7 +487,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private var refreshing = false
     private var liveZoom = false
     /// Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
-    var onLinkTap: (Int, CGPoint, CGFloat) -> Void = { _, _, _ in }
+    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -545,7 +554,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         guard recognizer.state == .ended,
             let hit = controller.layout?.page(at: recognizer.location(in: canvas))
         else { return }
-        onLinkTap(hit.page, hit.point, 6 / zoomScale)
+        onLinkTap(hit.page, hit.point, 6 / zoomScale, controller.viewGeneration)
     }
 
     override func didMoveToWindow() {
