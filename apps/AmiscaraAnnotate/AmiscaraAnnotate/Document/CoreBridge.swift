@@ -1,5 +1,6 @@
 // Einzige Stelle der App mit den erzeugten Typen aus annotate_ffi.swift.
-// Die übrige App sieht nur CoreSession, CoreDocument und CoreError.
+// Die übrige App sieht nur CoreSession, CoreDocument, CoreError, CoreCatalog, CoreShelf
+// und die eigenen Typen aus Library/LibraryTypes.swift.
 import CoreGraphics
 import Foundation
 import os
@@ -65,6 +66,23 @@ final class CoreSession: Sendable {
                         CGSize(width: Self.usable(size.width), height: Self.usable(size.height)))
                 }
                 return .success(CoreDocument(document: document, pageSizes: sizes))
+            } catch {
+                return .failure(CoreError(error))
+            }
+        }.value
+        return try result.get()
+    }
+
+    /// Rendert die erste Seite des PDFs unter `url` ganz, die längere Kante `maxEdge` Pixel
+    /// lang, außerhalb des Main Actors; für das Raster der Bibliothek.
+    func thumbnail(url: URL, maxEdge: Int) async throws(CoreError) -> CGImage {
+        let session = session
+        let edge = UInt32(clamping: maxEdge)
+        let result = await Task.detached(priority: .utility) { () -> Result<CGImage, CoreError> in
+            do {
+                let tile = try session.thumbnail(path: url.path, maxEdgePx: edge)
+                return CoreDocument.image(of: tile).map(Result.success)
+                    ?? .failure(.other("Titelseite ergibt kein Bild"))
             } catch {
                 return .failure(CoreError(error))
             }
@@ -197,7 +215,7 @@ final class CoreDocument: TileRenderer {
     }
 
     /// RGBA8 des Kerns, Zeilen von oben nach unten, als CGImage.
-    private static func image(of tile: Tile) -> CGImage? {
+    fileprivate static func image(of tile: Tile) -> CGImage? {
         guard let provider = CGDataProvider(data: tile.rgba as CFData),
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return nil }
@@ -208,5 +226,158 @@ final class CoreDocument: TileRenderer {
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: true,
             intent: .defaultIntent)
+    }
+}
+
+// MARK: Bibliothek
+
+/// Katalog einer Bibliothek: PDFs, Ordner und Sortierung aus dem Kern.
+enum CoreCatalog {
+    /// Die PDFs der eingelesenen Dateien, ohne Begleitordner, Versteckte und Nicht-PDFs.
+    static func documents(_ files: [ScannedFile]) -> [LibraryDocument] {
+        catalogDocuments(
+            files: files.map {
+                FileEntry(
+                    path: $0.path, size: $0.size, modifiedMs: $0.modifiedMs,
+                    state: $0.isLocal ? .local : .notDownloaded)
+            }
+        ).map(Self.document)
+    }
+
+    /// Die Ordner mit PDFs, sortiert wie ein Baum.
+    static func folders(_ documents: [LibraryDocument]) -> [LibraryFolder] {
+        catalogFolders(documents: documents.map(Self.entry)).map {
+            LibraryFolder(path: $0.path, name: $0.name, depth: Int($0.depth), count: Int($0.count))
+        }
+    }
+
+    /// `documents` sortiert; `lastOpened` ordnet einem Pfad die Zeit des letzten Öffnens zu.
+    static func sort(
+        _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
+        lastOpened: [String: UInt64]
+    ) -> [LibraryDocument] {
+        catalogSort(
+            documents: documents.map(Self.entry), key: Self.key(key), ascending: ascending,
+            lastOpened: lastOpened
+        ).map(Self.document)
+    }
+
+    private static func key(_ key: LibrarySortKey) -> SortKey {
+        switch key {
+        case .name: .name
+        case .lastOpened: .lastOpened
+        case .modified: .modified
+        case .size: .size
+        }
+    }
+
+    private static func document(_ document: CatalogDocument) -> LibraryDocument {
+        LibraryDocument(
+            path: document.path, name: document.name, folder: document.folder,
+            size: document.size, modifiedMs: document.modifiedMs,
+            isLocal: document.state == .local)
+    }
+
+    private static func entry(_ document: LibraryDocument) -> CatalogDocument {
+        CatalogDocument(
+            path: document.path, name: document.name, folder: document.folder,
+            size: document.size, modifiedMs: document.modifiedMs,
+            state: document.isLocal ? .local : .notDownloaded)
+    }
+}
+
+/// Bibliotheken, Favoriten und „Zuletzt“ dieses Geräts im Datenordner der App.
+/// Jeder Aufruf liest oder schreibt kleine Dateien und läuft auf dem Main Actor.
+@MainActor
+final class CoreShelf {
+    private let shelf: AnnotateShelf
+
+    /// Liest das Regal aus `folder`, dem Datenordner der App.
+    init(folder: URL) throws(ShelfFailure) {
+        do {
+            shelf = try AnnotateShelf.open(dataFolder: folder.path)
+        } catch {
+            throw Self.failure(error)
+        }
+    }
+
+    func libraries() throws(ShelfFailure) -> [ShelfLibrary] {
+        try call {
+            try shelf.libraries().map {
+                ShelfLibrary(id: $0.id, name: $0.name, path: $0.path, bookmark: $0.bookmark)
+            }
+        }
+    }
+
+    func addLibrary(id: String, name: String, path: String, bookmark: Data) throws(ShelfFailure) {
+        try call { try shelf.addLibrary(id: id, name: name, path: path, bookmark: bookmark) }
+    }
+
+    func updateLibrary(id: String, path: String, bookmark: Data) throws(ShelfFailure) {
+        try call { try shelf.updateLibrary(id: id, path: path, bookmark: bookmark) }
+    }
+
+    func removeLibrary(id: String) throws(ShelfFailure) {
+        try call { try shelf.removeLibrary(id: id) }
+    }
+
+    func setFavorite(library: String, path: String, _ favorite: Bool) throws(ShelfFailure) {
+        try call { try shelf.setFavorite(library: library, path: path, favorite: favorite) }
+    }
+
+    func favorites() throws(ShelfFailure) -> [ShelfFavorite] {
+        try call { try shelf.favorites().map { ShelfFavorite(library: $0.library, path: $0.path) } }
+    }
+
+    func noteOpened(_ recent: ShelfRecent) throws(ShelfFailure) {
+        let target: RecentTarget =
+            switch recent.target {
+            case .library(let id, let path): .library(library: id, path: path)
+            case .single(let name, let bookmark): .single(name: name, bookmark: bookmark)
+            }
+        try call {
+            try shelf.noteOpened(
+                recent: Recent(
+                    target: target, size: recent.size, modifiedMs: recent.modifiedMs,
+                    openedMs: recent.openedMs))
+        }
+    }
+
+    func recent() throws(ShelfFailure) -> [ShelfRecent] {
+        try call {
+            try shelf.recent().map { recent in
+                let target: ShelfRecentTarget =
+                    switch recent.target {
+                    case .library(let library, let path): .library(id: library, path: path)
+                    case .single(let name, let bookmark): .single(name: name, bookmark: bookmark)
+                    }
+                return ShelfRecent(
+                    target: target, size: recent.size, modifiedMs: recent.modifiedMs,
+                    openedMs: recent.openedMs)
+            }
+        }
+    }
+
+    func lastOpened(library: String) throws(ShelfFailure) -> [String: UInt64] {
+        try call { try shelf.lastOpened(library: library) }
+    }
+
+    private func call<T>(_ body: () throws -> T) throws(ShelfFailure) -> T {
+        do {
+            return try body()
+        } catch {
+            throw Self.failure(error)
+        }
+    }
+
+    private static func failure(_ error: any Error) -> ShelfFailure {
+        guard let error = error as? ShelfError else { return .io(String(describing: error)) }
+        switch error {
+        case .NewerFormat: return .newerFormat
+        case .AlreadyKnown: return .alreadyKnown
+        case .Nested(let name): return .nested(name)
+        case .UnknownLibrary: return .unknownLibrary
+        case .Io(let detail): return .io(detail)
+        }
     }
 }

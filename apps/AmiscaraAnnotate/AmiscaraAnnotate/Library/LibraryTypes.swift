@@ -1,0 +1,102 @@
+// Typen der Bibliotheksansicht ohne die erzeugten Typen des Kerns; die Abbildung steht in
+// CoreBridge.swift (docs/app.md, Abschnitt „Bibliothek“).
+import Foundation
+
+/// Ein PDF einer Bibliothek.
+struct LibraryDocument: Hashable, Sendable {
+    /// Pfad relativ zur Wurzel der Bibliothek, Teile mit `/`.
+    let path: String
+    /// Dateiname ohne `.pdf`.
+    let name: String
+    /// Ordner relativ zur Wurzel, `""` für die Wurzel.
+    let folder: String
+    let size: UInt64
+    /// Letzte Änderung in Millisekunden seit 1970, 0 wenn unbekannt.
+    let modifiedMs: UInt64
+    /// Liegt der Inhalt auf dem Gerät?
+    let isLocal: Bool
+}
+
+/// Ein Ordner einer Bibliothek mit PDFs darin oder darunter.
+struct LibraryFolder: Hashable, Sendable {
+    let path: String
+    let name: String
+    /// 0 für einen Ordner in der Wurzel.
+    let depth: Int
+    /// Zahl der PDFs darin und darunter.
+    let count: Int
+}
+
+/// Wonach die Dokumente sortiert sind.
+enum LibrarySortKey: String, CaseIterable, Sendable {
+    case name
+    case lastOpened
+    case modified
+    case size
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .name: "Name"
+        case .lastOpened: "Zuletzt geöffnet"
+        case .modified: "Geändert"
+        case .size: "Größe"
+        }
+    }
+}
+
+/// Eine Bibliothek, wie das Regal sie kennt.
+struct ShelfLibrary: Hashable, Sendable {
+    let id: String
+    let name: String
+    /// Pfad des Ordners beim letzten Auflösen.
+    let path: String
+    let bookmark: Data
+}
+
+/// Ziel eines Eintrags in „Zuletzt“.
+enum ShelfRecentTarget: Hashable, Sendable {
+    /// Ein Dokument einer Bibliothek, am Pfad darin.
+    case library(id: String, path: String)
+    /// Eine einzeln geöffnete Datei (⌘O), am Bookmark.
+    case single(name: String, bookmark: Data)
+}
+
+/// Ein Eintrag in „Zuletzt“.
+struct ShelfRecent: Hashable, Sendable {
+    let target: ShelfRecentTarget
+    let size: UInt64
+    let modifiedMs: UInt64
+    let openedMs: UInt64
+}
+
+/// Ein Favorit: ein Dokument am Pfad in seiner Bibliothek.
+struct ShelfFavorite: Hashable, Sendable {
+    let library: String
+    let path: String
+}
+
+/// Fehler des Regals.
+enum ShelfFailure: Error, Equatable {
+    /// Eine neuere Version der App hat die Dateien geschrieben.
+    case newerFormat
+    case alreadyKnown
+    /// Verschachtelt mit der Bibliothek dieses Namens.
+    case nested(String)
+    case unknownLibrary
+    case io(String)
+
+    var message: String {
+        switch self {
+        case .newerFormat:
+            String(localized: "Die Liste der Bibliotheken stammt von einer neueren Version der App.")
+        case .alreadyKnown:
+            String(localized: "Dieser Ordner ist schon eine Bibliothek.")
+        case .nested(let name):
+            String(localized: "Der Ordner liegt in der Bibliothek „\(name)“ oder enthält sie. Bibliotheken dürfen nicht ineinander liegen.")
+        case .unknownLibrary:
+            String(localized: "Diese Bibliothek ist nicht mehr bekannt.")
+        case .io(let detail):
+            String(localized: "Die Liste der Bibliotheken lässt sich nicht speichern: \(detail)")
+        }
+    }
+}

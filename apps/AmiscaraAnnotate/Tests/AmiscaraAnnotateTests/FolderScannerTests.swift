@@ -81,6 +81,17 @@ final class FolderScannerTests: XCTestCase {
         }
     }
 
+    /// 500 PDFs in 10 Ordnern liest der Scanner weit unter einer Sekunde ein.
+    func testFiveHundredFilesScanQuickly() throws {
+        for i in 1...500 {
+            try put(String(format: "Ordner %02d/Skript %d.pdf", (i - 1) % 10 + 1, i))
+        }
+        let start = Date()
+        let files = try FolderScanner.scan(root: root)
+        XCTAssertEqual(files.count, 500)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    }
+
     func testPlaceholderNames() {
         XCTAssertEqual(FolderScanner.realName(ofPlaceholder: ".a.pdf.icloud"), "a.pdf")
         XCTAssertNil(FolderScanner.realName(ofPlaceholder: "a.pdf.icloud"))
