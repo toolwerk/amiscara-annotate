@@ -186,7 +186,8 @@ fn analyzer() -> TextAnalyzer {
 /// `Send + Sync`: one thread writes, any thread searches.
 pub struct TextIndex {
     fields: Fields,
-    writer: Mutex<IndexWriter>,
+    /// `None` only while dropping.
+    writer: Mutex<Option<IndexWriter>>,
     reader: IndexReader,
 }
 
@@ -231,7 +232,7 @@ impl TextIndex {
             .try_into()?;
         Ok(Self {
             fields,
-            writer: Mutex::new(writer),
+            writer: Mutex::new(Some(writer)),
             reader,
         })
     }
@@ -247,7 +248,7 @@ impl TextIndex {
         (index.schema() == expected).then_some(index)
     }
 
-    fn writer(&self) -> MutexGuard<'_, IndexWriter> {
+    fn writer(&self) -> MutexGuard<'_, Option<IndexWriter>> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -276,7 +277,10 @@ impl TextIndex {
         modified: u64,
         pages: &[String],
     ) -> Result<(), IndexError> {
-        let mut writer = self.writer();
+        let mut guard = self.writer();
+        let writer = guard
+            .as_mut()
+            .ok_or_else(|| IndexError("index closed".into()))?;
         writer.delete_term(Term::from_field_text(self.fields.path, path));
         writer.add_document(self.file_document(path, size, modified))?;
         for (page, text) in pages.iter().enumerate() {
@@ -287,7 +291,7 @@ impl TextIndex {
             doc.add_text(self.fields.text, text);
             writer.add_document(doc)?;
         }
-        self.commit(&mut writer)
+        self.commit(writer)
     }
 
     /// Notes that the text of the file at `path` cannot be read, with the reason, and
@@ -299,19 +303,25 @@ impl TextIndex {
         modified: u64,
         reason: &str,
     ) -> Result<(), IndexError> {
-        let mut writer = self.writer();
+        let mut guard = self.writer();
+        let writer = guard
+            .as_mut()
+            .ok_or_else(|| IndexError("index closed".into()))?;
         writer.delete_term(Term::from_field_text(self.fields.path, path));
         let mut doc = self.file_document(path, size, modified);
         doc.add_text(self.fields.failed, reason);
         writer.add_document(doc)?;
-        self.commit(&mut writer)
+        self.commit(writer)
     }
 
     /// Drops everything stored for the file at `path`.
     pub fn remove(&self, path: &str) -> Result<(), IndexError> {
-        let mut writer = self.writer();
+        let mut guard = self.writer();
+        let writer = guard
+            .as_mut()
+            .ok_or_else(|| IndexError("index closed".into()))?;
         writer.delete_term(Term::from_field_text(self.fields.path, path));
-        self.commit(&mut writer)
+        self.commit(writer)
     }
 
     /// All files the index knows, by path.
@@ -463,6 +473,21 @@ impl TextIndex {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         Ok(page_hit(page, text, words))
+    }
+}
+
+impl Drop for TextIndex {
+    /// Waits for the merges of the writer: they run on threads of their own and would
+    /// otherwise still write into the folder, for example while a new index clears it.
+    fn drop(&mut self) {
+        let writer = self
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(writer) = writer {
+            let _ = writer.wait_merging_threads();
+        }
     }
 }
 
