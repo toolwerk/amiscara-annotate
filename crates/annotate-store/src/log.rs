@@ -1,0 +1,567 @@
+//! The own logs of this device in one library (data concept, sections 3, 6.1 and 6.2).
+//!
+//! [`LogStore`] appends each change as one line to `log/<device>/<yyyy-mm>.jsonl` and
+//! returns only when the line is on the disk. It numbers the lines of the device without a
+//! gap (`seq`), gives each a time of the [`HlcClock`], and takes a new device id as soon as
+//! the own log holds something this store did not write. The rules are described in
+//! `docs/store.md`.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use annotate_model::{
+    DeviceId, FORMAT_VERSION, Hlc, HlcClock, HlcError, LineError, LogLine, MAX_LINE_BYTES,
+    ObjectId, ObjectType, Op,
+};
+use serde_json::{Map, Value};
+
+use crate::clock::{WallClock, date_of, month_name, month_parts};
+use crate::device::{DeviceError, DeviceIdentity};
+use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
+
+/// Format version of the device entry `devices/<device>.json`.
+const DEVICE_ENTRY_FORMAT: u32 = 1;
+
+/// How often one append takes a new device id before it gives up. A new id never has a
+/// log yet, so a second round only happens with a shell that reports wrong content.
+const MAX_RENEWALS: usize = 3;
+
+/// One change, as the caller hands it in. The store adds `v`, `seq` and `hlc`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub op: Op,
+    pub t: ObjectType,
+    pub id: ObjectId,
+    pub doc: Option<ObjectId>,
+    pub base: Option<Vec<Hlc>>,
+    pub data: Option<Map<String, Value>>,
+}
+
+/// A line that is on the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Appended {
+    /// The line as written.
+    pub line: LogLine,
+    /// The log file, relative to the root of the library.
+    pub path: String,
+    /// Length of the log file after the line, which ends with a line end.
+    pub end: u64,
+}
+
+/// Error of the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// The newest own log file is not on the device. Its download has been asked for; the
+    /// store writes again once the file is local.
+    NotDownloaded(String),
+    /// A file access failed. After an append the line may be in the file anyway; the store
+    /// finds out before it writes the next one.
+    File(FileError),
+    /// The device id could not be read or renewed.
+    Device(DeviceError),
+    /// The change breaks a rule of the format or is too long; nothing was written.
+    Line(LineError),
+    /// The clock would pass its largest time; nothing was written.
+    Clock(HlcError),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDownloaded(path) => write!(f, "own log {path} is not downloaded yet"),
+            Self::File(err) => err.fmt(f),
+            Self::Device(err) => err.fmt(f),
+            Self::Line(err) => err.fmt(f),
+            Self::Clock(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<FileError> for StoreError {
+    fn from(err: FileError) -> Self {
+        Self::File(err)
+    }
+}
+
+impl From<DeviceError> for StoreError {
+    fn from(err: DeviceError) -> Self {
+        Self::Device(err)
+    }
+}
+
+impl From<LineError> for StoreError {
+    fn from(err: LineError) -> Self {
+        Self::Line(err)
+    }
+}
+
+impl From<HlcError> for StoreError {
+    fn from(err: HlcError) -> Self {
+        Self::Clock(err)
+    }
+}
+
+/// Path of the log file of `device` for `month` (`yyyy-mm`).
+#[must_use]
+pub fn log_path(device: DeviceId, month: &str) -> String {
+    format!("{LOG_FOLDER}{device}/{month}.jsonl")
+}
+
+/// Path of the entry of `device` in `devices/`.
+#[must_use]
+pub fn device_entry_path(device: DeviceId) -> String {
+    format!("{DEVICES_FOLDER}{device}.json")
+}
+
+/// Year and month of an own log file name `yyyy-mm.jsonl`, `None` for any other name
+/// (conflict copies and foreign files are left to the reader, #33).
+fn month_key(name: &str) -> Option<(u64, u64)> {
+    let (year, month) = name.strip_suffix(".jsonl")?.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if year.len() < 4 || month.len() != 2 || !digits(year) || !digits(month) {
+        return None;
+    }
+    let month: u64 = month.parse().ok()?;
+    ((1..=12).contains(&month)).then_some((year.parse().ok()?, month))
+}
+
+/// The newest own log file and its length as this store knows it. The length always ends
+/// behind a line end (or is 0).
+#[derive(Debug, Clone)]
+struct OwnFile {
+    path: String,
+    month: (u64, u64),
+    len: u64,
+}
+
+/// An append that failed: what was tried, so the next append can find out what landed.
+#[derive(Debug)]
+struct Pending {
+    path: String,
+    month: (u64, u64),
+    offset: u64,
+    bytes: Vec<u8>,
+    seq: u64,
+}
+
+#[derive(Debug)]
+struct State {
+    device: DeviceId,
+    clock: HlcClock,
+    /// `seq` of the last own line, 0 before the first.
+    seq: u64,
+    file: Option<OwnFile>,
+    pending: Option<Pending>,
+}
+
+impl State {
+    const fn fresh(device: DeviceId) -> Self {
+        Self {
+            device,
+            clock: HlcClock::new(device),
+            seq: 0,
+            file: None,
+            pending: None,
+        }
+    }
+}
+
+/// What the lines of one own log file say.
+enum Lines {
+    /// No valid line.
+    Empty,
+    /// All valid lines are from this device without a gap: the last `seq` and the latest time.
+    Own { seq: u64, latest: Hlc },
+    /// A gap, a doubled number or a line of another device; the latest time of all lines.
+    Foreign { latest: Hlc },
+}
+
+/// Checks the valid lines of `bytes`; invalid ones (a half line, a broken checksum) are
+/// passed over.
+fn check_lines(bytes: &[u8], device: DeviceId) -> Lines {
+    let mut last: Option<(u64, Hlc)> = None;
+    let mut foreign = false;
+    for raw in bytes.split(|byte| *byte == b'\n') {
+        let Some(line) = std::str::from_utf8(raw)
+            .ok()
+            .and_then(|text| LogLine::decode(text).ok())
+        else {
+            continue;
+        };
+        let follows = last.is_none_or(|(seq, _)| seq.checked_add(1) == Some(line.seq));
+        if !follows || line.hlc.device != device {
+            foreign = true;
+        }
+        let latest = last.map_or(line.hlc, |(_, latest)| latest.max(line.hlc));
+        last = Some((line.seq, latest));
+    }
+    match last {
+        None => Lines::Empty,
+        Some((_, latest)) if foreign => Lines::Foreign { latest },
+        Some((seq, latest)) => Lines::Own { seq, latest },
+    }
+}
+
+/// Asks for the download of `path` and reports it as not downloaded.
+fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
+    match files.start_download(path) {
+        Ok(()) => StoreError::NotDownloaded(path.to_owned()),
+        Err(err) => StoreError::File(err),
+    }
+}
+
+/// Writes `devices/<device>.json` unless it is there (data concept, section 3). Only
+/// appending is possible through [`LibraryFiles`], so the entry is written once; keeping
+/// "active" up to date follows with the sync check (#36).
+fn write_device_entry(
+    files: &dyn LibraryFiles,
+    device: DeviceId,
+    now: u64,
+) -> Result<(), StoreError> {
+    let path = device_entry_path(device);
+    match files.read_from(&path, 0) {
+        Err(FileError::NotFound) => {}
+        Ok(_) | Err(FileError::NotDownloaded) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    }
+    let entry = serde_json::json!({
+        "v": DEVICE_ENTRY_FORMAT,
+        "platform": std::env::consts::OS,
+        "format": FORMAT_VERSION,
+        "active": date_of(now),
+    });
+    let mut text = entry.to_string();
+    text.push('\n');
+    files.append(&path, text.as_bytes())?;
+    Ok(())
+}
+
+/// What the own log files of a device say when the store opens.
+enum Scan {
+    Own {
+        file: Option<OwnFile>,
+        last: Option<(u64, Hlc)>,
+    },
+    Foreign {
+        latest: Hlc,
+    },
+}
+
+/// Reads the own log files of `device`, newest first, until one has a valid line. The
+/// newest gets a line end if it stops in the middle of a line.
+fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreError> {
+    let prefix = format!("{LOG_FOLDER}{device}/");
+    let mut own: Vec<((u64, u64), String, FileState)> = files
+        .list()?
+        .into_iter()
+        .filter_map(|entry| {
+            let month = month_key(entry.path.strip_prefix(&prefix)?)?;
+            Some((month, entry.path, entry.state))
+        })
+        .collect();
+    own.sort_by_key(|(month, _, _)| *month);
+
+    let mut newest: Option<OwnFile> = None;
+    while let Some((month, path, state)) = own.pop() {
+        if state != FileState::Local {
+            return Err(evicted(files, &path));
+        }
+        let mut bytes = match files.read_from(&path, 0) {
+            Ok(bytes) => bytes,
+            // Gone since the listing.
+            Err(FileError::NotFound) => continue,
+            Err(FileError::NotDownloaded) => return Err(evicted(files, &path)),
+            Err(err) => return Err(err.into()),
+        };
+        if newest.is_none() {
+            if bytes.last().is_some_and(|byte| *byte != b'\n') {
+                // A write broke off in the middle of the line: close it, so the next line
+                // starts on a line of its own. The half line stays as an invalid line.
+                files.append(&path, b"\n")?;
+                bytes.push(b'\n');
+            }
+            newest = Some(OwnFile {
+                path,
+                month,
+                len: bytes.len() as u64,
+            });
+        }
+        match check_lines(&bytes, device) {
+            Lines::Empty => {}
+            Lines::Own { seq, latest } => {
+                return Ok(Scan::Own {
+                    file: newest,
+                    last: Some((seq, latest)),
+                });
+            }
+            Lines::Foreign { latest } => return Ok(Scan::Foreign { latest }),
+        }
+    }
+    Ok(Scan::Own {
+        file: newest,
+        last: None,
+    })
+}
+
+/// The own logs of this device in one library. One store per library and process: two
+/// stores on the same library would count `seq` twice.
+pub struct LogStore {
+    files: Arc<dyn LibraryFiles>,
+    identity: Arc<DeviceIdentity>,
+    clock: Arc<dyn WallClock>,
+    state: Mutex<State>,
+}
+
+impl LogStore {
+    /// Opens the own logs in the library behind `files`.
+    ///
+    /// Writes the device entry if it is missing, then reads the newest own log file to
+    /// continue `seq` and the clock. A file that stops in the middle of a line gets a line
+    /// end. Valid lines with a gap, a doubled number or the time of another device mean
+    /// that another device writes under this id: the store takes a new id at once.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotDownloaded`] if the newest own log file is not on the device (its
+    /// download is asked for, open again once it is local), otherwise the error of the file
+    /// access, the device id or the clock.
+    pub fn open(
+        files: Arc<dyn LibraryFiles>,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn WallClock>,
+    ) -> Result<Self, StoreError> {
+        let now = clock.now_ms();
+        let device = identity.id();
+        write_device_entry(&*files, device, now)?;
+        let state = match scan_own(&*files, device)? {
+            Scan::Own { file, last } => {
+                let mut state = State::fresh(device);
+                state.file = file;
+                if let Some((seq, latest)) = last {
+                    state.seq = seq;
+                    state.clock = HlcClock::resume(latest);
+                }
+                state
+            }
+            Scan::Foreign { latest } => {
+                let renewed = identity.renew(device)?;
+                write_device_entry(&*files, renewed, now)?;
+                let mut state = State::fresh(renewed);
+                state.clock.observe(&latest, now)?;
+                state
+            }
+        };
+        Ok(Self {
+            files,
+            identity,
+            clock,
+            state: Mutex::new(state),
+        })
+    }
+
+    /// The device id this store writes under.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub fn device(&self) -> Result<DeviceId, StoreError> {
+        Ok(self.lock()?.device)
+    }
+
+    /// Appends `change` as the next own line and returns when it is on the disk.
+    ///
+    /// The line goes to the file of the month of its time, never to an older month than
+    /// the last line. If the own file holds anything this store did not write (other
+    /// bytes, or less than it wrote), the store takes a new device id and writes the line
+    /// there, with `seq` 1 and a time after everything it has seen.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing.
+    /// [`StoreError::NotDownloaded`] if the own file has been evicted. [`StoreError::File`]
+    /// after a failed write: the line may still have landed, the next append finds out and
+    /// counts it.
+    pub fn append(&self, change: Change) -> Result<Appended, StoreError> {
+        let mut state = self.lock()?;
+        let now = self.clock.now_ms();
+        let current = self.identity.id();
+        if current != state.device {
+            // Another store of this device has renewed the id.
+            self.switch(&mut state, current, now)?;
+        }
+        self.settle(&mut state, now)?;
+
+        for _ in 0..MAX_RENEWALS {
+            let mut clock = state.clock.clone();
+            let hlc = clock.tick(now)?;
+            let line = LogLine {
+                v: FORMAT_VERSION,
+                seq: state.seq + 1,
+                op: change.op.clone(),
+                t: change.t.clone(),
+                id: change.id,
+                doc: change.doc,
+                hlc,
+                base: change.base.clone(),
+                data: change.data.clone(),
+                extra: Map::new(),
+            };
+            line.validate()?;
+            let text = line.encode();
+            if text.len() > MAX_LINE_BYTES {
+                return Err(LineError::TooLong(text.len()).into());
+            }
+
+            // Never back to an older month, even when the newest file has no valid line.
+            let month = state.file.as_ref().map_or(month_parts(hlc.millis), |file| {
+                file.month.max(month_parts(hlc.millis))
+            });
+            let path = log_path(state.device, &month_name(month));
+            let offset = match &state.file {
+                Some(file) if file.path == path => file.len,
+                _ => 0,
+            };
+            if self.is_foreign(&path, offset)? {
+                let renewed = self.identity.renew(state.device)?;
+                self.switch(&mut state, renewed, now)?;
+                continue;
+            }
+
+            state.clock = clock;
+            let mut bytes = text.into_bytes();
+            bytes.push(b'\n');
+            return match self.files.append(&path, &bytes) {
+                Ok(()) => {
+                    let end = offset + bytes.len() as u64;
+                    state.seq = line.seq;
+                    state.file = Some(OwnFile {
+                        path: path.clone(),
+                        month,
+                        len: end,
+                    });
+                    Ok(Appended { line, path, end })
+                }
+                Err(err) => {
+                    state.pending = Some(Pending {
+                        path,
+                        month,
+                        offset,
+                        bytes,
+                        seq: line.seq,
+                    });
+                    Err(err.into())
+                }
+            };
+        }
+        Err(StoreError::File(FileError::Io(
+            "the own log keeps changing under a new device id".into(),
+        )))
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {
+        self.state
+            .lock()
+            .map_err(|_| StoreError::File(FileError::Io("store lock poisoned".into())))
+    }
+
+    /// Whether the own file at `path` differs from what this store left: with `offset` 0
+    /// it must be missing or empty, otherwise end with the store's last line end at
+    /// `offset`. Reading from the byte before `offset` shows both added and cut off bytes.
+    fn is_foreign(&self, path: &str, offset: u64) -> Result<bool, StoreError> {
+        match self.files.read_from(path, offset.saturating_sub(1)) {
+            Ok(bytes) if offset == 0 => Ok(!bytes.is_empty()),
+            Ok(bytes) => Ok(bytes != b"\n"),
+            Err(FileError::NotFound) => Ok(offset > 0),
+            Err(FileError::NotDownloaded) => Err(evicted(&*self.files, path)),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Writes under `device` from now on: its device entry, `seq` from 1, a clock after
+    /// everything seen so far.
+    fn switch(&self, state: &mut State, device: DeviceId, now: u64) -> Result<(), StoreError> {
+        write_device_entry(&*self.files, device, now)?;
+        let mut clock = HlcClock::new(device);
+        if let Some(last) = state.clock.last() {
+            clock.observe(&last, now)?;
+        }
+        *state = State {
+            clock,
+            ..State::fresh(device)
+        };
+        Ok(())
+    }
+
+    /// Finds out what a failed append left in the file and counts it: nothing, the whole
+    /// line, or a piece of it, which gets a line end. Anything else is foreign.
+    fn settle(&self, state: &mut State, now: u64) -> Result<(), StoreError> {
+        let Some(pending) = state.pending.take() else {
+            return Ok(());
+        };
+        let read = match self
+            .files
+            .read_from(&pending.path, pending.offset.saturating_sub(1))
+        {
+            Ok(bytes) => Some(bytes),
+            Err(FileError::NotFound) => None,
+            Err(err) => {
+                let err = match err {
+                    FileError::NotDownloaded => evicted(&*self.files, &pending.path),
+                    other => other.into(),
+                };
+                state.pending = Some(pending);
+                return Err(err);
+            }
+        };
+        // What follows the store's last line end, `None` if that line end is gone.
+        let rest = match (read, pending.offset) {
+            (None, 0) => Some(Vec::new()),
+            (None, _) => None,
+            (Some(bytes), 0) => Some(bytes),
+            (Some(bytes), _) => bytes.strip_prefix(b"\n").map(<[u8]>::to_vec),
+        };
+        let line_len = pending.bytes.len() - 1;
+        let own = |len: u64| OwnFile {
+            path: pending.path.clone(),
+            month: pending.month,
+            len: pending.offset + len,
+        };
+        match rest {
+            Some(rest) if rest.is_empty() => Ok(()),
+            Some(rest) if rest == pending.bytes => {
+                state.seq = pending.seq;
+                state.file = Some(own(rest.len() as u64));
+                Ok(())
+            }
+            Some(rest) if pending.bytes.starts_with(&rest) => {
+                // A piece of the line: close it. Only the whole line without its line end
+                // counts as written.
+                if let Err(err) = self.files.append(&pending.path, b"\n") {
+                    state.pending = Some(pending);
+                    return Err(err.into());
+                }
+                if rest.len() == line_len {
+                    state.seq = pending.seq;
+                }
+                state.file = Some(own(rest.len() as u64 + 1));
+                Ok(())
+            }
+            Some(rest)
+                if rest.last() == Some(&b'\n')
+                    && pending.bytes.starts_with(&rest[..rest.len() - 1]) =>
+            {
+                // A piece closed by an earlier try whose report failed.
+                state.file = Some(own(rest.len() as u64));
+                Ok(())
+            }
+            _ => {
+                let renewed = self.identity.renew(state.device)?;
+                self.switch(state, renewed, now)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

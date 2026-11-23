@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/annotate-model",
+    "crates/annotate-store",
     "crates/annotate-engine",
     "crates/annotate-index",
     "crates/annotate-core",
@@ -27,6 +28,7 @@ todo = "deny"
 
 [workspace.dependencies]
 annotate-model = { path = "crates/annotate-model", version = "0.1.0" }
+annotate-store = { path = "crates/annotate-store", version = "0.1.0" }
 annotate-engine = { path = "crates/annotate-engine", version = "0.1.0" }
 annotate-index = { path = "crates/annotate-index", version = "0.1.0" }
 annotate-core = { path = "crates/annotate-core", version = "0.1.0" }
