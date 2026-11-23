@@ -333,6 +333,25 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertTrue(watcher.stopped)
     }
 
+    /// Wird der Ordner selbst umbenannt, folgt die Bibliothek ihm über das Bookmark, mit
+    /// neuem Beobachter.
+    func testRenamedRootIsFollowed() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let first = try XCTUnwrap(watchers.last)
+        let renamed = root.deletingLastPathComponent().appendingPathComponent("Studium neu")
+        try FileManager.default.moveItem(at: root, to: renamed)
+        first.onChange()
+        await eventually(within: 4, "neuer Beobachter am neuen Ort") {
+            watchers.count == 2 && model.entry(id)?.status == .ready
+        }
+        XCTAssertTrue(first.stopped)
+        XCTAssertEqual(
+            LibraryModel.canonicalPath(try XCTUnwrap(watchers.last).url), LibraryModel.canonicalPath(renamed))
+        XCTAssertEqual(model.entry(id)?.documents.map(\.path), ["a.pdf"])
+    }
+
     /// Ein Platzhalter lädt auf Wunsch, zeigt dabei „wird geladen“ und ist danach lokal.
     func testDownloadOfPlaceholderUntilLocal() async throws {
         try put(".x.pdf.icloud")
@@ -350,8 +369,12 @@ final class LibraryModelTests: XCTestCase {
 
         try put("x.pdf")
         downloads.set("x.pdf", .local)
+        // Bis das Einlesen die Datei lokal liefert, bleibt sie „wird geladen“, nie wieder
+        // „nicht geladen“; sonst gäbe die Ansicht das Öffnen danach auf.
         await eventually(within: 4, "lokal nach dem Laden") {
-            model.items(for: .library(id)).first?.document.availability == .local
+            let availability = model.items(for: .library(id)).first?.document.availability
+            XCTAssertNotEqual(availability, .notDownloaded)
+            return availability == .local
         }
         XCTAssertTrue(model.pending.isEmpty)
     }

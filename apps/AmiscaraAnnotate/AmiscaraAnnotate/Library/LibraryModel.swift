@@ -120,6 +120,9 @@ final class LibraryModel {
     @ObservationIgnored private let downloads: any DownloadControl
     /// Laufender Beobachter je Bibliothek mit Ordner.
     @ObservationIgnored private var watchers: [String: any FolderWatching] = [:]
+    /// Pfade aus `pending`, die laut Nachsehen da oder weg sind; sie warten weiter, bis das
+    /// nächste Einlesen sie liefert, damit sie nicht kurz als nicht geladen erscheinen.
+    @ObservationIgnored private var arrived: [String: Set<String>] = [:]
     /// Sieht jede Sekunde nach, solange `pending` nicht leer ist.
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var lifecycle: [any NSObjectProtocol] = []
@@ -281,7 +284,18 @@ final class LibraryModel {
     private func startWatching(_ id: String, url: URL) {
         watchers.removeValue(forKey: id)?.stop()
         watchers[id] = watch(url) { [weak self] in
-            Task { @MainActor in self?.refresh(id) }
+            Task { @MainActor in self?.folderChanged(id) }
+        }
+    }
+
+    /// Meldung des Beobachters: neu einlesen. Ist der Ordner selbst weg (umbenannt oder
+    /// verschoben), wird das Bookmark neu aufgelöst, das ihm folgt, samt neuem Beobachter.
+    private func folderChanged(_ id: String) {
+        guard let url = entry(id)?.url else { return refresh(id) }
+        if (try? url.checkResourceIsReachable()) == true {
+            refresh(id)
+        } else {
+            resolve(id)
         }
     }
 
@@ -321,15 +335,19 @@ final class LibraryModel {
                 libraries[index].documents = documents
                 libraries[index].folders = folders
                 libraries[index].status = .ready
-                // Was jetzt lokal ist, wartet nicht mehr.
+                // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
+                // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
                     let local = Set(documents.lazy.filter(\.isLocal).map(\.path))
-                    setPending(id, waiting.subtracting(local))
+                    let arrivedHere = arrived.removeValue(forKey: id) ?? []
+                    setPending(id, waiting.subtracting(local).subtracting(arrivedHere))
                 }
             case .failure(let error):
                 libraries[index].documents = []
                 libraries[index].folders = []
                 libraries[index].status = .unreachable(Self.reason(error))
+                pending[id] = nil
+                arrived[id] = nil
             }
         }
     }
@@ -348,6 +366,7 @@ final class LibraryModel {
     private func releaseAccess(_ id: String) {
         watchers.removeValue(forKey: id)?.stop()
         pending[id] = nil
+        arrived[id] = nil
         accessed.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
     }
 
@@ -408,7 +427,7 @@ final class LibraryModel {
 
     private func pendingTargets() -> [(library: String, path: String, url: URL)] {
         pending.flatMap { library, paths in
-            paths.compactMap { path -> (library: String, path: String, url: URL)? in
+            paths.subtracting(arrived[library] ?? []).compactMap { path -> (library: String, path: String, url: URL)? in
                 guard let root = entry(library)?.url else { return nil }
                 let url = path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
                 return (library, path, url)
@@ -416,8 +435,9 @@ final class LibraryModel {
         }
     }
 
-    /// Übernimmt den Stand: Fertige und verschwundene hören auf zu warten und ihre Bibliothek
-    /// wird einmal neu eingelesen, gescheiterte melden sich.
+    /// Übernimmt den Stand: Für fertige und verschwundene wird die Bibliothek einmal neu
+    /// eingelesen, erst das beendet ihr Warten; gescheiterte hören auf zu warten und melden
+    /// sich.
     private func apply(_ states: [(String, String, DownloadState)]) {
         var rescan: Set<String> = []
         for (library, path, state) in states {
@@ -426,12 +446,13 @@ final class LibraryModel {
             case .pending:
                 continue
             case .local, .gone:
+                arrived[library, default: []].insert(path)
                 rescan.insert(library)
             case .failed(let reason):
                 message = Self.downloadFailed(reason)
+                waiting.remove(path)
+                setPending(library, waiting)
             }
-            waiting.remove(path)
-            setPending(library, waiting)
         }
         for library in rescan { scan(library) }
     }
