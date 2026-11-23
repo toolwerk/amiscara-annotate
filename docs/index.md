@@ -10,7 +10,7 @@ Suchfeld, Trefferliste und Sprung an die Fundstelle in der App folgen mit #127.
 - **`annotate-core`, Modul `index`:** `LibraryIndex` hält den Index auf dem Stand der Bibliothek. Der Thread `annotate-index` gleicht die Dateien ab und liest neue und geänderte PDFs. Gesucht wird im aufrufenden Thread, eine Suche wartet nie auf das Indizieren.
 - **`annotate-ffi`:** `AnnotateSession.openIndex(files:dir:)` öffnet den Index mit dem Dateizugriff der Bibliothek (`LibraryFiles`) und einem Cache-Ordner und gibt `AnnotateLibraryIndex` zurück, mit `update(files:)`, `search(query:maxDocuments:)`, `searchDocument(query:path:)` und `status()`.
 
-Der Ordner gehört dem Index allein. Darin liegt die Datei `schema-version` mit `SCHEMA_VERSION`. Fehlt sie, weicht sie ab oder lässt sich der Index nicht öffnen, leert `TextIndex::open` den Ordner und legt den Index neu an; die Bibliothek wird dann beim nächsten Abgleich neu gelesen. Eine Änderung am Aufbau des Index erhöht `SCHEMA_VERSION`.
+Der Ordner gehört dem Index allein. Darin liegt die Datei `schema-version` mit `SCHEMA_VERSION`. Fehlt sie, weicht sie ab oder lässt sich der Index nicht öffnen (auch wenn nur eine Segmentdatei fehlt oder kaputt ist), leert `TextIndex::open` den Ordner und legt den Index neu an; hält ein anderer Schreiber den Ordner, meldet es nur den Fehler. Die Bibliothek wird dann beim nächsten Abgleich neu gelesen. Eine Änderung am Aufbau des Index erhöht `SCHEMA_VERSION`.
 
 ## Ablauf
 
@@ -20,7 +20,7 @@ Der Ordner gehört dem Index allein. Darin liegt die Datei `schema-version` mit 
 4. Ein lokales PDF liest er, wenn der Index es nicht oder mit anderem Fingerabdruck kennt. Der Fingerabdruck ist `(size, modified)` aus `FileEntry`; `modified` ist die Änderungszeit in Millisekunden seit 1970, `0`, wenn die Hülle sie nicht kennt (dann zählt nur die Größe).
 5. Gelesen wird über `LibraryFiles::read_from(path, 0)`, geöffnet aus dem Speicher über einen Render-Worker mit `Priority::Background`, je Seite `page_text`, gespeichert mit `put`, dann geschlossen.
 6. Kommt mitten in einer Datei eine neue Liste, liest er die Datei zu Ende und gleicht dann mit der neuen Liste ab.
-7. Beim Freigeben (`Drop`) hält der Thread zwischen zwei Seiten an und wird beendet.
+7. Beim Freigeben (`Drop`) hält der Thread an, sobald die laufende Anfrage fertig ist (Lesen der Datei, Öffnen oder Text einer Seite), und wird beendet.
 
 `status()` liefert `IndexStatus`: `indexed` (aktueller Text im Index), `pending` (noch zu lesen), `failed` (nicht lesbar), `not_downloaded` (nicht auf dem Gerät) und `busy`. Nach dem Neuöffnen zählt er, was der Index kennt, bis die erste Liste kommt.
 
@@ -34,16 +34,16 @@ Der Ordner gehört dem Index allein. Darin liegt die Datei `schema-version` mit 
 | Größer als 256 MiB | wie ein Fehler: Die Datei käme ganz in den Speicher, und der ist auf dem iPad knapp |
 | Datei gelöscht | Einträge entfernt, keine Treffer mehr |
 
-Eine Suche meldet in `not_searched`, wie viele PDFs sie nicht durchsuchen konnte (`pending + failed + not_downloaded`), damit die Trefferliste das anzeigen und das Laden anbieten kann (`docs/datenkonzept.md`, Abschnitt 11).
+Eine Suche meldet in `not_searched`, wie viele PDFs sie nicht durchsuchen konnte (`pending + failed` und ausgelagerte PDFs ohne älteren Text im Index), damit die Trefferliste das anzeigen und das Laden anbieten kann (`docs/datenkonzept.md`, Abschnitt 11).
 
 ## Suchregeln
 
 - Groß- und Kleinschreibung und Umlaute zählen nicht: „Schatzer“ findet „Schätzer“, „uberanpassung“ findet „Überanpassung“.
 - Jedes Wort der Anfrage zählt als Wortanfang: „Konfidenz“ findet „Konfidenzintervall“, „intervall“ findet es nicht.
 - Alle Wörter müssen auf derselben Seite stehen.
-- Eine leere Anfrage (auch nur Satzzeichen) findet nichts.
+- Eine leere Anfrage (auch nur Satzzeichen) findet nichts, ebenso eine mit einem Wort ab 40 Bytes, weil der Index solche Wörter nicht enthält.
 
-Text und Anfrage zerlegt derselbe Analysator `aa_text`: Wörter aus Buchstaben und Ziffern, Wörter über 40 Bytes fallen weg, Kleinschreibung, Umlaute und Akzente auf ASCII gefaltet. Je Wort der Anfrage sucht ein `FuzzyTermQuery` mit Abstand 0 als Präfix, alle verknüpft mit „muss“.
+Text und Anfrage zerlegt derselbe Analysator `aa_text`: Wörter aus Buchstaben und Ziffern, Wörter ab 40 Bytes (UTF-8, vor dem Falten) fallen weg, Kleinschreibung, Umlaute und Akzente auf ASCII gefaltet. Je Wort der Anfrage sucht ein `FuzzyTermQuery` mit Abstand 0 als Präfix, alle verknüpft mit „muss“.
 
 ## Treffer
 

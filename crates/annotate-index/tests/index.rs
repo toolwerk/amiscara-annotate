@@ -222,6 +222,45 @@ fn a_broken_index_is_rebuilt() -> TestResult {
 }
 
 #[test]
+fn a_missing_segment_file_rebuilds_the_index() -> TestResult {
+    let dir = TempDir::new();
+    {
+        let index = TextIndex::open(&dir.0)?;
+        index.put("a.pdf", 1, 1, &pages(&["weg"]))?;
+    }
+    for entry in std::fs::read_dir(&dir.0)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if !name.starts_with('.') && name != "meta.json" && name != "schema-version" {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    let index = TextIndex::open(&dir.0)?;
+    assert!(index.files()?.is_empty());
+    index.put("b.pdf", 1, 1, &pages(&["neu"]))?;
+    assert_eq!(paths(&index, "neu")?, ["b.pdf"]);
+    Ok(())
+}
+
+#[test]
+fn a_query_word_too_long_for_the_index_finds_nothing() -> TestResult {
+    let dir = TempDir::new();
+    let index = TextIndex::open(&dir.0)?;
+    let long = "a".repeat(40);
+    index.put("a.pdf", 1, 1, &pages(&[&format!("Wort {long}")]))?;
+    assert!(paths(&index, &format!("Wort {long}"))?.is_empty());
+    assert!(
+        paths(&index, &"a".repeat(39))?.is_empty(),
+        "40 bytes not indexed"
+    );
+    assert_eq!(paths(&index, "Wort")?, ["a.pdf"]);
+    Ok(())
+}
+
+#[test]
 fn a_hit_carries_its_position_snippet_and_highlights() -> TestResult {
     let dir = TempDir::new();
     let index = TextIndex::open(&dir.0)?;

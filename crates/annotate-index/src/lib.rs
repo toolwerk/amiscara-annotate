@@ -43,7 +43,7 @@ const VERSION_FILE: &str = "schema-version";
 /// Name of the analyzer for page text and queries.
 const ANALYZER: &str = "aa_text";
 
-/// Words longer than this (in bytes) are not indexed.
+/// Words of this many bytes (UTF-8, before folding) or more are not indexed.
 const MAX_WORD_BYTES: usize = 40;
 
 /// Memory of the index writer.
@@ -204,16 +204,24 @@ impl TextIndex {
     /// deleted and the index starts empty.
     pub fn open(dir: &Path) -> Result<Self, IndexError> {
         fs::create_dir_all(dir)?;
-        let index = match Self::open_existing(dir) {
-            Some(index) => index,
-            None => {
-                clear(dir)?;
-                let (schema, _) = schema();
-                let index = Index::create_in_dir(dir, schema)?;
-                fs::write(dir.join(VERSION_FILE), SCHEMA_VERSION.to_string())?;
-                index
+        if let Some(index) = Self::open_existing(dir) {
+            match Self::start(&index) {
+                Ok(this) => return Ok(this),
+                // Another writer holds the folder: never clear an index in use.
+                Err(err @ tantivy::TantivyError::LockFailure(..)) => return Err(err.into()),
+                // A missing or broken segment shows only here: build anew below.
+                Err(_) => {}
             }
-        };
+        }
+        clear(dir)?;
+        let (schema, _) = schema();
+        let index = Index::create_in_dir(dir, schema)?;
+        fs::write(dir.join(VERSION_FILE), SCHEMA_VERSION.to_string())?;
+        Ok(Self::start(&index)?)
+    }
+
+    /// Writer and reader of an opened index.
+    fn start(index: &Index) -> tantivy::Result<Self> {
         index.tokenizers().register(ANALYZER, analyzer());
         let (_, fields) = schema();
         let writer = index.writer_with_num_threads(1, WRITER_BYTES)?;
@@ -335,17 +343,25 @@ impl TextIndex {
         Ok(files)
     }
 
-    /// The words of `query` as the index sees them, without repeats.
-    fn words(query: &str) -> Vec<String> {
-        let mut analyzer = analyzer();
+    /// The words of `query` as the index sees them, without repeats. `None` if a word is
+    /// too long for the index, so no page can hold it.
+    fn words(query: &str) -> Option<Vec<String>> {
+        let mut analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+            .filter(LowerCaser)
+            .filter(AsciiFoldingFilter)
+            .build();
         let mut stream = analyzer.token_stream(query);
         let mut words: Vec<String> = Vec::new();
         while let Some(token) = stream.next() {
+            // The same measure as `RemoveLongFilter` on the page text: original bytes.
+            if token.offset_to - token.offset_from >= MAX_WORD_BYTES {
+                return None;
+            }
             if !words.contains(&token.text) {
                 words.push(token.text.clone());
             }
         }
-        words
+        Some(words)
     }
 
     /// Query for pages that hold every word as the start of a word.
@@ -386,10 +402,9 @@ impl TextIndex {
     /// Searches every page of the library. Returns up to `max_documents` documents with
     /// their first [`PAGES_PER_DOCUMENT`] hit pages. An empty query finds nothing.
     pub fn search(&self, query: &str, max_documents: usize) -> Result<SearchResult, IndexError> {
-        let words = Self::words(query);
-        if words.is_empty() {
+        let Some(words) = Self::words(query).filter(|words| !words.is_empty()) else {
             return Ok(SearchResult::default());
-        }
+        };
         let searcher = self.reader.searcher();
         let hits = self.hit_pages(&searcher, &words, None)?;
         let page_count = hits.values().map(Vec::len).sum::<usize>();
@@ -420,10 +435,9 @@ impl TextIndex {
 
     /// Searches one document. Returns all hit pages, ascending.
     pub fn search_document(&self, query: &str, path: &str) -> Result<Vec<PageHit>, IndexError> {
-        let words = Self::words(query);
-        if words.is_empty() {
+        let Some(words) = Self::words(query).filter(|words| !words.is_empty()) else {
             return Ok(Vec::new());
-        }
+        };
         let searcher = self.reader.searcher();
         let mut pages = self
             .hit_pages(&searcher, &words, Some(path))?
