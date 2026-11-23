@@ -337,6 +337,12 @@ do {
     guard again.position(path: "/probe.pdf") == saved else {
         fail("Lesestelle \(String(describing: again.position(path: "/probe.pdf"))) statt \(saved)")
     }
+    let sideways = ReadingPosition(
+        page: 7, offset: 0.25, view: .continuousHorizontal, coverAlone: true, zoom: .fitPage)
+    try store.setPosition(path: "/quer.pdf", position: sideways)
+    guard AnnotateReadingStore(dataFolder: folder.path).position(path: "/quer.pdf") == sideways else {
+        fail("Lesestelle horizontal nicht zurückgelesen")
+    }
 } catch {
     fail("Lesestelle: \(error)")
 }

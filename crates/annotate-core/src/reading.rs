@@ -27,6 +27,8 @@ pub const MAX_READING_ENTRIES: usize = 2000;
 pub enum ReadingView {
     /// All pages below each other, scrolled.
     Continuous,
+    /// All pages side by side, scrolled sideways.
+    ContinuousHorizontal,
     /// One page at a time, flipped.
     SinglePage,
     /// Two pages side by side, flipped.
@@ -48,9 +50,10 @@ pub enum ReadingZoom {
 /// Where a document was left.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ReadingPosition {
-    /// Page at the top of the view, index from 0.
+    /// Page at the leading edge of the view (top, side by side left), index from 0.
     pub page: u32,
-    /// Top edge of the view inside `page`, in heights of the page, 0 to 1.
+    /// Leading edge of the view inside `page`, 0 to 1: the top edge in heights of the
+    /// page, side by side the left edge in widths of the page.
     pub offset: f32,
     pub view: ReadingView,
     /// Two pages: the first page stands alone.
@@ -484,6 +487,29 @@ mod tests {
         assert_eq!(entry["cover_alone"], false);
         assert_eq!(entry["zoom"]["free"], 1.5);
         assert!(entry["updated"].as_u64().is_some_and(|ms| ms > 0));
+        Ok(())
+    }
+
+    #[test]
+    fn side_by_side_view_comes_back() -> Result<(), ReadingError> {
+        let dir = TempDir::new("horizontal");
+        let store = ReadingStore::open(&dir.0);
+        let saved = ReadingPosition {
+            view: ReadingView::ContinuousHorizontal,
+            zoom: ReadingZoom::FitPage,
+            ..position(7, 0.4)
+        };
+        store.set_position("/a.pdf", saved)?;
+        let text = fs::read_to_string(dir.0.join(READING_FILE))
+            .map_err(|err| ReadingError::Io(err.to_string()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|err| ReadingError::Io(err.to_string()))?;
+        assert_eq!(value["version"], READING_VERSION);
+        assert_eq!(
+            value["documents"]["/a.pdf"]["view"],
+            "continuous_horizontal"
+        );
+        assert_eq!(ReadingStore::open(&dir.0).position("/a.pdf"), Some(saved));
         Ok(())
     }
 }

@@ -2,17 +2,32 @@
 // dem Zustand des Fensters (WorkspaceState).
 import CoreGraphics
 
-/// Wie die Seiten stehen: fortlaufend untereinander oder geblättert.
+/// Wie die Seiten stehen: fortlaufend untereinander, fortlaufend nebeneinander oder
+/// geblättert.
 enum ViewMode: String, CaseIterable, Codable, Sendable {
     /// Alle Seiten untereinander, gescrollt.
     case continuous
+    /// Alle Seiten nebeneinander, seitwärts gescrollt.
+    case continuousHorizontal
     /// Eine Seite füllt das Fenster, weiter geht es per Blättern.
     case singlePage
     /// Zwei Seiten nebeneinander wie ein aufgeschlagenes Buch, geblättert.
     case twoPages
 
     /// Ob Einzel- oder Doppelseite: eine Zeile zur Zeit, weiter per Blättern.
-    var isPaged: Bool { self != .continuous }
+    var isPaged: Bool { self == .singlePage || self == .twoPages }
+
+    /// Richtung, in der die Zeilen aufeinander folgen: nur fortlaufend horizontal
+    /// stehen sie nebeneinander.
+    var axis: LayoutAxis { self == .continuousHorizontal ? .horizontal : .vertical }
+}
+
+/// Richtung, in der die Zeilen eines Layouts aufeinander folgen.
+enum LayoutAxis: Sendable {
+    /// Zeilen von oben nach unten.
+    case vertical
+    /// Zeilen von links nach rechts.
+    case horizontal
 }
 
 /// Zoom als Bildschirmpunkte je PDF-Punkt; 1 entspricht 100 %.
@@ -43,7 +58,8 @@ struct ViewSettings: Hashable, Codable, Sendable {
         self.zoom = zoom ?? Self.defaultZoom(for: mode)
     }
 
-    /// Fortlaufend auf Seitenbreite, Einzel- und Doppelseite auf ganze Seite.
+    /// Fortlaufend (vertikal) auf Seitenbreite, fortlaufend horizontal, Einzel- und
+    /// Doppelseite auf ganze Seite.
     static func defaultZoom(for mode: ViewMode) -> ZoomMode {
         mode == .continuous ? .fitWidth : .fitPage
     }

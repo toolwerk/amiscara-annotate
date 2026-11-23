@@ -29,7 +29,7 @@ struct DocumentCanvas: NSViewRepresentable {
     let queue: TileRenderQueue
     /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
     var start: (page: Int, offset: CGFloat)? = nil
-    /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
+    /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
@@ -162,7 +162,8 @@ final class CanvasScrollView: NSScrollView {
         refreshing = true
         relayout(anchor: .top)
         if let point = controller.scrollPoint(for: target) {
-            contentView.scroll(to: NSPoint(x: point.x ?? contentView.bounds.minX, y: point.y))
+            let bounds = contentView.bounds
+            contentView.scroll(to: NSPoint(x: point.x ?? bounds.minX, y: point.y ?? bounds.minY))
             reflectScrolledClipView(contentView)
         }
         refreshing = false
@@ -264,28 +265,45 @@ final class CanvasScrollView: NSScrollView {
 
     private func scrollToRow(_ anchor: CanvasAnchor) {
         guard let frame = controller.currentRowFrame else { return }
-        let height = contentView.bounds.height
-        let y: CGFloat
+        let bounds = contentView.bounds
+        let point: NSPoint
         switch anchor {
-        case .top: y = frame.minY - TileLayout.margin
-        case .bottom: y = frame.maxY + TileLayout.margin - height
+        case .top:
+            // Horizontal an die linke Kante der Zeile, die Höhe bleibt.
+            point =
+                controller.axis == .horizontal
+                ? NSPoint(x: frame.minX - TileLayout.margin, y: bounds.minY)
+                : NSPoint(x: bounds.minX, y: frame.minY - TileLayout.margin)
+        // Nur geblättert, also immer vertikal.
+        case .bottom: point = NSPoint(x: bounds.minX, y: frame.maxY + TileLayout.margin - bounds.height)
         case .position(let page, let offset):
             scrollToPosition(page: page, offset: offset)
             return
         }
-        contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: y))
+        contentView.scroll(to: point)
         reflectScrolledClipView(contentView)
     }
 
-    /// Zur gemerkten Lesestelle, die Oberkante in Punkten der Clip-View, begrenzt auf das
-    /// Dokument. Ohne Größe wendet der erste `refresh` mit Größe sie an.
+    /// Zur gemerkten Lesestelle, die vordere Kante entlang der Achse in Punkten der
+    /// Clip-View, begrenzt auf das Dokument. Ohne Größe wendet der erste `refresh` mit
+    /// Größe sie an.
     private func scrollToPosition(page: Int, offset: CGFloat) {
         let bounds = contentView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if let top = controller.top(page: page, offset: offset) {
+        if let edge = controller.leadingEdge(page: page, offset: offset) {
             let document = canvas.frame
-            let y = min(max(top, document.minY), max(document.minY, document.maxY - bounds.height))
-            contentView.scroll(to: NSPoint(x: bounds.minX, y: y))
+            let point =
+                switch controller.axis {
+                case .vertical:
+                    NSPoint(
+                        x: bounds.minX,
+                        y: min(max(edge, document.minY), max(document.minY, document.maxY - bounds.height)))
+                case .horizontal:
+                    NSPoint(
+                        x: min(max(edge, document.minX), max(document.minX, document.maxX - bounds.width)),
+                        y: bounds.minY)
+                }
+            contentView.scroll(to: point)
             reflectScrolledClipView(contentView)
         }
         controller.startApplied()
@@ -306,11 +324,15 @@ final class CanvasScrollView: NSScrollView {
             let zoom = controller.targetZoom(viewport: contentView.frame.size),
             abs(zoom - magnification) > 0.0005
         {
-            // Seitenbreite und ganze Seite folgen dem Fenster, die Oberkante bleibt.
-            let top = contentView.bounds.minY
+            // Seitenbreite und ganze Seite folgen dem Fenster, die vordere Kante entlang der
+            // Achse bleibt (oben, horizontal links).
+            let before = contentView.bounds.origin
             magnification = zoom
             appliedZoom = magnification
-            contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: top))
+            let after = contentView.bounds.origin
+            contentView.scroll(
+                to: controller.axis == .horizontal
+                    ? NSPoint(x: before.x, y: after.y) : NSPoint(x: after.x, y: before.y))
             reflectScrolledClipView(contentView)
         }
         if let start = controller.pendingStart { scrollToPosition(page: start.page, offset: start.offset) }
@@ -343,6 +365,7 @@ final class CanvasScrollView: NSScrollView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if let sideways = sideways(event) { return super.scrollWheel(with: sideways) }
         guard controller.isPaged else { return super.scrollWheel(with: event) }
         if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
             gestureDistance = 0
@@ -373,6 +396,31 @@ final class CanvasScrollView: NSScrollView {
             lastWheelFlip = now
             flip(by: forward ? 1 : -1, anchor: forward || !vertical ? .top : .bottom)
         }
+    }
+
+    /// Fortlaufend horizontal: Mausrad und senkrechte Trackpad-Geste scrollen seitwärts
+    /// (nach unten heißt nach rechts), solange das Dokument in der Höhe ganz ins Fenster
+    /// passt. Ergebnis ist eine Kopie von `event` mit getauschten Achsen, Phase und
+    /// Schwungphase bleiben; nil, wenn das Ereignis unverändert gilt.
+    private func sideways(_ event: NSEvent) -> NSEvent? {
+        guard controller.axis == .horizontal,
+            abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
+            canvas.frame.height <= contentView.bounds.height + 0.5,
+            let copy = event.cgEvent?.copy()
+        else { return nil }
+        for (vertical, horizontal) in [
+            (CGEventField.scrollWheelEventDeltaAxis1, CGEventField.scrollWheelEventDeltaAxis2),
+            (.scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2),
+        ] {
+            let dy = copy.getIntegerValueField(vertical)
+            copy.setIntegerValueField(vertical, value: copy.getIntegerValueField(horizontal))
+            copy.setIntegerValueField(horizontal, value: dy)
+        }
+        let fixedY = copy.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        copy.setDoubleValueField(
+            .scrollWheelEventFixedPtDeltaAxis1, value: copy.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2))
+        copy.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: fixedY)
+        return NSEvent(cgEvent: copy)
     }
 
     /// Ob in Richtung noch Platz zum Scrollen in der Seite ist.
@@ -529,7 +577,7 @@ struct DocumentCanvas: UIViewRepresentable {
     let queue: TileRenderQueue
     /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
     var start: (page: Int, offset: CGFloat)? = nil
-    /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
+    /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
@@ -734,6 +782,8 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         guard let layout = controller.layout else { return }
         let nested = refreshing
         refreshing = true
+        alwaysBounceVertical = layout.axis == .vertical
+        alwaysBounceHorizontal = layout.axis == .horizontal
         setCanvasSize(layout.contentSize)
         if let zoom = controller.targetZoom(viewport: viewport) { setZoomScale(zoom, animated: false) }
         centerContent()
@@ -753,7 +803,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             contentOffset = clampedOffset(
                 CGPoint(
                     x: point.x.map { $0 * zoomScale - insets.left } ?? contentOffset.x,
-                    y: point.y * zoomScale - insets.top))
+                    y: point.y.map { $0 * zoomScale - insets.top } ?? contentOffset.y))
         }
         refreshing = false
         refresh()
@@ -776,24 +826,35 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private func scrollToRow(_ anchor: CanvasAnchor) {
         guard let frame = controller.currentRowFrame else { return }
         let insets = adjustedContentInset
-        let y: CGFloat
+        let target: CGPoint
         switch anchor {
-        case .top: y = (frame.minY - TileLayout.margin) * zoomScale - insets.top
-        case .bottom: y = (frame.maxY + TileLayout.margin) * zoomScale + insets.bottom - bounds.height
+        case .top:
+            // Horizontal an die linke Kante der Zeile, die Höhe bleibt.
+            target =
+                controller.axis == .horizontal
+                ? CGPoint(x: (frame.minX - TileLayout.margin) * zoomScale - insets.left, y: contentOffset.y)
+                : CGPoint(x: contentOffset.x, y: (frame.minY - TileLayout.margin) * zoomScale - insets.top)
+        // Nur geblättert, also immer vertikal.
+        case .bottom:
+            target = CGPoint(
+                x: contentOffset.x, y: (frame.maxY + TileLayout.margin) * zoomScale + insets.bottom - bounds.height)
         case .position(let page, let offset):
             scrollToPosition(page: page, offset: offset)
             return
         }
-        contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
+        contentOffset = clampedOffset(target)
     }
 
-    /// Zur gemerkten Lesestelle unter den Leisten, begrenzt auf den Inhalt. Ohne Größe
-    /// wendet der erste `refresh` mit Größe sie an.
+    /// Zur gemerkten Lesestelle unter den Leisten (horizontal neben ihnen), begrenzt auf
+    /// den Inhalt. Ohne Größe wendet der erste `refresh` mit Größe sie an.
     private func scrollToPosition(page: Int, offset: CGFloat) {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if let top = controller.top(page: page, offset: offset) {
-            let y = top * zoomScale - adjustedContentInset.top
-            contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
+        if let edge = controller.leadingEdge(page: page, offset: offset) {
+            let insets = adjustedContentInset
+            contentOffset = clampedOffset(
+                controller.axis == .horizontal
+                    ? CGPoint(x: edge * zoomScale - insets.left, y: contentOffset.y)
+                    : CGPoint(x: contentOffset.x, y: edge * zoomScale - insets.top))
         }
         controller.startApplied()
     }
@@ -806,12 +867,19 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         if !liveZoom, controller.followsViewport, let zoom = controller.targetZoom(viewport: viewport),
             abs(zoom - zoomScale) > 0.0005
         {
-            // Seitenbreite und ganze Seite folgen dem Fenster (Drehen), die Oberkante bleibt.
-            let top = convert(bounds, to: canvas).minY + systemInsets.top / zoomScale
+            // Seitenbreite und ganze Seite folgen dem Fenster (Drehen), die vordere Kante
+            // entlang der Achse bleibt (oben, horizontal links).
+            let visible = convert(bounds, to: canvas)
+            let insets = systemInsets
+            let top = visible.minY + insets.top / zoomScale
+            let left = visible.minX + insets.left / zoomScale
             setZoomScale(zoom, animated: false)
             centerContent()
-            let y = max(0, top) * zoomScale - adjustedContentInset.top
-            contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
+            let adjusted = adjustedContentInset
+            contentOffset = clampedOffset(
+                controller.axis == .horizontal
+                    ? CGPoint(x: max(0, left) * zoomScale - adjusted.left, y: contentOffset.y)
+                    : CGPoint(x: contentOffset.x, y: max(0, top) * zoomScale - adjusted.top))
         }
         centerContent()
         if let start = controller.pendingStart { scrollToPosition(page: start.page, offset: start.offset) }

@@ -10,6 +10,13 @@ final class TileLayoutTests: XCTestCase {
             spreads: TileLayout.spreads(pageCount: pages.count, mode: .continuous, coverAlone: true))
     }
 
+    private func horizontal(_ pages: [CGSize]) -> TileLayout {
+        TileLayout(
+            pageSizes: pages,
+            spreads: TileLayout.spreads(pageCount: pages.count, mode: .continuousHorizontal, coverAlone: true),
+            axis: .horizontal)
+    }
+
     // MARK: Kacheln
 
     /// 612 x 792 pt bei 2,8 Pixeln je Punkt: 1714 x 2218 Pixel, 4 x 5 Kacheln, Rahmen in Punkten.
@@ -115,6 +122,8 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertEqual(TileLayout.spreads(pageCount: 1, mode: .twoPages, coverAlone: false), [[0]])
         XCTAssertEqual(TileLayout.spreads(pageCount: 3, mode: .singlePage, coverAlone: true), [[0], [1], [2]])
         XCTAssertEqual(TileLayout.spreads(pageCount: 3, mode: .continuous, coverAlone: false), [[0], [1], [2]])
+        XCTAssertEqual(
+            TileLayout.spreads(pageCount: 3, mode: .continuousHorizontal, coverAlone: true), [[0], [1], [2]])
         XCTAssertEqual(TileLayout.spreads(pageCount: 0, mode: .twoPages, coverAlone: true), [])
     }
 
@@ -259,6 +268,119 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertEqual(layout.currentRow(visible: CGRect(x: 0, y: 16 + 2 * 808, width: 500, height: 400)), 2)
     }
 
+    // MARK: Fortlaufend horizontal
+
+    /// Seiten von links nach rechts mit Rand und Abstand 16, jede senkrecht zentriert in der
+    /// Höhe der höchsten Seite plus Rand.
+    func testHorizontalFrames() {
+        let small = CGSize(width: 400, height: 500)
+        let layout = horizontal([letter, small, letter])
+        XCTAssertEqual(layout.axis, .horizontal)
+        XCTAssertEqual(layout.pageFrames[0], CGRect(x: 16, y: 16, width: 612, height: 792))
+        XCTAssertEqual(layout.pageFrames[1], CGRect(x: 644, y: 16 + (792 - 500) / 2, width: 400, height: 500))
+        XCTAssertEqual(layout.pageFrames[2], CGRect(x: 1060, y: 16, width: 612, height: 792))
+        XCTAssertEqual(layout.rows.map(\.minX), [16, 644, 1060])
+        XCTAssertEqual(layout.contentSize, CGSize(width: 1060 + 612 + 16, height: 792 + 32))
+        XCTAssertEqual(horizontal([]).contentSize, .zero)
+        // Vertikal bleibt der Standard.
+        XCTAssertEqual(continuous([letter]).axis, .vertical)
+    }
+
+    /// Die aktuelle Seite folgt der Mitte in x, die Höhe des Ausschnitts zählt nicht.
+    func testHorizontalCurrentPage() {
+        let layout = horizontal(Array(repeating: letter, count: 5))
+        // Seite i beginnt bei 16 + i * 628 und ist 612 breit.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 16 + 2 * 628, y: 5000, width: 400, height: 300)), 2)
+        // Mitte im Abstand zwischen Seite 0 und 1 (628 bis 644), näher an Seite 1.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 640 - 50, y: 0, width: 100, height: 824)), 1)
+        // Links vor dem Dokument und rechts dahinter.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: -500, y: 0, width: 100, height: 824)), 0)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 99_999, y: 0, width: 100, height: 824)), 4)
+    }
+
+    /// Horizontal mit mehreren Seiten im Fenster: am Anfang des Scrollbereichs die erste,
+    /// am Ende die letzte Seite, dazwischen die unter der Mitte. Vertikal bleibt es bei der
+    /// Mitte.
+    func testHorizontalCurrentPageAtEnds() {
+        let layout = horizontal(Array(repeating: letter, count: 5))
+        // Breite 16 + 5 * 628 = 3156; ein Fenster von 2000 zeigt mehr als drei Seiten.
+        XCTAssertEqual(layout.contentSize.width, 3156)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 0, y: 0, width: 2000, height: 824)), 0)
+        // Zentriert kleiner als das Fenster (Ursprung links vor dem Dokument): die erste.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: -200, y: 0, width: 3556, height: 824)), 0)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 1156, y: 0, width: 2000, height: 824)), 4)
+        // Knapp vor dem Ende und nach dem Anfang zählt wieder die Mitte.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 1100, y: 0, width: 2000, height: 824)), 3)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 10, y: 0, width: 2000, height: 824)), 1)
+
+        let vertical = continuous(Array(repeating: letter, count: 5))
+        XCTAssertEqual(vertical.currentPage(visible: CGRect(x: 0, y: 0, width: 644, height: 2000)), 1)
+        XCTAssertEqual(
+            vertical.currentPage(visible: CGRect(x: 0, y: vertical.contentSize.height - 2000, width: 644, height: 2000)),
+            3)
+    }
+
+    /// Seiten im Bereich, Seite unter einem Punkt und erste Seite an einer Kante in x.
+    func testHorizontalPagesAndHits() {
+        let small = CGSize(width: 400, height: 500)
+        let layout = horizontal([letter, small, letter])
+        XCTAssertEqual(layout.pages(in: CGRect(x: 650, y: 0, width: 400, height: 824)), [1])
+        XCTAssertEqual(layout.pages(in: CGRect(x: 600, y: 0, width: 100, height: 824)), [0, 1])
+        XCTAssertEqual(layout.pages(in: CGRect(x: 0, y: 0, width: 2000, height: 10)), [])
+
+        let hit = layout.page(at: CGPoint(x: 650, y: 170))
+        XCTAssertEqual(hit?.page, 1)
+        XCTAssertEqual(hit?.point, CGPoint(x: 6, y: 8))
+        XCTAssertEqual(layout.page(at: CGPoint(x: 20, y: 20))?.page, 0)
+        for outside in [
+            CGPoint(x: 630, y: 400),  // zwischen den Seiten
+            CGPoint(x: 700, y: 100),  // über der niedrigeren Seite
+            CGPoint(x: 5000, y: 20),  // rechts hinter dem Dokument
+        ] {
+            XCTAssertNil(layout.page(at: outside), "\(outside)")
+        }
+
+        XCTAssertEqual(layout.firstPage(along: 10), 0)
+        XCTAssertEqual(layout.firstPage(along: 300), 0)
+        // An der rechten Kante einer Seite und im Abstand danach die nächste.
+        XCTAssertEqual(layout.firstPage(along: 628), 1)
+        XCTAssertEqual(layout.firstPage(along: 636), 1)
+        XCTAssertEqual(layout.firstPage(along: 99_999), 2)
+    }
+
+    /// Horizontal reicht der Vorlauf eine halbe Breite links und rechts, nicht in die Höhe.
+    func testHorizontalWantedTiles() {
+        let pages = Array(repeating: letter, count: 10)
+        let layout = horizontal(pages)
+        let visible = CGRect(x: 16 + 3 * 628, y: 16, width: 400, height: 300)
+        let wanted = layout.wantedTiles(visible: visible, renderScale: 1)
+        // Vorlauf 200 nach links reicht in Seite 2, nach rechts endet er vor Seite 4.
+        XCTAssertEqual(Set(wanted.map(\.key.page)), [2, 3])
+        XCTAssertEqual(wanted.first?.key.page, 3)
+
+        let area = visible.insetBy(dx: -200, dy: 0)
+        XCTAssertEqual(layout.ahead(of: visible, by: 0.5), area)
+        let all = (0..<pages.count).flatMap { page in
+            TileLayout.tiles(page: page, pageSize: letter, renderScale: 1)
+                .filter {
+                    let origin = layout.pageFrames[page]?.origin ?? .zero
+                    return $0.frame.offsetBy(dx: origin.x, dy: origin.y).intersects(area)
+                }
+        }
+        XCTAssertEqual(Set(all), Set(wanted))
+        // Unter dem Ausschnitt liegende Kachelzeilen (ab y 16 + 512) fehlen.
+        XCTAssertFalse(wanted.contains { $0.key.row > 0 })
+    }
+
+    /// Seitenbreite rechnet mit der breitesten Seite, nicht mit der Breite aller; ganze
+    /// Seite mit der breitesten und höchsten.
+    func testHorizontalFitZooms() {
+        let layout = horizontal([letter, letter, letter])
+        XCTAssertEqual(layout.fitWidthZoom(viewport: CGSize(width: 1288, height: 500)), 2, accuracy: 1e-9)
+        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 2000, height: 412)), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(layout.fitPageZoom(viewport: CGSize(width: 322, height: 5000)), 0.5, accuracy: 1e-9)
+    }
+
     func testDocumentWithoutPages() {
         let layout = continuous([])
         XCTAssertEqual(layout.contentSize, .zero)
@@ -291,5 +413,23 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertFalse(settings.coverAlone)
         settings.setMode(.continuous)
         XCTAssertEqual(settings.zoom, .fitWidth)
+        // Fortlaufend horizontal: ganze Seite, damit nichts senkrecht zu scrollen ist.
+        settings.setMode(.continuousHorizontal)
+        XCTAssertEqual(settings.zoom, .fitPage)
+        XCTAssertEqual(ViewSettings(mode: .continuousHorizontal).zoom, .fitPage)
+    }
+
+    /// Nur fortlaufend horizontal stehen die Zeilen nebeneinander; geblättert sind nur
+    /// Einzel- und Doppelseite.
+    func testModeAxisAndPaging() {
+        XCTAssertEqual(ViewMode.continuous.axis, .vertical)
+        XCTAssertEqual(ViewMode.continuousHorizontal.axis, .horizontal)
+        XCTAssertEqual(ViewMode.singlePage.axis, .vertical)
+        XCTAssertEqual(ViewMode.twoPages.axis, .vertical)
+        XCTAssertFalse(ViewMode.continuous.isPaged)
+        XCTAssertFalse(ViewMode.continuousHorizontal.isPaged)
+        XCTAssertTrue(ViewMode.singlePage.isPaged)
+        XCTAssertTrue(ViewMode.twoPages.isPaged)
+        XCTAssertEqual(ViewMode(rawValue: "continuousHorizontal"), .continuousHorizontal)
     }
 }
