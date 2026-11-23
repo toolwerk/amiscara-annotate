@@ -19,11 +19,9 @@ struct LibraryActions {
 struct LibraryView: View {
     @Bindable var library: LibraryModel
     let actions: LibraryActions
-    /// Auswahl der Seitenleiste; das Modell hält sie, damit sie nach einem Dokument bleibt.
-    private var selection: LibrarySelection? {
-        get { library.selection }
-        nonmutating set { library.selection = newValue }
-    }
+    /// Auswahl der Seitenleiste, je Hälfte; sie beginnt mit der zuletzt gewählten der App,
+    /// damit die Bibliothek nach einem Dokument dort steht, wo sie war.
+    @State private var selection: LibrarySelection?
     @State private var tableSelection: Set<CatalogItem.ID> = []
 
     var body: some View {
@@ -35,7 +33,12 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if selection == nil { selection = defaultSelection }
+            if selection == nil {
+                let last = library.selection.flatMap {
+                    isValid($0, ids: library.libraries.map(\.id)) ? $0 : nil
+                }
+                selection = last ?? defaultSelection
+            }
         }
         .onChange(of: library.libraries.map(\.id)) { old, new in
             // Eine neue Bibliothek wird gewählt, eine entfernte gibt die Auswahl frei.
@@ -48,6 +51,7 @@ struct LibraryView: View {
             }
         }
         .onChange(of: selection) { _, new in
+            library.selection = new
             switch new {
             case .library(let id), .folder(let id, _): library.refresh(id)
             default: break
@@ -69,7 +73,7 @@ struct LibraryView: View {
     // MARK: Seitenleiste
 
     private var sidebar: some View {
-        List(selection: $library.selection) {
+        List(selection: $selection) {
             Section {
                 Label("Zuletzt", systemImage: "clock")
                     .badge(library.recent.count)

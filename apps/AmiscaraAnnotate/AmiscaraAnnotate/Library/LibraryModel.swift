@@ -84,7 +84,8 @@ final class LibraryModel {
     private(set) var shelfError: String?
     /// Meldung zur letzten Aktion (Hinzufügen, Öffnen).
     var message: String?
-    /// Auswahl der Seitenleiste, für alle Hälften gleich und über ein Dokument hinweg.
+    /// Zuletzt gewählte Auswahl einer Bibliotheksansicht; damit beginnt eine neue (je Hälfte
+    /// eigene) Ansicht, auch nach einem Dokument.
     var selection: LibrarySelection?
 
     var viewMode: LibraryViewMode {
