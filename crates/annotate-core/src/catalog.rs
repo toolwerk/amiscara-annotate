@@ -276,8 +276,11 @@ impl PartialOrd for NameKey {
 }
 
 /// Appends `c` folded for sorting: lower case, umlauts without dots, `ß` as `ss`.
+/// Combining diacritical marks (U+0300 to U+036F) drop out, so a decomposed `Ü` (as file
+/// names on Apple file systems often come) folds like the composed one.
 fn fold(c: char, out: &mut String) {
     match c {
+        '\u{0300}'..='\u{036f}' => {}
         'ä' | 'Ä' => out.push('a'),
         'ö' | 'Ö' => out.push('o'),
         'ü' | 'Ü' => out.push('u'),
@@ -395,6 +398,9 @@ mod tests {
         assert_eq!(compare_names("Äpfel", "Birnen"), Ordering::Less);
         assert_eq!(compare_names("Öl", "Ofen"), Ordering::Greater);
         assert_eq!(compare_names("Übung", "Uhr"), Ordering::Less);
+        // Decomposed: U followed by the combining diaeresis.
+        assert_eq!(compare_names("U\u{0308}bung", "Uhr"), Ordering::Less);
+        assert_eq!(compare_names("U\u{0308}bung", "Ubung"), compare_names("Übung", "Ubung"));
         assert_eq!(compare_names("Straße", "Strasse b"), Ordering::Less);
         assert_eq!(compare_names("Maß", "Mast"), Ordering::Less);
         assert_eq!(compare_names("a", "B"), Ordering::Less);
