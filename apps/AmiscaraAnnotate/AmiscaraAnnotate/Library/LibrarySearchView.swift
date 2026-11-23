@@ -115,7 +115,7 @@ struct LibrarySearchView: View {
                         Text("Treffer erscheinen, sobald die ersten PDFs gelesen sind.")
                     }
                 } else {
-                    ContentUnavailableView.search(text: search.query)
+                    ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass")
                 }
             } else {
                 list(outcome, wide: wide)
@@ -207,7 +207,7 @@ struct LibrarySearchView: View {
         .padding(.horizontal, 6)
         .background(
             RoundedRectangle(cornerRadius: 4)
-                .fill(isChosen && wide ? Color.accentColor.opacity(0.18) : Color.clear))
+                .fill(isChosen ? Color.accentColor.opacity(0.18) : Color.clear))
         .contentShape(Rectangle())
         #if os(macOS)
         .onTapGesture(count: 2) { open(group, hit) }
