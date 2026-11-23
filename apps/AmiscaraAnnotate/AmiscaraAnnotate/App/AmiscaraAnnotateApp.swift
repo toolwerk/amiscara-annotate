@@ -1,13 +1,28 @@
 import SwiftUI
 
+#if os(macOS)
+import AppKit
+#endif
+
 @main
 struct AmiscaraAnnotateApp: App {
+    init() {
+        #if os(macOS)
+        // Eigene Tableiste statt der Fenstertabs des Mac, wie auf dem iPad.
+        NSWindow.allowsAutomaticWindowTabbing = false
+        // Fenster und Tabs kommen nach jedem Beenden wieder, auch wenn in den
+        // Systemeinstellungen „Fenster beim Beenden schließen“ an ist.
+        UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        #endif
+    }
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        // Der Wert ist ein Tab, der aus einem anderen Fenster gelöst wurde.
+        WindowGroup(for: TabState.self) { $tab in
+            ContentView(initialTab: $tab)
         }
         .commands {
-            OpenCommands()
+            WindowCommands()
             LibraryCommands()
             SidebarCommands()
             ViewCommands()
@@ -16,17 +31,87 @@ struct AmiscaraAnnotateApp: App {
     }
 }
 
-/// „Öffnen…“ mit ⌘O im Menü Ablage, wirkt auf das Fenster im Vordergrund.
-struct OpenCommands: Commands {
-    @FocusedValue(\.openPDF) private var openPDF
+/// Ablage und Fenster: Tabs, Öffnen und Schließen für das Fenster im Vordergrund.
+struct WindowCommands: Commands {
+    @FocusedValue(\.windowActions) private var actions
+
+    /// Tabwechsel im Menü Fenster vor der Liste der Fenster, auf dem iPad vor dem Anordnen.
+    #if os(macOS)
+    private static let tabPlacement = CommandGroupPlacement.windowList
+    #else
+    private static let tabPlacement = CommandGroupPlacement.windowArrangement
+    #endif
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("Öffnen…") { openPDF?() }
+            Button("Neuer Tab") { actions?.newTab() }
+                .keyboardShortcut("t")
+                .disabled(actions == nil)
+            Button("Öffnen…") { actions?.open?() }
                 .keyboardShortcut("o")
-                .disabled(openPDF == nil)
+                .disabled(actions?.open == nil)
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("Tab schließen") { actions?.closeTab() }
+                .keyboardShortcut("w")
+                .disabled(actions == nil)
+            #if os(macOS)
+            Button("Fenster schließen") { actions?.closeWindow() }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            #endif
+        }
+        CommandGroup(before: Self.tabPlacement) {
+            Button("Nächster Tab") { actions?.nextTab() }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled((actions?.tabCount ?? 0) < 2)
+            Button("Voriger Tab") { actions?.previousTab() }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled((actions?.tabCount ?? 0) < 2)
+            Button("Tab in neuem Fenster") { actions?.detachTab?() }
+                .disabled(actions?.detachTab == nil)
+            Divider()
         }
     }
+}
+
+/// Menü „Darstellung“: Ansicht und Zoom der aktiven Hälfte (ohne Dokument aus) und
+/// das Teilen des aktiven Tabs.
+struct ViewCommands: Commands {
+    @FocusedValue(\.viewCommands) private var actions
+    @FocusedValue(\.windowActions) private var windowActions
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            ViewMenuItems(actions: actions, shortcuts: true)
+            Divider()
+            SplitMenuItems(actions: windowActions)
+            Divider()
+        }
+    }
+}
+
+/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, ohne Dokument aus.
+struct GoCommands: Commands {
+    @FocusedValue(\.navigationCommands) private var actions
+
+    var body: some Commands {
+        CommandMenu("Gehe zu") {
+            Button("Zurück") { actions?.goBack() }
+                .keyboardShortcut("[")
+                .disabled(actions?.canGoBack != true)
+            Button("Vorwärts") { actions?.goForward() }
+                .keyboardShortcut("]")
+                .disabled(actions?.canGoForward != true)
+        }
+    }
+}
+
+extension FocusedValues {
+    @Entry var windowActions: WindowActions?
+    @Entry var libraryCommands: LibraryCommandActions?
+    @Entry var viewCommands: ViewActions?
+    @Entry var navigationCommands: NavigationActions?
 }
 
 /// „Bibliothek hinzufügen…“ (⇧⌘O) und „Bibliotheken neu einlesen“ (⌘R) im Menü Ablage.
@@ -49,45 +134,4 @@ struct LibraryCommands: Commands {
 struct LibraryCommandActions {
     let addLibrary: () -> Void
     let refresh: () -> Void
-}
-
-/// Menü „Darstellung“: Ansicht und Zoom des Fensters im Vordergrund, ohne Dokument aus.
-struct ViewCommands: Commands {
-    @FocusedValue(\.viewCommands) private var actions
-
-    var body: some Commands {
-        CommandGroup(after: .toolbar) {
-            ViewMenuItems(actions: actions, shortcuts: true)
-            Divider()
-        }
-    }
-}
-
-/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, ohne Dokument aus.
-struct GoCommands: Commands {
-    @FocusedValue(\.navigationCommands) private var actions
-
-    var body: some Commands {
-        CommandMenu("Gehe zu") {
-            Button("Zurück") { actions?.goBack() }
-                .keyboardShortcut("[")
-                .disabled(actions?.canGoBack != true)
-            Button("Vorwärts") { actions?.goForward() }
-                .keyboardShortcut("]")
-                .disabled(actions?.canGoForward != true)
-        }
-    }
-}
-
-/// Zeigt den Dateidialog des Fensters im Vordergrund.
-struct OpenPDFAction {
-    let action: () -> Void
-    func callAsFunction() { action() }
-}
-
-extension FocusedValues {
-    @Entry var openPDF: OpenPDFAction?
-    @Entry var viewCommands: ViewActions?
-    @Entry var navigationCommands: NavigationActions?
-    @Entry var libraryCommands: LibraryCommandActions?
 }

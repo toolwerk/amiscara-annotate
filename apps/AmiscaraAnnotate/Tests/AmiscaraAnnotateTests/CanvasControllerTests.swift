@@ -30,6 +30,42 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.tiled.style, .sepia)
     }
 
+    /// Ein neues Dokument beginnt an der Seite des Tabs, begrenzt auf das Dokument;
+    /// geblättert ist es die Zeile mit der Seite.
+    func testNewDocumentStartsAtPage() {
+        let continuous = CanvasController()
+        XCTAssertTrue(continuous.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), page: 6))
+        XCTAssertEqual(continuous.currentPage, 6)
+        XCTAssertEqual(continuous.currentRowFrame?.minY, 16 + 6 * 808)
+
+        let paged = CanvasController()
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 10), settings: settings(.twoPages), page: 4))
+        XCTAssertEqual(paged.layout?.spreads, [[3, 4]])
+        XCTAssertEqual(paged.currentPage, 3)
+
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 3), settings: settings(.singlePage), page: 99))
+        XCTAssertEqual(paged.currentPage, 2)
+        XCTAssertTrue(paged.setDocument(FakeRenderer(pages: 3), settings: settings(.singlePage), page: -5))
+        XCTAssertEqual(paged.currentPage, 0)
+        // Dasselbe Dokument springt nicht.
+        let document = FakeRenderer(pages: 10)
+        XCTAssertTrue(continuous.setDocument(document, settings: ViewSettings(), page: 2))
+        XCTAssertFalse(continuous.setDocument(document, settings: ViewSettings(), page: 8))
+        XCTAssertEqual(continuous.currentPage, 2)
+    }
+
+    /// Vor der ersten Größe meldet die Ansicht ein leeres Sichtfeld: die Startseite bleibt,
+    /// auch wenn danach die Mitte des Sichtfelds schon in der nächsten Seite liegt.
+    func testStartPageSurvivesEmptyViewport() {
+        let controller = CanvasController()
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), page: 6))
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 6 * 808, width: 0, height: 0), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 6, height: 1700), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+    }
+
     /// Der Wechsel der Ansicht behält die Seite, auch über eine Doppelseite hinweg.
     func testModeChangeKeepsPage() {
         let controller = controller()
@@ -127,6 +163,136 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.apply(ViewSettings(mode: .singlePage)), .layout)
         XCTAssertEqual(controller.settings.mode, .singlePage)
         XCTAssertEqual(controller.settings.zoom, .fitPage)
+    }
+
+    /// Offset der Lesestelle, wenn `anchor` eine ist.
+    private func position(of anchor: CanvasAnchor) -> (page: Int, offset: CGFloat)? {
+        if case .position(let page, let offset) = anchor { return (page, offset) }
+        return nil
+    }
+
+    /// Fortlaufend: das Dokument startet auf Seite und Stelle, meldet bis zum Anwenden
+    /// nichts und danach die Stelle an der Oberkante des Ausschnitts.
+    func testContinuousStartsAtPosition() {
+        let controller = CanvasController()
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), start: (4, 0.5)))
+        XCTAssertEqual(controller.currentPage, 4)
+        XCTAssertEqual(position(of: controller.startAnchor)?.page, 4)
+        XCTAssertEqual(position(of: controller.startAnchor)?.offset, 0.5)
+        let target: CGFloat = 16 + 4 * 808 + 0.5 * 792
+        XCTAssertEqual(controller.top(page: 4, offset: 0.5), target)
+        // Bei 0 mit dem Rand darüber, wie nach oben.
+        XCTAssertEqual(controller.top(page: 4, offset: 0), 4 * 808)
+
+        // Die Scroll-Ansicht hat noch keine Größe: nichts gemeldet, die Seite bleibt.
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: .zero, liveZoom: false)
+        XCTAssertNil(controller.reportedPosition)
+        XCTAssertEqual(controller.currentPage, 4)
+
+        controller.startApplied()
+        XCTAssertNil(position(of: controller.startAnchor))
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: target, width: 644, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 4)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(controller.currentPage, 4)
+
+        // Unter der Schwelle keine neue Meldung, darüber schon.
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: target + 2, width: 644, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.5, accuracy: 1e-9)
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: target + 8, width: 644, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.5 + 8 / 792, accuracy: 1e-9)
+
+        // Die Oberkante liegt in Seite 6, die Mitte in Seite 7: gemeldet wird Seite 6.
+        let top: CGFloat = 16 + 6 * 808 + 0.9 * 792
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: top, width: 644, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 6)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.9, accuracy: 1e-9)
+        XCTAssertEqual(controller.currentPage, 7)
+    }
+
+    /// Steht die Oberkante an der Unterkante einer Seite oder im Abstand darunter (so
+    /// scrollt `.top`), zählt die nächste Seite mit Stelle 0.
+    func testTopAtGapReportsNextPage() {
+        let controller = controller()
+        for y: CGFloat in [4 * 808, 4 * 808 + 8] {
+            controller.viewportChanged(
+                displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: y, width: 644, height: 400), liveZoom: false)
+            XCTAssertEqual(controller.reportedPosition?.page, 4, "y \(y)")
+            XCTAssertEqual(controller.reportedPosition?.offset, 0, "y \(y)")
+        }
+    }
+
+    /// Mit Abstand oberhalb der Scroll-Ansicht (Leisten auf dem iPad) zählt die Oberkante
+    /// darunter.
+    func testTopInsetMovesReportedTop() {
+        let controller = controller()
+        controller.readingInset = CGPoint(x: 0, y: 50 + 0.25 * 792)
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 16 + 2 * 808 - 50, width: 644, height: 400),
+            liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 2)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.25, accuracy: 1e-9)
+    }
+
+    /// Doppelseite: die Zeile mit der gemerkten Seite steht, gemeldet wird ihre erste Seite.
+    func testTwoPagesStartsAtPosition() {
+        let controller = CanvasController()
+        XCTAssertTrue(
+            controller.setDocument(
+                FakeRenderer(pages: 10), settings: ViewSettings(mode: .twoPages), start: (4, 0.3)))
+        XCTAssertEqual(controller.layout?.spreads, [[3, 4]])
+        XCTAssertEqual(controller.currentPage, 3)
+        let target: CGFloat = 16 + 0.3 * 792
+        XCTAssertEqual(controller.top(page: 4, offset: 0.3) ?? 0, target, accuracy: 1e-9)
+        controller.startApplied()
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: target, width: 1272, height: 400), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 3)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.3, accuracy: 1e-9)
+        // Eine Seite außerhalb des Layouts hat keine Oberkante.
+        XCTAssertNil(controller.top(page: 7, offset: 0))
+    }
+
+    /// Ein Wechsel der Ansicht, Blättern oder ein Sprung vor dem Anwenden verwirft die
+    /// Lesestelle.
+    func testLayoutChangeDropsPendingStart() {
+        let controller = CanvasController()
+        XCTAssertTrue(controller.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), start: (4, 0.5)))
+        XCTAssertEqual(controller.apply(ViewSettings(mode: .singlePage)), .layout)
+        XCTAssertNil(controller.pendingStart)
+        XCTAssertEqual(controller.currentPage, 4)
+
+        let paged = CanvasController()
+        XCTAssertTrue(
+            paged.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(mode: .singlePage), start: (2, 0.5)))
+        XCTAssertTrue(paged.flip(by: 1))
+        XCTAssertNil(paged.pendingStart)
+
+        // Ein Sprung aus der Seitenleiste ebenso.
+        let jumped = CanvasController()
+        XCTAssertTrue(jumped.setDocument(FakeRenderer(pages: 10), settings: ViewSettings(), start: (2, 0.5)))
+        XCTAssertNotNil(jumped.jump(page: 7, top: nil))
+        XCTAssertNil(jumped.pendingStart)
+        XCTAssertEqual(jumped.currentPage, 7)
+    }
+
+    /// Die Lesestelle kommt außerhalb des Updates beim Modell an.
+    func testPositionReachesCallback() async {
+        let controller = controller()
+        let reported = expectation(description: "Lesestelle gemeldet")
+        controller.onPositionChange = { page, offset in
+            XCTAssertEqual(page, 1)
+            XCTAssertEqual(offset, 0.5, accuracy: 1e-9)
+            reported.fulfill()
+        }
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 16 + 808 + 396, width: 644, height: 400),
+            liveZoom: false)
+        await fulfillment(of: [reported], timeout: 1)
     }
 
     // MARK: Links, Zurück und Vorwärts

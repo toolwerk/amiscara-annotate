@@ -1,5 +1,7 @@
-// Bibliotheksansicht: Seitenleiste mit Zuletzt, Favoriten und den Bibliotheken samt Ordnern,
-// rechts die PDFs als Raster mit Titelseite oder als Liste (docs/app.md, Abschnitt „Bibliothek“).
+// Bibliotheksansicht in einer Hälfte ohne Dokument: links Zuletzt, Favoriten und die
+// Bibliotheken samt Ordnern, rechts die PDFs als Raster mit Titelseite oder als Liste
+// (docs/app.md, Abschnitt „Bibliothek“). Ohne eigene Werkzeugleiste, weil eine geteilte
+// Ansicht zwei Bibliotheken zeigen kann; Ansicht und Sortierung stehen in einer Kopfzeile.
 import SwiftUI
 
 #if os(macOS)
@@ -17,16 +19,20 @@ struct LibraryActions {
 struct LibraryView: View {
     @Bindable var library: LibraryModel
     let actions: LibraryActions
-    /// Auswahl der Seitenleiste; das Fenster hält sie, damit sie nach einem Dokument bleibt.
-    @Binding var selection: LibrarySelection?
+    /// Auswahl der Seitenleiste; das Modell hält sie, damit sie nach einem Dokument bleibt.
+    private var selection: LibrarySelection? {
+        get { library.selection }
+        nonmutating set { library.selection = newValue }
+    }
     @State private var tableSelection: Set<CatalogItem.ID> = []
 
     var body: some View {
-        NavigationSplitView {
+        HStack(spacing: 0) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 240)
-        } detail: {
-            NavigationStack { detail }
+                .frame(width: 240)
+            Divider()
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
             if selection == nil { selection = defaultSelection }
@@ -35,8 +41,8 @@ struct LibraryView: View {
             // Eine neue Bibliothek wird gewählt, eine entfernte gibt die Auswahl frei.
             if let added = new.first(where: { !old.contains($0) }) {
                 selection = .library(added)
-            } else if let selection, !isValid(selection, ids: new) {
-                self.selection = defaultSelection
+            } else if let current = selection, !isValid(current, ids: new) {
+                selection = defaultSelection
             } else if selection == nil {
                 selection = defaultSelection
             }
@@ -63,7 +69,7 @@ struct LibraryView: View {
     // MARK: Seitenleiste
 
     private var sidebar: some View {
-        List(selection: $selection) {
+        List(selection: $library.selection) {
             Section {
                 Label("Zuletzt", systemImage: "clock")
                     .badge(library.recent.count)
@@ -85,7 +91,6 @@ struct LibraryView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("Bibliothek")
     }
 
     @ViewBuilder private func libraryRows(_ entry: LibraryModel.Entry) -> some View {
@@ -144,12 +149,12 @@ struct LibraryView: View {
             }
         } else if let selection {
             let items = library.items(for: selection)
-            content(items, selection: selection)
-                .navigationTitle(library.title(of: selection))
-                #if os(macOS)
-                .navigationSubtitle(countLabel(items.count))
-                #endif
-                .toolbar { toolbar(selection) }
+            VStack(spacing: 0) {
+                header(selection, count: items.count)
+                Divider()
+                content(items, selection: selection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else {
             ContentUnavailableView {
                 Label("Keine Bibliothek", systemImage: "books.vertical")
@@ -325,16 +330,26 @@ struct LibraryView: View {
         #endif
     }
 
-    @ToolbarContentBuilder private func toolbar(_ selection: LibrarySelection) -> some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
+    /// Kopfzeile: Titel und Zahl der Auswahl, Raster oder Liste, Sortierung, PDF öffnen.
+    private func header(_ selection: LibrarySelection, count: Int) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(library.title(of: selection))
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(countLabel(count))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
             Picker("Ansicht", selection: $library.viewMode) {
                 Label("Raster", systemImage: "square.grid.2x2").tag(LibraryViewMode.grid)
                 Label("Liste", systemImage: "list.bullet").tag(LibraryViewMode.list)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
             .help("Raster oder Liste")
-        }
-        ToolbarItem(placement: .primaryAction) {
             Menu {
                 Picker("Sortieren nach", selection: $library.sortKey) {
                     ForEach(LibrarySortKey.allCases, id: \.self) { key in
@@ -350,17 +365,21 @@ struct LibraryView: View {
             } label: {
                 Label(String(localized: library.sortKey.title), systemImage: "arrow.up.arrow.down")
             }
+            .fixedSize()
             .help("Sortieren")
             .disabled(selection == .recent)
-        }
-        ToolbarItem(placement: .primaryAction) {
             Button {
                 actions.openPDF()
             } label: {
                 Label("PDF öffnen", systemImage: "doc.badge.plus")
+                    .labelStyle(.iconOnly)
             }
-            .help("PDF öffnen (⌘O)")
+            .buttonStyle(.borderless)
+            .help("PDF öffnen")
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
     }
 
     private func request(for item: CatalogItem) -> ThumbnailRequest? {

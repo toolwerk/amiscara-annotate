@@ -1,9 +1,12 @@
 // Einzige Stelle der App mit den erzeugten Typen aus annotate_ffi.swift.
-// Die übrige App sieht nur CoreSession, CoreDocument, CoreError, CoreCatalog, CoreShelf
-// und die eigenen Typen aus Library/LibraryTypes.swift.
+// Die übrige App sieht nur CoreSession, CoreDocument, CoreReadingStore, CoreError,
+// CoreCatalog, CoreShelf und die eigenen Typen aus Library/LibraryTypes.swift.
 import CoreGraphics
 import Foundation
 import os
+#if os(macOS)
+import AppKit
+#endif
 
 extension CoreError {
     /// Fehler eines Aufrufs des Kerns.
@@ -18,7 +21,7 @@ extension CoreError {
         case .InvalidPdf: self = .notAPDF
         case .Password: self = .passwordProtected
         case .UnknownDocument(let message), .PageOutOfRange(let message),
-            .InvalidTile(let message), .Engine(let message):
+            .InvalidTile(let message), .Engine(let message), .Storage(let message):
             self = .other(message)
         }
     }
@@ -226,6 +229,102 @@ final class CoreDocument: TileRenderer {
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: true,
             intent: .defaultIntent)
+    }
+}
+
+/// Lesestellen dieses Geräts im Datenordner der App (docs/datenkonzept.md, Abschnitte 2
+/// und 10), eine Ablage für die ganze App.
+final class CoreReadingStore: ReadingPlaceStore {
+    static let shared = CoreReadingStore()
+    static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "reading")
+
+    private let store: AnnotateReadingStore
+    /// Schreibt nacheinander, damit eine ältere Stelle nie eine neuere überschreibt.
+    private let queue = DispatchQueue(label: "net.staude.amiscara.annotate.reading", qos: .utility)
+
+    private init() {
+        store = AnnotateReadingStore(dataFolder: Self.dataFolder.path)
+        #if os(macOS)
+        // Auch Fenster, die schon zu sind, haben vielleicht noch Speichern angestoßen:
+        // beim Beenden wartet die App darauf.
+        let queue = queue
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in queue.sync {} }
+        #endif
+    }
+
+    /// Wartet, bis alles angestoßene Speichern geschrieben ist.
+    func waitForPendingSaves() {
+        queue.sync {}
+    }
+
+    /// Mac: `Application Support/<Bundle-ID>`, iPad: `Application Support` im Container.
+    private static var dataFolder: URL {
+        #if os(macOS)
+        URL.applicationSupportDirectory.appending(
+            path: Bundle.main.bundleIdentifier ?? "net.staude.amiscara.annotate", directoryHint: .isDirectory)
+        #else
+        URL.applicationSupportDirectory
+        #endif
+    }
+
+    /// Gemerkte Stelle des Dokuments am Pfad `path`, aus dem Speicher des Kerns; wartet
+    /// auf vorher angestoßenes Speichern, damit keine ältere Stelle kommt.
+    func position(for path: String) -> ReadingPlace? {
+        let store = store
+        return queue.sync { store.position(path: path) }.map(Self.position)
+    }
+
+    /// Merkt die Stelle und schreibt die Datei außerhalb des Main Actors, mit `wait`
+    /// bis sie geschrieben ist (beim Beenden der App); ein Fehler steht nur im Log.
+    func save(_ position: ReadingPlace, for path: String, wait: Bool) {
+        let store = store
+        let record = Self.record(position)
+        let work: @Sendable () -> Void = {
+            do {
+                try store.setPosition(path: path, position: record)
+            } catch {
+                Self.logger.error("Lesestelle nicht gespeichert: \(String(describing: error), privacy: .public)")
+            }
+        }
+        if wait { queue.sync(execute: work) } else { queue.async(execute: work) }
+    }
+
+    private static func position(_ record: ReadingPosition) -> ReadingPlace {
+        let mode: ViewMode =
+            switch record.view {
+            case .continuous: .continuous
+            case .singlePage: .singlePage
+            case .twoPages: .twoPages
+            }
+        let zoom: ZoomMode =
+            switch record.zoom {
+            case .fitWidth: .fitWidth
+            case .fitPage: .fitPage
+            case .free(let zoom): .free(CGFloat(zoom))
+            }
+        return ReadingPlace(
+            page: Int(record.page), offset: CGFloat(record.offset),
+            settings: ViewSettings(mode: mode, coverAlone: record.coverAlone, zoom: zoom))
+    }
+
+    private static func record(_ position: ReadingPlace) -> ReadingPosition {
+        let view: ReadingView =
+            switch position.settings.mode {
+            case .continuous: .continuous
+            case .singlePage: .singlePage
+            case .twoPages: .twoPages
+            }
+        let zoom: ReadingZoom =
+            switch position.settings.zoom {
+            case .fitWidth: .fitWidth
+            case .fitPage: .fitPage
+            case .free(let zoom): .free(zoom: Float(zoom))
+            }
+        return ReadingPosition(
+            page: UInt32(clamping: max(position.page, 0)), offset: Float(position.offset), view: view,
+            coverAlone: position.settings.coverAlone, zoom: zoom)
     }
 }
 

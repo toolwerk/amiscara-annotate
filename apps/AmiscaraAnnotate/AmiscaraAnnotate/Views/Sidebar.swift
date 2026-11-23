@@ -5,7 +5,7 @@ import SwiftUI
 
 struct Sidebar: View {
     let model: DocumentModel
-    let document: CoreDocument
+    let document: any TileRenderer
     let style: TileStyle
 
     @State private var section: Section = .thumbnails
@@ -56,7 +56,7 @@ private final class VisibleCells {
 }
 
 private struct ThumbnailList: View {
-    let document: CoreDocument
+    let document: any TileRenderer
     let store: ThumbnailStore
     let style: TileStyle
     let currentPage: Int

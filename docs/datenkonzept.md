@@ -330,6 +330,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |
 | `single/` | Begleitdaten von Einzeldokumenten, gleiche Struktur wie `Amiscara Annotate/` |
 | `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
+| `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist bis #25 der Pfad der Datei (nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1), nur auf diesem Gerät bis #40 |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
 | `backup/<jjjj-mm-tt>/` | tägliche Sicherung des zusammengeführten Stands aller Geräte, 14 Tage |
 

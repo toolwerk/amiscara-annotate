@@ -1,6 +1,51 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "%@ · S. %lld" : {
+
+    },
+    "Datei nicht gefunden: %@" : {
+
+    },
+    "Fenster schließen" : {
+
+    },
+    "Hälfte schließen" : {
+
+    },
+    "Nächster Tab" : {
+
+    },
+    "Nebeneinander" : {
+
+    },
+    "Neuer Tab" : {
+
+    },
+    "Neuer Tab (⌘T)" : {
+
+    },
+    "PDF in dieser Hälfte öffnen" : {
+
+    },
+    "Tab in neuem Fenster" : {
+
+    },
+    "Tab schließen" : {
+
+    },
+    "Teilen" : {
+
+    },
+    "Teilung aufheben" : {
+
+    },
+    "Untereinander" : {
+
+    },
+    "Voriger Tab" : {
+
+    },
     "„%@“ ist geschützt" : {
 
     },
@@ -29,6 +74,9 @@
 
     },
     "Bibliothek hinzufügen…" : {
+
+    },
+    "Bibliothek in einem neuen Tab" : {
 
     },
     "Bibliothek nicht erreichbar" : {
@@ -164,6 +212,9 @@
 
     },
     "Kein Inhaltsverzeichnis" : {
+
+    },
+    "Kein PDF geöffnet" : {
 
     },
     "Kein Zugriff" : {

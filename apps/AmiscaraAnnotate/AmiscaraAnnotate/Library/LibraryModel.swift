@@ -86,6 +86,8 @@ final class LibraryModel {
     private(set) var shelfError: String?
     /// Meldung zur letzten Aktion (Hinzufügen, Öffnen).
     var message: String?
+    /// Auswahl der Seitenleiste, für alle Hälften gleich und über ein Dokument hinweg.
+    var selection: LibrarySelection?
 
     var viewMode: LibraryViewMode {
         didSet { defaults.set(viewMode.rawValue, forKey: Self.viewModeKey) }
@@ -431,6 +433,36 @@ final class LibraryModel {
         return item.document.path.split(separator: "/").reduce(root) {
             $0.appendingPathComponent(String($1))
         }
+    }
+
+    /// Ort der Datei eines Eintrags zum Öffnen; sonst `nil` mit Meldung in `message`
+    /// (fehlt, Bibliothek lädt oder ist nicht erreichbar, Datei nicht geladen).
+    func openableURL(of item: CatalogItem) -> URL? {
+        switch item.source {
+        case .missing:
+            message = String(localized: "Die Datei gibt es nicht mehr.")
+        case .unavailable:
+            message = String(localized: "Die Bibliothek ist nicht erreichbar.")
+        case .loading:
+            message = String(localized: "Die Bibliothek wird noch eingelesen.")
+        case .document:
+            guard item.document.isLocal else {
+                message = String(localized: "Die Datei liegt noch nicht auf diesem Gerät.")
+                return nil
+            }
+            guard let url = url(of: item) else {
+                message = String(localized: "Die Bibliothek ist nicht erreichbar.")
+                return nil
+            }
+            return url
+        case .single(let bookmark):
+            guard let url = try? FolderBookmark.resolve(bookmark).url else {
+                message = String(localized: "Die Datei gibt es nicht mehr.")
+                return nil
+            }
+            return url
+        }
+        return nil
     }
 
     /// Titel der Auswahl.
