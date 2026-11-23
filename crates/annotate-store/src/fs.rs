@@ -128,6 +128,12 @@ impl LibraryFiles for FsFiles {
         if !full.exists() {
             let mut entry = full.as_path();
             while let Some(above) = entry.parent() {
+                // A relative root ends in an empty path, which stands for the current folder.
+                let above = if above.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    above
+                };
                 changed.push(above.to_owned());
                 if above.exists() {
                     break;
