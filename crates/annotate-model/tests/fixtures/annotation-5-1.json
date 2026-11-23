@@ -1,0 +1,54 @@
+{
+  "@context": [
+    "http://www.w3.org/ns/anno.jsonld",
+    {
+      "aa": "https://staude.net/ns/amiscara-annotate/v1#"
+    }
+  ],
+  "id": "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
+  "type": "Annotation",
+  "motivation": "highlighting",
+  "created": "2026-11-20T14:03:11Z",
+  "modified": "2026-11-20T14:05:42Z",
+  "creator": {
+    "type": "Person",
+    "name": "Frank",
+    "aa:device": "urn:uuid:01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"
+  },
+  "body": [
+    {
+      "type": "TextualBody",
+      "format": "text/markdown",
+      "purpose": "commenting",
+      "value": "Gilt nur für **unabhängige** Stichproben."
+    }
+  ],
+  "aa:tags": [
+    "klausur"
+  ],
+  "target": {
+    "source": "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b",
+    "selector": [
+      {
+        "type": "FragmentSelector",
+        "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
+        "value": "page=12"
+      },
+      {
+        "type": "TextQuoteSelector",
+        "exact": "Varianz der Differenz",
+        "prefix": "berechnet man die ",
+        "suffix": " zweier Mittelwerte"
+      }
+    ]
+  },
+  "aa:style": {
+    "kind": "highlight",
+    "color": "#FFD60A",
+    "opacity": 0.4
+  },
+  "aa:pdf": {
+    "nm": "aa-01937c1e7a2b",
+    "origin": "app"
+  }
+}
