@@ -327,23 +327,55 @@ fn opening_empties_the_trash_as_well() {
 fn a_failing_local_state_does_not_fail_the_change() {
     let setup = Setup::new("store-cache-error");
     let store = setup.open();
+    let a = annotation(1);
+    store.write(put(a, None)).expect("put");
+    let style = || {
+        change(
+            Op::Patch,
+            ObjectType::Annotation,
+            a,
+            Some(object(
+                json!({ "aa:style": { "kind": "highlight", "color": "#00ff00" } }),
+            )),
+        )
+    };
+
+    // The local state fails on writing, but can still be read: the state comes from
+    // the state before with the line applied.
+    {
+        let conn = Connection::open(setup.cache().join(STATE_FILE)).expect("raw");
+        conn.execute_batch("CREATE TRIGGER no_update BEFORE UPDATE ON objects BEGIN SELECT RAISE(ABORT, 'gesperrt'); END")
+            .expect("trigger");
+    }
+    let written = store.write(style()).expect("write");
+    assert!(matches!(written.cache_error, Some(StoreError::Cache(_))));
+    let state = written.state.expect("state");
+    assert_eq!(state.status(), ObjectStatus::Live);
+    let fields = state.fields().expect("fields");
+    assert_eq!(fields["aa:style"]["color"], json!("#00ff00"));
+    assert!(fields.contains_key("target"));
+
+    // The local state cannot even be read: no state, but the change is made.
     {
         let conn = Connection::open(setup.cache().join(STATE_FILE)).expect("raw");
         conn.execute_batch("DROP TABLE objects").expect("drop");
     }
-    let a = annotation(1);
-    let written = store.write(put(a, None)).expect("write");
+    let written = store.write(style()).expect("write");
     assert!(matches!(written.cache_error, Some(StoreError::Cache(_))));
-    assert_eq!(
-        written.state.map(|state| state.status()),
-        Some(ObjectStatus::Live)
-    );
-    assert_eq!(setup.own_lines(), 1);
+    assert_eq!(written.state, None);
+    assert_eq!(setup.own_lines(), 3);
 
     // The next start builds the local state again, from the log.
     drop(store);
     let store = setup.open();
-    assert_eq!(store.annotations(doc()).expect("live").len(), 1);
+    let state = store
+        .object(&ObjectType::Annotation, a)
+        .expect("object")
+        .expect("state");
+    assert_eq!(
+        state.fields().expect("fields")["aa:style"]["color"],
+        json!("#00ff00")
+    );
 }
 
 #[test]

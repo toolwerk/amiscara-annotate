@@ -187,7 +187,7 @@ fn the_state_of_a_library_with_two_devices() {
     let files = library();
     let folder = Folder::new("state-two-devices");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files).expect("refresh");
+    let refreshed = state.refresh(&files, None).expect("refresh");
     assert_eq!(refreshed.lines, LIBRARY_LINES);
     assert_eq!(refreshed.latest.len(), 2);
     assert_eq!(refreshed.latest[&device(1)].millis, NOV + 31);
@@ -249,7 +249,7 @@ fn a_deleted_cache_is_built_again_identically() {
     let files = library();
     let folder = Folder::new("state-rebuild");
     let mut state = open(&folder);
-    state.refresh(&files).expect("refresh");
+    state.refresh(&files, None).expect("refresh");
     let expected = (rows(&state), positions(&state));
     assert_eq!(expected.0.len(), 7);
     assert_eq!(expected.1.len(), 2);
@@ -260,9 +260,9 @@ fn a_deleted_cache_is_built_again_identically() {
         let mut state = open(&folder);
         assert!(rows(&state).is_empty());
         let refreshed = if reversed {
-            state.refresh(&Reversed(&files))
+            state.refresh(&Reversed(&files), None)
         } else {
-            state.refresh(&files)
+            state.refresh(&files, None)
         }
         .expect("refresh");
         assert_eq!(refreshed.lines, LIBRARY_LINES);
@@ -275,11 +275,11 @@ fn reopening_reads_only_new_lines() {
     let files = library();
     let folder = Folder::new("state-reopen");
     let mut state = open(&folder);
-    state.refresh(&files).expect("refresh");
+    state.refresh(&files, None).expect("refresh");
     drop(state);
     let mut state = open(&folder);
     assert_eq!(rows(&state).len(), 7);
-    assert_eq!(state.refresh(&files).expect("again").lines, 0);
+    assert_eq!(state.refresh(&files, None).expect("again").lines, 0);
     Writer {
         device: device(2),
         seq: 12,
@@ -289,7 +289,7 @@ fn reopening_reads_only_new_lines() {
         change(Op::Restore, ObjectType::Annotation, annotation(2), None),
         NOV + 50,
     );
-    let refreshed = state.refresh(&files).expect("new line");
+    let refreshed = state.refresh(&files, None).expect("new line");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 1));
     assert_eq!(state.annotations(doc()).expect("live").len(), 2);
 }
@@ -301,7 +301,7 @@ fn another_library_version_or_file_builds_the_cache_again() {
     let path = folder.path().join(STATE_FILE);
     let filled = |library: Option<&str>| {
         let mut state = LocalState::open(folder.path(), library).expect("open");
-        state.refresh(&files).expect("refresh");
+        state.refresh(&files, None).expect("refresh");
         assert_eq!(rows(&state).len(), 7);
     };
     let empty = |library: Option<&str>| {
@@ -383,11 +383,11 @@ fn a_half_line_is_read_once_it_is_complete() {
 
     let folder = Folder::new("state-half");
     let mut state = open(&folder);
-    assert_eq!(state.refresh(&files).expect("refresh").lines, 1);
+    assert_eq!(state.refresh(&files, None).expect("refresh").lines, 1);
     assert_eq!(positions(&state), [(path.clone(), first)]);
 
     files.add(&path, format!("{tail}\n").as_bytes());
-    assert_eq!(state.refresh(&files).expect("complete").lines, 1);
+    assert_eq!(state.refresh(&files, None).expect("complete").lines, 1);
     assert_eq!(state.trash(None).expect("trash").len(), 1);
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
 }
@@ -422,10 +422,10 @@ fn reading_stops_before_an_invalid_line() {
 
     let folder = Folder::new("state-invalid");
     let mut state = open(&folder);
-    assert_eq!(state.refresh(&files).expect("refresh").lines, 1);
+    assert_eq!(state.refresh(&files, None).expect("refresh").lines, 1);
     assert_eq!(positions(&state), [(path.clone(), before)]);
     assert!(state.trash(None).expect("trash").is_empty());
-    assert_eq!(state.refresh(&files).expect("again").lines, 0);
+    assert_eq!(state.refresh(&files, None).expect("again").lines, 0);
 }
 
 #[test]
@@ -448,8 +448,10 @@ fn a_line_against_the_format_is_read_but_not_applied() {
 
     let folder = Folder::new("state-against-format");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files).expect("refresh");
+    let refreshed = state.refresh(&files, None).expect("refresh");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 0));
+    // A line that is not applied does not move the clock.
+    assert!(refreshed.latest.is_empty());
     assert!(rows(&state).is_empty());
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
 }
@@ -459,7 +461,7 @@ fn a_shorter_log_is_read_from_the_start() {
     let files = library();
     let folder = Folder::new("state-shorter");
     let mut state = open(&folder);
-    state.refresh(&files).expect("refresh");
+    state.refresh(&files, None).expect("refresh");
     let expected = rows(&state);
 
     // The sync service brings an older version of the iPad log: only its first line.
@@ -472,7 +474,7 @@ fn a_shorter_log_is_read_from_the_start() {
         .to_owned()
         + "\n";
     files.put(&path, first.as_bytes());
-    let refreshed = state.refresh(&files).expect("shorter");
+    let refreshed = state.refresh(&files, None).expect("shorter");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 0));
     assert_eq!(rows(&state), expected);
     assert!(positions(&state).contains(&(path.clone(), file_len(&files, &path))));
@@ -485,13 +487,22 @@ fn an_evicted_log_is_asked_for_once_and_read_when_it_is_there() {
     files.set_state(&path, FileState::NotDownloaded);
     let folder = Folder::new("state-evicted");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files).expect("refresh");
+    let refreshed = state.refresh(&files, None).expect("refresh");
     assert_eq!(refreshed.lines, 8);
-    state.refresh(&files).expect("again");
-    assert_eq!(files.with(|fake| fake.downloads.clone()), vec![path.clone()]);
+    state.refresh(&files, None).expect("again");
+    assert_eq!(
+        files.with(|fake| fake.downloads.clone()),
+        vec![path.clone()]
+    );
+
+    // Once per process, also for a store opened again.
+    drop(state);
+    let mut state = open(&folder);
+    state.refresh(&files, None).expect("reopened");
+    assert_eq!(files.with(|fake| fake.downloads.len()), 1);
 
     files.set_state(&path, FileState::Local);
-    assert_eq!(state.refresh(&files).expect("local").lines, 9);
+    assert_eq!(state.refresh(&files, None).expect("local").lines, 9);
     assert_eq!(state.annotations(doc()).expect("live").len(), 1);
 }
 
@@ -500,11 +511,11 @@ fn a_log_that_is_gone_loses_its_position_but_not_its_objects() {
     let files = library();
     let folder = Folder::new("state-gone");
     let mut state = open(&folder);
-    state.refresh(&files).expect("refresh");
+    state.refresh(&files, None).expect("refresh");
     let expected = rows(&state);
     let path = log_path(device(2), &month_of(NOV));
     files.with(|fake| fake.files.remove(&path));
-    assert_eq!(state.refresh(&files).expect("gone").lines, 0);
+    assert_eq!(state.refresh(&files, None).expect("gone").lines, 0);
     assert_eq!(positions(&state).len(), 1);
     assert_eq!(rows(&state), expected);
 }
@@ -563,7 +574,7 @@ fn record_moves_the_position_only_from_the_start_of_its_line() {
     assert_eq!(positions(&state), [(path.clone(), after_put)]);
     assert_eq!(state.trash(None).expect("trash").len(), 1);
 
-    let refreshed = state.refresh(&files).expect("refresh");
+    let refreshed = state.refresh(&files, None).expect("refresh");
     assert_eq!((refreshed.lines, refreshed.changed), (2, 1));
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
 }
@@ -620,7 +631,7 @@ fn anchors_follow_their_annotation() {
     let mut state = open(&folder);
     let mut step = |state: &mut LocalState, op, t, id, data, millis| {
         ipad.write(&files, change(op, t, id, data), millis);
-        state.refresh(&files).expect("refresh");
+        state.refresh(&files, None).expect("refresh");
     };
     step(
         &mut state,
@@ -748,7 +759,7 @@ fn the_trash_lists_the_latest_deletion_first() {
 
     let folder = Folder::new("state-trash");
     let mut state = open(&folder);
-    state.refresh(&files).expect("refresh");
+    state.refresh(&files, None).expect("refresh");
     let ids = |entries: Vec<TrashEntry>| entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
     assert_eq!(ids(state.trash(None).expect("all")), [b, other, a]);
     assert_eq!(ids(state.trash(Some(doc())).expect("doc")), [b, a]);
@@ -758,4 +769,107 @@ fn the_trash_lists_the_latest_deletion_first() {
         Some(DELETED)
     );
     assert_eq!(DOC, doc().to_string());
+}
+
+/// Device 1 writes an annotation with its anchor and purges the annotation; device 2
+/// purges the anchor on its own, at a time in between.
+fn purged_anchor_library() -> FakeFiles {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let (anchor, data) = anchor_data(a, SHA);
+    ipad.write(
+        &files,
+        change(
+            Op::Put,
+            ObjectType::Annotation,
+            a,
+            Some(annotation_data(a, doc(), None)),
+        ),
+        NOV,
+    );
+    ipad.write(
+        &files,
+        change(Op::Put, ObjectType::Anchor, anchor, Some(data)),
+        NOV + 1,
+    );
+    ipad.write(
+        &files,
+        change(Op::Purge, ObjectType::Annotation, a, None),
+        NOV + 3,
+    );
+    Writer::new(2).write(
+        &files,
+        change(Op::Purge, ObjectType::Anchor, anchor, None),
+        NOV + 2,
+    );
+    files
+}
+
+#[test]
+fn an_anchor_purged_on_its_own_follows_its_annotation_in_any_order() {
+    let files = purged_anchor_library();
+    let folder = Folder::new("state-anchor-tombstone");
+    let mut expected = None;
+    for reversed in [false, true] {
+        let _ = fs::remove_dir_all(folder.path());
+        let mut state = open(&folder);
+        if reversed {
+            state.refresh(&Reversed(&files), None)
+        } else {
+            state.refresh(&files, None)
+        }
+        .expect("refresh");
+        let anchor = Anchor::id_for(annotation(1), SHA);
+        assert_eq!(
+            state.object(&ObjectType::Anchor, anchor).expect("anchor"),
+            None
+        );
+        let found = rows(&state);
+        match &expected {
+            None => expected = Some(found),
+            Some(expected) => assert_eq!(&found, expected),
+        }
+    }
+}
+
+#[test]
+fn a_closed_piece_in_the_own_log_is_passed_over() {
+    let files = FakeFiles::default();
+    let mut own = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let put = |n| {
+        change(
+            Op::Put,
+            ObjectType::Annotation,
+            n,
+            Some(annotation_data(n, doc(), None)),
+        )
+    };
+    own.write(&files, put(a), NOV);
+    // A write broke off after 30 bytes; the store closed the piece with a line end.
+    let path = log_path(device(1), &month_of(NOV));
+    let piece = own.line(put(b), NOV + 1).encode();
+    files.add(&path, format!("{}\n", &piece[..30]).as_bytes());
+    own.write(&files, put(b), NOV + 2);
+
+    let folder = Folder::new("state-own-piece");
+    let mut state = open(&folder);
+    assert_eq!(
+        state.refresh(&files, Some(device(1))).expect("own").lines,
+        2
+    );
+    assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+    assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+
+    // Read as the log of another device, the piece stops the reading (#33).
+    let _ = fs::remove_dir_all(folder.path());
+    let mut state = open(&folder);
+    assert_eq!(
+        state
+            .refresh(&files, Some(device(2)))
+            .expect("foreign")
+            .lines,
+        1
+    );
 }

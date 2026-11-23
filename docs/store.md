@@ -127,21 +127,21 @@ Das geschieht einmal je Aufruf. Passt auch der neue Cache nicht oder lässt sich
 
 ### Einlesen
 
-`LocalState::refresh(files)` liest die Logs aller Geräte (Datenkonzept 6.5, Grundstufe):
+`LocalState::refresh(files, eigenes_geraet)` liest die Logs aller Geräte (Datenkonzept 6.5, Grundstufe):
 
 1. Auflisten. Logdateien sind `log/<geraet>/<jjjj-mm>.jsonl` in genau der Schreibweise des Stores; Konfliktkopien und andere Namen bleiben bis #33 liegen.
-2. Eine ausgelagerte Datei wird einmal je Prozess angefordert und übersprungen; beim nächsten Einlesen, wenn sie da ist, liest der Store sie.
+2. Eine ausgelagerte Datei wird einmal je Prozess angefordert (auch über ein erneutes Öffnen des Stores hinweg) und übersprungen; beim nächsten Einlesen, wenn sie da ist, liest der Store sie. Scheitert die Anforderung, versucht der nächste Durchlauf es erneut; das Lesen der anderen Dateien läuft weiter.
 3. Lesen ab der gemerkten Position. Steht direkt vor ihr kein Zeilenende mehr (die Datei ist kürzer geworden oder wurde ersetzt), liest der Store die Datei ab dem Anfang; schon angewendete Zeilen ändern nichts, weil das Zusammenführen idempotent ist.
-4. Nur Zeilen mit Zeilenende. Lehnt `LogLine::decode` eine Zeile ab (halbe Zeile, falsche Prüfsumme, neuere Formatversion), endet die Datei für diesen Durchlauf dort, und die Position bleibt davor. Quarantäne nach 24 Stunden folgt mit #33.
+4. Nur Zeilen mit Zeilenende. Lehnt `LogLine::decode` eine Zeile ab (halbe Zeile, falsche Prüfsumme, neuere Formatversion), endet die Datei für diesen Durchlauf dort, und die Position bleibt davor. Quarantäne nach 24 Stunden folgt mit #33. Ausnahme sind die Logs dieses Geräts: Dort ist eine ungültige Zeile mit Zeilenende immer der Rest einer abgebrochenen Zeile, den der Store abgeschlossen hat (oben, „Nach einem gescheiterten Anhängen“), nie eine Zeile in Übertragung; der Store übergeht sie und liest weiter. Sonst fehlten nach einem Neuaufbau alle eigenen Änderungen hinter dem Abbruch, die `record` schon angewendet hat.
 5. Jede gelesene Zeile wird angewendet: Zustand laden oder neu anlegen, `ObjectState::apply`. Verstößt sie gegen `LogLine::validate` oder lehnt das Zusammenführen sie ab, ändert sie nichts, die Position rückt trotzdem vor.
 6. Höchstens 500 Zeilen je Transaktion, die Positionen in derselben Transaktion. Bricht das Einlesen ab, bleibt alles Angewendete samt Position.
 7. Eine verschwundene Datei verliert ihre Position, ihre Objekte bleiben.
 
-Das Ergebnis `Refreshed` nennt die gelesenen und die ändernden Zeilen und die späteste Zeit je Gerät.
+Das Ergebnis `Refreshed` nennt die gelesenen und die ändernden Zeilen und die späteste Zeit je Gerät, nur aus Zeilen, die dem Format folgen und die das Zusammenführen annimmt.
 
 ### Anker endgültig gelöschter Annotationen
 
-Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohne eigene Löschzeile je Anker (Datenkonzept 6.3): Wird eine Annotation `purged`, setzt der Store alle Anker mit ihr als `parent` auf `purged` und leert ihren Stand. Trifft ein Anker ein, dessen Annotation schon `purged` ist, auch einer, den ein anderes Gerät erst danach berechnet hat, steht er sofort als `purged` da; alle weiteren Zeilen des Ankers werden ignoriert. Das ergibt in jeder Reihenfolge der Zeilen denselben Stand.
+Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohne eigene Löschzeile je Anker (Datenkonzept 6.3): Wird eine Annotation `purged`, setzt der Store alle Anker mit ihr als `parent` auf `purged` und leert ihren Stand. Trifft ein Anker ein, dessen Annotation schon `purged` ist, auch einer, den ein anderes Gerät erst danach berechnet hat, steht er sofort als `purged` da; alle weiteren Zeilen des Ankers werden ignoriert. Die Annotation eines Ankers merkt sich der Store aus jedem `put`, auch wenn der Anker durch ein eigenes `purge` schon ein Grabstein ist; so trifft die Regel auch ihn. Das ergibt in jeder Reihenfolge der Zeilen denselben Stand.
 
 ### Eigene Änderungen
 
@@ -169,11 +169,11 @@ Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohn
 
 1. Notiztext (unten).
 2. `LogStore::append`. Scheitert das, kommt der Fehler, und nichts ist geschrieben.
-3. `LocalState::record`. Scheitert das, ist die Änderung trotzdem gemacht: `Written` trägt den im Speicher berechneten Stand und den Fehler in `cache_error`, und das nächste Einlesen holt die Zeile aus dem Log.
+3. `LocalState::record`. Scheitert das, ist die Änderung trotzdem gemacht: `Written` trägt den Fehler in `cache_error` und den Stand, den der Store aus dem vor dem Schreiben gelesenen Stand und der Zeile im Speicher berechnet (ohne die Regel für Anker; `None`, wenn schon das Lesen scheiterte), und das nächste Einlesen holt die Zeile aus dem Log.
 
 `delete`, `restore` und `purge` sind Kurzformen ohne Inhalt.
 
-`refresh()` liest blockweise (die Sperre ist zwischen zwei Blöcken frei, damit Änderungen dazwischen geschrieben werden können), übergibt dann die späteste Zeit jedes anderen Geräts an die Uhr (`LogStore::observe`, nur Zeiten bis 24 Stunden nach der Wanduhr) und leert zuletzt den Papierkorb.
+`refresh()` liest blockweise mit diesem Gerät als eigenem (die Sperre ist zwischen zwei Blöcken frei, damit Änderungen dazwischen geschrieben werden können), übergibt dann die späteste Zeit jedes anderen Geräts an die Uhr (`LogStore::observe`, nur Zeiten bis 24 Stunden nach der Wanduhr) und leert zuletzt den Papierkorb.
 
 ### Notizfassungen
 
@@ -196,8 +196,8 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 - `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen (ein fremdes Log bleibt dabei unberührt), fremde und fehlende Bytes vor dem Schreiben, auch in der Datei des Vormonats, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
 - `src/library.rs`: neue Bibliothek, vorhandene (auch kaputte, neuere und ausgelagerte) `library.json` bleibt unberührt, zwei Geräte legen gleichzeitig an, Datei kommt zwischen Prüfen und Schreiben an, abgebrochenes Anlegen, Lesefehler; dazu in `src/log/tests.rs`, dass `LogStore::open` beide Dateien einmal anlegt.
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
-- `src/state/tests.rs`: zwei Geräte mit `put`, Notizfassungen, Tags, `del`, `restore`, Ankern und `purge` samt später berechnetem Anker; gelöschter Cache wird gleich wieder aufgebaut, auch mit umgekehrter Reihenfolge der Dateien; Neuaufbau bei anderer Bibliothek, fehlender Kennung, anderer Version, fehlender Tabelle und Müll; halbe und ungültige Zeile, Zeile gegen das Format, kürzere, ausgelagerte und verschwundene Datei, `record` mit Lücke, Blöcke samt verschobener Position, Anker folgen ihrer Annotation, Papierkorb nach Zeit und Dokument, schreibgeschützter Cache-Ordner (Unix, nicht als root).
-- `src/store/tests.rs`: Schreiben und Abfragen, `base` aus dem lokalen Stand (auch Verwerfen einer anderen Fassung), abgelehntes `base`, Papierkorb nach 30 Tagen minus 1 ms und nach 30 Tagen samt Ankern und für fremde Löschungen, Wiederherstellen davor, Leeren beim Öffnen, kaputter Cache (die Änderung gilt, der nächste Start baut neu), Uhr übernimmt fremde Zeiten, ausgelagerte `library.json`; 200 Änderungen über `FsFiles`, Median von `record` unter 10 ms (Wert wird ausgegeben).
+- `src/state/tests.rs`: zwei Geräte mit `put`, Notizfassungen, Tags, `del`, `restore`, Ankern und `purge` samt später berechnetem Anker, ein Anker mit eigenem `purge` in beiden Reihenfolgen; gelöschter Cache wird gleich wieder aufgebaut, auch mit umgekehrter Reihenfolge der Dateien; Neuaufbau bei anderer Bibliothek, fehlender Kennung, anderer Version, fehlender Tabelle und Müll; halbe und ungültige Zeile, abgeschlossener Rest im eigenen Log, Zeile gegen das Format (zählt nicht für die Uhr), kürzere, ausgelagerte (einmal angefordert, auch nach erneutem Öffnen) und verschwundene Datei, `record` mit Lücke, Blöcke samt verschobener Position, Anker folgen ihrer Annotation, Papierkorb nach Zeit und Dokument, schreibgeschützter Cache-Ordner (Unix, nicht als root).
+- `src/store/tests.rs`: Schreiben und Abfragen, `base` aus dem lokalen Stand (auch Verwerfen einer anderen Fassung), abgelehntes `base`, Papierkorb nach 30 Tagen minus 1 ms und nach 30 Tagen samt Ankern und für fremde Löschungen, Wiederherstellen davor, Leeren beim Öffnen, scheiternder Cache (die Änderung gilt, der Stand kommt aus dem Stand davor, der nächste Start baut neu), Uhr übernimmt fremde Zeiten, ausgelagerte `library.json`; 200 Änderungen über `FsFiles`, Median von `record` unter 10 ms (Wert wird ausgegeben).
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
 ## Grenzen
@@ -206,7 +206,7 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 - Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Für `LIESMICH.txt` gilt dasselbe Zeitfenster: Der Text kann dann doppelt dastehen, oder der Sync-Dienst legt eine Konfliktkopie an. Gelesen wird die Kennung für den lokalen Stand (`read_library_id`, immer die erste Zeile); das Erkennen einer fremden Bibliothek folgt mit #25.
 - Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt. Eine halbe `LIESMICH.txt` bleibt ebenso stehen; das nächste Öffnen ergänzt nur `library.json`.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
-- Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Der lokale Stand liest bis vor sie; Quarantäne nach 24 Stunden, Zeilen aus der Zukunft und Konfliktkopien folgen mit #33. Bis dahin hält eine dauerhaft ungültige Zeile das Lesen ihrer Datei an dieser Stelle an.
+- Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Der lokale Stand anderer Geräte liest bis vor sie; Quarantäne nach 24 Stunden, Zeilen aus der Zukunft und Konfliktkopien folgen mit #33. Bis dahin hält eine dauerhaft ungültige Zeile das Lesen ihrer Datei an dieser Stelle an.
 - Zeilen anderer Geräte mit einer Zeit weit in der Zukunft wendet der lokale Stand bis #33 an; die Uhr übernimmt sie nicht.
 - Stellt ein Gerät nach langer Zeit offline eine Annotation aus dem Papierkorb wieder her, während ein anderes sie nach 30 Tagen endgültig löscht, gewinnt das Löschen (dauerhafter Grabstein, Datenkonzept 6.3). Das trifft nur Wiederherstellungen, die das andere Gerät erst nach Ablauf der Frist erreichen.
 - Neu aufgebaut wird der Cache nur aus den Gründen unter „Öffnen und Neuaufbau“. Ist er an einer Stelle kaputt, die SQLite erst bei einer späteren Abfrage bemerkt, scheitern Abfragen und `record` mit `StoreError::Cache`, bis der Cache-Ordner gelöscht wird; die Änderungen stehen trotzdem im Log.

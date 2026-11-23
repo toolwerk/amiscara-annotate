@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use annotate_model::{DeviceId, Hlc, LogLine, ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -29,6 +30,10 @@ pub const STATE_SCHEMA: i64 = 1;
 
 /// Lines applied in one transaction, together with the positions.
 const BLOCK_LINES: usize = 500;
+
+/// Logs whose download has been asked for in this process, by local state and path.
+static ASKED: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -62,7 +67,8 @@ pub struct Refreshed {
     pub lines: usize,
     /// Lines that changed an object.
     pub changed: usize,
-    /// The latest time read per device, for the clock of this device.
+    /// The latest time per device of the lines that follow the format and that the merge
+    /// takes, for the clock of this device.
     pub latest: BTreeMap<DeviceId, Hlc>,
     /// Objects deleted for good because they lay in the trash for 30 days
     /// ([`crate::LibraryStore::refresh`]).
@@ -101,15 +107,29 @@ impl Chunk {
 /// Where a pass over the logs stands between two blocks.
 #[derive(Default)]
 pub(crate) struct Refresh {
+    /// This device, whose logs hold no line in transfer.
+    own: Option<DeviceId>,
     /// Logs still to read; `None` before the listing.
     queue: Option<VecDeque<String>>,
     chunk: Option<Chunk>,
     pub(crate) result: Refreshed,
 }
 
+impl Refresh {
+    pub(crate) fn new(own: Option<DeviceId>) -> Self {
+        Self {
+            own,
+            ..Self::default()
+        }
+    }
+}
+
 /// Result of applying one line.
 struct Applied {
     changed: bool,
+    /// The line follows the format and the merge takes it (even if it changes nothing),
+    /// so its time counts for the clock.
+    accepted: bool,
     /// The state of the object after the line; `None` if it has no state (not stored yet,
     /// or an anchor deleted for good with its annotation).
     state: Option<ObjectState>,
@@ -119,8 +139,6 @@ struct Applied {
 pub struct LocalState {
     conn: Connection,
     path: PathBuf,
-    /// Logs whose download has been asked for in this process.
-    asked: HashSet<String>,
 }
 
 impl std::fmt::Debug for LocalState {
@@ -318,21 +336,24 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         None => (None, None, None),
     };
     let before = stored.as_deref().map(parse_state).transpose()?;
+    let valid = line.validate().is_ok();
     if status.as_deref() == Some(PURGED) && before.is_none() {
         // An anchor deleted with its annotation.
         return Ok(Applied {
             changed: false,
+            accepted: valid,
             state: None,
         });
     }
-    let unchanged = Applied {
-        changed: false,
-        state: before.clone(),
-    };
-    if line.validate().is_err() {
-        return Ok(unchanged);
+    if !valid {
+        return Ok(Applied {
+            changed: false,
+            accepted: false,
+            state: before,
+        });
     }
 
+    let known_parent = parent.is_some();
     let parent = parent.or_else(|| anchor_parent(line));
     if line.t == ObjectType::Anchor
         && let Some(parent) = parent.as_deref()
@@ -341,13 +362,33 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         upsert(conn, t, &id, None, PURGED, None, Some(parent), None, None)?;
         return Ok(Applied {
             changed: true,
+            accepted: true,
             state: None,
         });
     }
 
-    let mut state = before.unwrap_or_else(|| ObjectState::new(line.t.clone(), line.id));
-    if !matches!(state.apply(line), Ok(true)) {
-        return Ok(unchanged);
+    let mut state = before
+        .clone()
+        .unwrap_or_else(|| ObjectState::new(line.t.clone(), line.id));
+    let applied = state.apply(line);
+    if !matches!(applied, Ok(true)) {
+        // The `put` of an anchor that is a tombstone already changes nothing, but its
+        // annotation counts: a later `purge` of the annotation clears it like any other
+        // anchor, whatever order the lines come in.
+        if applied.is_ok()
+            && !known_parent
+            && before.is_some()
+            && let Some(parent) = parent.as_deref()
+        {
+            conn.prepare_cached("UPDATE objects SET parent = ?1 WHERE t = ?2 AND id = ?3")
+                .and_then(|mut stmt| stmt.execute([parent, t, id.as_str()]))
+                .map_err(cache)?;
+        }
+        return Ok(Applied {
+            changed: false,
+            accepted: applied.is_ok(),
+            state: before,
+        });
     }
     let (text, deleted_ms) = match state.status() {
         ObjectStatus::Live => (LIVE, None),
@@ -378,6 +419,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
     }
     Ok(Applied {
         changed: true,
+        accepted: true,
         state: Some(state),
     })
 }
@@ -446,11 +488,7 @@ impl LocalState {
     }
 
     fn with(conn: Connection, path: PathBuf) -> Self {
-        Self {
-            conn,
-            path,
-            asked: HashSet::new(),
-        }
+        Self { conn, path }
     }
 
     /// Path of the database.
@@ -459,24 +497,35 @@ impl LocalState {
         &self.path
     }
 
-    /// Reads the new lines of the logs of all devices and applies them.
+    /// Reads the new lines of the logs of all devices and applies them. `own` is this
+    /// device: in its own logs an invalid line is a piece the store closed after a write
+    /// broke off (`docs/store.md`, "Nach einem gescheiterten Anhängen"), never a line in
+    /// transfer, so reading goes on behind it.
     ///
     /// # Errors
     ///
     /// The error of the file access or [`StoreError::Cache`]. What was applied before
     /// stays, with its positions.
-    pub fn refresh(&mut self, files: &dyn LibraryFiles) -> Result<Refreshed, StoreError> {
-        let mut pass = Refresh::default();
+    pub fn refresh(
+        &mut self,
+        files: &dyn LibraryFiles,
+        own: Option<DeviceId>,
+    ) -> Result<Refreshed, StoreError> {
+        let mut pass = Refresh::new(own);
         while !self.refresh_step(files, &mut pass)? {}
         Ok(pass.result)
     }
 
-    /// Asks for the download of a log once per process.
-    fn ask(&mut self, files: &dyn LibraryFiles, path: &str) -> Result<(), StoreError> {
-        if self.asked.insert(path.to_owned()) {
-            files.start_download(path)?;
+    /// Asks for the download of a log once per process. A request that fails is asked
+    /// again in the next pass; it does not stop the reading of the other logs.
+    fn ask(&self, files: &dyn LibraryFiles, path: &str) {
+        let key = (self.path.clone(), path.to_owned());
+        let Ok(mut asked) = ASKED.lock() else {
+            return;
+        };
+        if !asked.contains(&key) && files.start_download(path).is_ok() {
+            asked.insert(key);
         }
-        Ok(())
     }
 
     /// Lists the logs: those on the device go to the queue, evicted ones are asked for,
@@ -492,7 +541,7 @@ impl LocalState {
             if entry.state == FileState::Local {
                 queue.push_back(entry.path);
             } else {
-                self.ask(files, &entry.path)?;
+                self.ask(files, &entry.path);
             }
         }
         let known: Vec<String> = self
@@ -569,6 +618,12 @@ impl LocalState {
                     .ok()
                     .and_then(|text| LogLine::decode(text).ok())
                 else {
+                    if pass.own.is_some() && log_device(&chunk.path) == pass.own {
+                        // A closed piece in the own log: passed over.
+                        chunk.pos += end + 1;
+                        budget -= 1;
+                        continue;
+                    }
                     // The position stays before the first invalid line (data concept 6.5).
                     finished = true;
                     break;
@@ -578,11 +633,13 @@ impl LocalState {
                 budget -= 1;
                 pass.result.lines += 1;
                 pass.result.changed += usize::from(applied.changed);
-                pass.result
-                    .latest
-                    .entry(line.hlc.device)
-                    .and_modify(|latest| *latest = (*latest).max(line.hlc))
-                    .or_insert(line.hlc);
+                if applied.accepted {
+                    pass.result
+                        .latest
+                        .entry(line.hlc.device)
+                        .and_modify(|latest| *latest = (*latest).max(line.hlc))
+                        .or_insert(line.hlc);
+                }
             }
             set_position(&tx, &chunk.path, chunk.offset())?;
             if finished {
@@ -594,7 +651,7 @@ impl LocalState {
         };
         tx.commit().map_err(cache)?;
         for path in evicted {
-            self.ask(files, &path)?;
+            self.ask(files, &path);
         }
         Ok(done)
     }

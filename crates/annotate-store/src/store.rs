@@ -31,7 +31,9 @@ pub struct Written {
     /// The line as written.
     pub appended: Appended,
     /// State of the object after the change; `None` for an anchor whose annotation is
-    /// deleted for good.
+    /// deleted for good. If the local state failed, the state before the change with the
+    /// line applied in memory (without the rule for anchors), `None` if even the state
+    /// before could not be read.
     pub state: Option<ObjectState>,
     /// Why the local state did not take the change, if it did not. The change counts as
     /// made anyway: it is in the log, and the next [`LibraryStore::refresh`] reads it.
@@ -115,7 +117,7 @@ impl LibraryStore {
     /// The error of reading the logs, of the local state or of the clock. Deleting for
     /// good stops at its first error, which [`Refreshed::purge_error`] carries.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
-        let mut pass = Refresh::default();
+        let mut pass = Refresh::new(self.log.device().ok());
         while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
         let mut result = pass.result;
         for latest in result.latest.values() {
@@ -181,9 +183,12 @@ impl LibraryStore {
         if change.base.is_some() && !body {
             return Err(LineError::Invalid("base on a line that does not set body".into()).into());
         }
+        // The state before the change, for `base` and in case the local state fails
+        // after the line is written.
+        let before = state.object(&change.t, change.id);
         if body && change.op == Op::Patch {
             let mut base: Vec<Hlc> = change.base.take().unwrap_or_default();
-            if let Some(current) = state.object(&ObjectType::Annotation, change.id)? {
+            if let Some(current) = before.as_ref().map_err(Clone::clone)? {
                 base.extend(current.base());
             }
             base.sort_unstable_by(|a, b| b.cmp(a));
@@ -199,16 +204,16 @@ impl LibraryStore {
             }),
             Err(err) => {
                 let line = &appended.line;
-                let mut object = state
-                    .object(&line.t, line.id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| ObjectState::new(line.t.clone(), line.id));
-                // A line the merge rejects leaves the state as it was.
-                let _ = object.apply(line);
+                let object = before.ok().map(|before| {
+                    let mut object =
+                        before.unwrap_or_else(|| ObjectState::new(line.t.clone(), line.id));
+                    // A line the merge rejects leaves the state as it was.
+                    let _ = object.apply(line);
+                    object
+                });
                 Ok(Written {
                     appended,
-                    state: Some(object),
+                    state: object,
                     cache_error: Some(err),
                 })
             }
