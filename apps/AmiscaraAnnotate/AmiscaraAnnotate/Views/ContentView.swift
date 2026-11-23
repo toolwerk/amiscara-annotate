@@ -14,7 +14,11 @@ struct ContentView: View {
             WindowView(window: window, stored: $stored)
         } else {
             Color.clear
-                .onAppear { window = WindowModel(stored: stored, initialTab: initialTab, session: CoreSession.opener) }
+                .onAppear {
+                    window = WindowModel(
+                        stored: stored, initialTab: initialTab, session: CoreSession.opener,
+                        readingStore: CoreReadingStore.shared)
+                }
         }
     }
 }
@@ -32,6 +36,7 @@ private struct WindowView: View {
     @State private var password = ""
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.scenePhase) private var scenePhase
 
     private var model: DocumentModel? { window.activeModel }
 
@@ -86,6 +91,18 @@ private struct WindowView: View {
             .preferredColorScheme(theme.colorScheme)
             .onChange(of: window.snapshot, initial: true) { _, snapshot in stored = snapshot }
             .onDisappear { window.close() }
+            // Lesestellen sichern, bevor die App in den Hintergrund geht; gewartet wird, bis
+            // sie geschrieben sind, weil das System die App danach jederzeit anhalten kann.
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { window.flushReadingPlaces() }
+            }
+            #if os(macOS)
+            // Beim Beenden mit ⌘Q kommen weder onDisappear noch scenePhase zuverlässig:
+            // die Stellen werden geschrieben, bevor der Prozess endet.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                window.flushReadingPlaces()
+            }
+            #endif
     }
 
     /// Mit Dokument in der aktiven Hälfte Seitenleiste (für diese Hälfte) und Tabs, sonst

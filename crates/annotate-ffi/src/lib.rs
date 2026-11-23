@@ -208,6 +208,8 @@ pub enum AnnotateError {
     InvalidTile { detail: String },
     /// Any other engine failure.
     Engine { detail: String },
+    /// Data of the app could not be saved (e.g. the reading positions).
+    Storage { detail: String },
 }
 
 impl From<annotate_core::EngineError> for AnnotateError {
@@ -236,7 +238,9 @@ impl From<AnnotateError> for annotate_core::EngineError {
             AnnotateError::UnknownDocument => Self::UnknownDocument,
             AnnotateError::PageOutOfRange => Self::PageOutOfRange,
             AnnotateError::InvalidTile { detail } => Self::InvalidTile(detail),
-            AnnotateError::Engine { detail } => Self::Engine(detail),
+            AnnotateError::Engine { detail } | AnnotateError::Storage { detail } => {
+                Self::Engine(detail)
+            }
         }
     }
 }
@@ -248,6 +252,14 @@ impl std::fmt::Display for AnnotateError {
 }
 
 impl std::error::Error for AnnotateError {}
+
+impl From<annotate_core::ReadingError> for AnnotateError {
+    fn from(err: annotate_core::ReadingError) -> Self {
+        Self::Storage {
+            detail: err.to_string(),
+        }
+    }
+}
 
 /// A session of the app, wraps `annotate_core::Session`.
 #[derive(uniffi::Object)]
@@ -632,5 +644,137 @@ impl AnnotateLibrary {
     /// Asks the system to fetch the content of the file at `path`.
     pub fn download(&self, path: String) -> Result<(), FileAccessError> {
         Ok(self.inner.download(&path)?)
+    }
+}
+
+/// How the pages stand, mirrors `annotate_core::ReadingView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ReadingView {
+    /// All pages below each other, scrolled.
+    Continuous,
+    /// One page at a time, flipped.
+    SinglePage,
+    /// Two pages side by side, flipped.
+    TwoPages,
+}
+
+impl From<annotate_core::ReadingView> for ReadingView {
+    fn from(view: annotate_core::ReadingView) -> Self {
+        match view {
+            annotate_core::ReadingView::Continuous => Self::Continuous,
+            annotate_core::ReadingView::SinglePage => Self::SinglePage,
+            annotate_core::ReadingView::TwoPages => Self::TwoPages,
+        }
+    }
+}
+
+impl From<ReadingView> for annotate_core::ReadingView {
+    fn from(view: ReadingView) -> Self {
+        match view {
+            ReadingView::Continuous => Self::Continuous,
+            ReadingView::SinglePage => Self::SinglePage,
+            ReadingView::TwoPages => Self::TwoPages,
+        }
+    }
+}
+
+/// Zoom of the view, mirrors `annotate_core::ReadingZoom`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum ReadingZoom {
+    /// The widest row fills the width.
+    FitWidth,
+    /// The current row fits the window.
+    FitPage,
+    /// Fixed screen points per PDF point, 1 is 100 %.
+    Free { zoom: f32 },
+}
+
+impl From<annotate_core::ReadingZoom> for ReadingZoom {
+    fn from(zoom: annotate_core::ReadingZoom) -> Self {
+        match zoom {
+            annotate_core::ReadingZoom::FitWidth => Self::FitWidth,
+            annotate_core::ReadingZoom::FitPage => Self::FitPage,
+            annotate_core::ReadingZoom::Free(zoom) => Self::Free { zoom },
+        }
+    }
+}
+
+impl From<ReadingZoom> for annotate_core::ReadingZoom {
+    fn from(zoom: ReadingZoom) -> Self {
+        match zoom {
+            ReadingZoom::FitWidth => Self::FitWidth,
+            ReadingZoom::FitPage => Self::FitPage,
+            ReadingZoom::Free { zoom } => Self::Free(zoom),
+        }
+    }
+}
+
+/// Where a document was left, mirrors `annotate_core::ReadingPosition`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct ReadingPosition {
+    /// Page at the top of the view, index from 0.
+    pub page: u32,
+    /// Top edge of the view inside `page`, in heights of the page, 0 to 1.
+    pub offset: f32,
+    pub view: ReadingView,
+    /// Two pages: the first page stands alone.
+    pub cover_alone: bool,
+    pub zoom: ReadingZoom,
+}
+
+impl From<annotate_core::ReadingPosition> for ReadingPosition {
+    fn from(position: annotate_core::ReadingPosition) -> Self {
+        Self {
+            page: position.page,
+            offset: position.offset,
+            view: position.view.into(),
+            cover_alone: position.cover_alone,
+            zoom: position.zoom.into(),
+        }
+    }
+}
+
+impl From<ReadingPosition> for annotate_core::ReadingPosition {
+    fn from(position: ReadingPosition) -> Self {
+        Self {
+            page: position.page,
+            offset: position.offset,
+            view: position.view.into(),
+            cover_alone: position.cover_alone,
+            zoom: position.zoom.into(),
+        }
+    }
+}
+
+/// Reading positions of this device, wraps `annotate_core::ReadingStore`.
+#[derive(uniffi::Object)]
+pub struct AnnotateReadingStore {
+    inner: annotate_core::ReadingStore,
+}
+
+#[uniffi::export]
+impl AnnotateReadingStore {
+    /// Reads the positions from `data_folder`, the data folder of the app. Never fails: a
+    /// missing or broken file gives an empty store.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Arc<Self> {
+        Arc::new(Self {
+            inner: annotate_core::ReadingStore::open(Path::new(&data_folder)),
+        })
+    }
+
+    /// Position of the document at `path`, if one is known.
+    pub fn position(&self, path: String) -> Option<ReadingPosition> {
+        self.inner.position(&path).map(Into::into)
+    }
+
+    /// Sets the position of the document at `path` and writes the file. Throws `Storage`
+    /// when the file was not written; the store keeps the value for this run.
+    pub fn set_position(
+        &self,
+        path: String,
+        position: ReadingPosition,
+    ) -> Result<(), AnnotateError> {
+        Ok(self.inner.set_position(&path, position.into())?)
     }
 }

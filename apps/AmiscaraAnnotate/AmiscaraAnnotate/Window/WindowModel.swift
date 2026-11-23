@@ -16,6 +16,8 @@ final class WindowModel {
 
     @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
     @ObservationIgnored private let passwordStore: any PasswordStore
+    /// Ablage der Lesestellen für die Modelle der Hälften; ohne (Tests) merkt sich keine.
+    @ObservationIgnored private let readingStore: (any ReadingPlaceStore)?
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
     /// Ein neues Dokument, das noch auf sein Passwort wartet, bevor es einen Tab bekommt.
@@ -27,10 +29,12 @@ final class WindowModel {
     /// Fenster gelöst wurde); ohne beides ein leerer Tab.
     init(
         stored: Data?, initialTab: TabState?, session: Result<any DocumentOpener, CoreError>,
-        passwordStore: any PasswordStore = KeychainPasswordStore()
+        passwordStore: any PasswordStore = KeychainPasswordStore(),
+        readingStore: (any ReadingPlaceStore)? = nil
     ) {
         self.session = session
         self.passwordStore = passwordStore
+        self.readingStore = readingStore
         if case .failure(let error) = session {
             sessionError = DocumentModel.message(for: error)
         } else {
@@ -277,7 +281,8 @@ final class WindowModel {
 
     /// Neues Modell, dessen offenes Dokument `shown` meldet.
     private func newModel(settings: ViewSettings) -> DocumentModel {
-        let model = DocumentModel(session: session, settings: settings, passwordStore: passwordStore)
+        let model = DocumentModel(
+            session: session, settings: settings, passwordStore: passwordStore, readingStore: readingStore)
         model.onShow = { [weak self, weak model] in
             guard let self, let model else { return }
             self.shown(model)
@@ -317,6 +322,12 @@ final class WindowModel {
 
     /// Fenster schließt: alle Dokumente und Dateizugriffe freigeben; Seiten und Ansichten
     /// bleiben im Zustand.
+    /// Schreibt die Lesestellen aller Hälften sofort und wartet darauf (Hintergrund,
+    /// Beenden der App).
+    func flushReadingPlaces() {
+        for model in models.values { model.flush(wait: true) }
+    }
+
     func close() {
         closed = true
         pendingOpen?.close()

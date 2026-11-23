@@ -1,6 +1,6 @@
 // Zustand einer Hälfte: das offene Dokument samt Datei für das Wiederherstellen, Ansicht
-// und Zoom, die aktuelle Seite, Seitenleiste (Miniaturen, Inhaltsverzeichnis, Sprünge),
-// die Abfrage des Passworts und Fehler.
+// und Zoom, die aktuelle Seite und die Lesestelle, Seitenleiste (Miniaturen,
+// Inhaltsverzeichnis, Sprünge), die Abfrage des Passworts und Fehler.
 import CoreGraphics
 import Foundation
 import Observation
@@ -18,7 +18,8 @@ struct PasswordPrompt: Equatable {
 final class DocumentModel {
     private(set) var document: (any OpenedDocument)?
     private(set) var fileName: String?
-    /// Pfad der offenen Datei, an ihm hängt die Ausnahme des Erscheinungsbilds.
+    /// Pfad der offenen Datei, an ihm hängen die Ausnahme des Erscheinungsbilds und die
+    /// Lesestelle.
     private(set) var filePath: String?
     /// Die offene Datei zum Merken über den Neustart; das Lesezeichen ist leer, wenn es
     /// sich nicht anlegen ließ.
@@ -29,8 +30,10 @@ final class DocumentModel {
     private(set) var missingReason: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
-    /// Ansicht und Zoom der Hälfte; je Dokument gemerkt werden sie mit #15.
-    var settings = ViewSettings()
+    /// Ansicht und Zoom der Hälfte; mit der Lesestelle je Dokument gemerkt.
+    var settings = ViewSettings() {
+        didSet { if settings != oldValue { scheduleSave() } }
+    }
     /// Zoom, wie gerade angezeigt (Bildschirmpunkte je PDF-Punkt).
     private(set) var zoom: CGFloat = 1
     /// Meldung zum letzten gescheiterten Öffnen; das bisherige Dokument bleibt.
@@ -94,13 +97,30 @@ final class DocumentModel {
 
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
 
+    // Lesestelle (docs/app.md, Abschnitt „Lesestelle“).
+    @ObservationIgnored private let readingStore: (any ReadingPlaceStore)?
+    /// Zuletzt gemeldete Stelle des offenen Dokuments.
+    @ObservationIgnored private var position: (page: Int, offset: CGFloat) = (0, 0)
+    @ObservationIgnored private var lastSaved: (path: String, place: ReadingPlace)?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Beginn des Öffnens, bis das Dokument da ist.
+    @ObservationIgnored private var openBegan: ContinuousClock.Instant?
+    /// Beginn des Öffnens des offenen Dokuments, bis die Kachelansicht die erste Stelle meldet.
+    @ObservationIgnored private var openStarted: ContinuousClock.Instant?
+
+    /// Pause nach der letzten Meldung, bevor die Stelle gespeichert wird.
+    static let saveDelay: Duration = .seconds(1)
+    static let readingLogger = Logger(subsystem: "net.staude.amiscara.annotate", category: "reading")
+
     init(
         session: Result<any DocumentOpener, CoreError>,
         settings: ViewSettings = ViewSettings(),
-        passwordStore: any PasswordStore = KeychainPasswordStore()
+        passwordStore: any PasswordStore = KeychainPasswordStore(),
+        readingStore: (any ReadingPlaceStore)? = nil
     ) {
         self.settings = settings
         self.passwordStore = passwordStore
+        self.readingStore = readingStore
         let queue = TileRenderQueue()
         renderQueue = queue
         thumbnails = ThumbnailStore(queue: queue)
@@ -116,6 +136,10 @@ final class DocumentModel {
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
 
+    /// Stelle, an der eine neue Kachelansicht beginnt (nach dem Öffnen oder beim Wechsel
+    /// des Tabs): die zuletzt gemeldete oder gemerkte; nil ohne Dokument.
+    var start: (page: Int, offset: CGFloat)? { document == nil ? nil : position }
+
     /// Öffnet `url` an `page`, mit `settings` oder, ohne, in der bisherigen Ansicht mit
     /// ihrem Standardzoom. true, wenn das Dokument jetzt offen ist; scheitert es, steht
     /// die Meldung in `openError` und das bisherige Dokument bleibt. Fragt ein geschütztes
@@ -124,6 +148,9 @@ final class DocumentModel {
     @discardableResult
     func open(_ url: URL, page: Int = 0, settings: ViewSettings? = nil) async -> Bool {
         guard let session else { return false }
+        // Die Stelle des bisherigen Dokuments.
+        flush()
+        openBegan = ContinuousClock.now
         opening += 1
         let attempt = opening
         releasePending()
@@ -298,6 +325,7 @@ final class DocumentModel {
     /// Die Abfrage endet sofort, das Öffnen läuft danach.
     func submitPassword(_ password: String, remember: Bool) {
         guard let session, let file = pending else { return }
+        openBegan = ContinuousClock.now
         pending = nil
         passwordPrompt = nil
         Task { await self.tryPassword(password, remember: remember, file: file, session: session) }
@@ -336,6 +364,8 @@ final class DocumentModel {
     private func show(
         _ document: any OpenedDocument, url: URL, accessing: Bool, page: Int, settings: ViewSettings?
     ) {
+        // Die Stelle des bisherigen Dokuments, falls seit dem Beginn gescrollt wurde.
+        flush()
         releaseAccess()
         accessedURL = accessing ? url : nil
         self.document = document
@@ -345,15 +375,31 @@ final class DocumentModel {
             bookmark: Self.bookmark(of: url), name: url.lastPathComponent, path: url.standardizedFileURL.path)
         missingFile = nil
         missingReason = nil
-        currentPage = min(max(page, 0), max(document.pageSizes.count - 1, 0))
         outline = .idle
         resetNavigation()
         thumbnails.setDocument(document)
-        if let settings {
-            self.settings = settings
+        openStarted = openBegan
+        openBegan = nil
+        let path = url.standardizedFileURL.path
+        let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
+        if settings == nil, let stored {
+            // Neu gewählte Datei: die gemerkte Lesestelle samt Ansicht und Zoom.
+            position = (stored.page, stored.offset)
+            currentPage = stored.page
+            lastSaved = (path, stored)
+            self.settings = stored.settings
         } else {
-            // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
-            self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
+            // Mit Vorgabe (Wiederherstellen, Teilen, Tab in neuem Fenster) gelten deren Seite
+            // und Ansicht; die Stelle in der Seite kommt aus der Lesestelle derselben Seite.
+            let start = min(max(page, 0), max(document.pageSizes.count - 1, 0))
+            position = (start, stored?.page == start ? stored?.offset ?? 0 : 0)
+            currentPage = start
+            if let settings {
+                self.settings = settings
+            } else {
+                // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
+                self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
+            }
         }
         onShow()
     }
@@ -427,6 +473,52 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
+    /// Meldung der Kachelansicht: Lesestelle (Seite oben im Ausschnitt, Oberkante in ihr).
+    /// Gespeichert wird `saveDelay` nach der letzten Meldung.
+    /// Eine späte Meldung eines vorigen Dokuments (`from`) zählt nicht.
+    func positionChanged(page: Int, offset: CGFloat, from document: any OpenedDocument) {
+        guard document === self.document else { return }
+        if let started = openStarted {
+            openStarted = nil
+            let elapsed = started.duration(to: .now).components
+            let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+            Self.readingLogger.info("Lesestelle nach \(milliseconds) ms")
+        }
+        position = (page, offset)
+        scheduleSave()
+    }
+
+    /// Speichert die Lesestelle sofort, etwa wenn die App in den Hintergrund geht; mit
+    /// `wait` steht sie danach in der Datei (beim Beenden der App).
+    func flush(wait: Bool = false) {
+        saveTask?.cancel()
+        saveTask = nil
+        save(wait: wait)
+    }
+
+    private func scheduleSave() {
+        guard document != nil else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.saveDelay)
+            guard !Task.isCancelled else { return }
+            self?.saveTask = nil
+            self?.save()
+        }
+    }
+
+    private func save(wait: Bool = false) {
+        guard let readingStore, document != nil, let path = filePath else { return }
+        let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
+        if let lastSaved, lastSaved.path == path, lastSaved.place == place {
+            // Schon angestoßen, vielleicht aber noch nicht geschrieben.
+            if wait { readingStore.waitForPendingSaves() }
+            return
+        }
+        lastSaved = (path, place)
+        readingStore.save(place, for: path, wait: wait)
+    }
+
     /// Eine Geste hat den Zoom gesetzt.
     func userZoomed(_ zoom: CGFloat) {
         settings.zoom = .free(zoom)
@@ -435,6 +527,7 @@ final class DocumentModel {
 
     /// Hälfte schließt: Dokument und Dateizugriff freigeben.
     func close() {
+        flush()
         opening += 1
         document = nil
         fileName = nil
@@ -443,6 +536,7 @@ final class DocumentModel {
         missingFile = nil
         missingReason = nil
         currentPage = 0
+        openStarted = nil
         resetNavigation()
         outline = .idle
         thumbnails.setDocument(nil)

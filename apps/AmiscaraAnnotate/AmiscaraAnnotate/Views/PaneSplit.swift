@@ -158,7 +158,11 @@ private struct PaneView: View {
                 onActivate: { [window, id = pane.id] in
                     if !isActive { window.activate(id) }
                 },
-                queue: model.renderQueue
+                queue: model.renderQueue,
+                start: model.start,
+                onPositionChange: { page, offset in
+                    model.positionChanged(page: page, offset: offset, from: document)
+                }
             )
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in

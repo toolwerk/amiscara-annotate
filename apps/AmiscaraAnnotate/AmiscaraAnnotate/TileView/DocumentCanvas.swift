@@ -27,6 +27,10 @@ struct DocumentCanvas: NSViewRepresentable {
     var onActivate: () -> Void = {}
     /// Warteschlange der Hälfte, geteilt mit den Miniaturen.
     let queue: TileRenderQueue
+    /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
+    var start: (page: Int, offset: CGFloat)? = nil
+    /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
+    var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -39,11 +43,14 @@ struct DocumentCanvas: NSViewRepresentable {
     func updateNSView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
+        context.coordinator.onPositionChange = onPositionChange
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange
         view.onLinkTap = onLinkTap
-        view.show(document, settings: settings, style: style, startPage: startPage, navigation: navigation)
+        view.show(
+            document, settings: settings, style: style, startPage: startPage, start: start,
+            navigation: navigation)
     }
 }
 
@@ -122,19 +129,19 @@ final class CanvasScrollView: NSScrollView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
     /// Dokument, Einstellungen, Farben und der jüngste Auftrag zum Springen aus SwiftUI;
-    /// `startPage` gilt nur für ein neues Dokument.
+    /// `startPage` und die Lesestelle `start` (geht vor) gelten nur für ein neues Dokument.
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
-        navigation: CanvasNavigation?
+        start: (page: Int, offset: CGFloat)? = nil, navigation: CanvasNavigation?
     ) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
-        if controller.setDocument(document, settings: settings, page: startPage) {
+        if controller.setDocument(document, settings: settings, page: startPage, start: start) {
             self.document = document
             canvas.showsLink = false
             controller.skip(navigation)
-            relayout(anchor: .top)
+            relayout(anchor: controller.startAnchor)
             if isActive { window?.makeFirstResponder(self) }
             return
         }
@@ -262,9 +269,26 @@ final class CanvasScrollView: NSScrollView {
         switch anchor {
         case .top: y = frame.minY - TileLayout.margin
         case .bottom: y = frame.maxY + TileLayout.margin - height
+        case .position(let page, let offset):
+            scrollToPosition(page: page, offset: offset)
+            return
         }
         contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: y))
         reflectScrolledClipView(contentView)
+    }
+
+    /// Zur gemerkten Lesestelle, die Oberkante in Punkten der Clip-View, begrenzt auf das
+    /// Dokument. Ohne Größe wendet der erste `refresh` mit Größe sie an.
+    private func scrollToPosition(page: Int, offset: CGFloat) {
+        let bounds = contentView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if let top = controller.top(page: page, offset: offset) {
+            let document = canvas.frame
+            let y = min(max(top, document.minY), max(document.minY, document.maxY - bounds.height))
+            contentView.scroll(to: NSPoint(x: bounds.minX, y: y))
+            reflectScrolledClipView(contentView)
+        }
+        controller.startApplied()
     }
 
     /// Größe des Dokuments und Zoom nachziehen, Ausschnitt an die Ebenen geben.
@@ -289,6 +313,7 @@ final class CanvasScrollView: NSScrollView {
             contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: top))
             reflectScrolledClipView(contentView)
         }
+        if let start = controller.pendingStart { scrollToPosition(page: start.page, offset: start.offset) }
         // Die Stelle für Zurück ist der Ursprung der Clip-View, an den `scroll(to:)` geht.
         let visible = documentVisibleRect
         controller.readingInset = CGPoint(
@@ -502,6 +527,10 @@ struct DocumentCanvas: UIViewRepresentable {
     var onActivate: () -> Void = {}
     /// Warteschlange der Hälfte, geteilt mit den Miniaturen.
     let queue: TileRenderQueue
+    /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
+    var start: (page: Int, offset: CGFloat)? = nil
+    /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
+    var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -514,11 +543,14 @@ struct DocumentCanvas: UIViewRepresentable {
     func updateUIView(_ view: CanvasScrollView, context: Context) {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
+        context.coordinator.onPositionChange = onPositionChange
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange
         view.onLinkTap = onLinkTap
-        view.show(document, settings: settings, style: style, startPage: startPage, navigation: navigation)
+        view.show(
+            document, settings: settings, style: style, startPage: startPage, start: start,
+            navigation: navigation)
     }
 }
 
@@ -588,17 +620,17 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
     /// Dokument, Einstellungen, Farben und der jüngste Auftrag zum Springen aus SwiftUI;
-    /// `startPage` gilt nur für ein neues Dokument.
+    /// `startPage` und die Lesestelle `start` (geht vor) gelten nur für ein neues Dokument.
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
-        navigation: CanvasNavigation?
+        start: (page: Int, offset: CGFloat)? = nil, navigation: CanvasNavigation?
     ) {
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
-        if controller.setDocument(document, settings: settings, page: startPage) {
+        if controller.setDocument(document, settings: settings, page: startPage, start: start) {
             controller.skip(navigation)
-            relayout(anchor: .top)
+            relayout(anchor: controller.startAnchor)
             if isActive, window != nil { becomeFirstResponder() }
             return
         }
@@ -748,8 +780,22 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         switch anchor {
         case .top: y = (frame.minY - TileLayout.margin) * zoomScale - insets.top
         case .bottom: y = (frame.maxY + TileLayout.margin) * zoomScale + insets.bottom - bounds.height
+        case .position(let page, let offset):
+            scrollToPosition(page: page, offset: offset)
+            return
         }
         contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
+    }
+
+    /// Zur gemerkten Lesestelle unter den Leisten, begrenzt auf den Inhalt. Ohne Größe
+    /// wendet der erste `refresh` mit Größe sie an.
+    private func scrollToPosition(page: Int, offset: CGFloat) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if let top = controller.top(page: page, offset: offset) {
+            let y = top * zoomScale - adjustedContentInset.top
+            contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
+        }
+        controller.startApplied()
     }
 
     private func refresh() {
@@ -768,6 +814,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             contentOffset = clampedOffset(CGPoint(x: contentOffset.x, y: y))
         }
         centerContent()
+        if let start = controller.pendingStart { scrollToPosition(page: start.page, offset: start.offset) }
         let insets = systemInsets
         controller.readingInset = CGPoint(x: insets.left / zoomScale, y: insets.top / zoomScale)
         controller.viewportChanged(
