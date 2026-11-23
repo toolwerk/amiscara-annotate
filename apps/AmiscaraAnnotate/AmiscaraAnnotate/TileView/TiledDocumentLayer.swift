@@ -545,7 +545,13 @@ private final class PageLayer {
         }
         let next = CALayer()
         Self.configure(next, size: layer.bounds.size)
-        layer.insertSublayer(next, above: tiles)
+        // Die neuen Kacheln liegen zuoberst, nur die Markierung bleibt darüber. `tiles`
+        // hängt im ersten Zweig oben schon nicht mehr an der Seite.
+        if let marks {
+            layer.insertSublayer(next, below: marks)
+        } else {
+            layer.addSublayer(next)
+        }
         tiles = next
         tileKeys = []
     }
