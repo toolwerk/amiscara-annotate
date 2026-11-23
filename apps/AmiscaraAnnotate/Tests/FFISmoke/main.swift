@@ -329,9 +329,11 @@ do {
     guard hit.page == 0, hit.charStart == 4, hit.charCount == 9 else {
         fail("Treffer an Seite \(hit.page), Stelle \(hit.charStart), Länge \(hit.charCount)")
     }
-    let snippet = Array(hit.snippet)
+    // Bereiche zählen Unicode-Skalarwerte, nicht Grapheme.
+    let snippet = Array(hit.snippet.unicodeScalars)
     guard let mark = hit.highlights.first,
-          String(snippet[Int(mark.start)..<Int(mark.start + mark.count)]) == "Probewort"
+          String(String.UnicodeScalarView(snippet[Int(mark.start)..<Int(mark.start + mark.count)]))
+              == "Probewort"
     else { fail("Ausschnitt \(hit.snippet) mit \(hit.highlights)") }
     let pages = try index.searchDocument(query: "INDEX", path: pdfPath)
     guard pages.map(\.page) == [0] else { fail("Suche im Dokument: \(pages)") }

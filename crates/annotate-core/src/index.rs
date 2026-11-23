@@ -61,7 +61,8 @@ pub struct LibrarySearchResult {
     pub document_count: u32,
     /// Number of all pages with a hit.
     pub page_count: u32,
-    /// PDFs the search could not look into: pending, failed and not downloaded.
+    /// PDFs the search could not look into: pending, failed, and not downloaded without an
+    /// older text in the index.
     pub not_searched: u32,
 }
 
@@ -351,19 +352,27 @@ fn reconcile(shared: &Shared, known: &mut BTreeMap<String, IndexedFile>, list: V
                 .text
                 .put_failed(&entry.path, entry.size, entry.modified, &reason)
                 .map(|()| Some(reason)),
-            Outcome::Skipped => continue,
+            Outcome::Skipped => {
+                if shared.outdated() {
+                    return;
+                }
+                continue;
+            }
             Outcome::Stopped => return,
         };
-        if let Ok(failed) = stored {
-            known.insert(
-                entry.path.clone(),
-                IndexedFile {
-                    size: entry.size,
-                    modified: entry.modified,
-                    failed,
-                },
-            );
-        }
+        let Ok(failed) = stored else {
+            // The index cannot store (disk full, writer gone): reading on would read every
+            // file for nothing. The next update tries again.
+            return;
+        };
+        known.insert(
+            entry.path.clone(),
+            IndexedFile {
+                size: entry.size,
+                modified: entry.modified,
+                failed,
+            },
+        );
         shared.set_status(status(known, &pdfs));
         if shared.outdated() {
             return;

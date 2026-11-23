@@ -882,7 +882,8 @@ pub struct LibrarySearchResult {
     pub document_count: u32,
     /// Number of all pages with a hit.
     pub page_count: u32,
-    /// PDFs the search could not look into: pending, failed and not downloaded.
+    /// PDFs the search could not look into: pending, failed, and not downloaded without an
+    /// older text in the index.
     pub not_searched: u32,
 }
 
