@@ -82,6 +82,17 @@ fn io_error(path: &str) -> impl Fn(io::Error) -> FileError + '_ {
     }
 }
 
+/// Flushes the entries of `folders`, innermost first. Only possible on Unix; a failure is
+/// ignored, the file itself is on the disk already.
+fn sync_folders(folders: &[PathBuf]) {
+    #[cfg(unix)]
+    for folder in folders {
+        let _ = fs::File::open(folder).and_then(|dir| dir.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = folders;
+}
+
 impl LibraryFiles for FsFiles {
     fn list(&self) -> Result<Vec<FileEntry>, FileError> {
         let mut out = Vec::new();
@@ -104,15 +115,27 @@ impl LibraryFiles for FsFiles {
     }
 
     /// Appends and flushes the file to the disk (`fsync`, on Apple `F_FULLFSYNC`) before it
-    /// returns. A new file also has its folder flushed on Unix, so its name survives a power
-    /// loss as well.
+    /// returns. A new file also has its folder flushed on Unix, and every folder created
+    /// for it the folder above, so its name survives a power loss as well.
     fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let full = self.full(path)?;
         let folder = full
             .parent()
             .ok_or_else(|| FileError::Io(format!("{path}: no folder")))?;
+        // The folders that hold a new entry after this call: the folder of a new file and
+        // the folder above each folder created for it.
+        let mut changed: Vec<PathBuf> = Vec::new();
+        if !full.exists() {
+            let mut entry = full.as_path();
+            while let Some(above) = entry.parent() {
+                changed.push(above.to_owned());
+                if above.exists() {
+                    break;
+                }
+                entry = above;
+            }
+        }
         fs::create_dir_all(folder).map_err(io_error(path))?;
-        let created = !full.exists();
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -120,12 +143,7 @@ impl LibraryFiles for FsFiles {
             .map_err(io_error(path))?;
         file.write_all(data).map_err(io_error(path))?;
         file.sync_all().map_err(io_error(path))?;
-        #[cfg(unix)]
-        if created {
-            let _ = fs::File::open(folder).and_then(|dir| dir.sync_all());
-        }
-        #[cfg(not(unix))]
-        let _ = created;
+        sync_folders(&changed);
         Ok(())
     }
 
