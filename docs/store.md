@@ -60,7 +60,7 @@ Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, w
 2. Ist ein früheres Anhängen gescheitert, klärt der Store zuerst, was davon in der Datei steht (unten).
 3. `hlc = tick(jetzt)`, `seq` = letzte + 1. Die Zeile muss `LogLine::validate` bestehen und höchstens `MAX_LINE_BYTES` lang sein, sonst Fehler, ohne zu schreiben.
 4. Die Datei ist der Monat von `hlc.millis`, nie ein älterer Monat als die neueste eigene Datei.
-5. Vor dem Schreiben prüft der Store, dass die Datei so endet, wie er sie verlassen hat: Er liest ab dem Byte vor der gemerkten Länge und erwartet genau das eigene letzte Zeilenende (bei Länge 0: keine Datei oder eine leere). Mehr Bytes heißen, dass ein anderer schreibt; weniger, dass ein Sync-Dienst eine ältere Fassung zurückgebracht hat. Beginnt ein neuer Monat, prüft der Store das zusätzlich für die bisherige Datei, sonst bliebe eine Kopie des Geräts unbemerkt, die dort mit denselben Nummern weiterschreibt. In beiden Fällen erneuert der Store die Kennung, legt den Geräteeintrag an und schreibt die Zeile unter der neuen Kennung mit `seq` 1 und einer Zeit nach der letzten eigenen. Eine ausgelagerte Datei ergibt `NotDownloaded`.
+5. Vor dem Schreiben prüft der Store, dass die Datei so endet, wie er sie verlassen hat: Er liest ab dem Byte vor der gemerkten Länge und erwartet genau das eigene letzte Zeilenende (bei Länge 0: keine Datei oder eine leere). Mehr Bytes heißen, dass ein anderer schreibt; weniger, dass ein Sync-Dienst eine ältere Fassung zurückgebracht hat. Beginnt ein neuer Monat, prüft der Store das zusätzlich für die bisherige Datei, sonst bliebe eine Kopie des Geräts unbemerkt, die dort mit denselben Nummern weiterschreibt; ist die bisherige Datei ausgelagert, entfällt diese Prüfung, statt das Schreiben aufzuhalten. In beiden Fällen erneuert der Store die Kennung, legt den Geräteeintrag an und schreibt die Zeile unter der neuen Kennung mit `seq` 1 und einer Zeit nach der letzten eigenen. Eine ausgelagerte Datei ergibt `NotDownloaded`.
 6. Anhängen mit Zeilenende über `LibraryFiles::append`. Erst danach steigen `seq` und die gemerkte Länge.
 
 ### Nach einem gescheiterten Anhängen
@@ -92,6 +92,7 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 
 ## Grenzen
 
+- Schreibt eine Kopie des Geräts mit derselben Kennung in einem Monat, in dem das Gerät selbst nichts geschrieben hat, sieht das Gerät beim nächsten Monatswechsel nur seine letzte und die neue Datei und vergibt dieselben Nummern ein zweites Mal. Die Kopie erkennt das, sobald sie weiterschreibt (fremde Bytes in ihrer neuen Monatsdatei), und wechselt die Kennung, wie im Abschnitt „Gerätekennung“ für ein zurückgekehrtes Gerät beschrieben.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Wie andere Geräte damit umgehen, regelt das Lesen fremder Logs (#33).
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
