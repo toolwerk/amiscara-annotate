@@ -111,9 +111,12 @@ impl LibraryStore {
                 }
                 // A document of its own at this path (a copy taken over, or a second
                 // registration of the embedded id) is this file, also changed, even with the
-                // embedded document gone: else the copy would take its path and join it.
+                // embedded document gone: else the copy would take its path and join it. Not
+                // if only the embedded document knows the hash: then its file replaced the
+                // other one at this path.
                 let at_here = state.documents_at(&here)?;
-                if !at_here.is_empty() {
+                let here_knows = at_here.iter().any(|row| row.knows(&facts.sha256));
+                if !at_here.is_empty() && (here_knows || !known) {
                     let known = at_here.iter().any(|row| row.knows(&facts.sha256));
                     return self.sure_hit(&mut state, facts, &here, &present, &at_here, known);
                 }

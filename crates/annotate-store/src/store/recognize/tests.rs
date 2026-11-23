@@ -833,3 +833,30 @@ fn an_unknown_file_at_the_path_of_a_document_is_a_new_version() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_file_with_an_embedded_id_replacing_another_document_moved_there() {
+    let setup = Setup::new("doc-embedded-replace");
+    let store = setup.open();
+    let mut embedded = facts("e.pdf", SHA);
+    embedded.embedded = Some(id(EMBEDDED));
+    let doc = store.register(&embedded).expect("register");
+    let other = store.register(&facts("b.pdf", SHA2)).expect("other");
+    // The file of the embedded document replaces b.pdf.
+    let mut replacing = embedded.clone();
+    replacing.path = "b.pdf".into();
+    assert_eq!(
+        store
+            .recognize(&replacing, &listing(&["b.pdf"]))
+            .expect("moved"),
+        Recognition::Moved {
+            doc,
+            from: "e.pdf".into(),
+            new_version: false
+        }
+    );
+    assert_eq!(path_of(&store, doc), "b.pdf");
+    assert_eq!(path_of(&store, other), "b.pdf");
+    // Different hashes: the two are not joined.
+    assert_eq!(store.refresh().expect("refresh").joined, 0);
+}
