@@ -31,7 +31,7 @@ nicht mehr braucht, löscht sie in der App beim Entfernen der Bibliothek.
 ";
 
 /// Whether a file lies in the library, evicted ones included.
-fn exists(files: &dyn LibraryFiles, path: &str) -> Result<bool, FileError> {
+pub(crate) fn exists(files: &dyn LibraryFiles, path: &str) -> Result<bool, FileError> {
     match files.read_from(path, 0) {
         Ok(_) | Err(FileError::NotDownloaded) => Ok(true),
         Err(FileError::NotFound) => Ok(false),

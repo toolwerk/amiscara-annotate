@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::clock::{WallClock, date_of, month_name, month_parts};
 use crate::device::{DeviceError, DeviceIdentity};
 use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
-use crate::library::create_library_files;
+use crate::library::{create_library_files, exists};
 
 /// Format version of the device entry `devices/<device>.json`.
 const DEVICE_ENTRY_FORMAT: u32 = 1;
@@ -233,10 +233,8 @@ fn write_device_entry(
     now: u64,
 ) -> Result<(), StoreError> {
     let path = device_entry_path(device);
-    match files.read_from(&path, 0) {
-        Err(FileError::NotFound) => {}
-        Ok(_) | Err(FileError::NotDownloaded) => return Ok(()),
-        Err(err) => return Err(err.into()),
+    if exists(files, &path)? {
+        return Ok(());
     }
     let entry = serde_json::json!({
         "v": DEVICE_ENTRY_FORMAT,
