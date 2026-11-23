@@ -65,8 +65,9 @@ final class CanvasController {
     /// Erste Seite der aktuellen Zeile.
     var currentPage: Int { spreads.indices.contains(row) ? spreads[row].first ?? 0 : 0 }
 
-    /// Neues Dokument mit `settings`; false, wenn es dasselbe ist.
-    func setDocument(_ document: any TileRenderer, settings: ViewSettings) -> Bool {
+    /// Neues Dokument mit `settings`, die Zeile mit `page` (begrenzt auf das Dokument) wird
+    /// die aktuelle; false, wenn es dasselbe ist.
+    func setDocument(_ document: any TileRenderer, settings: ViewSettings, page: Int = 0) -> Bool {
         guard document !== self.document else { return false }
         self.document = document
         self.settings = settings
@@ -76,7 +77,7 @@ final class CanvasController {
         visible = nil
         row = 0
         tiled.setDocument(document)
-        rebuild(keeping: 0)
+        rebuild(keeping: min(max(page, 0), max(document.pageSizes.count - 1, 0)))
         if history != NavigationHistory() {
             history = NavigationHistory()
             reportHistory()
@@ -175,7 +176,9 @@ final class CanvasController {
 
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
-        guard let layout else { return }
+        // Ohne Fläche (die Ansicht hat noch keine Größe) bleiben Zeile und Ankerseite,
+        // sonst rückte der Start an einer Seite auf die nächste.
+        guard let layout, !visible.isEmpty else { return }
         if self.visible?.origin != visible.origin { viewGeneration += 1 }
         self.visible = visible
         if !isPaged, let current = layout.currentRow(visible: visible), current != row {

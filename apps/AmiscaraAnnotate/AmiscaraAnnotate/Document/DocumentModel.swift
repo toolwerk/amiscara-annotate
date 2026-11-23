@@ -1,6 +1,6 @@
-// Zustand eines Fensters: das offene Dokument, Ansicht und Zoom, die aktuelle Seite,
-// Seitenleiste (Miniaturen, Inhaltsverzeichnis, Sprünge), die Abfrage des Passworts
-// und Fehler.
+// Zustand einer Hälfte: das offene Dokument samt Datei für das Wiederherstellen, Ansicht
+// und Zoom, die aktuelle Seite, Seitenleiste (Miniaturen, Inhaltsverzeichnis, Sprünge),
+// die Abfrage des Passworts und Fehler.
 import CoreGraphics
 import Foundation
 import Observation
@@ -16,13 +16,20 @@ struct PasswordPrompt: Equatable {
 @MainActor
 @Observable
 final class DocumentModel {
-    private(set) var document: CoreDocument?
+    private(set) var document: (any OpenedDocument)?
     private(set) var fileName: String?
     /// Pfad der offenen Datei, an ihm hängt die Ausnahme des Erscheinungsbilds.
     private(set) var filePath: String?
+    /// Die offene Datei zum Merken über den Neustart; das Lesezeichen ist leer, wenn es
+    /// sich nicht anlegen ließ.
+    private(set) var file: FileRef?
+    /// Name der Datei, die sich beim Wiederherstellen nicht finden oder öffnen ließ.
+    private(set) var missingFile: String?
+    /// Warum sich die gemerkte Datei nicht öffnen ließ, wenn sie da ist (etwa kein PDF).
+    private(set) var missingReason: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0
-    /// Ansicht und Zoom des Fensters; je Dokument gemerkt werden sie mit #15.
+    /// Ansicht und Zoom der Hälfte; je Dokument gemerkt werden sie mit #15.
     var settings = ViewSettings()
     /// Zoom, wie gerade angezeigt (Bildschirmpunkte je PDF-Punkt).
     private(set) var zoom: CGFloat = 1
@@ -37,7 +44,7 @@ final class DocumentModel {
     private(set) var navigation: CanvasNavigation?
     /// Webadresse eines angeklickten Links, die auf die Rückfrage wartet.
     var pendingURL: URL?
-    /// Warteschlange des Fensters: erst die Kachelansicht, dann die Miniaturen.
+    /// Warteschlange der Hälfte: erst die Kachelansicht, dann die Miniaturen.
     let renderQueue: TileRenderQueue
     /// Miniaturen der Seitenleiste.
     let thumbnails: ThumbnailStore
@@ -55,7 +62,10 @@ final class DocumentModel {
         case failed(String)
     }
 
-    @ObservationIgnored private let session: CoreSession?
+    /// Ein Dokument ist jetzt offen (auch nach der Abfrage des Passworts); das Fenster
+    /// übernimmt damit die Datei.
+    @ObservationIgnored var onShow: () -> Void = {}
+    @ObservationIgnored private let session: (any DocumentOpener)?
     /// Datei mit Security-Scoped-Zugriff: PDFium liest beim Rendern nach, der Zugriff
     /// bleibt deshalb, bis ein anderes Dokument kommt oder das Fenster schließt.
     @ObservationIgnored private var accessedURL: URL?
@@ -71,6 +81,9 @@ final class DocumentModel {
         let fingerprint: String
         /// Stand von `opening`, als die Datei gewählt wurde.
         let attempt: Int
+        /// Seite und Ansicht nach dem Öffnen.
+        let page: Int
+        let settings: ViewSettings?
 
         func release() {
             if accessing { url.stopAccessingSecurityScopedResource() }
@@ -79,10 +92,14 @@ final class DocumentModel {
 
     @ObservationIgnored private var navigationCount = 0
 
+    static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
+
     init(
-        session: Result<CoreSession, CoreError> = CoreSession.shared,
+        session: Result<any DocumentOpener, CoreError>,
+        settings: ViewSettings = ViewSettings(),
         passwordStore: any PasswordStore = KeychainPasswordStore()
     ) {
+        self.settings = settings
         self.passwordStore = passwordStore
         let queue = TileRenderQueue()
         renderQueue = queue
@@ -99,28 +116,91 @@ final class DocumentModel {
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
 
-    func open(_ url: URL) async {
-        guard let session else { return }
+    /// Öffnet `url` an `page`, mit `settings` oder, ohne, in der bisherigen Ansicht mit
+    /// ihrem Standardzoom. true, wenn das Dokument jetzt offen ist; scheitert es, steht
+    /// die Meldung in `openError` und das bisherige Dokument bleibt. Fragt ein geschütztes
+    /// PDF nach dem Passwort, ist es false und `passwordPrompt` gesetzt; nach der Antwort
+    /// meldet `onShow` das offene Dokument.
+    @discardableResult
+    func open(_ url: URL, page: Int = 0, settings: ViewSettings? = nil) async -> Bool {
+        guard let session else { return false }
         opening += 1
         let attempt = opening
         releasePending()
         let accessing = url.startAccessingSecurityScopedResource()
         do {
-            let document = try await session.open(url: url)
+            let document = try await session.openDocument(at: url, password: nil)
             guard attempt == opening else {
                 // Inzwischen wurde eine andere Datei gewählt.
                 if accessing { url.stopAccessingSecurityScopedResource() }
-                return
+                return false
             }
-            show(document, url: url, accessing: accessing)
+            show(document, url: url, accessing: accessing, page: page, settings: settings)
+            return true
         } catch .passwordProtected {
-            await unlock(url, accessing: accessing, attempt: attempt, session: session)
+            await unlock(
+                url, accessing: accessing, attempt: attempt, session: session, page: page,
+                settings: settings)
+            return attempt == opening && document != nil && filePath == url.standardizedFileURL.path
+                && passwordPrompt == nil
         } catch {
             if accessing { url.stopAccessingSecurityScopedResource() }
-            guard attempt == opening else { return }
+            guard attempt == opening else { return false }
             openError = Self.message(for: error)
+            return false
         }
     }
+
+    /// Öffnet eine gemerkte Datei wieder, an `page` mit `settings`. Lässt sie sich nicht
+    /// finden oder öffnen, steht ihr Name in `missingFile`; ein veraltetes Lesezeichen
+    /// wird beim Öffnen erneuert.
+    func restore(_ stored: FileRef, page: Int, settings: ViewSettings) async {
+        currentPage = max(page, 0)
+        self.settings = settings
+        var stale = false
+        // Ohne Dialog und ohne Einbinden fehlender Laufwerke, sonst hängt das Fenster.
+        // Ohne Lesezeichen (es ließ sich nicht anlegen) bleibt der Pfad. Gespeichert wird
+        // so eine Hälfte nicht, aber Teilen und „Tab in neuem Fenster“ geben sie weiter.
+        let resolved =
+            stored.bookmark.isEmpty
+            ? URL(fileURLWithPath: stored.path)
+            : try? URL(
+                resolvingBookmarkData: stored.bookmark, options: [.withoutUI, .withoutMounting],
+                bookmarkDataIsStale: &stale)
+        guard let url = resolved else {
+            Self.logger.notice("Lesezeichen von \(stored.name, privacy: .private) lässt sich nicht auflösen")
+            missingFile = stored.name
+            return
+        }
+        if stale { Self.logger.info("Lesezeichen von \(stored.name, privacy: .private) wird erneuert") }
+        guard await open(url, page: page, settings: settings) else {
+            // Fragt das PDF nach dem Passwort, wartet die Hälfte auf die Antwort.
+            if document == nil, passwordPrompt == nil {
+                missingFile = stored.name
+                missingReason = openError
+            }
+            openError = nil
+            return
+        }
+    }
+
+    /// Die gewählte Datei ließ sich in einer Hälfte ohne Dokument nicht öffnen; die
+    /// Meldung ist schon gezeigt.
+    func markMissing(_ name: String) {
+        missingFile = name
+        missingReason = nil
+    }
+
+    /// Lesezeichen der Datei, solange der Zugriff läuft; leer, wenn es scheitert.
+    private static func bookmark(of url: URL) -> Data {
+        do {
+            return try url.bookmarkData(options: [])
+        } catch {
+            logger.error("Lesezeichen für \(url.lastPathComponent, privacy: .private) scheitert: \(String(describing: error), privacy: .public)")
+            return Data()
+        }
+    }
+
 
     // MARK: Links, Zurück und Vorwärts
 
@@ -146,7 +226,7 @@ final class DocumentModel {
     /// verwirft die Kachelansicht den Sprung.
     func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat, generation: Int) async {
         guard let document else { return }
-        let link = await document.link(page: page, at: point, tolerance: tolerance)
+        let link = await document.documentLink(page: page, at: point, tolerance: tolerance)
         guard document === self.document, let link else { return }
         switch link {
         case .page(let page, let left, let top):
@@ -169,7 +249,10 @@ final class DocumentModel {
     }
 
     /// Geschütztes PDF: erst ein gemerktes Passwort versuchen, sonst danach fragen.
-    private func unlock(_ url: URL, accessing: Bool, attempt: Int, session: CoreSession) async {
+    private func unlock(
+        _ url: URL, accessing: Bool, attempt: Int, session: any DocumentOpener, page: Int,
+        settings: ViewSettings?
+    ) async {
         let stop = { if accessing { url.stopAccessingSecurityScopedResource() } }
         let fingerprint: String
         do {
@@ -188,9 +271,9 @@ final class DocumentModel {
         if let saved = await Task.detached(operation: { store.password(for: fingerprint) }).value {
             guard attempt == opening else { return stop() }
             do {
-                let document = try await session.open(url: url, password: saved)
+                let document = try await session.openDocument(at: url, password: saved)
                 guard attempt == opening else { return stop() }
-                show(document, url: url, accessing: accessing)
+                show(document, url: url, accessing: accessing, page: page, settings: settings)
                 return
             } catch .passwordProtected {
                 // Die Datei hat inzwischen ein anderes Passwort: Eintrag weg, neu fragen.
@@ -206,7 +289,8 @@ final class DocumentModel {
 
         guard attempt == opening else { return stop() }
         pending = PendingFile(
-            url: url, accessing: accessing, fingerprint: fingerprint, attempt: attempt)
+            url: url, accessing: accessing, fingerprint: fingerprint, attempt: attempt,
+            page: page, settings: settings)
         passwordPrompt = PasswordPrompt(fileName: url.lastPathComponent, wrong: false)
     }
 
@@ -220,12 +304,12 @@ final class DocumentModel {
     }
 
     private func tryPassword(
-        _ password: String, remember: Bool, file: PendingFile, session: CoreSession
+        _ password: String, remember: Bool, file: PendingFile, session: any DocumentOpener
     ) async {
         do {
-            let document = try await session.open(url: file.url, password: password)
+            let document = try await session.openDocument(at: file.url, password: password)
             guard file.attempt == opening else { return file.release() }
-            show(document, url: file.url, accessing: file.accessing)
+            show(document, url: file.url, accessing: file.accessing, page: file.page, settings: file.settings)
             if remember {
                 let store = passwordStore
                 let label = "Amiscara Annotate: \(file.url.lastPathComponent)"
@@ -249,18 +333,29 @@ final class DocumentModel {
         releasePending()
     }
 
-    private func show(_ document: CoreDocument, url: URL, accessing: Bool) {
+    private func show(
+        _ document: any OpenedDocument, url: URL, accessing: Bool, page: Int, settings: ViewSettings?
+    ) {
         releaseAccess()
         accessedURL = accessing ? url : nil
         self.document = document
         fileName = url.lastPathComponent
         filePath = url.standardizedFileURL.path
-        currentPage = 0
+        file = FileRef(
+            bookmark: Self.bookmark(of: url), name: url.lastPathComponent, path: url.standardizedFileURL.path)
+        missingFile = nil
+        missingReason = nil
+        currentPage = min(max(page, 0), max(document.pageSizes.count - 1, 0))
         outline = .idle
         resetNavigation()
         thumbnails.setDocument(document)
-        // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
-        settings.zoom = ViewSettings.defaultZoom(for: settings.mode)
+        if let settings {
+            self.settings = settings
+        } else {
+            // Die Ansicht bleibt, der Zoom geht auf ihren Standard.
+            self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
+        }
+        onShow()
     }
 
     private func releasePending() {
@@ -338,12 +433,15 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
-    /// Fenster schließt: Dokument und Dateizugriff freigeben.
+    /// Hälfte schließt: Dokument und Dateizugriff freigeben.
     func close() {
         opening += 1
         document = nil
         fileName = nil
         filePath = nil
+        file = nil
+        missingFile = nil
+        missingReason = nil
         currentPage = 0
         resetNavigation()
         outline = .idle

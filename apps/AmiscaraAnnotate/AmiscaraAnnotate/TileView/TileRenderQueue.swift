@@ -7,6 +7,7 @@ import CoreGraphics
 import os
 
 /// Rendert Kacheln eines Dokuments; in der App `CoreDocument`, in den Tests eine Attrappe.
+/// `DocumentOpener` liefert es.
 protocol TileRenderer: AnyObject, Sendable {
     /// Größe jeder Seite in Punkten, Index ab 0.
     var pageSizes: [CGSize] { get }
