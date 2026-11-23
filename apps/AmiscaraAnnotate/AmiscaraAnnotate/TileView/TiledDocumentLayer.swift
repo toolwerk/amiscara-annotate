@@ -186,8 +186,9 @@ final class TiledDocumentLayer: TileJobSource {
         let sizes = document.pageSizes
         let ordered = layout.spreads.flatMap { $0 }
         let visiblePages = layout.pages(in: visible)
-        // Vorschauen eine Fensterhöhe voraus, mindestens zwei Seiten je Richtung.
-        var lookahead = layout.pages(in: visible.insetBy(dx: 0, dy: -visible.height))
+        // Vorschauen eine Fensterhöhe (horizontal eine Fensterbreite) voraus, mindestens
+        // zwei Seiten je Richtung.
+        var lookahead = layout.pages(in: layout.ahead(of: visible, by: 1))
         if let first = lookahead.first, let last = lookahead.last,
             let low = ordered.firstIndex(of: first), let high = ordered.firstIndex(of: last)
         {

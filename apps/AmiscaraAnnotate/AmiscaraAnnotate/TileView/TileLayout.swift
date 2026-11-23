@@ -25,8 +25,9 @@ struct TileSpec: Hashable, Sendable {
     var frame: CGRect
 }
 
-/// Zeilen untereinander, in einer Zeile eine oder zwei Seiten nebeneinander. Alle
-/// Koordinaten sind PDF-Punkte, den Zoom übernimmt die Scroll-Ansicht.
+/// Zeilen untereinander (fortlaufend horizontal nebeneinander), in einer Zeile eine oder
+/// zwei Seiten nebeneinander. Alle Koordinaten sind PDF-Punkte, den Zoom übernimmt die
+/// Scroll-Ansicht.
 struct TileLayout: Equatable, Sendable {
     /// Rand um das Dokument und Abstand zwischen Zeilen und Seiten in Punkten.
     static let margin: CGFloat = 16
@@ -38,11 +39,13 @@ struct TileLayout: Equatable, Sendable {
     static let previewPixels: CGFloat = 512
 
     let pageSizes: [CGSize]
-    /// Seiten je Zeile, Zeilen von oben nach unten.
+    /// Richtung, in der die Zeilen aufeinander folgen.
+    let axis: LayoutAxis
+    /// Seiten je Zeile, Zeilen von oben nach unten bzw. von links nach rechts.
     let spreads: [[Int]]
     /// Rahmen jeder Seite des Layouts im Dokument, Ursprung oben links.
     let pageFrames: [Int: CGRect]
-    /// Rahmen jeder Zeile (umschließt ihre Seiten), nach y sortiert.
+    /// Rahmen jeder Zeile (umschließt ihre Seiten), entlang der Achse sortiert.
     let rows: [CGRect]
     /// Größe des Dokuments samt Rand; leer ohne Zeilen.
     let contentSize: CGSize
@@ -66,11 +69,13 @@ struct TileLayout: Equatable, Sendable {
         return result
     }
 
-    /// Ordnet `spreads` (Seitenindizes in `pageSizes`) untereinander an: Seiten einer
-    /// Zeile nebeneinander und vertikal zentriert, jede Zeile zentriert in der Breite
-    /// der breitesten Zeile plus Rand.
-    init(pageSizes: [CGSize], spreads: [[Int]]) {
+    /// Ordnet `spreads` (Seitenindizes in `pageSizes`) entlang `axis` an: Seiten einer
+    /// Zeile nebeneinander und vertikal zentriert. Vertikal stehen die Zeilen untereinander,
+    /// jede zentriert in der Breite der breitesten Zeile plus Rand; horizontal von links
+    /// nach rechts, jede zentriert in der Höhe der höchsten Zeile plus Rand.
+    init(pageSizes: [CGSize], spreads: [[Int]], axis: LayoutAxis = .vertical) {
         self.pageSizes = pageSizes
+        self.axis = axis
         let spreads = spreads.map { $0.filter { pageSizes.indices.contains($0) } }.filter { !$0.isEmpty }
         self.spreads = spreads
         let margin = Self.margin
@@ -80,25 +85,36 @@ struct TileLayout: Equatable, Sendable {
             return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
         }
         let contentWidth = (rowSizes.map(\.width).max() ?? 0) + 2 * margin
+        let contentHeight = (rowSizes.map(\.height).max() ?? 0) + 2 * margin
         var frames: [Int: CGRect] = [:]
         var rows: [CGRect] = []
         rows.reserveCapacity(spreads.count)
-        var y = margin
+        // Fortschritt entlang der Achse: y vertikal, x horizontal.
+        var along = margin
         for (row, size) in zip(spreads, rowSizes) {
-            var x = (contentWidth - size.width) / 2
-            rows.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            let origin =
+                switch axis {
+                case .vertical: CGPoint(x: (contentWidth - size.width) / 2, y: along)
+                case .horizontal: CGPoint(x: along, y: (contentHeight - size.height) / 2)
+                }
+            rows.append(CGRect(origin: origin, size: size))
+            var x = origin.x
             for page in row {
                 let pageSize = Self.usable(pageSizes[page])
                 frames[page] = CGRect(
-                    x: x, y: y + (size.height - pageSize.height) / 2,
+                    x: x, y: origin.y + (size.height - pageSize.height) / 2,
                     width: pageSize.width, height: pageSize.height)
                 x += pageSize.width + margin
             }
-            y += size.height + margin
+            along += (axis == .vertical ? size.height : size.width) + margin
         }
         pageFrames = frames
         self.rows = rows
-        contentSize = spreads.isEmpty ? .zero : CGSize(width: contentWidth, height: y)
+        contentSize =
+            spreads.isEmpty
+            ? .zero
+            : axis == .vertical
+                ? CGSize(width: contentWidth, height: along) : CGSize(width: along, height: contentHeight)
     }
 
     /// Seitenmaß für das Layout: nicht endliche oder negative Werte zählen als 0.
@@ -133,8 +149,9 @@ struct TileLayout: Equatable, Sendable {
 
     /// Zoom, bei dem die breiteste Zeile samt Rand die Breite von `viewport` füllt.
     func fitWidthZoom(viewport: CGSize) -> CGFloat {
-        guard contentSize.width > 0, viewport.width > 0 else { return 1 }
-        return ViewSettings.clamp(viewport.width / contentSize.width)
+        let width = (rows.map(\.width).max() ?? 0) + 2 * Self.margin
+        guard !rows.isEmpty, width > 0, viewport.width > 0 else { return 1 }
+        return ViewSettings.clamp(viewport.width / width)
     }
 
     /// Zoom, bei dem jede Zeile des Layouts samt Rand ganz in `viewport` passt (breiteste
@@ -223,10 +240,11 @@ struct TileLayout: Equatable, Sendable {
     }
 
     /// Kacheln bei `renderScale`, die für `visible` gebraucht werden: alles im sichtbaren
-    /// Rechteck und eine halbe Höhe davor und danach, die nächsten zur Mitte zuerst.
+    /// Rechteck und eine halbe Höhe davor und danach (horizontal eine halbe Breite links
+    /// und rechts), die nächsten zur Mitte zuerst.
     func wantedTiles(visible: CGRect, renderScale: CGFloat) -> [TileSpec] {
         guard renderScale > 0, !visible.isEmpty else { return [] }
-        let area = visible.insetBy(dx: 0, dy: -visible.height / 2)
+        let area = ahead(of: visible, by: 0.5)
         let center = CGPoint(x: visible.midX, y: visible.midY)
         var wanted: [(distance: CGFloat, spec: TileSpec)] = []
         for page in pages(in: area) {
@@ -252,11 +270,39 @@ struct TileLayout: Equatable, Sendable {
 
     // MARK: Seiten und Zeilen
 
+    /// `visible` entlang der Achse um `fraction` seiner Länge davor und danach vergrößert.
+    func ahead(of visible: CGRect, by fraction: CGFloat) -> CGRect {
+        switch axis {
+        case .vertical: visible.insetBy(dx: 0, dy: -visible.height * fraction)
+        case .horizontal: visible.insetBy(dx: -visible.width * fraction, dy: 0)
+        }
+    }
+
+    /// Koordinate von `point` entlang der Achse.
+    private func along(_ point: CGPoint) -> CGFloat {
+        axis == .vertical ? point.y : point.x
+    }
+
+    /// Vordere Kante von `rect` entlang der Achse (oben bzw. links).
+    func leading(_ rect: CGRect) -> CGFloat {
+        axis == .vertical ? rect.minY : rect.minX
+    }
+
+    /// Hintere Kante von `rect` entlang der Achse (unten bzw. rechts).
+    func trailing(_ rect: CGRect) -> CGFloat {
+        axis == .vertical ? rect.maxY : rect.maxX
+    }
+
+    /// Länge von `rect` entlang der Achse (Höhe bzw. Breite).
+    func length(_ rect: CGRect) -> CGFloat {
+        axis == .vertical ? rect.height : rect.width
+    }
+
     /// Seiten, deren Rahmen `area` schneidet, in Reihenfolge.
     func pages(in area: CGRect) -> [Int] {
         var result: [Int] = []
-        var row = firstRow(endingBelow: area.minY)
-        while row < rows.count, rows[row].minY < area.maxY {
+        var row = firstRow(endingAfter: leading(area))
+        while row < rows.count, leading(rows[row]) < trailing(area) {
             for page in spreads[row] where pageFrames[page]?.intersects(area) == true {
                 result.append(page)
             }
@@ -265,17 +311,19 @@ struct TileLayout: Equatable, Sendable {
         return result
     }
 
-    /// Zeile unter der Mitte von `visible`, sonst die nächste; nil ohne Zeilen.
+    /// Zeile unter der Mitte von `visible` (entlang der Achse), sonst die nächste; nil
+    /// ohne Zeilen.
     func currentRow(visible: CGRect) -> Int? {
         guard !rows.isEmpty else { return nil }
-        let y = visible.midY
+        let middle = along(CGPoint(x: visible.midX, y: visible.midY))
         var best = 0
         var bestDistance = CGFloat.greatestFiniteMagnitude
-        let start = max(0, firstRow(endingBelow: y) - 1)
+        let start = max(0, firstRow(endingAfter: middle) - 1)
         for row in start..<min(rows.count, start + 3) {
-            let frame = rows[row]
-            if frame.minY <= y, y <= frame.maxY { return row }
-            let distance = min(abs(frame.minY - y), abs(frame.maxY - y))
+            let low = leading(rows[row])
+            let high = trailing(rows[row])
+            if low <= middle, middle <= high { return row }
+            let distance = min(abs(low - middle), abs(high - middle))
             if distance < bestDistance {
                 bestDistance = distance
                 best = row
@@ -293,8 +341,9 @@ struct TileLayout: Equatable, Sendable {
     /// 0; nil im Rand und zwischen den Seiten.
     func page(at point: CGPoint) -> (page: Int, point: CGPoint)? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
-        let row = firstRow(endingBelow: point.y)
-        guard row < rows.count, rows[row].minY <= point.y else { return nil }
+        let coordinate = along(point)
+        let row = firstRow(endingAfter: coordinate)
+        guard row < rows.count, leading(rows[row]) <= coordinate else { return nil }
         for page in spreads[row] {
             guard let frame = pageFrames[page], frame.contains(point) else { continue }
             return (page, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
@@ -307,21 +356,22 @@ struct TileLayout: Equatable, Sendable {
         spreads.firstIndex { $0.contains(page) }
     }
 
-    /// Erste Seite der Zeile an der Höhe `y`: die Zeile, in der `y` liegt, in einem
-    /// Abstand und an der Unterkante einer Zeile die nächste, unter der letzten die letzte.
-    func firstPage(atY y: CGFloat) -> Int? {
+    /// Erste Seite der Zeile an `coordinate` entlang der Achse (y vertikal, x horizontal):
+    /// die Zeile, in der sie liegt, in einem Abstand und an der hinteren Kante einer Zeile
+    /// die nächste, hinter der letzten die letzte.
+    func firstPage(along coordinate: CGFloat) -> Int? {
         guard !rows.isEmpty else { return nil }
-        return spreads[min(firstRow(endingBelow: y), rows.count - 1)].first
+        return spreads[min(firstRow(endingAfter: coordinate), rows.count - 1)].first
     }
 
-    /// Erste Zeile, deren Unterkante unter `y` liegt (binäre Suche, die Zeilen stehen
-    /// nach y sortiert); `rows.count`, wenn es keine gibt.
-    private func firstRow(endingBelow y: CGFloat) -> Int {
+    /// Erste Zeile, deren hintere Kante hinter `coordinate` liegt (binäre Suche, die
+    /// Zeilen stehen entlang der Achse sortiert); `rows.count`, wenn es keine gibt.
+    private func firstRow(endingAfter coordinate: CGFloat) -> Int {
         var low = 0
         var high = rows.count
         while low < high {
             let mid = (low + high) / 2
-            if rows[mid].maxY <= y { low = mid + 1 } else { high = mid }
+            if trailing(rows[mid]) <= coordinate { low = mid + 1 } else { high = mid }
         }
         return low
     }

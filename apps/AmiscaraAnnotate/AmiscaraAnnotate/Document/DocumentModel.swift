@@ -473,7 +473,7 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
-    /// Meldung der Kachelansicht: Lesestelle (Seite oben im Ausschnitt, Oberkante in ihr).
+    /// Meldung der Kachelansicht: Lesestelle (Seite vorn im Ausschnitt, vordere Kante in ihr).
     /// Gespeichert wird `saveDelay` nach der letzten Meldung.
     /// Eine späte Meldung eines vorigen Dokuments (`from`) zählt nicht.
     func positionChanged(page: Int, offset: CGFloat, from document: any OpenedDocument) {

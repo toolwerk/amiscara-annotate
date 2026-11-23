@@ -3,9 +3,10 @@ import CoreGraphics
 
 /// Wo ein Dokument zuletzt stand: Seite, Stelle in der Seite, Ansicht und Zoom.
 struct ReadingPlace: Equatable, Sendable {
-    /// Seite oben im Ausschnitt, Index ab 0.
+    /// Seite vorn im Ausschnitt (oben, fortlaufend horizontal links), Index ab 0.
     var page: Int
-    /// Oberkante des Ausschnitts in der Seite, in Höhen der Seite, 0 bis 1.
+    /// Vordere Kante des Ausschnitts in der Seite, 0 bis 1: die Oberkante in Höhen der
+    /// Seite, fortlaufend horizontal die linke Kante in Breiten der Seite.
     var offset: CGFloat
     var settings: ViewSettings
 

@@ -11,8 +11,9 @@ final class CanvasController {
     var onViewChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Eine Geste hat den Zoom frei gesetzt.
     var onUserZoom: (CGFloat) -> Void = { _ in }
-    /// Lesestelle: Seite oben im Ausschnitt und Oberkante des Ausschnitts in ihr (in
-    /// Höhen der Seite), gemeldet außerhalb des Updates von SwiftUI.
+    /// Lesestelle: Seite vorn im Ausschnitt und vordere Kante des Ausschnitts in ihr
+    /// (in Höhen der Seite, fortlaufend horizontal in Breiten), gemeldet außerhalb des
+    /// Updates von SwiftUI.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
     /// Kleinste Änderung der Stelle in der Seite, die gemeldet wird.
     static let positionStep: CGFloat = 0.005
@@ -72,6 +73,9 @@ final class CanvasController {
 
     var isPaged: Bool { settings.mode.isPaged }
 
+    /// Richtung, in der die Zeilen der Ansicht aufeinander folgen.
+    var axis: LayoutAxis { settings.mode.axis }
+
     /// Erste Seite der aktuellen Zeile.
     var currentPage: Int { spreads.indices.contains(row) ? spreads[row].first ?? 0 : 0 }
 
@@ -108,13 +112,14 @@ final class CanvasController {
         pendingStart.map { .position(page: $0.page, offset: $0.offset) } ?? .top
     }
 
-    /// Oberkante des Ausschnitts in Punkten des Dokuments für die Stelle `offset` (in
-    /// Höhen der Seite) in `page`; bei 0 mit dem Rand darüber wie `.top`. nil, wenn die
+    /// Vordere Kante des Ausschnitts entlang der Achse in Punkten des Dokuments (vertikal
+    /// die Oberkante, horizontal die linke Kante) für die Stelle `offset` (in Höhen bzw.
+    /// Breiten der Seite) in `page`; bei 0 mit dem Rand davor wie `.top`. nil, wenn die
     /// Seite nicht im Layout steht.
-    func top(page: Int, offset: CGFloat) -> CGFloat? {
-        guard let frame = layout?.pageFrames[page] else { return nil }
-        guard offset > 0 else { return frame.minY - TileLayout.margin }
-        return frame.minY + min(offset, 1) * frame.height
+    func leadingEdge(page: Int, offset: CGFloat) -> CGFloat? {
+        guard let layout, let frame = layout.pageFrames[page] else { return nil }
+        guard offset > 0 else { return layout.leading(frame) - TileLayout.margin }
+        return layout.leading(frame) + min(offset, 1) * layout.length(frame)
     }
 
     /// Die Scroll-Ansicht steht an der Lesestelle: ab jetzt wird die Stelle gemeldet.
@@ -209,17 +214,18 @@ final class CanvasController {
         return true
     }
 
-    /// Sprung auf `page` aus der Seitenleiste, wie ein Link (`follow`): Ergebnis ist das y im
-    /// Dokument, das oben im Fenster steht, die Oberkante der Seite plus `top` (Punkte der
-    /// Seite), ohne `top` mit dem Rand darüber; nil bei einer Seite, die es nicht gibt.
-    func jump(page: Int, top: CGFloat?) -> CGFloat? {
+    /// Sprung auf `page` aus der Seitenleiste, wie ein Link (`follow`): Ergebnis ist der
+    /// Punkt, an den die Ansicht scrollt (`scrollPoint(for:)`); nil bei einer Seite, die es
+    /// nicht gibt.
+    func jump(page: Int, top: CGFloat?) -> (x: CGFloat?, y: CGFloat?)? {
         guard let target = follow(CanvasLocation(page: page, top: top)) else { return nil }
-        return scrollPoint(for: target)?.y
+        return scrollPoint(for: target)
     }
 
     /// Neuer Ausschnitt in Punkten des Dokuments, `zoom` wie gerade angezeigt. Die
-    /// Lesestelle rechnet mit der Oberkante `visible.minY + readingInset.y`, an die die
-    /// Scroll-Ansicht auch mit `.position` scrollt.
+    /// Lesestelle rechnet mit der vorderen Kante `visible.minY + readingInset.y`
+    /// (horizontal `visible.minX + readingInset.x`), an die die Scroll-Ansicht auch mit
+    /// `.position` scrollt.
     func viewportChanged(displayScale: CGFloat, zoom: CGFloat, visible: CGRect, liveZoom: Bool) {
         // Ohne Fläche (die Ansicht hat noch keine Größe) bleiben Zeile und Ankerseite,
         // sonst rückte der Start an einer Seite auf die nächste.
@@ -239,7 +245,12 @@ final class CanvasController {
         tiled.update(
             layout: layout, displayScale: displayScale, zoom: zoom, visible: visible,
             prefetch: neighbors(), liveZoom: liveZoom)
-        reportPosition(layout: layout, top: visible.minY + readingInset.y)
+        let edge =
+            switch layout.axis {
+            case .vertical: visible.minY + readingInset.y
+            case .horizontal: visible.minX + readingInset.x
+            }
+        reportPosition(layout: layout, edge: edge)
         let page = currentPage
         guard page != lastPage || zoom != lastZoom else { return }
         lastPage = page
@@ -249,15 +260,15 @@ final class CanvasController {
         Task { onViewChange(page, zoom) }
     }
 
-    /// Meldet die Lesestelle: die Seite an der Oberkante des Ausschnitts (geblättert die
-    /// erste der Zeile) und die Oberkante in ihr, bei neuer Seite oder einer Änderung ab
-    /// `positionStep`.
-    private func reportPosition(layout: TileLayout, top: CGFloat) {
+    /// Meldet die Lesestelle: die Seite an der vorderen Kante `edge` des Ausschnitts
+    /// entlang der Achse (geblättert die erste der Zeile) und die Kante in ihr, in Höhen
+    /// bzw. Breiten der Seite, bei neuer Seite oder einer Änderung ab `positionStep`.
+    private func reportPosition(layout: TileLayout, edge: CGFloat) {
         guard pendingStart == nil,
-            let page = layout.firstPage(atY: top),
-            let frame = layout.pageFrames[page], frame.height > 0
+            let page = layout.firstPage(along: edge),
+            let frame = layout.pageFrames[page], layout.length(frame) > 0
         else { return }
-        let offset = min(max((top - frame.minY) / frame.height, 0), 1)
+        let offset = min(max((edge - layout.leading(frame)) / layout.length(frame), 0), 1)
         if let last = reportedPosition, last.page == page, abs(last.offset - offset) <= Self.positionStep {
             return
         }
@@ -329,14 +340,24 @@ final class CanvasController {
         return target
     }
 
-    /// Punkt des Dokuments, an den die Ansicht für `target` scrollt (oben links). Ohne
-    /// `top` die Oberkante der Seite mit Rand, ohne `left` nil: x bleibt, wie es ist.
-    func scrollPoint(for target: CanvasLocation) -> (x: CGFloat?, y: CGFloat)? {
-        guard let frame = layout?.pageFrames[target.page] else { return nil }
-        return (
-            target.left.map { frame.minX + $0 },
-            target.top.map { frame.minY + $0 } ?? frame.minY - TileLayout.margin
-        )
+    /// Punkt des Dokuments, an den die Ansicht für `target` scrollt (oben links); nil
+    /// heißt, die Koordinate bleibt, wie sie ist. Vertikal ohne `top` die Oberkante der
+    /// Seite mit Rand, ohne `left` nil; horizontal ohne `left` die linke Kante der Seite
+    /// mit Rand, ohne `top` nil.
+    func scrollPoint(for target: CanvasLocation) -> (x: CGFloat?, y: CGFloat?)? {
+        guard let layout, let frame = layout.pageFrames[target.page] else { return nil }
+        switch layout.axis {
+        case .vertical:
+            return (
+                target.left.map { frame.minX + $0 },
+                target.top.map { frame.minY + $0 } ?? frame.minY - TileLayout.margin
+            )
+        case .horizontal:
+            return (
+                target.left.map { frame.minX + $0 } ?? frame.minX - TileLayout.margin,
+                target.top.map { frame.minY + $0 }
+            )
+        }
     }
 
     /// `value` auf `0...length` begrenzt; nil bleibt nil, nicht Endliches wird nil.
@@ -389,10 +410,11 @@ final class CanvasController {
         row = spreads.firstIndex { $0.contains(page) } ?? 0
         anchorPage = page
         holdAnchor = !isPaged
-        let full = TileLayout(pageSizes: sizes, spreads: spreads)
+        let axis = settings.mode.axis
+        let full = TileLayout(pageSizes: sizes, spreads: spreads, axis: axis)
         fullLayout = full
         if isPaged, spreads.indices.contains(row) {
-            layout = TileLayout(pageSizes: sizes, spreads: [spreads[row]])
+            layout = TileLayout(pageSizes: sizes, spreads: [spreads[row]], axis: axis)
         } else {
             layout = full
         }
@@ -401,10 +423,11 @@ final class CanvasController {
 
 /// Wohin nach dem Anordnen oder Blättern gescrollt wird.
 enum CanvasAnchor {
-    /// Oberkante der aktuellen Zeile.
+    /// Vordere Kante der aktuellen Zeile (oben, fortlaufend horizontal links).
     case top
     /// Unterkante der aktuellen Zeile (rückwärts geblättert per Scrollgeste).
     case bottom
-    /// Gemerkte Lesestelle: Oberkante des Ausschnitts `offset` Seitenhöhen in `page`.
+    /// Gemerkte Lesestelle: vordere Kante des Ausschnitts `offset` Seitenhöhen (horizontal
+    /// Seitenbreiten) in `page`.
     case position(page: Int, offset: CGFloat)
 }

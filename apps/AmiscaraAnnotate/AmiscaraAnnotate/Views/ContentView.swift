@@ -441,7 +441,8 @@ struct ViewMenuItems: View {
     let shortcuts: Bool
 
     var body: some View {
-        modeToggle("Fortlaufend", .continuous, key: "1")
+        modeToggle("Fortlaufend vertikal", .continuous, key: "1")
+        modeToggle("Fortlaufend horizontal", .continuousHorizontal, key: "4")
         modeToggle("Einzelseite", .singlePage, key: "2")
         modeToggle("Doppelseite", .twoPages, key: "3")
         Toggle(
