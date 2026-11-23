@@ -150,6 +150,49 @@ mod tests {
         assert_eq!(mac.content(LIBRARY_FILE), kept);
     }
 
+    /// A library whose `library.json` from another device arrives right after the first
+    /// check, before the store writes its own.
+    struct ArrivesLate {
+        inner: FakeFiles,
+        foreign: &'static str,
+    }
+
+    impl LibraryFiles for ArrivesLate {
+        fn list(&self) -> Result<Vec<crate::files::FileEntry>, FileError> {
+            self.inner.list()
+        }
+
+        fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+            let read = self.inner.read_from(path, offset);
+            if path == LIBRARY_FILE && read == Err(FileError::NotFound) {
+                self.inner.put(LIBRARY_FILE, self.foreign.as_bytes());
+            }
+            read
+        }
+
+        fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+            self.inner.append(path, data)
+        }
+
+        fn start_download(&self, path: &str) -> Result<(), FileError> {
+            self.inner.start_download(path)
+        }
+    }
+
+    #[test]
+    fn a_library_json_arriving_between_check_and_write_keeps_its_first_line() {
+        let foreign = "{\"v\":1,\"id\":\"01937b00-0000-7000-8000-00000000000a\"}\n";
+        let files = ArrivesLate {
+            inner: FakeFiles::default(),
+            foreign,
+        };
+        create_library_files(&files).expect("create");
+        let content = files.inner.content(LIBRARY_FILE);
+        // The store appends, it never truncates: the line of the other device stays first.
+        assert!(content.starts_with(foreign), "{content}");
+        assert_eq!(content.lines().count(), 2);
+    }
+
     #[test]
     fn a_creation_that_broke_off_adds_only_library_json() {
         let files = FakeFiles::default();

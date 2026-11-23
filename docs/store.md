@@ -106,7 +106,7 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 ## Tests
 
 - `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen (ein fremdes Log bleibt dabei unberührt), fremde und fehlende Bytes vor dem Schreiben, auch in der Datei des Vormonats, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
-- `src/library.rs`: neue Bibliothek, vorhandene (auch kaputte, neuere und ausgelagerte) `library.json` bleibt unberührt, zwei Geräte legen gleichzeitig an, abgebrochenes Anlegen, Lesefehler; dazu in `src/log/tests.rs`, dass `LogStore::open` beide Dateien einmal anlegt.
+- `src/library.rs`: neue Bibliothek, vorhandene (auch kaputte, neuere und ausgelagerte) `library.json` bleibt unberührt, zwei Geräte legen gleichzeitig an, Datei kommt zwischen Prüfen und Schreiben an, abgebrochenes Anlegen, Lesefehler; dazu in `src/log/tests.rs`, dass `LogStore::open` beide Dateien einmal anlegt.
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
@@ -114,7 +114,7 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 
 - Schreibt eine Kopie des Geräts mit derselben Kennung in einem Monat, in dem das Gerät selbst nichts geschrieben hat, sieht das Gerät beim nächsten Monatswechsel nur seine letzte und die neue Datei und vergibt dieselben Nummern ein zweites Mal. Die Kopie erkennt das, sobald sie weiterschreibt (fremde Bytes in ihrer neuen Monatsdatei), und wechselt die Kennung, wie im Abschnitt „Gerätekennung“ für ein zurückgekehrtes Gerät beschrieben.
 - Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Wer die Kennung liest, folgt mit #24 und #25.
-- Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt.
+- Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt. Eine halbe `LIESMICH.txt` bleibt ebenso stehen; das nächste Öffnen ergänzt nur `library.json`.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Wie andere Geräte damit umgehen, regelt das Lesen fremder Logs (#33).
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
