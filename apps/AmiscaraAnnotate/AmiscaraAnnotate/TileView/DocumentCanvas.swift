@@ -29,6 +29,8 @@ struct DocumentCanvas: NSViewRepresentable {
     let queue: TileRenderQueue
     /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
     var start: (page: Int, offset: CGFloat)? = nil
+    /// Markierte Stelle, etwa der Treffer der Suche, mit dem das Dokument geöffnet wurde.
+    var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
@@ -50,7 +52,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onLinkTap = onLinkTap
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            navigation: navigation)
+            highlight: highlight, navigation: navigation)
     }
 }
 
@@ -132,8 +134,11 @@ final class CanvasScrollView: NSScrollView {
     /// `startPage` und die Lesestelle `start` (geht vor) gelten nur für ein neues Dokument.
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
-        start: (page: Int, offset: CGFloat)? = nil, navigation: CanvasNavigation?
+        start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
+        navigation: CanvasNavigation?
     ) {
+        // Nach einem neuen Dokument, das die Markierung der Ebenen verwirft.
+        defer { controller.setHighlight(highlight) }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
@@ -529,6 +534,8 @@ struct DocumentCanvas: UIViewRepresentable {
     let queue: TileRenderQueue
     /// Gemerkte Lesestelle, angewandt, wenn das Dokument neu ist; geht `startPage` vor.
     var start: (page: Int, offset: CGFloat)? = nil
+    /// Markierte Stelle, etwa der Treffer der Suche, mit dem das Dokument geöffnet wurde.
+    var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite oben im Ausschnitt und Oberkante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
 
@@ -550,7 +557,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onLinkTap = onLinkTap
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            navigation: navigation)
+            highlight: highlight, navigation: navigation)
     }
 }
 
@@ -623,8 +630,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     /// `startPage` und die Lesestelle `start` (geht vor) gelten nur für ein neues Dokument.
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
-        start: (page: Int, offset: CGFloat)? = nil, navigation: CanvasNavigation?
+        start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
+        navigation: CanvasNavigation?
     ) {
+        // Nach einem neuen Dokument, das die Markierung der Ebenen verwirft.
+        defer { controller.setHighlight(highlight) }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }

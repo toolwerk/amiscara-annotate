@@ -2,6 +2,18 @@
 // die Vorschau, die Kacheln der vorigen Skala und die aktuellen Kacheln (docs/app.md).
 import QuartzCore
 
+/// Markierte Stelle einer Seite, etwa ein Treffer der Suche: Rechtecke in Punkten der
+/// angezeigten Seite, oben links 0.
+struct PageHighlight: Equatable, Sendable {
+    let page: Int
+    let rects: [CGRect]
+
+    /// Farbe der Markierung, in der Ansicht und in der Vorschau der Suche.
+    static let color = CGColor(srgbRed: 1, green: 0.58, blue: 0, alpha: 1)
+    /// Deckkraft der Markierung.
+    static let opacity: Float = 0.35
+}
+
 @MainActor
 final class TiledDocumentLayer: TileJobSource {
     /// Wurzel aller Seiten, Ursprung oben links, so groß wie das Dokument in PDF-Punkten.
@@ -15,6 +27,8 @@ final class TiledDocumentLayer: TileJobSource {
     private var document: (any TileRenderer)?
     /// Farben der Seiten; bleibt beim Wechsel des Dokuments.
     private(set) var style: TileStyle = .normal
+    /// Markierte Stelle, über den Kacheln ihrer Seite; geht mit dem Dokument.
+    private(set) var highlight: PageHighlight?
     /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
@@ -83,6 +97,18 @@ final class TiledDocumentLayer: TileJobSource {
         previewOrder = []
         failedPreviews = []
         prefetch = []
+        highlight = nil
+    }
+
+    /// Markiert Rechtecke einer Seite über ihren Kacheln, ohne Animation; `nil` entfernt
+    /// die Markierung. Sie übersteht neue Skalen und Stile und hängt an der Seite, sobald
+    /// deren Ebene entsteht.
+    func setHighlight(_ highlight: PageHighlight?) {
+        guard highlight != self.highlight else { return }
+        self.highlight = highlight
+        withoutAnimation {
+            for (index, page) in pages { page.setHighlight(highlight?.page == index ? highlight?.rects : nil) }
+        }
     }
 
     /// Neues Layout, neuer Zoom (Bildschirmpunkte je PDF-Punkt) oder neuer Ausschnitt
@@ -329,11 +355,21 @@ final class TiledDocumentLayer: TileJobSource {
     }
     /// Ob die Warteschlange gerade rendert.
     var isRendering: Bool { queue.isRunning }
+    /// Rechtecke der Markierung an der Ebene der Seite, leer ohne.
+    func highlightRects(page: Int) -> [CGRect] {
+        pages[page]?.highlightRects ?? []
+    }
+    /// Ob die Markierung der Seite über allen Kacheln liegt.
+    func highlightIsOnTop(page: Int) -> Bool {
+        guard let page = pages[page], let marks = page.marks else { return false }
+        return page.layer.sublayers?.last === marks
+    }
 
     private func makePage(_ index: Int, size: CGSize) -> PageLayer {
         let page = PageLayer(size: size)
         page.layer.backgroundColor = style.pageColor
         page.scale = tileScale
+        if let highlight, highlight.page == index { page.setHighlight(highlight.rects) }
         pages[index] = page
         return page
     }
@@ -457,8 +493,31 @@ private final class PageLayer {
     /// Skala der aktuellen Kacheln und der Ebene der vorigen Skala.
     var scale: CGFloat = 0
     private(set) var staleScale: CGFloat?
+    /// Markierung über allen Kacheln, nil ohne.
+    private(set) var marks: CALayer?
 
     var hasStale: Bool { stale != nil }
+
+    var highlightRects: [CGRect] { (marks?.sublayers ?? []).map(\.frame) }
+
+    /// Rechtecke über den Kacheln, `nil` entfernt sie.
+    func setHighlight(_ rects: [CGRect]?) {
+        marks?.removeFromSuperlayer()
+        marks = nil
+        guard let rects, !rects.isEmpty else { return }
+        let container = CALayer()
+        Self.configure(container, size: layer.bounds.size)
+        container.opacity = PageHighlight.opacity
+        for rect in rects {
+            let mark = CALayer()
+            mark.actions = TiledDocumentLayer.noAnimations
+            mark.frame = rect
+            mark.backgroundColor = PageHighlight.color
+            container.addSublayer(mark)
+        }
+        layer.addSublayer(container)
+        marks = container
+    }
 
     init(size: CGSize) {
         layer.masksToBounds = true
