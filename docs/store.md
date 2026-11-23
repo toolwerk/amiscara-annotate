@@ -9,7 +9,7 @@ Die App bindet den Store mit den Markierungen an (#27). Bis dahin nutzen ihn nur
 Crate `annotate-store`:
 
 - **`files`:** `LibraryFiles`, das Trait für den Dateizugriff einer Bibliothek (auflisten, ab Position lesen, anhängen, Laden anstoßen), mit `FileEntry`, `FileState`, `FileError` und den Ordnern `DATA_FOLDER`, `LOG_FOLDER` und `DEVICES_FOLDER`. Das Trait lag bisher in `annotate-core`; der Kern führt es unter demselben Namen weiter (`annotate_core::library`), `annotate-ffi` bleibt unverändert.
-- **`fs`:** `FsFiles`, das Trait direkt auf dem Dateisystem, für Windows, Linux und die Tests. `append` schreibt und ruft `sync_all` (auf Apple `F_FULLFSYNC`), bei einer neuen Datei unter Unix zusätzlich für den Ordner. Pfade außerhalb der Bibliothek (`..`, absolut) weist es ab.
+- **`fs`:** `FsFiles`, das Trait direkt auf dem Dateisystem, für Windows, Linux und die Tests. `append` schreibt und ruft `sync_all` (auf Apple `F_FULLFSYNC`), bei einer neuen Datei unter Unix zusätzlich für ihren Ordner und für den Ordner über jedem dafür neu angelegten Ordner. Pfade außerhalb der Bibliothek (`..`, absolut) weist es ab.
 - **`clock`:** `WallClock` mit `SystemClock`, dazu `month_of` (`jjjj-mm`) und `date_of` (`jjjj-mm-tt`) in UTC, ohne weitere Abhängigkeit.
 - **`device`:** `DeviceIdentity`, die Kennung des Geräts.
 - **`log`:** `LogStore`, die eigenen Logs in einer Bibliothek.
@@ -45,9 +45,9 @@ Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, w
 `LogStore::open(files, identity, clock)`, ein Store je Bibliothek und Prozess:
 
 1. Geräteeintrag anlegen, wenn er fehlt.
-2. Einmal auflisten. Eigene Logdateien sind `log/<geraet>/<jjjj-mm>.jsonl` mit vierstelligem oder längerem Jahr und Monat 01 bis 12; andere Namen (auch Konfliktkopien) übergeht der Store, sie liest #33.
+2. Einmal auflisten. Eigene Logdateien sind `log/<geraet>/<jjjj-mm>.jsonl` genau in der Schreibweise, die der Store selbst schreibt (Jahr mindestens vierstellig ohne weitere führende Null, Monat 01 bis 12); andere Namen (auch Konfliktkopien) übergeht der Store, sie liest #33.
 3. Die neueste Datei ist nicht geladen: Laden anstoßen, Fehler `NotDownloaded(pfad)`. Die Hülle öffnet erneut, sobald die Datei da ist. Auf dem iPad kann iCloud auch die eigenen Logs auslagern.
-4. Die neueste Datei ganz lesen. Endet sie nicht auf einem Zeilenende (ein Schreiben brach ab), hängt der Store `\n` an. Die halbe Zeile bleibt als ungültige Zeile stehen.
+4. Die neueste Datei ganz lesen. Endet sie nicht auf einem Zeilenende (ein Schreiben brach ab), hängt der Store `\n` an, sobald feststeht, dass die Logs dem Gerät gehören (Schritt 5); in ein fremdes Log schreibt er nicht. Die halbe Zeile bleibt als ungültige Zeile stehen.
 5. Gültig sind Zeilen, die `LogLine::decode` annimmt; ungültige übergeht der Store. Die gültigen müssen mit `seq` lückenlos um 1 steigen und die Kennung dieses Geräts in `hlc` tragen. Sonst schreibt ein anderes Gerät unter dieser Kennung: Der Store erneuert die Kennung, legt deren Geräteeintrag an und beginnt bei `seq` 1 mit einer Uhr nach der spätesten Zeit der Datei.
 6. Hat die neueste Datei keine gültige Zeile, gilt die Datei davor für `seq` und Uhr, und so weiter. Ohne gültige Zeile beginnt `seq` bei 1.
 7. Die Uhr läuft mit `HlcClock::resume` ab der spätesten eigenen Zeit weiter, auch wenn die Wanduhr zurückgestellt wurde.
@@ -60,7 +60,7 @@ Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, w
 2. Ist ein früheres Anhängen gescheitert, klärt der Store zuerst, was davon in der Datei steht (unten).
 3. `hlc = tick(jetzt)`, `seq` = letzte + 1. Die Zeile muss `LogLine::validate` bestehen und höchstens `MAX_LINE_BYTES` lang sein, sonst Fehler, ohne zu schreiben.
 4. Die Datei ist der Monat von `hlc.millis`, nie ein älterer Monat als die neueste eigene Datei.
-5. Vor dem Schreiben prüft der Store, dass die Datei so endet, wie er sie verlassen hat: Er liest ab dem Byte vor der gemerkten Länge und erwartet genau das eigene letzte Zeilenende (bei Länge 0: keine Datei oder eine leere). Mehr Bytes heißen, dass ein anderer schreibt; weniger, dass ein Sync-Dienst eine ältere Fassung zurückgebracht hat. In beiden Fällen erneuert der Store die Kennung, legt den Geräteeintrag an und schreibt die Zeile unter der neuen Kennung mit `seq` 1 und einer Zeit nach der letzten eigenen. Eine ausgelagerte Datei ergibt `NotDownloaded`.
+5. Vor dem Schreiben prüft der Store, dass die Datei so endet, wie er sie verlassen hat: Er liest ab dem Byte vor der gemerkten Länge und erwartet genau das eigene letzte Zeilenende (bei Länge 0: keine Datei oder eine leere). Mehr Bytes heißen, dass ein anderer schreibt; weniger, dass ein Sync-Dienst eine ältere Fassung zurückgebracht hat. Beginnt ein neuer Monat, prüft der Store das zusätzlich für die bisherige Datei, sonst bliebe eine Kopie des Geräts unbemerkt, die dort mit denselben Nummern weiterschreibt. In beiden Fällen erneuert der Store die Kennung, legt den Geräteeintrag an und schreibt die Zeile unter der neuen Kennung mit `seq` 1 und einer Zeit nach der letzten eigenen. Eine ausgelagerte Datei ergibt `NotDownloaded`.
 6. Anhängen mit Zeilenende über `LibraryFiles::append`. Erst danach steigen `seq` und die gemerkte Länge.
 
 ### Nach einem gescheiterten Anhängen
@@ -86,12 +86,13 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 
 ## Tests
 
-- `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen, fremde und fehlende Bytes vor dem Schreiben, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
+- `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen (ein fremdes Log bleibt dabei unberührt), fremde und fehlende Bytes vor dem Schreiben, auch in der Datei des Vormonats, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
 ## Grenzen
 
+- Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Wie andere Geräte damit umgehen, regelt das Lesen fremder Logs (#33).
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
 - `sync_all` ist auf Apple-Geräten langsam; ob eine Markierung in 50 ms auf der Platte steht, misst #27.
