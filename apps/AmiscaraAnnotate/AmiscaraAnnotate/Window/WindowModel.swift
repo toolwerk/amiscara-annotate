@@ -326,6 +326,7 @@ final class WindowModel {
     private func sync() {
         let ids = Set(state.allPanes.map(\.id))
         for (id, model) in models where !ids.contains(id) {
+            restoring.remove(ObjectIdentifier(model))
             model.close()
             models[id] = nil
         }
