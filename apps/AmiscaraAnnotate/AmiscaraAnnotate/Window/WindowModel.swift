@@ -148,8 +148,9 @@ final class WindowModel {
         // Ein geschütztes PDF wartet auf das Passwort, danach meldet `shown` es.
         guard model.passwordPrompt == nil else { return }
         if pendingOpen === model { pendingOpen = nil }
-        // Hat „Öffnen…“ die Reihe aufgehalten, geht sie jetzt weiter.
-        resumeOpenQueue()
+        // Hat „Öffnen…“ die Reihe aufgehalten, geht sie danach weiter; erst nach einer
+        // Meldung, damit die Reihe sie sieht und wartet.
+        defer { resumeOpenQueue() }
         guard !opened else { return }
         if !closed { openError = model.openError }
         model.close()
