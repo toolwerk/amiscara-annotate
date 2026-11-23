@@ -91,7 +91,8 @@ targets:
     platform: macOS
     # Ohne Host-App und ohne Kern: Kachelaufteilung, Ebenen, Warteschlange, Miniaturen,
     # Inhaltsverzeichnis und Erscheinungsbild, gerendert von einer Attrappe (TileRenderer),
-    # dazu die Ablage gemerkter Passwörter im Schlüsselbund.
+    # dazu die Ablage gemerkter Passwörter im Schlüsselbund, das Einlesen eines
+    # Bibliotheksordners und Bookmarks.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -106,6 +107,8 @@ targets:
       - path: AmiscaraAnnotate/Views/PageTheme.swift
       - path: AmiscaraAnnotate/Document/CoreError.swift
       - path: AmiscaraAnnotate/Document/PasswordStore.swift
+      - path: AmiscaraAnnotate/Library/FolderScanner.swift
+      - path: AmiscaraAnnotate/Library/FolderBookmark.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests
