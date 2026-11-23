@@ -67,6 +67,9 @@ pub enum StoreError {
     Line(LineError),
     /// The clock would pass its largest time; nothing was written.
     Clock(HlcError),
+    /// The local state (SQLite in the cache folder) failed. The logs are untouched; the
+    /// local state is built again from them when it cannot be used.
+    Cache(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -77,6 +80,7 @@ impl std::fmt::Display for StoreError {
             Self::Device(err) => err.fmt(f),
             Self::Line(err) => err.fmt(f),
             Self::Clock(err) => err.fmt(f),
+            Self::Cache(detail) => write!(f, "local state: {detail}"),
         }
     }
 }
@@ -117,6 +121,16 @@ pub fn log_path(device: DeviceId, month: &str) -> String {
 #[must_use]
 pub fn device_entry_path(device: DeviceId) -> String {
     format!("{DEVICES_FOLDER}{device}.json")
+}
+
+/// Device of a log file `log/<device>/<yyyy-mm>.jsonl`, relative to the root of the
+/// library, with the device id and the month written as the store writes them; `None` for
+/// any other path (conflict copies and foreign files follow with #33).
+pub(crate) fn log_device(path: &str) -> Option<DeviceId> {
+    let (device, name) = path.strip_prefix(LOG_FOLDER)?.split_once('/')?;
+    month_key(name)?;
+    let id: DeviceId = device.parse().ok()?;
+    (id.to_string() == device).then_some(id)
 }
 
 /// Year and month of an own log file name `yyyy-mm.jsonl`, `None` for any other name
@@ -495,6 +509,24 @@ impl LogStore {
         Err(StoreError::File(FileError::Io(
             "the own log keeps changing under a new device id".into(),
         )))
+    }
+
+    /// Takes over the time of a line of another device read from its log, so that every
+    /// later own line orders after it. Times of this device and times more than 24 hours
+    /// ahead of the wall clock are left out (data concept, section 6.2).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Clock`] if the clock would pass its largest time,
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub fn observe(&self, remote: &Hlc) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        let now = self.clock.now_ms();
+        if remote.device == state.device || remote.millis > now.saturating_add(MAX_AHEAD_MS) {
+            return Ok(());
+        }
+        state.clock.observe(remote, now)?;
+        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {

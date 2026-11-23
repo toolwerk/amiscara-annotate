@@ -709,3 +709,50 @@ fn month_keys() {
         assert_eq!(month_key(name), None, "{name}");
     }
 }
+
+#[test]
+fn log_devices() {
+    let device = "01937b00-0000-7000-8000-00000000000a";
+    assert_eq!(
+        log_device(&format!("{LOG_FOLDER}{device}/2026-11.jsonl")),
+        Some(device.parse().expect("device"))
+    );
+    for path in [
+        format!("{LOG_FOLDER}{device}/2026-11 (Konflikt).jsonl"),
+        format!("{LOG_FOLDER}{device}/2026-1.jsonl"),
+        format!("{LOG_FOLDER}{device}/sub/2026-11.jsonl"),
+        format!("{LOG_FOLDER}{}/2026-11.jsonl", device.to_uppercase()),
+        format!("{LOG_FOLDER}urn:uuid:{device}/2026-11.jsonl"),
+        format!("{LOG_FOLDER}2026-11.jsonl"),
+        format!("{DEVICES_FOLDER}{device}.json"),
+    ] {
+        assert_eq!(log_device(&path), None, "{path}");
+    }
+}
+
+#[test]
+fn observe_takes_over_foreign_times_that_are_not_far_ahead() {
+    let setup = Setup::new("observe");
+    let store = setup.open();
+    let foreign = |millis| Hlc {
+        millis,
+        counter: 4,
+        device: other_device(),
+    };
+    store.observe(&foreign(NOV + HOUR)).expect("observe");
+    let line = store.append(change()).expect("append").line;
+    // The clock takes over the time with the next counter, the line gets the one after.
+    assert_eq!((line.hlc.millis, line.hlc.counter), (NOV + HOUR, 6));
+
+    // More than a day ahead, or the own device: no effect.
+    store.observe(&foreign(NOV + 2 * DAY)).expect("ahead");
+    store
+        .observe(&Hlc {
+            millis: NOV + 5 * HOUR,
+            counter: 0,
+            device: setup.device(),
+        })
+        .expect("own");
+    let line = store.append(change()).expect("append").line;
+    assert_eq!((line.hlc.millis, line.hlc.counter), (NOV + HOUR, 7));
+}

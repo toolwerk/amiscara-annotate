@@ -39,6 +39,30 @@ pub(crate) fn exists(files: &dyn LibraryFiles, path: &str) -> Result<bool, FileE
     }
 }
 
+/// The id in the first line of `library.json`; `None` if the file is missing or its first
+/// line holds no id as text (a half or broken line). Only the first line counts, as
+/// [`create_library_files`] describes.
+///
+/// # Errors
+///
+/// [`FileError::NotDownloaded`] if the file is evicted, otherwise the error of reading it.
+pub fn read_library_id(files: &dyn LibraryFiles) -> Result<Option<String>, FileError> {
+    let bytes = match files.read_from(LIBRARY_FILE, 0) {
+        Ok(bytes) => bytes,
+        Err(FileError::NotFound) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let first = bytes
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let id = serde_json::from_slice::<serde_json::Value>(first)
+        .ok()
+        .and_then(|value| value.get("id")?.as_str().map(str::to_owned))
+        .filter(|id| !id.is_empty());
+    Ok(id)
+}
+
 /// Creates `LIESMICH.txt` and `library.json` with a new id (UUIDv7), unless `library.json`
 /// is there, evicted or not. Then nothing is written, whatever it holds.
 ///
@@ -201,6 +225,47 @@ mod tests {
         assert_eq!(files.content(README_FILE), "alt");
         library_id(&files);
         assert_eq!(appends(&files), 1);
+    }
+
+    #[test]
+    fn the_id_comes_from_the_first_line() {
+        let files = FakeFiles::default();
+        assert_eq!(read_library_id(&files), Ok(None));
+        create_library_files(&files).expect("create");
+        assert_eq!(
+            read_library_id(&files),
+            Ok(Some(library_id(&files).to_string()))
+        );
+
+        let id = "01937b00-0000-7000-8000-00000000000a";
+        for (content, expected) in [
+            (
+                format!("{{\"v\":1,\"id\":\"{id}\"}}\n{{\"v\":1,\"id\":\"x\"}}\n"),
+                Some(id),
+            ),
+            (
+                format!("{{\"v\":2,\"id\":\"{id}\",\"neu\":true}}"),
+                Some(id),
+            ),
+            ("{\"v\":1,\"id\":\"0193".to_owned(), None),
+            ("{\"v\":1,\"id\":\"\"}\n".to_owned(), None),
+            ("{\"v\":1,\"id\":7}\n".to_owned(), None),
+            ("kein json".to_owned(), None),
+            (String::new(), None),
+        ] {
+            let files = FakeFiles::default();
+            files.put(LIBRARY_FILE, content.as_bytes());
+            assert_eq!(
+                read_library_id(&files),
+                Ok(expected.map(str::to_owned)),
+                "{content}"
+            );
+        }
+
+        let files = FakeFiles::default();
+        files.put(LIBRARY_FILE, b"{}\n");
+        files.set_state(LIBRARY_FILE, FileState::NotDownloaded);
+        assert_eq!(read_library_id(&files), Err(FileError::NotDownloaded));
     }
 
     #[test]
