@@ -56,6 +56,9 @@ final class DocumentModel {
 
     /// Abfrage des Passworts, solange ein geschütztes PDF darauf wartet.
     private(set) var passwordPrompt: PasswordPrompt?
+    /// Markierter Treffer der Suche, mit dem das Dokument geöffnet wurde; geht mit einem
+    /// anderen Dokument und beim Schließen.
+    private(set) var highlight: PageHighlight?
 
     /// Stand des Inhaltsverzeichnisses.
     enum OutlineState: Equatable {
@@ -90,6 +93,8 @@ final class DocumentModel {
         /// Seite und Ansicht nach dem Öffnen.
         let page: Int
         let settings: ViewSettings?
+        /// Treffer der Suche, an dem das Dokument öffnet.
+        let target: SearchTarget?
 
         func release() {
             if accessing { url.stopAccessingSecurityScopedResource() }
@@ -147,9 +152,10 @@ final class DocumentModel {
     /// ihrem Standardzoom. true, wenn das Dokument jetzt offen ist; scheitert es, steht
     /// die Meldung in `openError` und das bisherige Dokument bleibt. Fragt ein geschütztes
     /// PDF nach dem Passwort, ist es false und `passwordPrompt` gesetzt; nach der Antwort
-    /// meldet `onShow` das offene Dokument.
+    /// meldet `onShow` das offene Dokument. Mit `target`, einem Treffer der Suche, öffnet es
+    /// an dessen Seite und markiert ihn (docs/app.md, Abschnitt „Suche“).
     @discardableResult
-    func open(_ url: URL, page: Int = 0, settings: ViewSettings? = nil) async -> Bool {
+    func open(_ url: URL, page: Int = 0, settings: ViewSettings? = nil, target: SearchTarget? = nil) async -> Bool {
         guard let session else { return false }
         // Die Stelle des bisherigen Dokuments.
         flush()
@@ -160,17 +166,20 @@ final class DocumentModel {
         let accessing = url.startAccessingSecurityScopedResource()
         do {
             let document = try await session.openDocument(at: url, password: nil)
+            let rects = await Self.rects(of: target, in: document)
             guard attempt == opening else {
                 // Inzwischen wurde eine andere Datei gewählt.
                 if accessing { url.stopAccessingSecurityScopedResource() }
                 return false
             }
-            show(document, url: url, accessing: accessing, page: page, settings: settings)
+            show(
+                document, url: url, accessing: accessing, page: page, settings: settings,
+                target: target, rects: rects)
             return true
         } catch .passwordProtected {
             await unlock(
                 url, accessing: accessing, attempt: attempt, session: session, page: page,
-                settings: settings)
+                settings: settings, target: target)
             return attempt == opening && document != nil && filePath == url.standardizedFileURL.path
                 && passwordPrompt == nil
         } catch {
@@ -278,10 +287,16 @@ final class DocumentModel {
         canGoForward = false
     }
 
+    /// Rechtecke des Treffers `target` im Dokument, leer ohne Treffer.
+    private static func rects(of target: SearchTarget?, in document: any OpenedDocument) async -> [CGRect] {
+        guard let target else { return [] }
+        return await document.textRects(page: target.page, start: target.charStart, count: target.charCount)
+    }
+
     /// Geschütztes PDF: erst ein gemerktes Passwort versuchen, sonst danach fragen.
     private func unlock(
         _ url: URL, accessing: Bool, attempt: Int, session: any DocumentOpener, page: Int,
-        settings: ViewSettings?
+        settings: ViewSettings?, target: SearchTarget?
     ) async {
         let stop = { if accessing { url.stopAccessingSecurityScopedResource() } }
         let fingerprint: String
@@ -302,8 +317,11 @@ final class DocumentModel {
             guard attempt == opening else { return stop() }
             do {
                 let document = try await session.openDocument(at: url, password: saved)
+                let rects = await Self.rects(of: target, in: document)
                 guard attempt == opening else { return stop() }
-                show(document, url: url, accessing: accessing, page: page, settings: settings)
+                show(
+                    document, url: url, accessing: accessing, page: page, settings: settings,
+                    target: target, rects: rects)
                 return
             } catch .passwordProtected {
                 // Die Datei hat inzwischen ein anderes Passwort: Eintrag weg, neu fragen.
@@ -320,7 +338,7 @@ final class DocumentModel {
         guard attempt == opening else { return stop() }
         pending = PendingFile(
             url: url, accessing: accessing, fingerprint: fingerprint, attempt: attempt,
-            page: page, settings: settings)
+            page: page, settings: settings, target: target)
         passwordPrompt = PasswordPrompt(fileName: url.lastPathComponent, wrong: false)
     }
 
@@ -339,8 +357,11 @@ final class DocumentModel {
     ) async {
         do {
             let document = try await session.openDocument(at: file.url, password: password)
+            let rects = await Self.rects(of: file.target, in: document)
             guard file.attempt == opening else { return file.release() }
-            show(document, url: file.url, accessing: file.accessing, page: file.page, settings: file.settings)
+            show(
+                document, url: file.url, accessing: file.accessing, page: file.page,
+                settings: file.settings, target: file.target, rects: rects)
             if remember {
                 let store = passwordStore
                 let label = "Amiscara Annotate: \(file.url.lastPathComponent)"
@@ -365,8 +386,12 @@ final class DocumentModel {
         releasePending()
     }
 
+    /// Abstand über dem Treffer, wenn ein Dokument an ihm öffnet, in Punkten der Seite.
+    static let hitMargin: CGFloat = 24
+
     private func show(
-        _ document: any OpenedDocument, url: URL, accessing: Bool, page: Int, settings: ViewSettings?
+        _ document: any OpenedDocument, url: URL, accessing: Bool, page: Int, settings: ViewSettings?,
+        target: SearchTarget? = nil, rects: [CGRect] = []
     ) {
         // Die Stelle des bisherigen Dokuments, falls seit dem Beginn gescrollt wurde.
         flush()
@@ -386,7 +411,26 @@ final class DocumentModel {
         openBegan = nil
         let path = url.standardizedFileURL.path
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
-        if settings == nil, let stored {
+        highlight = nil
+        if let target {
+            // Treffer der Suche: seine Seite statt der Lesestelle, knapp über dem Treffer;
+            // Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
+            let start = min(max(target.page, 0), max(document.pageSizes.count - 1, 0))
+            let height = document.pageSizes.indices.contains(start) ? document.pageSizes[start].height : 0
+            var offset: CGFloat = 0
+            if let first = rects.first, height > 0 {
+                let value = (first.minY - Self.hitMargin) / height
+                offset = value.isFinite ? min(max(value, 0), 1) : 0
+            }
+            position = (start, offset)
+            currentPage = start
+            if let stored {
+                self.settings = stored.settings
+            } else {
+                self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
+            }
+            if !rects.isEmpty, start == target.page { highlight = PageHighlight(page: start, rects: rects) }
+        } else if settings == nil, let stored {
             // Neu gewählte Datei: die gemerkte Lesestelle samt Ansicht und Zoom.
             position = (stored.page, stored.offset)
             currentPage = stored.page
@@ -541,6 +585,7 @@ final class DocumentModel {
         missingReason = nil
         currentPage = 0
         openStarted = nil
+        highlight = nil
         resetNavigation()
         outline = .idle
         thumbnails.setDocument(nil)

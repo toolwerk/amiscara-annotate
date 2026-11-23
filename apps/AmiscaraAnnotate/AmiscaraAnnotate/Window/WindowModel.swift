@@ -225,19 +225,22 @@ final class WindowModel {
         await load(url, into: model, pane: pane.id, page: page, settings: settings)
     }
 
-    /// Ordner-Knopf einer Hälfte und „PDF öffnen“ nach einer fehlenden Datei: ersetzt
-    /// deren Datei.
-    func replace(_ pane: UUID, with url: URL) async {
+    /// Ordner-Knopf einer Hälfte, „PDF öffnen“ nach einer fehlenden Datei und Öffnen aus
+    /// der Bibliothek: ersetzt deren Datei; mit `target` an einem Treffer der Suche.
+    func replace(_ pane: UUID, with url: URL, target: SearchTarget? = nil) async {
         guard !closed, let model = models[pane] ?? makeModel(for: pane) else { return }
         // Gewählt, nicht wiederhergestellt: zählt für „Zuletzt“.
         restoring.remove(ObjectIdentifier(model))
-        await load(url, into: model, pane: pane, page: 0, settings: nil)
+        await load(url, into: model, pane: pane, page: target?.page ?? 0, settings: nil, target: target)
     }
 
     /// Öffnet `url` im Modell einer Hälfte; scheitert es ohne Dokument, zeigt die Hälfte
     /// die Datei als fehlend.
-    private func load(_ url: URL, into model: DocumentModel, pane: UUID, page: Int, settings: ViewSettings?) async {
-        let opened = await model.open(url, page: page, settings: settings)
+    private func load(
+        _ url: URL, into model: DocumentModel, pane: UUID, page: Int, settings: ViewSettings?,
+        target: SearchTarget? = nil
+    ) async {
+        let opened = await model.open(url, page: page, settings: settings, target: target)
         guard !closed else {
             model.close()
             return

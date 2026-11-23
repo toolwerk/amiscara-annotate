@@ -116,6 +116,58 @@ final class DocumentModelReadingTests: XCTestCase {
         XCTAssertEqual(empty.start?.offset, 0)
     }
 
+    /// Ein Treffer der Suche geht der Lesestelle vor: seine Seite, knapp über ihm, Ansicht
+    /// und Zoom aus der Lesestelle, der Treffer markiert.
+    func testSearchTargetWinsOverStoredPlace() async {
+        let store = MemoryReadingStore()
+        let path = file.standardizedFileURL.path
+        let stored = ViewSettings(mode: .singlePage, coverAlone: false, zoom: .free(1.5))
+        store.save(ReadingPlace(page: 0, offset: 0.2, settings: stored), for: path, wait: true)
+
+        let model = model(store)
+        await model.open(file, target: SearchTarget(page: 4, charStart: 3, charCount: 5))
+        XCTAssertEqual(model.currentPage, 4)
+        XCTAssertEqual(model.settings, stored)
+        XCTAssertEqual(model.start?.page, 4)
+        // Oberkante 396 minus 24 Punkte Abstand, in Höhen der Seite (792).
+        XCTAssertEqual(model.start?.offset ?? -1, (396 - DocumentModel.hitMargin) / 792, accuracy: 0.0001)
+        XCTAssertEqual(
+            model.highlight, PageHighlight(page: 4, rects: [CGRect(x: 102, y: 396, width: 50, height: 12)]))
+    }
+
+    /// Ohne Lesestelle öffnet ein Treffer in der Ansicht der Hälfte mit ihrem Standardzoom.
+    func testSearchTargetWithoutStoredPlaceKeepsTheView() async {
+        let model = DocumentModel(
+            session: .success(FakeOpener()), settings: ViewSettings(mode: .twoPages, coverAlone: true, zoom: .free(2)),
+            passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore())
+        await model.open(file, target: SearchTarget(page: 2, charStart: 0, charCount: 4))
+        XCTAssertEqual(model.currentPage, 2)
+        XCTAssertEqual(model.settings.mode, .twoPages)
+        XCTAssertEqual(model.settings.zoom, ViewSettings.defaultZoom(for: .twoPages))
+        XCTAssertEqual(model.highlight?.page, 2)
+    }
+
+    /// Die Markierung geht mit einem anderen Dokument und beim Schließen; ohne Rechtecke
+    /// öffnet der Treffer oben auf seiner Seite und markiert nichts.
+    func testHighlightEndsWithOtherDocumentAndClose() async throws {
+        let other = folder.appendingPathComponent("b.pdf")
+        try Data("%PDF".utf8).write(to: other)
+        let model = model(MemoryReadingStore())
+        await model.open(file, target: SearchTarget(page: 1, charStart: 0, charCount: 4))
+        XCTAssertNotNil(model.highlight)
+        await model.open(other)
+        XCTAssertNil(model.highlight)
+
+        await model.open(file, target: SearchTarget(page: 1, charStart: 0, charCount: 0))
+        XCTAssertNil(model.highlight)
+        XCTAssertEqual(model.start?.page, 1)
+        XCTAssertEqual(model.start?.offset, 0)
+
+        await model.open(file, target: SearchTarget(page: 1, charStart: 0, charCount: 4))
+        model.close()
+        XCTAssertNil(model.highlight)
+    }
+
     /// Eine späte Meldung eines vorigen Dokuments zählt nicht.
     func testLateReportOfOldDocumentIsIgnored() async {
         let store = MemoryReadingStore()
