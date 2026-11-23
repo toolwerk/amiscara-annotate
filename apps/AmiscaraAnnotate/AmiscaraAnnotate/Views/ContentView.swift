@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var themes = ThemeStore.shared
     @State private var showImporter = false
     @Environment(\.openURL) private var openURL
+    /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
+    @State private var password = ""
 
     /// Erscheinungsbild des offenen Dokuments, ohne Dokument das globale.
     private var theme: PageTheme { themes.theme(for: model.filePath) }
@@ -79,6 +81,34 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { toolbar }
+            .alert(
+                Text("„\(model.passwordPrompt?.fileName ?? "")“ ist geschützt"),
+                // Schließen geht nur über die Knöpfe, die die Abfrage selbst beenden.
+                isPresented: Binding(get: { model.passwordPrompt != nil }, set: { _ in }),
+                presenting: model.passwordPrompt
+            ) { _ in
+                SecureField("Passwort", text: $password)
+                Button("Abbrechen", role: .cancel) {
+                    password = ""
+                    model.cancelPassword()
+                }
+                Button("Öffnen und merken") { submitPassword(remember: true) }
+                    .disabled(password.isEmpty)
+                Button("Öffnen") { submitPassword(remember: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty)
+            } message: { prompt in
+                prompt.wrong
+                    ? Text("Das Passwort ist falsch. Versuche es noch einmal.")
+                    : Text("Gib das Passwort ein, um das PDF zu öffnen.")
+            }
+            .onChange(of: model.passwordPrompt) { password = "" }
+    }
+
+    private func submitPassword(remember: Bool) {
+        let entered = password
+        password = ""
+        model.submitPassword(entered, remember: remember)
     }
 
     @ViewBuilder private var content: some View {

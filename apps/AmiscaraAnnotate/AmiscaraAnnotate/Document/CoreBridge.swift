@@ -50,12 +50,13 @@ final class CoreSession: Sendable {
     }
 
     /// Öffnet ein PDF außerhalb des Main Actors und liest die Größen aller Seiten.
-    func open(url: URL) async throws(CoreError) -> CoreDocument {
+    /// Ist es geschützt, wirft es ohne oder mit falschem `password` `.passwordProtected`.
+    func open(url: URL, password: String? = nil) async throws(CoreError) -> CoreDocument {
         let session = session
         let result = await Task.detached(priority: .userInitiated) {
             () -> Result<CoreDocument, CoreError> in
             do {
-                let document = try session.open(path: url.path, password: nil)
+                let document = try session.open(path: url.path, password: password)
                 var sizes: [CGSize] = []
                 sizes.reserveCapacity(Int(document.pageCount()))
                 for page in 0..<document.pageCount() {
