@@ -107,6 +107,31 @@ impl From<Tile> for annotate_core::Tile {
     }
 }
 
+/// One entry of the document outline, flat: UniFFI has no recursive records. Mirrors
+/// `annotate_core::OutlineEntry` with the target spread into `page` and `top`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OutlineEntry {
+    /// Title, empty if the PDF has none.
+    pub title: String,
+    /// Depth in the tree, 0 for the top entries. A child directly follows its parent.
+    pub level: u32,
+    /// Target page (from 0), `None` if the entry leads nowhere in this document.
+    pub page: Option<u32>,
+    /// Top edge of the target in points of the displayed page, `None` for the top of the page.
+    pub top: Option<f32>,
+}
+
+impl From<annotate_core::OutlineEntry> for OutlineEntry {
+    fn from(entry: annotate_core::OutlineEntry) -> Self {
+        Self {
+            title: entry.title,
+            level: entry.level,
+            page: entry.target.map(|t| t.page),
+            top: entry.target.and_then(|t| t.top),
+        }
+    }
+}
+
 /// How a page is coloured, mirrors `annotate_core::PageStyle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PageStyle {
@@ -245,6 +270,17 @@ impl AnnotateDocument {
     /// Size of the displayed page in points. Page indexes start at 0.
     pub fn page_size(&self, page: u32) -> Result<PageSize, AnnotateError> {
         Ok(self.inner.page_size(page)?.into())
+    }
+
+    /// The outline (bookmarks) of the document, flat in reading order. Empty if the PDF has
+    /// none.
+    pub fn outline(&self) -> Result<Vec<OutlineEntry>, AnnotateError> {
+        Ok(self
+            .inner
+            .outline()?
+            .into_iter()
+            .map(OutlineEntry::from)
+            .collect())
     }
 
     /// Renders a tile of a page as RGBA pixels.

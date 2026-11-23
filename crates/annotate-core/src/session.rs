@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use annotate_engine::{
-    DocumentId, EngineError, PageSize, PdfEngine, PdfiumEngine, Rect, Tile, TileRequest,
+    DocumentId, EngineError, OutlineEntry, PageSize, PdfEngine, PdfiumEngine, Rect, Tile,
+    TileRequest,
 };
 
 use crate::style::{self, PageStyle};
@@ -76,6 +77,12 @@ impl Document {
     /// Size of the displayed page in points. Page indexes start at 0.
     pub fn page_size(&self, page: u32) -> Result<PageSize, EngineError> {
         lock(&self.engine)?.page_size(self.id, page)
+    }
+
+    /// The outline (bookmarks) of the document, flat in reading order
+    /// (see [`PdfEngine::outline`]). Empty if the PDF has none.
+    pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {
+        lock(&self.engine)?.outline(self.id)
     }
 
     /// Renders a tile of a page as RGBA pixels.
@@ -299,6 +306,16 @@ mod tests {
 
         let sepia = document.render_tile_styled(&full_page(), PageStyle::Sepia)?;
         assert_eq!(pixel(&sepia, 150, 50)[..3], style::SEPIA_PAPER);
+        drop(document);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn document_without_outline_has_an_empty_one() -> TestResult {
+        let path = sample_file("outline")?;
+        let document = session()?.open(&path, None)?;
+        assert!(document.outline()?.is_empty());
         drop(document);
         std::fs::remove_file(path)?;
         Ok(())

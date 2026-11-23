@@ -1,7 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ein Fenster: leer mit „PDF öffnen“ oder das Dokument als Kachelansicht.
+/// Ein Fenster: leer mit „PDF öffnen“ oder das Dokument als Kachelansicht mit
+/// Seitenleiste.
 struct ContentView: View {
     @State private var model = DocumentModel()
     @State private var themes = ThemeStore.shared
@@ -11,7 +12,7 @@ struct ContentView: View {
     private var theme: PageTheme { themes.theme(for: model.filePath) }
 
     var body: some View {
-        NavigationStack { window }
+        frame
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf]) { result in
                 guard case .success(let url) = result else { return }
                 Task { await model.open(url) }
@@ -32,7 +33,24 @@ struct ContentView: View {
             )
             .focusedSceneValue(\.viewCommands, viewActions)
             .preferredColorScheme(theme.colorScheme)
+            .onChange(of: theme.tileStyle, initial: true) { _, style in
+                model.thumbnails.setStyle(style)
+            }
             .onDisappear { model.close() }
+    }
+
+    /// Mit Dokument Seitenleiste und Ansicht, ohne nur die Ansicht.
+    @ViewBuilder private var frame: some View {
+        if model.sessionError == nil, let document = model.document {
+            NavigationSplitView {
+                Sidebar(model: model, document: document, style: theme.tileStyle)
+                    .navigationSplitViewColumnWidth(min: 150, ideal: 190, max: 320)
+            } detail: {
+                window
+            }
+        } else {
+            NavigationStack { window }
+        }
     }
 
     private var window: some View {
@@ -57,7 +75,8 @@ struct ContentView: View {
             DocumentCanvas(
                 document: document, settings: model.settings, style: theme.tileStyle,
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
-                onUserZoom: { zoom in model.userZoomed(zoom) }
+                onUserZoom: { zoom in model.userZoomed(zoom) },
+                queue: model.renderQueue, jump: model.jumpRequest
             )
             .ignoresSafeArea(edges: .bottom)
         } else {
