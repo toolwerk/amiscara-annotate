@@ -400,7 +400,10 @@ mod tests {
         assert_eq!(compare_names("Übung", "Uhr"), Ordering::Less);
         // Decomposed: U followed by the combining diaeresis.
         assert_eq!(compare_names("U\u{0308}bung", "Uhr"), Ordering::Less);
-        assert_eq!(compare_names("U\u{0308}bung", "Ubung"), compare_names("Übung", "Ubung"));
+        assert_eq!(
+            compare_names("U\u{0308}bung", "Ubung"),
+            compare_names("Übung", "Ubung")
+        );
         assert_eq!(compare_names("Straße", "Strasse b"), Ordering::Less);
         assert_eq!(compare_names("Maß", "Mast"), Ordering::Less);
         assert_eq!(compare_names("a", "B"), Ordering::Less);
