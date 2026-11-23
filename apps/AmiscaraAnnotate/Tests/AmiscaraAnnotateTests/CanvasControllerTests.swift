@@ -142,6 +142,20 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.currentRowFrame?.minY, 16 + 8 * 808)
     }
 
+    /// Fortlaufend horizontal mit breitem Fenster: am Ende des Scrollbereichs ist die letzte
+    /// Seite die aktuelle, zurück am Anfang die erste.
+    func testHorizontalEndsReachFirstAndLastPage() {
+        let controller = controller(settings: ViewSettings(mode: .continuousHorizontal))
+        let width: CGFloat = 16 + 10 * 628
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: width - 2000, y: 0, width: 2000, height: 824),
+            liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 9)
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 0, width: 2000, height: 824), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 0)
+    }
+
     /// Blättern geht nur geblättert und endet an Anfang und Ende.
     func testFlipStopsAtEnds() {
         let continuous = controller()

@@ -312,9 +312,14 @@ struct TileLayout: Equatable, Sendable {
     }
 
     /// Zeile unter der Mitte von `visible` (entlang der Achse), sonst die nächste; nil
-    /// ohne Zeilen.
+    /// ohne Zeilen. Horizontal am Anfang des Scrollbereichs die erste und am Ende die
+    /// letzte Zeile: Bei mehreren Seiten im Fenster erreichte die Mitte sie sonst nie.
     func currentRow(visible: CGRect) -> Int? {
         guard !rows.isEmpty else { return nil }
+        if axis == .horizontal {
+            if visible.minX <= 0.5 { return 0 }
+            if visible.maxX >= contentSize.width - 0.5 { return rows.count - 1 }
+        }
         let middle = along(CGPoint(x: visible.midX, y: visible.midY))
         var best = 0
         var bestDistance = CGFloat.greatestFiniteMagnitude

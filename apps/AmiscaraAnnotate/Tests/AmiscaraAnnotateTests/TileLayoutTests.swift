@@ -298,6 +298,28 @@ final class TileLayoutTests: XCTestCase {
         XCTAssertEqual(layout.currentPage(visible: CGRect(x: 99_999, y: 0, width: 100, height: 824)), 4)
     }
 
+    /// Horizontal mit mehreren Seiten im Fenster: am Anfang des Scrollbereichs die erste,
+    /// am Ende die letzte Seite, dazwischen die unter der Mitte. Vertikal bleibt es bei der
+    /// Mitte.
+    func testHorizontalCurrentPageAtEnds() {
+        let layout = horizontal(Array(repeating: letter, count: 5))
+        // Breite 16 + 5 * 628 = 3156; ein Fenster von 2000 zeigt mehr als drei Seiten.
+        XCTAssertEqual(layout.contentSize.width, 3156)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 0, y: 0, width: 2000, height: 824)), 0)
+        // Zentriert kleiner als das Fenster (Ursprung links vor dem Dokument): die erste.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: -200, y: 0, width: 3556, height: 824)), 0)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 1156, y: 0, width: 2000, height: 824)), 4)
+        // Knapp vor dem Ende und nach dem Anfang zählt wieder die Mitte.
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 1100, y: 0, width: 2000, height: 824)), 3)
+        XCTAssertEqual(layout.currentPage(visible: CGRect(x: 10, y: 0, width: 2000, height: 824)), 1)
+
+        let vertical = continuous(Array(repeating: letter, count: 5))
+        XCTAssertEqual(vertical.currentPage(visible: CGRect(x: 0, y: 0, width: 644, height: 2000)), 1)
+        XCTAssertEqual(
+            vertical.currentPage(visible: CGRect(x: 0, y: vertical.contentSize.height - 2000, width: 644, height: 2000)),
+            3)
+    }
+
     /// Seiten im Bereich, Seite unter einem Punkt und erste Seite an einer Kante in x.
     func testHorizontalPagesAndHits() {
         let small = CGSize(width: 400, height: 500)
