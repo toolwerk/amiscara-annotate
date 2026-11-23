@@ -339,7 +339,7 @@ struct CoreCatalog: LibraryCatalog {
             files: files.map {
                 FileEntry(
                     path: $0.path, size: $0.size, modified: $0.modifiedMs,
-                    state: $0.isLocal ? .local : .notDownloaded)
+                    state: Self.state($0.availability))
             }
         ).map(Self.document)
     }
@@ -375,14 +375,30 @@ struct CoreCatalog: LibraryCatalog {
         LibraryDocument(
             path: document.path, name: document.name, folder: document.folder,
             size: document.size, modifiedMs: document.modifiedMs,
-            isLocal: document.state == .local)
+            availability: Self.availability(document.state))
     }
 
     private static func entry(_ document: LibraryDocument) -> CatalogDocument {
         CatalogDocument(
             path: document.path, name: document.name, folder: document.folder,
             size: document.size, modifiedMs: document.modifiedMs,
-            state: document.isLocal ? .local : .notDownloaded)
+            state: Self.state(document.availability))
+    }
+
+    private static func state(_ availability: FileAvailability) -> FileState {
+        switch availability {
+        case .local: .local
+        case .notDownloaded: .notDownloaded
+        case .downloading: .downloading
+        }
+    }
+
+    private static func availability(_ state: FileState) -> FileAvailability {
+        switch state {
+        case .local: .local
+        case .notDownloaded: .notDownloaded
+        case .downloading: .downloading
+        }
     }
 }
 

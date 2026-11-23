@@ -56,7 +56,7 @@ final class ThumbnailCacheTests: XCTestCase {
         ThumbnailRequest(
             library: "lib",
             document: LibraryDocument(
-                path: name, name: name, folder: "", size: 1, modifiedMs: 1, isLocal: local),
+                path: name, name: name, folder: "", size: 1, modifiedMs: 1, availability: local ? .local : .notDownloaded),
             url: URL(fileURLWithPath: "/tmp/\(name)"))
     }
 
@@ -156,7 +156,7 @@ final class ThumbnailCacheTests: XCTestCase {
         let base = request("a.pdf")
         let changed = ThumbnailRequest(
             library: "lib",
-            document: LibraryDocument(path: "a.pdf", name: "a", folder: "", size: 2, modifiedMs: 1, isLocal: true),
+            document: LibraryDocument(path: "a.pdf", name: "a", folder: "", size: 2, modifiedMs: 1, availability: .local),
             url: base.url)
         XCTAssertNotEqual(base.key, changed.key)
         XCTAssertEqual(base.key, request("a.pdf").key)
