@@ -55,7 +55,7 @@ Bibliothek/
 
 - **Der Ordner ist sichtbar.** Versteckte Ordner synchronisiert der Nextcloud-Client je nach Einstellung nicht, und die Dateien-App blendet sie aus. Ein sichtbarer Ordner synchronisiert mit jedem Dienst. Die App erkennt ihn an `library.json` und zeigt ihn in der Bibliothek nicht als Ordner mit Dokumenten an.
 - `library.json` entsteht beim Anlegen der Bibliothek und wird danach nie mehr geschrieben. Vorgaben der Bibliothek (Farbbedeutungen, KI-Obergrenze, Einbett-Gerät) stehen als Änderungen vom Typ `library` in den Logs.
-- `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen. Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
+- `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen, nur `{"v":1,"platform":"macos","format":1,"active":"2026-11-23"}`: Betriebssystem, Formatversion der Logzeilen und den Tag in UTC, an dem das Gerät zuletzt aktiv war. Bis zur Sync-Prüfung (6.6, #36) legt der Store die Datei nur einmal an (`docs/store.md`). Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
 - Die Logs sind nach Monat geteilt, damit keine einzelne Datei unbegrenzt wächst und Sync-Dienste nur kleine Dateien übertragen.
 - `assets/` ist inhaltsadressiert. Gleiche Bilder liegen nur einmal da, eine Datei wird nie geändert.
 - Eine Bibliothek in einer anderen Bibliothek ist nicht erlaubt. Die App prüft das beim Hinzufügen.
@@ -263,15 +263,19 @@ Bleistift oder Wasserfarbe gibt es nicht.
 
 ### 6.1 Gerätekennung
 
-Jedes Gerät hat eine zufällige Kennung (UUIDv7) im Datenordner der App, in einer
-Datei, die von Sicherungen ausgeschlossen ist (`isExcludedFromBackup` auf
-Apple-Geräten). Ein wiederhergestelltes oder umgezogenes Gerät bekommt so eine
-neue Kennung und schreibt nie in das Log eines anderen.
+Jedes Gerät hat eine zufällige Kennung (UUIDv7) im Datenordner der App, in der
+Datei `device.json` (`{"v":1,"id":"<uuid>"}`, Abschnitt 10), die von Sicherungen
+ausgeschlossen ist (`isExcludedFromBackup` auf Apple-Geräten). Ein
+wiederhergestelltes oder umgezogenes Gerät findet die Datei nicht und bekommt so
+eine neue Kennung; es schreibt nie in das Log eines anderen.
 
 Als zweite Sicherung trägt jede Logzeile eine fortlaufende Nummer je Gerät.
 Findet ein Gerät in seinem eigenen Log Zeilen, die es nicht geschrieben hat
-(Lücke oder doppelte Nummer), legt es sofort eine neue Kennung an und schreibt
-ab dann dort weiter. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
+(Lücke, doppelte Nummer oder die Zeit eines anderen Geräts), legt es sofort
+eine neue Kennung an und schreibt ab dann dort weiter. Dasselbe gilt, wenn die
+eigene Datei vor dem Schreiben nicht mehr so endet, wie das Gerät sie verlassen
+hat (fremde Bytes dahinter oder kürzer). Umgesetzt ist das im Store
+(`annotate-store`, `docs/store.md`). Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
 über die laufende App (Umsetzungsplan, V1.4).
 
 ### 6.2 Logzeile
@@ -419,7 +423,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 
 | Datei | Inhalt |
 |---|---|
-| `device.json` | Gerätekennung, von Sicherungen ausgeschlossen (6.1) |
+| `device.json` | Gerätekennung `{"v":1,"id":"<uuid>"}`, von Sicherungen ausgeschlossen (6.1); nicht lesbar wird sie zu `device.json.broken-<ms>` und durch eine neue Kennung ersetzt, mit höherem `v` bleibt sie unangetastet |
 | `settings.toml` | Einstellungen, Autorname, Werkzeuge, KI-Anbieter (ohne Schlüssel), Zustimmungen je KI-Anbieter, Regeln und Agentenrechte je Bibliothek (nach Bibliothek-Kennung und Pfad) |
 | `libraries.json` | bekannte Bibliotheken: `{"v":1,"libraries":[{"id","name","path","bookmark"}]}`, Kennung (UUID), Anzeigename, Pfad beim letzten Auflösen und Bookmark als Hex (Mac: Security-Scoped) |
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |

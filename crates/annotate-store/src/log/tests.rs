@@ -1,0 +1,698 @@
+use std::fs;
+
+use super::*;
+use crate::device::DEVICE_FILE;
+use crate::testing::{FakeFiles, Folder, ManualClock};
+
+/// 2026-11-20T14:07:05Z
+const NOV: u64 = 1_795_183_625_000;
+/// 2026-12-23T04:26:40Z
+const DEC: u64 = 1_798_000_000_000;
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+struct Setup {
+    // Kept for the data folder of the identity, removed at the end.
+    _folder: Folder,
+    data: std::path::PathBuf,
+    files: Arc<FakeFiles>,
+    identity: Arc<DeviceIdentity>,
+    clock: Arc<ManualClock>,
+}
+
+impl Setup {
+    fn new(name: &str) -> Self {
+        let folder = Folder::new(name);
+        let data = folder.path().to_owned();
+        let identity = Arc::new(DeviceIdentity::open(&data).expect("identity"));
+        Self {
+            _folder: folder,
+            data,
+            files: Arc::new(FakeFiles::default()),
+            identity,
+            clock: Arc::new(ManualClock::new(NOV)),
+        }
+    }
+
+    fn try_open(&self) -> Result<LogStore, StoreError> {
+        LogStore::open(
+            Arc::clone(&self.files) as Arc<dyn LibraryFiles>,
+            Arc::clone(&self.identity),
+            Arc::clone(&self.clock) as Arc<dyn WallClock>,
+        )
+    }
+
+    fn open(&self) -> LogStore {
+        self.try_open().expect("open")
+    }
+
+    fn device(&self) -> DeviceId {
+        self.identity.id()
+    }
+
+    fn log(&self, month: &str) -> String {
+        log_path(self.device(), month)
+    }
+}
+
+fn change() -> Change {
+    let mut data = Map::new();
+    data.insert("name".into(), Value::from("iPad"));
+    Change {
+        op: Op::Patch,
+        t: ObjectType::Device,
+        id: "urn:uuid:01937b00-0000-7000-8000-00000000000a"
+            .parse()
+            .expect("id"),
+        doc: None,
+        base: None,
+        data: Some(data),
+    }
+}
+
+/// The line the store writes for `change()` with this `seq` and time.
+fn line_text(seq: u64, millis: u64, counter: u32, device: DeviceId) -> String {
+    let change = change();
+    LogLine {
+        v: FORMAT_VERSION,
+        seq,
+        op: change.op,
+        t: change.t,
+        id: change.id,
+        doc: change.doc,
+        hlc: Hlc {
+            millis,
+            counter,
+            device,
+        },
+        base: change.base,
+        data: change.data,
+        extra: Map::new(),
+    }
+    .encode()
+}
+
+/// `seq` of the valid lines of a file, in file order.
+fn seqs(files: &FakeFiles, path: &str) -> Vec<u64> {
+    files
+        .content(path)
+        .lines()
+        .filter_map(|text| LogLine::decode(text).ok())
+        .map(|line| line.seq)
+        .collect()
+}
+
+fn other_device() -> DeviceId {
+    "01937b00-0000-7000-8000-0000000000ff"
+        .parse()
+        .expect("device")
+}
+
+#[test]
+fn the_device_entry_is_written_once() {
+    let setup = Setup::new("entry");
+    setup.open();
+    let path = device_entry_path(setup.device());
+    let expected = format!(
+        "{{\"v\":1,\"platform\":\"{}\",\"format\":1,\"active\":\"2026-11-20\"}}\n",
+        std::env::consts::OS
+    );
+    assert_eq!(setup.files.content(&path), expected);
+    setup.clock.set(NOV + 3 * DAY);
+    setup.open();
+    assert_eq!(setup.files.content(&path), expected);
+    // An evicted entry is there as well.
+    setup.files.set_state(&path, FileState::NotDownloaded);
+    let appends = setup.files.with(|fake| fake.appends);
+    setup.open();
+    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+}
+
+#[test]
+fn the_first_line_has_seq_1_and_lies_in_the_month_file() {
+    let setup = Setup::new("first");
+    let store = setup.open();
+    assert_eq!(store.device(), Ok(setup.device()));
+    let appended = store.append(change()).expect("append");
+    let path = setup.log("2026-11");
+    let text = line_text(1, NOV, 0, setup.device());
+    assert_eq!(appended.path, path);
+    assert_eq!(appended.line.seq, 1);
+    assert_eq!(appended.line.encode(), text);
+    assert_eq!(appended.end, text.len() as u64 + 1);
+    assert_eq!(setup.files.content(&path), format!("{text}\n"));
+
+    let second = store.append(change()).expect("second");
+    assert_eq!(second.line.seq, 2);
+    assert_eq!(second.line.hlc.counter, 1);
+    assert_eq!(second.end, setup.files.content(&path).len() as u64);
+}
+
+#[test]
+fn reopening_continues_seq_and_clock_also_with_the_clock_set_back() {
+    let setup = Setup::new("reopen");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    let last = store.append(change()).expect("two").line.hlc;
+    drop(store);
+
+    setup.clock.set(NOV - 3 * DAY);
+    let store = setup.open();
+    let next = store.append(change()).expect("three");
+    assert_eq!(next.line.seq, 3);
+    assert!(next.line.hlc > last);
+    assert_eq!(next.path, setup.log("2026-11"));
+    assert_eq!(seqs(&setup.files, &next.path), [1, 2, 3]);
+}
+
+#[test]
+fn a_new_month_starts_a_new_file_and_never_goes_back() {
+    let setup = Setup::new("month");
+    let store = setup.open();
+    store.append(change()).expect("november");
+    setup.clock.set(DEC);
+    let december = store.append(change()).expect("december");
+    assert_eq!(december.path, setup.log("2026-12"));
+    assert_eq!(december.line.seq, 2);
+    assert_eq!(
+        december.end,
+        setup.files.content(&december.path).len() as u64
+    );
+    // The wall clock goes back to November: the clock and the file stay in December.
+    setup.clock.set(NOV);
+    let back = store.append(change()).expect("back");
+    assert_eq!(back.path, december.path);
+    drop(store);
+
+    let store = setup.open();
+    assert_eq!(store.append(change()).expect("reopen").line.seq, 4);
+    assert_eq!(seqs(&setup.files, &setup.log("2026-11")), [1]);
+    assert_eq!(seqs(&setup.files, &setup.log("2026-12")), [2, 3, 4]);
+}
+
+#[test]
+fn a_half_line_from_a_crash_is_closed_on_open() {
+    let setup = Setup::new("half-open");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    let second = store.append(change()).expect("two");
+    drop(store);
+    // The process died while the second line was written.
+    let full = setup.files.content(&second.path);
+    setup
+        .files
+        .put(&second.path, &full.as_bytes()[..full.len() - 20]);
+
+    let store = setup.open();
+    let content = setup.files.content(&second.path);
+    assert!(content.ends_with('\n'));
+    assert_eq!(content.len(), full.len() - 20 + 1);
+    let next = store.append(change()).expect("next");
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(seqs(&setup.files, &second.path), [1, 2]);
+    assert_eq!(setup.device(), next.line.hlc.device);
+    drop(store);
+    assert_eq!(setup.open().append(change()).expect("again").line.seq, 3);
+}
+
+#[test]
+fn a_newest_file_without_a_valid_line_takes_seq_from_the_one_before() {
+    let setup = Setup::new("half-only");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    drop(store);
+    // The first line of December broke off.
+    let december = setup.log("2026-12");
+    let text = line_text(2, DEC, 0, setup.device());
+    setup.files.put(&december, &text.as_bytes()[..30]);
+
+    setup.clock.set(NOV + HOUR);
+    let store = setup.open();
+    let next = store.append(change()).expect("next");
+    assert_eq!(next.line.seq, 2);
+    // Not back to November, although the clock says so.
+    assert_eq!(next.path, december);
+    assert_eq!(seqs(&setup.files, &december), [2]);
+}
+
+#[test]
+fn a_failed_append_that_wrote_nothing_is_forgotten() {
+    let setup = Setup::new("fail-nothing");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    setup.files.fail_next(0, FileError::Io("disk full".into()));
+    assert_eq!(
+        store.append(change()),
+        Err(StoreError::File(FileError::Io("disk full".into())))
+    );
+    assert_eq!(store.append(change()).expect("again").line.seq, 2);
+    assert_eq!(seqs(&setup.files, &setup.log("2026-11")), [1, 2]);
+}
+
+#[test]
+fn a_failed_append_that_wrote_a_piece_gets_a_line_end() {
+    let setup = Setup::new("fail-piece");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    setup.files.fail_next(10, FileError::Io("cut".into()));
+    assert!(store.append(change()).is_err());
+    let next = store.append(change()).expect("again");
+    assert_eq!(next.line.seq, 2);
+    let path = setup.log("2026-11");
+    let content = setup.files.content(&path);
+    assert_eq!(content.lines().count(), 3);
+    assert_eq!(content.lines().nth(1).map(str::len), Some(10));
+    assert_eq!(next.end, content.len() as u64);
+    assert_eq!(seqs(&setup.files, &path), [1, 2]);
+    drop(store);
+    assert_eq!(setup.open().append(change()).expect("reopen").line.seq, 3);
+}
+
+#[test]
+fn a_failed_append_that_wrote_the_line_without_its_end_counts() {
+    let setup = Setup::new("fail-no-end");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    let text = line_text(2, NOV, 1, setup.device());
+    setup
+        .files
+        .fail_next(text.len(), FileError::Io("cut".into()));
+    assert!(store.append(change()).is_err());
+    assert_eq!(store.append(change()).expect("again").line.seq, 3);
+    let path = setup.log("2026-11");
+    assert_eq!(seqs(&setup.files, &path), [1, 2, 3]);
+    assert!(setup.files.content(&path).contains(&format!("{text}\n")));
+}
+
+#[test]
+fn a_failed_append_that_wrote_everything_counts_once() {
+    let setup = Setup::new("fail-all");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    setup
+        .files
+        .fail_next(usize::MAX, FileError::Io("fsync".into()));
+    assert!(store.append(change()).is_err());
+    let next = store.append(change()).expect("again");
+    assert_eq!(next.line.seq, 3);
+    let path = setup.log("2026-11");
+    assert_eq!(seqs(&setup.files, &path), [1, 2, 3]);
+    assert_eq!(setup.files.content(&path).lines().count(), 3);
+}
+
+#[test]
+fn closing_a_piece_can_fail_and_be_retried() {
+    let setup = Setup::new("fail-close");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    setup.files.fail_next(10, FileError::Io("cut".into()));
+    assert!(store.append(change()).is_err());
+    // The line end for the piece fails without landing, then lands with a failed report.
+    setup.files.fail_next(0, FileError::Io("again".into()));
+    assert!(store.append(change()).is_err());
+    setup.files.fail_next(1, FileError::Io("report".into()));
+    assert!(store.append(change()).is_err());
+    let next = store.append(change()).expect("finally");
+    assert_eq!(next.line.seq, 2);
+    let path = setup.log("2026-11");
+    assert_eq!(setup.files.content(&path).lines().count(), 3);
+    assert_eq!(seqs(&setup.files, &path), [1, 2]);
+    assert_eq!(next.line.hlc.device, setup.device());
+}
+
+#[test]
+fn a_failed_first_line_of_a_month_is_settled_in_its_own_file() {
+    let setup = Setup::new("fail-month");
+    let store = setup.open();
+    store.append(change()).expect("november");
+    setup.clock.set(DEC);
+    setup.files.fail_next(15, FileError::Io("cut".into()));
+    assert!(store.append(change()).is_err());
+    let next = store.append(change()).expect("december");
+    assert_eq!(next.path, setup.log("2026-12"));
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(setup.files.content(&next.path).lines().count(), 2);
+}
+
+/// Opening with the lines `lines` writes for the own id takes a new id and leaves the old
+/// log alone.
+fn assert_renews_on_open(name: &str, lines: fn(DeviceId) -> Vec<String>) {
+    let setup = Setup::new(name);
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    let content: String = lines(old).iter().map(|line| format!("{line}\n")).collect();
+    setup.files.put(&path, content.as_bytes());
+
+    let store = setup.open();
+    let new = setup.device();
+    assert_ne!(new, old, "{name}");
+    assert_eq!(store.device(), Ok(new));
+    assert!(setup.files.exists(&device_entry_path(new)));
+    let appended = store.append(change()).expect("append");
+    assert_eq!(appended.path, log_path(new, "2026-11"));
+    assert_eq!(appended.line.seq, 1);
+    // The lines are an hour ahead of the wall clock: the new id orders after them.
+    assert!(appended.line.hlc.millis >= NOV + HOUR, "{name}");
+    assert_eq!(setup.files.content(&path), content);
+}
+
+#[test]
+fn a_gap_on_open_renews_the_id() {
+    assert_renews_on_open("gap", |own| {
+        vec![
+            line_text(1, NOV + HOUR, 0, own),
+            line_text(3, NOV + HOUR, 1, own),
+        ]
+    });
+}
+
+#[test]
+fn a_doubled_number_on_open_renews_the_id() {
+    assert_renews_on_open("double", |own| {
+        vec![
+            line_text(1, NOV + HOUR, 0, own),
+            line_text(1, NOV + HOUR, 1, own),
+        ]
+    });
+}
+
+#[test]
+fn a_line_of_another_device_on_open_renews_the_id() {
+    assert_renews_on_open("foreign", |own| {
+        vec![
+            line_text(1, NOV + HOUR, 0, own),
+            line_text(2, NOV + HOUR, 1, other_device()),
+        ]
+    });
+}
+
+#[test]
+fn a_foreign_log_with_a_half_line_is_not_written_to() {
+    let setup = Setup::new("foreign-half");
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    // Another device writes under this id; its last line has not fully arrived yet.
+    let content = format!(
+        "{}\n{}\n{}",
+        line_text(1, NOV, 0, old),
+        line_text(2, NOV, 1, other_device()),
+        &line_text(3, NOV, 2, old)[..40]
+    );
+    setup.files.put(&path, content.as_bytes());
+    let store = setup.open();
+    assert_ne!(setup.device(), old);
+    assert_eq!(setup.files.content(&path), content);
+    assert_eq!(store.append(change()).expect("append").line.seq, 1);
+}
+
+#[test]
+fn lines_added_to_the_month_before_renew_the_id_on_a_new_month() {
+    let setup = Setup::new("foreign-old-month");
+    let store = setup.open();
+    let first = store.append(change()).expect("november");
+    let old = setup.device();
+    // A copy of this device with the same id keeps writing into November.
+    let theirs = format!("{}\n", line_text(2, NOV + HOUR, 0, old));
+    setup.files.add(&first.path, theirs.as_bytes());
+    setup.clock.set(DEC);
+    let next = store.append(change()).expect("december");
+    let new = setup.device();
+    assert_ne!(new, old);
+    assert_eq!(next.path, log_path(new, "2026-12"));
+    assert_eq!(next.line.seq, 1);
+    assert!(!setup.files.exists(&log_path(old, "2026-12")));
+}
+
+#[test]
+fn an_evicted_month_before_does_not_hold_up_a_new_month() {
+    let setup = Setup::new("evicted-old-month");
+    let store = setup.open();
+    let first = store.append(change()).expect("november");
+    setup.files.set_state(&first.path, FileState::NotDownloaded);
+    setup.clock.set(DEC);
+    let next = store.append(change()).expect("december");
+    assert_eq!(next.path, setup.log("2026-12"));
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(setup.device(), first.line.hlc.device);
+    assert!(setup.files.with(|fake| fake.downloads.is_empty()));
+}
+
+#[test]
+fn foreign_lines_far_ahead_do_not_carry_the_clock_into_the_future() {
+    let setup = Setup::new("foreign-future");
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    // Another device under this id with a clock set two days ahead, one line an hour ahead.
+    let content = format!(
+        "{}\n{}\n",
+        line_text(1, NOV + HOUR, 0, old),
+        line_text(1, NOV + 2 * DAY, 0, other_device()),
+    );
+    setup.files.put(&path, content.as_bytes());
+    let store = setup.open();
+    assert_ne!(setup.device(), old);
+    let appended = store.append(change()).expect("append");
+    assert_eq!(appended.line.hlc.millis, NOV + HOUR);
+    assert_eq!(appended.path, log_path(setup.device(), "2026-11"));
+}
+
+#[test]
+fn foreign_bytes_before_a_write_renew_the_id() {
+    let setup = Setup::new("foreign-append");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    let old = setup.device();
+    // A restored copy of this device writes into the same log.
+    let theirs = format!("{}\n", line_text(2, NOV + HOUR, 0, old));
+    setup.files.add(&first.path, theirs.as_bytes());
+
+    let next = store.append(change()).expect("renewed");
+    let new = setup.device();
+    assert_ne!(new, old);
+    assert_eq!(next.path, log_path(new, "2026-11"));
+    assert_eq!(next.line.seq, 1);
+    assert_eq!(next.line.hlc.device, new);
+    assert!(next.line.hlc > first.line.hlc);
+    assert!(setup.files.exists(&device_entry_path(new)));
+    assert_eq!(seqs(&setup.files, &first.path), [1, 2]);
+    assert_eq!(store.device(), Ok(new));
+}
+
+#[test]
+fn a_cut_off_or_vanished_own_file_renews_the_id() {
+    for cut in [true, false] {
+        let setup = Setup::new("foreign-cut");
+        let store = setup.open();
+        let first = store.append(change()).expect("one");
+        let old = setup.device();
+        if cut {
+            // The sync service brought back an older, shorter version.
+            setup.files.put(&first.path, b"");
+        } else {
+            setup.files.with(|fake| fake.files.remove(&first.path));
+        }
+        let next = store.append(change()).expect("renewed");
+        assert_ne!(setup.device(), old);
+        assert_eq!(next.line.seq, 1);
+        assert!(next.line.hlc > first.line.hlc);
+    }
+}
+
+#[test]
+fn a_foreign_file_for_the_next_month_renews_the_id() {
+    let setup = Setup::new("foreign-month");
+    let store = setup.open();
+    store.append(change()).expect("november");
+    let old = setup.device();
+    setup.files.put(&log_path(old, "2026-12"), b"{}\n");
+    setup.clock.set(DEC);
+    let next = store.append(change()).expect("december");
+    assert_ne!(setup.device(), old);
+    assert_eq!(next.path, log_path(setup.device(), "2026-12"));
+}
+
+#[test]
+fn a_foreign_piece_after_a_failed_append_renews_the_id() {
+    let setup = Setup::new("foreign-pending");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    let old = setup.device();
+    setup.files.fail_next(0, FileError::Io("cut".into()));
+    assert!(store.append(change()).is_err());
+    setup.files.add(&first.path, b"fremd\n");
+    let next = store.append(change()).expect("renewed");
+    assert_ne!(setup.device(), old);
+    assert_eq!(next.line.seq, 1);
+}
+
+#[test]
+fn an_evicted_own_file_is_asked_for() {
+    let setup = Setup::new("evicted");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    drop(store);
+
+    setup.files.set_state(&first.path, FileState::NotDownloaded);
+    assert_eq!(
+        setup.try_open().err(),
+        Some(StoreError::NotDownloaded(first.path.clone()))
+    );
+    assert_eq!(
+        setup.files.with(|fake| fake.downloads.clone()),
+        std::slice::from_ref(&first.path)
+    );
+
+    setup.files.set_state(&first.path, FileState::Local);
+    let store = setup.open();
+    setup.files.set_state(&first.path, FileState::NotDownloaded);
+    assert_eq!(
+        store.append(change()),
+        Err(StoreError::NotDownloaded(first.path.clone()))
+    );
+    setup.files.set_state(&first.path, FileState::Local);
+    assert_eq!(store.append(change()).expect("local").line.seq, 2);
+    assert_eq!(setup.device(), first.line.hlc.device);
+}
+
+#[test]
+fn a_read_error_on_open_is_passed_on() {
+    let setup = Setup::new("read-error");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    drop(store);
+    setup.files.with(|fake| {
+        fake.read_errors
+            .insert(first.path.clone(), FileError::Io("kaputt".into()))
+    });
+    assert_eq!(
+        setup.try_open().err(),
+        Some(StoreError::File(FileError::Io("kaputt".into())))
+    );
+}
+
+#[test]
+fn an_invalid_change_writes_nothing() {
+    let setup = Setup::new("invalid");
+    let store = setup.open();
+    let appends = setup.files.with(|fake| fake.appends);
+    let mut deleted = change();
+    deleted.op = Op::Del;
+    assert!(matches!(
+        store.append(deleted),
+        Err(StoreError::Line(LineError::Invalid(_)))
+    ));
+    let mut long = change();
+    let mut data = Map::new();
+    data.insert("name".into(), Value::from("x".repeat(MAX_LINE_BYTES)));
+    long.data = Some(data);
+    assert!(matches!(
+        store.append(long),
+        Err(StoreError::Line(LineError::TooLong(_)))
+    ));
+    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+    assert_eq!(store.append(change()).expect("valid").line.seq, 1);
+}
+
+#[test]
+fn other_names_in_the_own_folder_are_left_alone() {
+    let setup = Setup::new("names");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    drop(store);
+    let folder = format!("{LOG_FOLDER}{}/", setup.device());
+    for name in [
+        "2026-12 (Konflikt).jsonl",
+        "2026-13.jsonl",
+        "+026-12.jsonl",
+        "2026-12.txt",
+        "notiz",
+    ] {
+        setup.files.put(&format!("{folder}{name}"), b"fremd");
+    }
+    let store = setup.open();
+    let next = store.append(change()).expect("two");
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(next.path, setup.log("2026-11"));
+}
+
+#[test]
+fn a_renewed_id_is_taken_over_by_the_store_of_another_library() {
+    let setup = Setup::new("two-libraries");
+    let first = setup.open();
+    let other_files = Arc::new(FakeFiles::default());
+    let second = LogStore::open(
+        Arc::clone(&other_files) as Arc<dyn LibraryFiles>,
+        Arc::clone(&setup.identity),
+        Arc::clone(&setup.clock) as Arc<dyn WallClock>,
+    )
+    .expect("second library");
+    let old = setup.device();
+    second.append(change()).expect("second library line");
+
+    let line = first.append(change()).expect("one");
+    setup.files.add(
+        &line.path,
+        format!("{}\n", line_text(2, NOV, 9, old)).as_bytes(),
+    );
+    first.append(change()).expect("renews");
+    let new = setup.device();
+    assert_ne!(new, old);
+
+    let taken = second.append(change()).expect("takes over");
+    assert_eq!(taken.line.hlc.device, new);
+    assert_eq!(taken.line.seq, 1);
+    assert_eq!(taken.path, log_path(new, "2026-11"));
+    assert!(other_files.exists(&device_entry_path(new)));
+    assert_eq!(seqs(&other_files, &log_path(old, "2026-11")), [1]);
+}
+
+#[test]
+fn a_restored_backup_writes_under_a_new_id_and_leaves_the_old_logs() {
+    let setup = Setup::new("restored");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    store.append(change()).expect("two");
+    drop(store);
+    let old = setup.device();
+    let old_log = setup.log("2026-11");
+    let before = setup.files.content(&old_log);
+
+    // The backup holds the data folder without device.json.
+    fs::remove_file(setup.data.join(DEVICE_FILE)).expect("not in the backup");
+    let identity = Arc::new(DeviceIdentity::open(&setup.data).expect("restored"));
+    assert_ne!(identity.id(), old);
+    let store = LogStore::open(
+        Arc::clone(&setup.files) as Arc<dyn LibraryFiles>,
+        Arc::clone(&identity),
+        Arc::clone(&setup.clock) as Arc<dyn WallClock>,
+    )
+    .expect("open");
+    let next = store.append(change()).expect("append");
+    assert_eq!(next.path, log_path(identity.id(), "2026-11"));
+    assert_eq!(next.line.seq, 1);
+    assert_eq!(setup.files.content(&old_log), before);
+    assert_eq!(setup.files.paths(LOG_FOLDER), {
+        let mut paths = vec![old_log, next.path];
+        paths.sort();
+        paths
+    });
+}
+
+#[test]
+fn month_keys() {
+    assert_eq!(month_key("2026-11.jsonl"), Some((2026, 11)));
+    assert_eq!(month_key("12026-01.jsonl"), Some((12026, 1)));
+    for name in [
+        "2026-00.jsonl",
+        "2026-13.jsonl",
+        "2026-1.jsonl",
+        "226-11.jsonl",
+        "2026-11.json",
+        "2026_11.jsonl",
+        "+026-11.jsonl",
+        "02026-11.jsonl",
+        "2026-011.jsonl",
+    ] {
+        assert_eq!(month_key(name), None, "{name}");
+    }
+}

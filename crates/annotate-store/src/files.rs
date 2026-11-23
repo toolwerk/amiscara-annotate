@@ -1,0 +1,91 @@
+//! File access of a library: the trait the shell implements and the types it speaks in.
+//!
+//! The core never touches the file system of a library itself. It asks the shell of the
+//! platform through [`LibraryFiles`]: on Apple devices the Swift side implements the trait
+//! as a UniFFI foreign trait with `NSFileCoordinator` and `NSFilePresenter`, on Windows,
+//! Linux and Android the shell uses the file system directly (`docs/datenkonzept.md`,
+//! section 6.4). [`crate::FsFiles`] is that direct access.
+
+use std::fmt;
+
+/// Companion folder of a library, relative to its root (`docs/datenkonzept.md`, section 3).
+/// Everything the app writes beside the PDFs lies below it.
+pub const DATA_FOLDER: &str = "Amiscara Annotate/";
+
+/// Folder of the log files inside a library, every file below it is a log file.
+pub const LOG_FOLDER: &str = "Amiscara Annotate/log/";
+
+/// Folder of the device entries inside a library, one `<device>.json` per device.
+pub const DEVICES_FOLDER: &str = "Amiscara Annotate/devices/";
+
+/// Whether a file of the library lies on the device.
+///
+/// A file in iCloud Drive is often evicted on the iPad: it shows up in the listing, but its
+/// content has to be fetched first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// The content lies on the device and can be read.
+    Local,
+    /// Only the placeholder lies on the device, the content has to be fetched.
+    NotDownloaded,
+    /// The download has been asked for and has not arrived yet.
+    Downloading,
+}
+
+/// One file of the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    /// Path relative to the root of the library, parts separated by `/`.
+    pub path: String,
+    /// Size in bytes as the shell reports it, `0` while the file is not downloaded.
+    pub size: u64,
+    /// Time of the last change in milliseconds since 1970-01-01 UTC, `0` if the shell
+    /// cannot tell. Together with `size` it tells the index whether a file changed.
+    pub modified: u64,
+    pub state: FileState,
+}
+
+/// Error of a file access. Carries only owned data, so it can cross the FFI boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileError {
+    /// No file lies at this path.
+    NotFound,
+    /// The file is known but its content is not on the device yet.
+    NotDownloaded,
+    /// Any other failure of the file system or of the shell.
+    Io(String),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("file not found"),
+            Self::NotDownloaded => f.write_str("file not downloaded"),
+            Self::Io(detail) => write!(f, "file error: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
+
+/// File access of one library, implemented by the shell of the platform.
+///
+/// Every path is relative to the root of the library, parts separated by `/`. The core calls
+/// these methods while it holds its own lock, so an implementation must never call back into
+/// the core.
+pub trait LibraryFiles: Send + Sync {
+    /// All files of the library, folders walked recursively, folders themselves left out.
+    fn list(&self) -> Result<Vec<FileEntry>, FileError>;
+
+    /// Reads the file from `offset` to its end. An `offset` at or past the end yields no bytes.
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError>;
+
+    /// Appends `data` to the file, creating it and its folders if needed.
+    ///
+    /// The bytes are on the disk when the call returns (`docs/datenkonzept.md`, section 6.4).
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError>;
+
+    /// Asks the system to fetch the content of an evicted file. Returns as soon as the
+    /// request is placed, not when the file has arrived.
+    fn start_download(&self, path: &str) -> Result<(), FileError>;
+}

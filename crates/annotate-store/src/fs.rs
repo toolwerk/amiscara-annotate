@@ -1,0 +1,209 @@
+//! [`LibraryFiles`] on the file system, for Windows, Linux and the tests (data concept,
+//! section 6.4). On Apple devices the Swift shell implements the trait itself.
+
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::files::{FileEntry, FileError, FileState, LibraryFiles};
+
+/// A library as a folder on the file system. Every file is local.
+#[derive(Debug, Clone)]
+pub struct FsFiles {
+    root: PathBuf,
+}
+
+impl FsFiles {
+    /// The library with its root at `root`.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The root of the library.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The full path of `path`, which must stay inside the root.
+    fn full(&self, path: &str) -> Result<PathBuf, FileError> {
+        let relative = Path::new(path);
+        let inside = !path.is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+        if !inside {
+            return Err(FileError::Io(format!(
+                "{path:?} is no path inside the library"
+            )));
+        }
+        Ok(self.root.join(relative))
+    }
+
+    fn walk(&self, folder: &Path, prefix: &str, out: &mut Vec<FileEntry>) -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                // A name that is no UTF-8 cannot be passed on as a path.
+                continue;
+            };
+            let path = format!("{prefix}{name}");
+            // Symbolic links are not followed, so a link to a parent cannot loop.
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                self.walk(&entry.path(), &format!("{path}/"), out)?;
+            } else if kind.is_file() {
+                let meta = entry.metadata()?;
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    });
+                out.push(FileEntry {
+                    path,
+                    size: meta.len(),
+                    modified,
+                    state: FileState::Local,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn io_error(path: &str) -> impl Fn(io::Error) -> FileError + '_ {
+    move |err| match err.kind() {
+        io::ErrorKind::NotFound => FileError::NotFound,
+        _ => FileError::Io(format!("{path}: {err}")),
+    }
+}
+
+/// Flushes the entries of `folders`, innermost first. Only possible on Unix; a failure is
+/// ignored, the file itself is on the disk already.
+fn sync_folders(folders: &[PathBuf]) {
+    #[cfg(unix)]
+    for folder in folders {
+        let _ = fs::File::open(folder).and_then(|dir| dir.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = folders;
+}
+
+impl LibraryFiles for FsFiles {
+    fn list(&self) -> Result<Vec<FileEntry>, FileError> {
+        let mut out = Vec::new();
+        match self.walk(&self.root, "", &mut out) {
+            Ok(()) => Ok(out),
+            Err(err) => Err(FileError::Io(format!("{}: {err}", self.root.display()))),
+        }
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        let full = self.full(path)?;
+        let mut file = fs::File::open(full).map_err(io_error(path))?;
+        let len = file.metadata().map_err(io_error(path))?.len();
+        let mut data = Vec::new();
+        if offset < len {
+            file.seek(SeekFrom::Start(offset)).map_err(io_error(path))?;
+            file.read_to_end(&mut data).map_err(io_error(path))?;
+        }
+        Ok(data)
+    }
+
+    /// Appends and flushes the file to the disk (`fsync`, on Apple `F_FULLFSYNC`) before it
+    /// returns. A new file also has its folder flushed on Unix, and every folder created
+    /// for it the folder above, so its name survives a power loss as well.
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        let full = self.full(path)?;
+        let folder = full
+            .parent()
+            .ok_or_else(|| FileError::Io(format!("{path}: no folder")))?;
+        // The folders that hold a new entry after this call: the folder of a new file and
+        // the folder above each folder created for it.
+        let mut changed: Vec<PathBuf> = Vec::new();
+        if !full.exists() {
+            let mut entry = full.as_path();
+            while let Some(above) = entry.parent() {
+                // A relative root ends in an empty path, which stands for the current folder.
+                let above = if above.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    above
+                };
+                changed.push(above.to_owned());
+                if above.exists() {
+                    break;
+                }
+                entry = above;
+            }
+        }
+        fs::create_dir_all(folder).map_err(io_error(path))?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&full)
+            .map_err(io_error(path))?;
+        file.write_all(data).map_err(io_error(path))?;
+        file.sync_all().map_err(io_error(path))?;
+        sync_folders(&changed);
+        Ok(())
+    }
+
+    fn start_download(&self, _path: &str) -> Result<(), FileError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Folder;
+
+    #[test]
+    fn appends_reads_and_lists() {
+        let folder = Folder::new("fs");
+        let files = FsFiles::new(folder.path());
+        assert_eq!(files.root(), folder.path());
+        files.append("a/b/c.jsonl", b"eins\n").expect("append");
+        files.append("a/b/c.jsonl", b"zwei\n").expect("append");
+        files.append("d.txt", b"x").expect("append");
+        assert_eq!(
+            files.read_from("a/b/c.jsonl", 0).expect("read"),
+            b"eins\nzwei\n"
+        );
+        assert_eq!(files.read_from("a/b/c.jsonl", 5).expect("read"), b"zwei\n");
+        assert!(files.read_from("a/b/c.jsonl", 10).expect("end").is_empty());
+        assert!(files.read_from("a/b/c.jsonl", 99).expect("past").is_empty());
+        assert_eq!(files.read_from("fehlt", 0), Err(FileError::NotFound));
+        let mut listed = files.list().expect("list");
+        listed.sort_by(|a, b| a.path.cmp(&b.path));
+        let paths: Vec<(&str, u64)> = listed.iter().map(|e| (e.path.as_str(), e.size)).collect();
+        assert_eq!(paths, [("a/b/c.jsonl", 10), ("d.txt", 1)]);
+        assert!(
+            listed
+                .iter()
+                .all(|e| e.state == FileState::Local && e.modified > 0)
+        );
+        assert_eq!(files.start_download("d.txt"), Ok(()));
+    }
+
+    #[test]
+    fn paths_stay_inside_the_library() {
+        let folder = Folder::new("fs-inside");
+        let files = FsFiles::new(folder.path());
+        for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
+            assert!(
+                matches!(files.append(path, b"x"), Err(FileError::Io(_))),
+                "{path}"
+            );
+            assert!(
+                matches!(files.read_from(path, 0), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
+    }
+}
