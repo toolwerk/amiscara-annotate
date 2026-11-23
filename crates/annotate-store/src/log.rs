@@ -117,13 +117,16 @@ pub fn device_entry_path(device: DeviceId) -> String {
 /// Year and month of an own log file name `yyyy-mm.jsonl`, `None` for any other name
 /// (conflict copies and foreign files are left to the reader, #33).
 fn month_key(name: &str) -> Option<(u64, u64)> {
-    let (year, month) = name.strip_suffix(".jsonl")?.split_once('-')?;
+    let stem = name.strip_suffix(".jsonl")?;
+    let (year, month) = stem.split_once('-')?;
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    if year.len() < 4 || month.len() != 2 || !digits(year) || !digits(month) {
+    if !digits(year) || !digits(month) {
         return None;
     }
-    let month: u64 = month.parse().ok()?;
-    ((1..=12).contains(&month)).then_some((year.parse().ok()?, month))
+    let key = (year.parse().ok()?, month.parse().ok()?);
+    // Only the name the store writes itself: `02026-11` or `2026-1` would stand for the
+    // same month under another path.
+    ((1..=12).contains(&key.1) && month_name(key) == stem).then_some(key)
 }
 
 /// The newest own log file and its length as this store knows it. The length always ends
@@ -249,7 +252,8 @@ enum Scan {
 }
 
 /// Reads the own log files of `device`, newest first, until one has a valid line. The
-/// newest gets a line end if it stops in the middle of a line.
+/// newest gets a line end if it stops in the middle of a line, but only once the files
+/// count as the device's own: a log that turns out foreign is not written to.
 fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreError> {
     let prefix = format!("{LOG_FOLDER}{device}/");
     let mut own: Vec<((u64, u64), String, FileState)> = files
@@ -263,11 +267,13 @@ fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreErr
     own.sort_by_key(|(month, _, _)| *month);
 
     let mut newest: Option<OwnFile> = None;
+    // The newest file stops in the middle of a line and needs a line end.
+    let mut open_end = false;
     while let Some((month, path, state)) = own.pop() {
         if state != FileState::Local {
             return Err(evicted(files, &path));
         }
-        let mut bytes = match files.read_from(&path, 0) {
+        let bytes = match files.read_from(&path, 0) {
             Ok(bytes) => bytes,
             // Gone since the listing.
             Err(FileError::NotFound) => continue,
@@ -275,21 +281,17 @@ fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreErr
             Err(err) => return Err(err.into()),
         };
         if newest.is_none() {
-            if bytes.last().is_some_and(|byte| *byte != b'\n') {
-                // A write broke off in the middle of the line: close it, so the next line
-                // starts on a line of its own. The half line stays as an invalid line.
-                files.append(&path, b"\n")?;
-                bytes.push(b'\n');
-            }
+            open_end = bytes.last().is_some_and(|byte| *byte != b'\n');
             newest = Some(OwnFile {
                 path,
                 month,
-                len: bytes.len() as u64,
+                len: bytes.len() as u64 + u64::from(open_end),
             });
         }
         match check_lines(&bytes, device) {
             Lines::Empty => {}
             Lines::Own { seq, latest } => {
+                close(files, newest.as_ref(), open_end)?;
                 return Ok(Scan::Own {
                     file: newest,
                     last: Some((seq, latest)),
@@ -298,10 +300,24 @@ fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreErr
             Lines::Foreign { latest } => return Ok(Scan::Foreign { latest }),
         }
     }
+    close(files, newest.as_ref(), open_end)?;
     Ok(Scan::Own {
         file: newest,
         last: None,
     })
+}
+
+/// A write broke off in the middle of the line: closes it, so the next line starts on a
+/// line of its own. The half line stays as an invalid line.
+fn close(
+    files: &dyn LibraryFiles,
+    newest: Option<&OwnFile>,
+    open_end: bool,
+) -> Result<(), StoreError> {
+    match newest {
+        Some(file) if open_end => Ok(files.append(&file.path, b"\n")?),
+        _ => Ok(()),
+    }
 }
 
 /// The own logs of this device in one library. One store per library and process: two
@@ -418,11 +434,18 @@ impl LogStore {
                 file.month.max(month_parts(hlc.millis))
             });
             let path = log_path(state.device, &month_name(month));
-            let offset = match &state.file {
-                Some(file) if file.path == path => file.len,
-                _ => 0,
+            let (offset, left) = match &state.file {
+                Some(file) if file.path == path => (file.len, None),
+                Some(file) => (0, Some(file)),
+                None => (0, None),
             };
-            if self.is_foreign(&path, offset)? {
+            // On a new month the file before must still end where the store left it, or
+            // a copy of this device kept writing there with the same numbers.
+            let left_foreign = match left {
+                Some(file) => self.is_foreign(&file.path, file.len)?,
+                None => false,
+            };
+            if left_foreign || self.is_foreign(&path, offset)? {
                 let renewed = self.identity.renew(state.device)?;
                 self.switch(&mut state, renewed, now)?;
                 continue;

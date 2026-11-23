@@ -387,6 +387,43 @@ fn a_line_of_another_device_on_open_renews_the_id() {
 }
 
 #[test]
+fn a_foreign_log_with_a_half_line_is_not_written_to() {
+    let setup = Setup::new("foreign-half");
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    // Another device writes under this id; its last line has not fully arrived yet.
+    let content = format!(
+        "{}\n{}\n{}",
+        line_text(1, NOV, 0, old),
+        line_text(2, NOV, 1, other_device()),
+        &line_text(3, NOV, 2, old)[..40]
+    );
+    setup.files.put(&path, content.as_bytes());
+    let store = setup.open();
+    assert_ne!(setup.device(), old);
+    assert_eq!(setup.files.content(&path), content);
+    assert_eq!(store.append(change()).expect("append").line.seq, 1);
+}
+
+#[test]
+fn lines_added_to_the_month_before_renew_the_id_on_a_new_month() {
+    let setup = Setup::new("foreign-old-month");
+    let store = setup.open();
+    let first = store.append(change()).expect("november");
+    let old = setup.device();
+    // A copy of this device with the same id keeps writing into November.
+    let theirs = format!("{}\n", line_text(2, NOV + HOUR, 0, old));
+    setup.files.add(&first.path, theirs.as_bytes());
+    setup.clock.set(DEC);
+    let next = store.append(change()).expect("december");
+    let new = setup.device();
+    assert_ne!(new, old);
+    assert_eq!(next.path, log_path(new, "2026-12"));
+    assert_eq!(next.line.seq, 1);
+    assert!(!setup.files.exists(&log_path(old, "2026-12")));
+}
+
+#[test]
 fn foreign_bytes_before_a_write_renew_the_id() {
     let setup = Setup::new("foreign-append");
     let store = setup.open();
@@ -620,6 +657,8 @@ fn month_keys() {
         "2026-11.json",
         "2026_11.jsonl",
         "+026-11.jsonl",
+        "02026-11.jsonl",
+        "2026-011.jsonl",
     ] {
         assert_eq!(month_key(name), None, "{name}");
     }
