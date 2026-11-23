@@ -1,6 +1,6 @@
-# Store: Gerätekennung und eigene Logs
+# Store: Kennungen und eigene Logs
 
-Der Store schreibt die Änderungen dieses Geräts in die Bibliothek. Jedes Gerät hat eine eigene zufällige Kennung und hängt nur an seine eigenen Monatsdateien `Amiscara Annotate/log/<geraet>/<jjjj-mm>.jsonl` an. Eine Zeile gilt erst als geschrieben, wenn sie auf der Platte steht. So geht keine bestätigte Änderung verloren, und zwei Geräte schreiben nie in dieselbe Datei (`docs/datenkonzept.md`, Abschnitte 3, 6.1, 6.2 und 6.4).
+Der Store schreibt die Änderungen dieses Geräts in die Bibliothek. Jedes Gerät hat eine eigene zufällige Kennung und hängt nur an seine eigenen Monatsdateien `Amiscara Annotate/log/<geraet>/<jjjj-mm>.jsonl` an. Eine Zeile gilt erst als geschrieben, wenn sie auf der Platte steht. So geht keine bestätigte Änderung verloren, und zwei Geräte schreiben nie in dieselbe Datei (`docs/datenkonzept.md`, Abschnitte 3, 6.1, 6.2 und 6.4). Beim ersten Öffnen einer Bibliothek legt der Store ihre Kennung `library.json` und die Erklärdatei `LIESMICH.txt` an.
 
 Die App bindet den Store mit den Markierungen an (#27). Bis dahin nutzen ihn nur die Tests.
 
@@ -12,6 +12,7 @@ Crate `annotate-store`:
 - **`fs`:** `FsFiles`, das Trait direkt auf dem Dateisystem, für Windows, Linux und die Tests. `append` schreibt und ruft `sync_all` (auf Apple `F_FULLFSYNC`), bei einer neuen Datei unter Unix zusätzlich für ihren Ordner und für den Ordner über jedem dafür neu angelegten Ordner. Pfade außerhalb der Bibliothek (`..`, absolut) weist es ab.
 - **`clock`:** `WallClock` mit `SystemClock`, dazu `month_of` (`jjjj-mm`) und `date_of` (`jjjj-mm-tt`) in UTC, ohne weitere Abhängigkeit.
 - **`device`:** `DeviceIdentity`, die Kennung des Geräts.
+- **`library`:** `create_library_files`, Kennung und Erklärdatei der Bibliothek, mit `LIBRARY_FILE`, `README_FILE` und `LIBRARY_FORMAT`.
 - **`log`:** `LogStore`, die eigenen Logs in einer Bibliothek.
 
 ## Gerätekennung
@@ -30,6 +31,24 @@ Eine Sicherung enthält `device.json` nicht. Nach dem Wiederherstellen fehlt die
 
 Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, wenn eine Sicherung den Datenordner enthält), fällt das erst auf, wenn das alte Gerät weiterschreibt: Dann findet einer der beiden fremde Zeilen in seinem Log und wechselt sofort die Kennung.
 
+## Kennung der Bibliothek
+
+`create_library_files(files)` legt im Ordner `Amiscara Annotate/` zwei Dateien an, solange dort keine `library.json` liegt (Datenkonzept, Abschnitte 3 und 16):
+
+```json
+{"v":1,"id":"01937b00-0000-7000-8000-00000000000a"}
+```
+
+`library.json` ist eine Zeile mit Zeilenende: `v` ist die Formatversion der Bibliothek, `id` ihre Kennung (UUIDv7 ohne `urn:uuid:`). `LIESMICH.txt` erklärt in ein paar Sätzen, was der Ordner ist und dass er nicht gelöscht werden sollte.
+
+| Fall | Verhalten |
+|---|---|
+| `library.json` fehlt | zuerst `LIESMICH.txt`, wenn sie fehlt, dann `library.json` mit neuer Kennung |
+| `library.json` liegt da, auch ausgelagert, kaputt oder aus einer neueren Version | nichts, auch keine `LIESMICH.txt` |
+| `library.json` lässt sich nicht lesen (anderer Fehler als „fehlt“ oder „nicht geladen“) | Fehler, nichts geschrieben |
+
+`LIESMICH.txt` kommt zuerst, damit `library.json` nur eine vollständig angelegte Bibliothek kennzeichnet: Bricht das Anlegen dazwischen ab, ergänzt das nächste Öffnen nur `library.json`. Danach schreibt der Store beide Dateien nie mehr. `LogStore::open` ruft die Funktion auf; die Bibliothek entsteht damit, sobald das erste Gerät in ihr schreibt, nicht schon beim Hinzufügen des Ordners in der App.
+
 ## Geräteeintrag
 
 `LogStore::open` legt `devices/<geraet>.json` in der Bibliothek an, wenn die Datei fehlt:
@@ -44,7 +63,7 @@ Kommt ein Gerät samt `device.json` zurück (unter Windows und Linux möglich, w
 
 `LogStore::open(files, identity, clock)`, ein Store je Bibliothek und Prozess:
 
-1. Geräteeintrag anlegen, wenn er fehlt.
+1. Kennung und Erklärdatei der Bibliothek anlegen, wenn `library.json` fehlt, und den Geräteeintrag, wenn er fehlt.
 2. Einmal auflisten. Eigene Logdateien sind `log/<geraet>/<jjjj-mm>.jsonl` genau in der Schreibweise, die der Store selbst schreibt (Jahr mindestens vierstellig ohne weitere führende Null, Monat 01 bis 12); andere Namen (auch Konfliktkopien) übergeht der Store, sie liest #33.
 3. Die neueste Datei ist nicht geladen: Laden anstoßen, Fehler `NotDownloaded(pfad)`. Die Hülle öffnet erneut, sobald die Datei da ist. Auf dem iPad kann iCloud auch die eigenen Logs auslagern.
 4. Die neueste Datei ganz lesen. Endet sie nicht auf einem Zeilenende (ein Schreiben brach ab), hängt der Store `\n` an, sobald feststeht, dass die Logs dem Gerät gehören (Schritt 5); in ein fremdes Log schreibt er nicht. Die halbe Zeile bleibt als ungültige Zeile stehen.
@@ -87,12 +106,15 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 ## Tests
 
 - `src/log/tests.rs` mit einer Bibliothek im Speicher, die Schreiben abschneiden und Lesen scheitern lassen kann: Geräteeintrag einmal, erste Zeile, Weiterzählen nach dem Öffnen (auch mit zurückgestellter Uhr), Monatswechsel, halbe Zeile beim Öffnen und nach einem Fehler, Lücke, doppelte Nummer und fremde Zeit beim Öffnen (ein fremdes Log bleibt dabei unberührt), fremde und fehlende Bytes vor dem Schreiben, auch in der Datei des Vormonats, ausgelagerte eigene Datei, wiederhergestellte Sicherung.
+- `src/library.rs`: neue Bibliothek, vorhandene (auch kaputte, neuere und ausgelagerte) `library.json` bleibt unberührt, zwei Geräte legen gleichzeitig an, abgebrochenes Anlegen, Lesefehler; dazu in `src/log/tests.rs`, dass `LogStore::open` beide Dateien einmal anlegt.
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
 ## Grenzen
 
 - Schreibt eine Kopie des Geräts mit derselben Kennung in einem Monat, in dem das Gerät selbst nichts geschrieben hat, sieht das Gerät beim nächsten Monatswechsel nur seine letzte und die neue Datei und vergibt dieselben Nummern ein zweites Mal. Die Kopie erkennt das, sobald sie weiterschreibt (fremde Bytes in ihrer neuen Monatsdatei), und wechselt die Kennung, wie im Abschnitt „Gerätekennung“ für ein zurückgekehrtes Gerät beschrieben.
+- Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Wer die Kennung liest, folgt mit #24 und #25.
+- Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Wie andere Geräte damit umgehen, regelt das Lesen fremder Logs (#33).
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
