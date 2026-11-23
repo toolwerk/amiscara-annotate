@@ -3,6 +3,7 @@
 //! Contains no logic of its own, only the bridge to the core: every type here mirrors one
 //! of `annotate-core` and every call passes straight through.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -274,6 +275,12 @@ impl AnnotateSession {
         Ok(Arc::new(AnnotateDocument {
             inner: self.inner.open(Path::new(&path), password.as_deref())?,
         }))
+    }
+
+    /// Renders the first page of the PDF at `path` whole, its longer edge `max_edge_px`
+    /// pixels long, for the grid of the library.
+    pub fn thumbnail(&self, path: String, max_edge_px: u32) -> Result<Tile, AnnotateError> {
+        Ok(self.inner.thumbnail(Path::new(&path), max_edge_px)?.into())
     }
 }
 
@@ -636,5 +643,360 @@ impl AnnotateLibrary {
     /// Asks the system to fetch the content of the file at `path`.
     pub fn download(&self, path: String) -> Result<(), FileAccessError> {
         Ok(self.inner.download(&path)?)
+    }
+}
+
+// --- Library view: catalog, shelf, thumbnail ---
+
+/// One PDF of a library, mirrors `annotate_core::CatalogDocument`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CatalogDocument {
+    /// Path relative to the root of the library, parts separated by `/`.
+    pub path: String,
+    /// File name without the ending `.pdf`.
+    pub name: String,
+    /// Folder relative to the root, `""` for the root itself.
+    pub folder: String,
+    /// Size in bytes, `0` while the file is not downloaded.
+    pub size: u64,
+    /// Time of the last change in milliseconds since 1970, `0` if unknown.
+    pub modified_ms: u64,
+    pub state: FileState,
+}
+
+impl From<annotate_core::CatalogDocument> for CatalogDocument {
+    fn from(document: annotate_core::CatalogDocument) -> Self {
+        Self {
+            path: document.path,
+            name: document.name,
+            folder: document.folder,
+            size: document.size,
+            modified_ms: document.modified_ms,
+            state: document.state.into(),
+        }
+    }
+}
+
+impl From<CatalogDocument> for annotate_core::CatalogDocument {
+    fn from(document: CatalogDocument) -> Self {
+        Self {
+            path: document.path,
+            name: document.name,
+            folder: document.folder,
+            size: document.size,
+            modified_ms: document.modified_ms,
+            state: document.state.into(),
+        }
+    }
+}
+
+/// One folder of a library with PDFs in or below it, mirrors `annotate_core::CatalogFolder`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CatalogFolder {
+    pub path: String,
+    pub name: String,
+    /// `0` for a folder in the root.
+    pub depth: u32,
+    /// Number of PDFs in the folder and below.
+    pub count: u32,
+}
+
+impl From<annotate_core::CatalogFolder> for CatalogFolder {
+    fn from(folder: annotate_core::CatalogFolder) -> Self {
+        Self {
+            path: folder.path,
+            name: folder.name,
+            depth: folder.depth,
+            count: folder.count,
+        }
+    }
+}
+
+/// What the documents are sorted by, mirrors `annotate_core::SortKey`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SortKey {
+    Name,
+    /// Last opening on this device, never opened ones last.
+    LastOpened,
+    Modified,
+    Size,
+}
+
+impl From<SortKey> for annotate_core::SortKey {
+    fn from(key: SortKey) -> Self {
+        match key {
+            SortKey::Name => Self::Name,
+            SortKey::LastOpened => Self::LastOpened,
+            SortKey::Modified => Self::Modified,
+            SortKey::Size => Self::Size,
+        }
+    }
+}
+
+/// The PDFs of a listing (Swift: `catalogDocuments(files:)`), see `annotate_core::catalog`.
+#[uniffi::export]
+#[must_use]
+pub fn catalog_documents(files: Vec<FileEntry>) -> Vec<CatalogDocument> {
+    let files: Vec<annotate_core::FileEntry> = files.into_iter().map(Into::into).collect();
+    annotate_core::catalog::documents(&files)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+/// The folders holding `documents`, sorted like a tree (Swift: `catalogFolders(documents:)`).
+#[uniffi::export]
+#[must_use]
+pub fn catalog_folders(documents: Vec<CatalogDocument>) -> Vec<CatalogFolder> {
+    let documents: Vec<annotate_core::CatalogDocument> =
+        documents.into_iter().map(Into::into).collect();
+    annotate_core::catalog::folders(&documents)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+/// `documents` sorted by `key` (Swift: `catalogSort(...)`); `last_opened` maps a path to the
+/// time of its last opening in ms.
+#[uniffi::export]
+#[must_use]
+pub fn catalog_sort(
+    documents: Vec<CatalogDocument>,
+    key: SortKey,
+    ascending: bool,
+    last_opened: HashMap<String, u64>,
+) -> Vec<CatalogDocument> {
+    let mut documents: Vec<annotate_core::CatalogDocument> =
+        documents.into_iter().map(Into::into).collect();
+    annotate_core::catalog::sort(&mut documents, key.into(), ascending, &last_opened);
+    documents.into_iter().map(Into::into).collect()
+}
+
+/// Error of the shelf, mirrors `annotate_core::ShelfError`.
+///
+/// Not flat, unlike [`AnnotateError`]: the app names the library of [`ShelfError::Nested`]
+/// in its message, so the name has to arrive as a field.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum ShelfError {
+    /// Written by a newer version of the app.
+    NewerFormat,
+    /// The folder or identifier is already a library.
+    AlreadyKnown,
+    /// Nested with the library `name`.
+    Nested { name: String },
+    /// No library has this identifier.
+    UnknownLibrary,
+    /// Reading or writing a file failed.
+    Io { detail: String },
+}
+
+impl From<annotate_core::ShelfError> for ShelfError {
+    fn from(err: annotate_core::ShelfError) -> Self {
+        use annotate_core::ShelfError as E;
+        match err {
+            E::NewerFormat => Self::NewerFormat,
+            E::AlreadyKnown => Self::AlreadyKnown,
+            E::Nested { name } => Self::Nested { name },
+            E::UnknownLibrary => Self::UnknownLibrary,
+            E::Io(detail) => Self::Io { detail },
+        }
+    }
+}
+
+impl From<ShelfError> for annotate_core::ShelfError {
+    fn from(err: ShelfError) -> Self {
+        match err {
+            ShelfError::NewerFormat => Self::NewerFormat,
+            ShelfError::AlreadyKnown => Self::AlreadyKnown,
+            ShelfError::Nested { name } => Self::Nested { name },
+            ShelfError::UnknownLibrary => Self::UnknownLibrary,
+            ShelfError::Io { detail } => Self::Io(detail),
+        }
+    }
+}
+
+impl std::fmt::Display for ShelfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        annotate_core::ShelfError::from(self.clone()).fmt(f)
+    }
+}
+
+impl std::error::Error for ShelfError {}
+
+/// A library the app knows, mirrors `annotate_core::LibraryRecord`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LibraryRecord {
+    pub id: String,
+    pub name: String,
+    /// Path of the folder when it was last resolved.
+    pub path: String,
+    pub bookmark: Vec<u8>,
+}
+
+impl From<annotate_core::LibraryRecord> for LibraryRecord {
+    fn from(record: annotate_core::LibraryRecord) -> Self {
+        Self {
+            id: record.id,
+            name: record.name,
+            path: record.path,
+            bookmark: record.bookmark,
+        }
+    }
+}
+
+/// A favorite, mirrors `annotate_core::Favorite`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Favorite {
+    pub library: String,
+    pub path: String,
+}
+
+impl From<annotate_core::Favorite> for Favorite {
+    fn from(favorite: annotate_core::Favorite) -> Self {
+        Self {
+            library: favorite.library,
+            path: favorite.path,
+        }
+    }
+}
+
+/// What a "Recent" entry points at, mirrors `annotate_core::RecentTarget`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RecentTarget {
+    /// A document of a library, by its path inside it.
+    Library { library: String, path: String },
+    /// A file opened on its own, by its bookmark.
+    Single { name: String, bookmark: Vec<u8> },
+}
+
+impl From<annotate_core::RecentTarget> for RecentTarget {
+    fn from(target: annotate_core::RecentTarget) -> Self {
+        match target {
+            annotate_core::RecentTarget::Library { library, path } => {
+                Self::Library { library, path }
+            }
+            annotate_core::RecentTarget::Single { name, bookmark } => {
+                Self::Single { name, bookmark }
+            }
+        }
+    }
+}
+
+impl From<RecentTarget> for annotate_core::RecentTarget {
+    fn from(target: RecentTarget) -> Self {
+        match target {
+            RecentTarget::Library { library, path } => Self::Library { library, path },
+            RecentTarget::Single { name, bookmark } => Self::Single { name, bookmark },
+        }
+    }
+}
+
+/// One entry of "Recent", mirrors `annotate_core::Recent`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Recent {
+    pub target: RecentTarget,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub opened_ms: u64,
+}
+
+impl From<annotate_core::Recent> for Recent {
+    fn from(recent: annotate_core::Recent) -> Self {
+        Self {
+            target: recent.target.into(),
+            size: recent.size,
+            modified_ms: recent.modified_ms,
+            opened_ms: recent.opened_ms,
+        }
+    }
+}
+
+impl From<Recent> for annotate_core::Recent {
+    fn from(recent: Recent) -> Self {
+        Self {
+            target: recent.target.into(),
+            size: recent.size,
+            modified_ms: recent.modified_ms,
+            opened_ms: recent.opened_ms,
+        }
+    }
+}
+
+/// Libraries, favorites and "Recent" of this device, wraps `annotate_core::Shelf`.
+#[derive(uniffi::Object)]
+pub struct AnnotateShelf {
+    inner: annotate_core::Shelf,
+}
+
+#[uniffi::export]
+impl AnnotateShelf {
+    /// Reads the shelf from the data folder of the app.
+    #[uniffi::constructor]
+    pub fn open(data_folder: String) -> Result<Arc<Self>, ShelfError> {
+        Ok(Arc::new(Self {
+            inner: annotate_core::Shelf::open(Path::new(&data_folder))?,
+        }))
+    }
+
+    pub fn libraries(&self) -> Result<Vec<LibraryRecord>, ShelfError> {
+        Ok(self
+            .inner
+            .libraries()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn add_library(
+        &self,
+        id: String,
+        name: String,
+        path: String,
+        bookmark: Vec<u8>,
+    ) -> Result<(), ShelfError> {
+        Ok(self.inner.add_library(&id, &name, &path, bookmark)?)
+    }
+
+    pub fn update_library(
+        &self,
+        id: String,
+        path: String,
+        bookmark: Vec<u8>,
+    ) -> Result<(), ShelfError> {
+        Ok(self.inner.update_library(&id, &path, bookmark)?)
+    }
+
+    pub fn remove_library(&self, id: String) -> Result<(), ShelfError> {
+        Ok(self.inner.remove_library(&id)?)
+    }
+
+    pub fn set_favorite(
+        &self,
+        library: String,
+        path: String,
+        favorite: bool,
+    ) -> Result<(), ShelfError> {
+        Ok(self.inner.set_favorite(&library, &path, favorite)?)
+    }
+
+    pub fn favorites(&self) -> Result<Vec<Favorite>, ShelfError> {
+        Ok(self
+            .inner
+            .favorites()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn note_opened(&self, recent: Recent) -> Result<(), ShelfError> {
+        Ok(self.inner.note_opened(recent.into())?)
+    }
+
+    pub fn recent(&self) -> Result<Vec<Recent>, ShelfError> {
+        Ok(self.inner.recent()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn last_opened(&self, library: String) -> Result<HashMap<String, u64>, ShelfError> {
+        Ok(self.inner.last_opened(&library)?)
     }
 }
