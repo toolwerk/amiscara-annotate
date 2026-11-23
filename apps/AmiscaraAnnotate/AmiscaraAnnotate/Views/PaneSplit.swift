@@ -170,6 +170,7 @@ private struct PaneView: View {
                 },
                 queue: model.renderQueue,
                 start: model.start,
+                highlight: model.highlight,
                 onPositionChange: { page, offset in
                     model.positionChanged(page: page, offset: offset, from: document)
                 }
@@ -212,6 +213,11 @@ private struct PaneView: View {
                 guard let url = library.openableURL(of: item) else { return }
                 window.activate(id)
                 Task { await window.replace(id, with: url) }
+            },
+            openHit: { item, target in
+                guard let url = library.openableURL(of: item) else { return }
+                window.activate(id)
+                Task { await window.replace(id, with: url, target: target) }
             },
             openPDF: { onImport(showsHeader ? .pane(id) : .window) },
             addLibrary: { onImport(.newLibrary) },

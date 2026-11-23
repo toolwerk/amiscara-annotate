@@ -11,6 +11,8 @@ import AppKit
 /// Was die Ansicht vom Fenster braucht.
 struct LibraryActions {
     let open: (CatalogItem) -> Void
+    /// Öffnet ein Dokument an einem Treffer der Suche.
+    let openHit: (CatalogItem, SearchTarget) -> Void
     let openPDF: () -> Void
     let addLibrary: () -> Void
     let rechoose: (String) -> Void
@@ -24,7 +26,24 @@ struct LibraryView: View {
     @State private var selection: LibrarySelection?
     @State private var tableSelection: Set<CatalogItem.ID> = []
     /// Nicht geladenes Dokument, das nach dem Laden öffnet, solange diese Hälfte es zeigt.
-    @State private var awaitingOpen: CatalogItem.ID?
+    @State private var awaitingOpen: Awaiting?
+    /// Suche der Hälfte; mit Text zeigt sie die Treffer statt der Dokumente.
+    @State private var search: LibrarySearchModel
+    @FocusState private var searchFocused: Bool
+
+    /// Ein Dokument, das nach dem Laden öffnet; aus der Suche mit seinem Treffer.
+    private struct Awaiting: Equatable {
+        let id: CatalogItem.ID
+        let library: String
+        let path: String
+        let target: SearchTarget?
+    }
+
+    init(library: LibraryModel, actions: LibraryActions) {
+        _library = Bindable(library)
+        self.actions = actions
+        _search = State(initialValue: LibrarySearchModel(source: library))
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -52,6 +71,9 @@ struct LibraryView: View {
                 selection = defaultSelection
             }
         }
+        .onChange(of: selection, initial: true) { _, new in
+            search.selection = new
+        }
         .onChange(of: selection) { _, new in
             library.selection = new
             switch new {
@@ -63,8 +85,14 @@ struct LibraryView: View {
             // Lädt noch: weiter warten. Geladen: öffnen. Verschwunden, gescheitert oder nicht
             // mehr in der Auswahl: nicht mehr warten.
             if item?.document.availability == .downloading { return }
+            let target = awaitingOpen?.target
             awaitingOpen = nil
-            if let item, item.document.isLocal { actions.open(item) }
+            guard let item, item.document.isLocal else { return }
+            if let target {
+                actions.openHit(item, target)
+            } else {
+                actions.open(item)
+            }
         }
         .onChange(of: selectedFolderIsGone, initial: true) { _, gone in
             // Ein Ordner, den es nicht mehr gibt, gibt die Auswahl an seine Bibliothek.
@@ -72,10 +100,15 @@ struct LibraryView: View {
         }
     }
 
-    /// Das Dokument, auf das `awaitingOpen` wartet, wie die Auswahl es gerade zeigt.
+    /// Das Dokument, auf das `awaitingOpen` wartet, wie die Auswahl es gerade zeigt; ein
+    /// Treffer der Suche, wie seine Bibliothek ihn kennt.
     private var awaitedItem: CatalogItem? {
-        guard let awaitingOpen, let selection else { return nil }
-        return library.items(for: selection).first { $0.id == awaitingOpen }
+        guard let awaitingOpen else { return nil }
+        if awaitingOpen.target != nil {
+            return library.item(library: awaitingOpen.library, path: awaitingOpen.path)
+        }
+        guard let selection else { return nil }
+        return library.items(for: selection).first { $0.id == awaitingOpen.id }
     }
 
     private var selectedFolderIsGone: Bool {
@@ -85,14 +118,21 @@ struct LibraryView: View {
         return !entry.folders.contains { $0.path == path }
     }
 
-    /// Öffnet `item`; ein nicht geladenes Dokument wird erst geladen und öffnet danach.
-    private func open(_ item: CatalogItem) {
-        if item.libraryID != nil, !item.document.isLocal {
-            if library.download(item) { awaitingOpen = item.id }
+    /// Öffnet `item`, mit `target` am Treffer der Suche; ein nicht geladenes Dokument wird
+    /// erst geladen und öffnet danach.
+    private func open(_ item: CatalogItem, target: SearchTarget? = nil) {
+        if let id = item.libraryID, !item.document.isLocal {
+            if library.download(item) {
+                awaitingOpen = Awaiting(id: item.id, library: id, path: item.document.path, target: target)
+            }
             return
         }
         awaitingOpen = nil
-        actions.open(item)
+        if let target {
+            actions.openHit(item, target)
+        } else {
+            actions.open(item)
+        }
     }
 
     private func isValid(_ selection: LibrarySelection, ids: [String]) -> Bool {
@@ -192,8 +232,14 @@ struct LibraryView: View {
             VStack(spacing: 0) {
                 header(selection, count: items.count)
                 Divider()
-                content(items, selection: selection)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if search.isActive {
+                    LibrarySearchView(search: search, library: library) { item, target in
+                        open(item, target: target)
+                    }
+                } else {
+                    content(items, selection: selection)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         } else {
             ContentUnavailableView {
@@ -377,7 +423,8 @@ struct LibraryView: View {
         #endif
     }
 
-    /// Kopfzeile: Titel und Zahl der Auswahl, Raster oder Liste, Sortierung, PDF öffnen.
+    /// Kopfzeile: Titel und Zahl der Auswahl, Suchfeld, mit Suche der Umfang, ohne Raster
+    /// oder Liste und Sortierung, PDF öffnen.
     private func header(_ selection: LibrarySelection, count: Int) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 0) {
@@ -389,32 +436,18 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Picker("Ansicht", selection: $library.viewMode) {
-                Label("Raster", systemImage: "square.grid.2x2").tag(LibraryViewMode.grid)
-                Label("Liste", systemImage: "list.bullet").tag(LibraryViewMode.list)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .help("Raster oder Liste")
-            Menu {
-                Picker("Sortieren nach", selection: $library.sortKey) {
-                    ForEach(LibrarySortKey.allCases, id: \.self) { key in
-                        Text(key.title).tag(key)
-                    }
+            searchField
+            if search.isActive, search.canWiden, search.selectionIsLibrary {
+                Picker("Suchen in", selection: $search.scope) {
+                    Text(library.title(of: librarySelection(selection))).tag(LibrarySearchModel.Scope.selection)
+                    Text("Alle").tag(LibrarySearchModel.Scope.all)
                 }
-                .pickerStyle(.inline)
-                Picker("Reihenfolge", selection: $library.sortAscending) {
-                    Text("Aufsteigend").tag(true)
-                    Text("Absteigend").tag(false)
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Label(String(localized: library.sortKey.title), systemImage: "arrow.up.arrow.down")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("In dieser Bibliothek oder in allen suchen")
             }
-            .fixedSize()
-            .help("Sortieren")
-            .disabled(selection == .recent)
+            if !search.isActive { viewControls(selection) }
             Button {
                 actions.openPDF()
             } label: {
@@ -427,6 +460,74 @@ struct LibraryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    /// Die Bibliothek eines Ordners, für den Namen im Schalter des Umfangs.
+    private func librarySelection(_ selection: LibrarySelection) -> LibrarySelection {
+        if case .folder(let id, _) = selection { return .library(id) }
+        return selection
+    }
+
+    /// Feld „In Bibliothek suchen“ mit Löschen; Escape leert es.
+    private var searchField: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("In Bibliothek suchen", text: $search.text)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .onKeyPress(.escape) {
+                    guard !search.text.isEmpty else { return .ignored }
+                    search.text = ""
+                    return .handled
+                }
+                .onSubmit { searchFocused = false }
+            if !search.text.isEmpty {
+                Button {
+                    search.text = ""
+                } label: {
+                    Label("Suche löschen", systemImage: "xmark.circle.fill")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Suche löschen")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .frame(minWidth: 140, idealWidth: 220, maxWidth: 260)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+    }
+
+    /// Raster oder Liste und Sortierung, nur ohne Suche.
+    @ViewBuilder private func viewControls(_ selection: LibrarySelection) -> some View {
+        Picker("Ansicht", selection: $library.viewMode) {
+            Label("Raster", systemImage: "square.grid.2x2").tag(LibraryViewMode.grid)
+            Label("Liste", systemImage: "list.bullet").tag(LibraryViewMode.list)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Raster oder Liste")
+        Menu {
+            Picker("Sortieren nach", selection: $library.sortKey) {
+                ForEach(LibrarySortKey.allCases, id: \.self) { key in
+                    Text(key.title).tag(key)
+                }
+            }
+            .pickerStyle(.inline)
+            Picker("Reihenfolge", selection: $library.sortAscending) {
+                Text("Aufsteigend").tag(true)
+                Text("Absteigend").tag(false)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(String(localized: library.sortKey.title), systemImage: "arrow.up.arrow.down")
+        }
+        .fixedSize()
+        .help("Sortieren")
+        .disabled(selection == .recent)
     }
 
     private func request(for item: CatalogItem) -> ThumbnailRequest? {

@@ -109,7 +109,8 @@ targets:
     # Inhaltsverzeichnis, Erscheinungsbild, Lesestelle, Tabs und Öffnen, gerendert und
     # geöffnet von Attrappen (TileRenderer, DocumentOpener), dazu die Ablage gemerkter
     # Passwörter im Schlüsselbund, das Einlesen eines Bibliotheksordners, Bookmarks, der
-    # Dateibeobachter, das Modell der Bibliothek und die Titelseiten (Regal, Katalog und Rendern als Attrappen).
+    # Dateibeobachter, das Modell der Bibliothek, die Suche darin und die Titelseiten
+    # (Regal, Katalog, Index und Rendern als Attrappen).
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -134,6 +135,7 @@ targets:
       - path: AmiscaraAnnotate/Library/FolderWatcher.swift
       - path: AmiscaraAnnotate/Library/LibraryTypes.swift
       - path: AmiscaraAnnotate/Library/LibraryModel.swift
+      - path: AmiscaraAnnotate/Library/LibrarySearchModel.swift
       - path: AmiscaraAnnotate/Library/ThumbnailCache.swift
     settings:
       base:

@@ -64,6 +64,93 @@
     "Wird geladen" : {
 
     },
+    "1 nicht geladenes PDF aus iCloud laden?" : {
+
+    },
+    "%lld nicht geladene PDFs aus iCloud laden?" : {
+
+    },
+    "%lld laden" : {
+
+    },
+    "Nicht geladene PDFs aus iCloud laden, damit die Suche sie findet" : {
+
+    },
+    "Suche läuft…" : {
+
+    },
+    "%@ in %@" : {
+
+    },
+    "%lld nicht durchsucht" : {
+
+    },
+    "1 Seite" : {
+
+    },
+    "%lld Seiten" : {
+
+    },
+    "1 Dokument" : {
+
+    },
+    "%lld Dokumenten" : {
+
+    },
+    "Suche nicht möglich" : {
+
+    },
+    "Die Bibliothek wird noch gelesen" : {
+
+    },
+    "Treffer erscheinen, sobald die ersten PDFs gelesen sind." : {
+
+    },
+    "1 weiteres Dokument anzeigen" : {
+
+    },
+    "%lld weitere Dokumente anzeigen" : {
+
+    },
+    "1 weitere Seite anzeigen" : {
+
+    },
+    "%lld weitere Seiten anzeigen" : {
+
+    },
+    "S. %lld" : {
+
+    },
+    "Das PDF liegt noch nicht auf diesem Gerät." : {
+
+    },
+    "Laden und öffnen" : {
+
+    },
+    "Kein Treffer gewählt" : {
+
+    },
+    "Keine Vorschau" : {
+
+    },
+    "Die Suche ist fehlgeschlagen: %@" : {
+
+    },
+    "Suchen in" : {
+
+    },
+    "Alle" : {
+
+    },
+    "In dieser Bibliothek oder in allen suchen" : {
+
+    },
+    "In Bibliothek suchen" : {
+
+    },
+    "Suche löschen" : {
+
+    },
     "Abbrechen" : {
 
     },
