@@ -116,6 +116,10 @@ final class LibraryModel {
     @ObservationIgnored private var accessed: [String: URL] = [:]
     /// Zähler je Bibliothek: ein älteres Einlesen überschreibt kein neueres.
     @ObservationIgnored private var scans: [String: Int] = [:]
+    /// Bibliotheken mit laufendem Einlesen; je Bibliothek läuft höchstens eins.
+    @ObservationIgnored private var scanning: Set<String> = []
+    /// Bibliotheken, die nach dem laufenden Einlesen noch einmal dran sind.
+    @ObservationIgnored private var rescanQueued: Set<String> = []
     @ObservationIgnored private let watch: (URL, @escaping @Sendable () -> Void) -> any FolderWatching
     @ObservationIgnored private let downloads: any DownloadControl
     /// Laufender Beobachter je Bibliothek mit Ordner.
@@ -250,7 +254,7 @@ final class LibraryModel {
         guard let shelf,
             let record = record ?? (try? shelf.libraries())?.first(where: { $0.id == id })
         else { return }
-        releaseAccess(id)
+        releaseAccess(id, keepDownloads: true)
         let resolved: (url: URL, stale: Bool)
         do {
             resolved = try FolderBookmark.resolve(record.bookmark)
@@ -259,8 +263,9 @@ final class LibraryModel {
             return
         }
         let url = resolved.url
-        // Ein Bookmark folgt dem Ordner auch in den Papierkorb; dort gilt er als weg.
-        if url.standardizedFileURL.pathComponents.contains(".Trash") {
+        // Ein Bookmark folgt dem Ordner auch in den Papierkorb (`.Trash`, auf externen Volumes
+        // `.Trashes`); dort gilt er als weg.
+        if !Set(url.standardizedFileURL.pathComponents).isDisjoint(with: [".Trash", ".Trashes"]) {
             setStatus(id, .unreachable(String(localized: "Ordner im Papierkorb")), url: nil)
             return
         }
@@ -321,10 +326,21 @@ final class LibraryModel {
         }
     }
 
+    /// Liest die Bibliothek ein. Läuft schon ein Einlesen, gilt dessen Ergebnis nicht mehr und
+    /// danach kommt genau ein weiteres, egal wie viele Meldungen inzwischen kamen.
     private func scan(_ id: String) {
-        guard let url = entry(id)?.url else { return }
-        let generation = (scans[id] ?? 0) + 1
-        scans[id] = generation
+        guard entry(id)?.url != nil else { return }
+        scans[id, default: 0] += 1
+        if scanning.contains(id) {
+            rescanQueued.insert(id)
+            return
+        }
+        runScan(id)
+    }
+
+    private func runScan(_ id: String) {
+        guard let url = entry(id)?.url, let generation = scans[id] else { return }
+        scanning.insert(id)
         let catalog = catalog
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -338,6 +354,8 @@ final class LibraryModel {
                 let documents = catalog.documents(files)
                 return .success((documents, catalog.folders(documents)))
             }.value
+            scanning.remove(id)
+            if rescanQueued.remove(id) != nil { runScan(id) }
             guard scans[id] == generation, let index = libraries.firstIndex(where: { $0.id == id })
             else { return }
             switch result {
@@ -373,13 +391,16 @@ final class LibraryModel {
         if url == nil {
             libraries[index].documents = []
             libraries[index].folders = []
+            pending[id] = nil
+            arrived[id] = nil
         }
     }
 
-    /// Gibt Zugriff und Beobachter frei und vergisst wartende Ladevorgänge der Bibliothek.
-    private func releaseAccess(_ id: String) {
+    /// Gibt Zugriff und Beobachter frei. Wartende Ladevorgänge vergisst sie nur, wenn die
+    /// Bibliothek geht; beim erneuten Auflösen gelten die relativen Pfade weiter.
+    private func releaseAccess(_ id: String, keepDownloads: Bool = false) {
         watchers.removeValue(forKey: id)?.stop()
-        pending[id] = nil
+        if !keepDownloads { pending[id] = nil }
         arrived[id] = nil
         accessed.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
     }

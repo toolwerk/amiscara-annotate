@@ -354,17 +354,53 @@ final class LibraryModelTests: XCTestCase {
 
     /// Liegt der Ordner nach einer Meldung im Papierkorb, folgt die Bibliothek ihm nicht.
     func testTrashedRootIsUnreachable() async throws {
+        // `.Trash` im Benutzerordner, `.Trashes/<uid>` auf externen Volumes.
+        for trashPath in [".Trash", ".Trashes/501"] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try put("a.pdf")
+            shelf = MemoryShelf()
+            watchers = []
+            let model = model()
+            let id = try await addedLibrary(model)
+            let trash = root.deletingLastPathComponent().appendingPathComponent(trashPath)
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
+            try XCTUnwrap(watchers.last).onChange()
+            await eventually(within: 4, "nicht erreichbar in \(trashPath)") {
+                model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
+            }
+            XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+        }
+    }
+
+    /// Wird der Ordner umbenannt, während eine Datei lädt, wartet sie weiter.
+    func testDownloadSurvivesRenamedRoot() async throws {
+        try put(".x.pdf.icloud")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let item = try XCTUnwrap(model.items(for: .library(id)).first)
+        XCTAssertTrue(model.download(item))
+        let renamed = root.deletingLastPathComponent().appendingPathComponent("Studium neu")
+        try FileManager.default.moveItem(at: root, to: renamed)
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "am neuen Ort eingelesen") {
+            watchers.count == 2 && model.entry(id)?.status == .ready
+        }
+        XCTAssertEqual(model.pending[id], ["x.pdf"])
+        XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .downloading)
+    }
+
+    /// Viele Meldungen kurz hintereinander: am Ende ist der neueste Stand da.
+    func testManyChangesEndWithLatestState() async throws {
         try put("a.pdf")
         let model = model()
         let id = try await addedLibrary(model)
-        let trash = root.deletingLastPathComponent().appendingPathComponent(".Trash")
-        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
-        try XCTUnwrap(watchers.last).onChange()
-        await eventually(within: 4, "nicht erreichbar") {
-            model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
+        let watcher = try XCTUnwrap(watchers.last)
+        for index in 0..<20 {
+            try put("neu-\(index).pdf")
+            watcher.onChange()
         }
-        XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+        await eventually(within: 4, "alle 21 PDFs") { model.entry(id)?.documents.count == 21 }
     }
 
     /// Ein Platzhalter lädt auf Wunsch, zeigt dabei „wird geladen“ und ist danach lokal.
