@@ -130,7 +130,11 @@
       "required": ["nm", "origin"],
       "properties": {
         "nm": { "type": "string", "minLength": 1 },
-        "origin": { "enum": ["app", "pdf"] }
+        "origin": {
+          "description": "app (made in the app), pdf (taken over from the PDF) or a value of a newer version.",
+          "type": "string",
+          "examples": ["app", "pdf"]
+        }
       }
     },
     "patch": {

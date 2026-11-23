@@ -11,9 +11,10 @@
       "const": 1
     },
     "seq": {
-      "description": "Running number of the device, from 1.",
+      "description": "Running number of the device, from 1 to 2^53 - 1.",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9007199254740991
     },
     "op": {
       "description": "Operation; unknown values of a newer version are kept.",

@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::id::ObjectId;
+use crate::serde_util::not_null;
 use crate::{MAX_NOTE_CHARS, W3C_CONTEXT};
 
 /// Writes and reads an enum with known values and a fallback that keeps the text.
@@ -115,14 +116,14 @@ text_enum! {
     }
 }
 
-/// Origin of an annotation in `aa:pdf.origin`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PdfOrigin {
-    /// Made in the app.
-    App,
-    /// Taken over from an annotation already in the PDF.
-    Pdf,
+text_enum! {
+    /// Origin of an annotation in `aa:pdf.origin`.
+    PdfOrigin {
+        /// Made in the app.
+        App => "app",
+        /// Taken over from an annotation already in the PDF.
+        Pdf => "pdf",
+    }
 }
 
 /// An annotation as stored in a `put` line (data concept, 5.1).
@@ -141,15 +142,28 @@ pub struct Annotation {
     /// Creation time, `YYYY-MM-DDTHH:MM:SS(.f)Z`.
     pub created: String,
     /// Time of the last change, same form as `created`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub modified: Option<String>,
     /// Author and device.
     pub creator: Creator,
     /// Notes. Tags are not here but in `aa:tags`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub body: Option<Vec<Body>>,
     /// Tags as a set.
-    #[serde(rename = "aa:tags", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "aa:tags",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tags: Option<Vec<String>>,
     /// Document and the place in it that holds over all versions of the file.
     pub target: Target,
@@ -157,10 +171,19 @@ pub struct Annotation {
     #[serde(rename = "aa:style")]
     pub style: Style,
     /// Link to the annotation in the PDF when embedding.
-    #[serde(rename = "aa:pdf", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "aa:pdf",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pdf: Option<PdfRef>,
     /// W3C generator: provider or agent and model of an accepted suggestion.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub generator: Option<Value>,
     /// Fields of a newer version, kept as they are.
     #[serde(flatten)]
@@ -171,10 +194,19 @@ pub struct Annotation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Creator {
     /// W3C type, normally `Person`.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub kind: Option<String>,
     /// Author name from the settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
     /// Device that created the annotation, as `urn:uuid:`.
     #[serde(rename = "aa:device")]
@@ -188,16 +220,33 @@ pub struct Creator {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     /// W3C type, normally `TextualBody`.
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub kind: Option<String>,
     /// Media type, normally `text/markdown`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub format: Option<String>,
     /// W3C purpose, normally `commenting`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub purpose: Option<String>,
     /// The text, at most [`MAX_NOTE_CHARS`] characters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<String>,
     /// Fields of a newer version.
     #[serde(flatten)]
@@ -210,7 +259,11 @@ pub struct Target {
     /// Document id (data concept, section 4), equal to `doc` of the log line.
     pub source: ObjectId,
     /// Page and quote; the quote anchors over all versions of the file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub selector: Option<Vec<Selector>>,
     /// Fields of a newer version.
     #[serde(flatten)]
@@ -238,6 +291,7 @@ pub struct FragmentSelector {
     #[serde(
         rename = "conformsTo",
         default,
+        deserialize_with = "not_null",
         skip_serializing_if = "Option::is_none"
     )]
     pub conforms_to: Option<String>,
@@ -254,10 +308,18 @@ pub struct TextQuoteSelector {
     /// The quoted text, not empty.
     pub exact: String,
     /// Text right before the quote.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub prefix: Option<String>,
     /// Text right after the quote.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub suffix: Option<String>,
     /// Fields of a newer version.
     #[serde(flatten)]
@@ -323,10 +385,18 @@ pub struct Style {
     /// Kind (data concept, 5.3).
     pub kind: StyleKind,
     /// Color as `#RRGGBB`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color: Option<String>,
     /// Opacity from 0 to 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub opacity: Option<f64>,
     /// Fields of a newer version (geometry of shapes, ink).
     #[serde(flatten)]

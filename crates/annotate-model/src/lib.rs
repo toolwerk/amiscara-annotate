@@ -10,6 +10,7 @@ pub mod annotation;
 pub mod hlc;
 pub mod id;
 pub mod line;
+mod serde_util;
 
 pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource};
 pub use annotation::{

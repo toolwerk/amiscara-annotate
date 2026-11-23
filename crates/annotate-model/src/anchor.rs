@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::annotation::text_enum;
 use crate::id::ObjectId;
+use crate::serde_util::{whole_u32, whole_u32_pair};
 
 /// Namespace of the UUIDv5 that names an anchor after its annotation and file version.
 pub const ANCHOR_NAMESPACE: Uuid = Uuid::from_u128(0xc6ee_eb3a_6048_40b2_87ff_6b94_0575_c3a0);
@@ -32,11 +33,13 @@ pub struct Anchor {
     /// SHA-256 of the file version, 64 hex digits in lower case.
     pub sha256: String,
     /// Page index in this version, from 0.
+    #[serde(deserialize_with = "whole_u32")]
     pub page: u32,
     /// Quadrilaterals as PDF QuadPoints `[x1, y1, x2, y2, x3, y3, x4, y4]` in PDF points
     /// in the coordinate system of the page (origin bottom left, without page rotation).
     pub quads: Vec<[f64; 8]>,
     /// Start and end (exclusive) in the page text of the engine.
+    #[serde(deserialize_with = "whole_u32_pair")]
     pub chars: [u32; 2],
     /// Engine and version that computed the anchor, for example `chromium/8165`.
     pub engine: String,

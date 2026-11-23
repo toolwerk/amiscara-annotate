@@ -10,6 +10,7 @@ use serde::ser::SerializeTuple;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::DeviceId;
+use crate::serde_util::{WholeNumber, WholeU32};
 
 /// Largest millisecond value of a clock, `2^53 - 1`, so that every JSON reader reads the
 /// number exactly.
@@ -49,10 +50,11 @@ impl<'de> Deserialize<'de> for Hlc {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Hlc, A::Error> {
-                let millis: u64 = seq
+                // Whole numbers also in float notation, as the JSON Schema takes them.
+                let WholeNumber(millis) = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-                let counter: u32 = seq
+                let WholeU32(counter) = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(1, &self))?;
                 let device: DeviceId = seq

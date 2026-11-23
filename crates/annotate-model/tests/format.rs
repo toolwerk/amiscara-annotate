@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use annotate_model::{
-    Annotation, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType, Op, StyleKind,
+    Annotation, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType, Op, PdfOrigin,
+    StyleKind,
 };
 use jsonschema::{Registry, Resource, Validator};
 use serde_json::Value;
@@ -136,6 +137,10 @@ fn unknown_fields_operations_and_types_are_kept() {
         serde_json::from_value(Value::Object(data.clone())).expect("annotation");
     annotation.validate().expect("valid");
     assert_eq!(annotation.style.kind, StyleKind::Other("hexagon".into()));
+    assert_eq!(
+        annotation.pdf.as_ref().map(|pdf| pdf.origin.clone()),
+        Some(PdfOrigin::Other("scan".into()))
+    );
     assert!(annotation.extra.contains_key("aa:review"));
     // Setting the annotation again as a whole keeps the fields of the newer version.
     assert_eq!(
@@ -216,8 +221,8 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("put-annotation-context", Error::Invalid, Schema::Rejects),
     ("put-annotation-device", Error::Invalid, Schema::Rejects),
     ("put-annotation-id-differs", Error::Invalid, Schema::Accepts),
+    ("put-annotation-null", Error::Invalid, Schema::Rejects),
     ("put-annotation-opacity", Error::Invalid, Schema::Rejects),
-    ("put-annotation-pdf-origin", Error::Invalid, Schema::Rejects),
     (
         "put-annotation-quote-empty",
         Error::Invalid,
@@ -227,6 +232,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
         "put-annotation-source-differs",
         Error::Invalid,
         Schema::Accepts,
+    ),
+    (
+        "put-annotation-style-color-null",
+        Error::Invalid,
+        Schema::Rejects,
     ),
     ("put-annotation-tag-empty", Error::Invalid, Schema::Rejects),
     ("put-annotation-tags-twice", Error::Invalid, Schema::Rejects),
@@ -248,6 +258,8 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Schema::Rejects,
     ),
     ("put-without-data", Error::Invalid, Schema::Rejects),
+    ("seq-fraction", Error::Invalid, Schema::Rejects),
+    ("seq-too-large", Error::Invalid, Schema::Rejects),
     ("seq-zero", Error::Invalid, Schema::Rejects),
     ("v-missing", Error::Invalid, Schema::Rejects),
 ];
@@ -391,28 +403,86 @@ fn example_of_data_concept_5_1() {
     assert_eq!(line.data.map(Value::Object), Some(value));
 }
 
+/// Puts the checksum on a line text whose checksum no longer fits after a change.
+fn with_crc(text: &str) -> String {
+    let open = &text[..text.len() - r#","crc":"00000000"}"#.len()];
+    let body = format!("{open}}}");
+    format!("{open},\"crc\":\"{:08x}\"}}", crc32(body.as_bytes()))
+}
+
 #[test]
 fn upper_case_ids_are_read_and_written_in_lower_case() {
     let valid = lines_of(&fixtures().join("valid/del-restore-purge.jsonl")).remove(0);
     let lower = LogLine::decode(&valid).expect("decode");
-    let text = valid.replace(
+    let upper = with_crc(&valid.replace(
         "01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
         "01937C1E-7A2B-7C3D-9E8F-0A1B2C3D4E5F",
-    );
-    // Recompute the checksum for the changed text.
-    let open = &text[..text.len() - 18];
-    let body = format!("{open}}}");
-    let with_crc = format!(
-        "{open},\"crc\":\"{:08x}\"}}",
-        crc32fast_hash(body.as_bytes())
-    );
-    let read = read_line(&with_crc).expect("upper case");
+    ));
+    let read = read_line(&upper).expect("upper case");
     assert_eq!(read, lower);
     assert_eq!(read.encode(), valid);
 }
 
-/// CRC-32 as in ZIP, written out so the test does not depend on the crate's own call.
-fn crc32fast_hash(bytes: &[u8]) -> u32 {
+#[test]
+fn whole_numbers_in_float_notation_are_read_like_the_schema_does() {
+    let schemas = schemas();
+    let put = lines_of(&fixtures().join("valid/put-anchor.jsonl")).remove(0);
+    let canonical = read_line(&put).expect("canonical");
+    let changed = put
+        .replace(r#""seq":4712"#, r#""seq":4712.0"#)
+        .replace(
+            r#""hlc":[1795183542000,1,"#,
+            r#""hlc":[1.795183542e12,1.0,"#,
+        )
+        .replace(r#""page":11"#, r#""page":11.0"#)
+        .replace(r#""chars":[1834,1855]"#, r#""chars":[1834.0,1855]"#)
+        .replace(r#"{"v":1,"#, r#"{"v":1.0,"#);
+    assert_ne!(changed, put);
+    let floats = with_crc(&changed);
+    let read = read_line(&floats).expect("floats");
+    assert_eq!(read.v, 1);
+    assert_eq!(read.seq, canonical.seq);
+    assert_eq!(read.hlc, canonical.hlc);
+    let anchor: annotate_model::Anchor =
+        serde_json::from_value(Value::Object(read.data.clone().expect("data"))).expect("anchor");
+    assert_eq!((anchor.page, anchor.chars), (11, [1834, 1855]));
+    let value = serde_json::from_str(&floats).expect("json");
+    assert!(schemas.logline.is_valid(&value), "schema rejects floats");
+}
+
+/// The examples in the data concept are the fixtures, so both stay in step.
+#[test]
+fn examples_in_the_data_concept_are_the_fixtures() {
+    let doc = fs::read_to_string(crate_dir().join("../../docs/datenkonzept.md")).expect("doc");
+    let example = |title: &str| -> String {
+        let start = doc.find(title).unwrap_or_else(|| panic!("{title} missing"));
+        let rest = &doc[start..];
+        let block = rest.find("```json\n").expect("example") + "```json\n".len();
+        let end = rest[block..].find("```").expect("end of example");
+        rest[block..block + end].to_owned()
+    };
+    let annotation: Value = serde_json::from_str(&example("### 5.1 Format")).expect("5.1");
+    assert_eq!(
+        annotation,
+        read_json(&fixtures().join("annotation-5-1.json"))
+    );
+
+    let anchor: Value = serde_json::from_str(&example("### 5.2 Anker")).expect("5.2");
+    let put = LogLine::decode(&lines_of(&fixtures().join("valid/put-anchor.jsonl"))[0])
+        .expect("anchor line");
+    assert!(
+        doc.contains(&format!("`{}`", put.id)),
+        "anchor id of the example missing in 5.2"
+    );
+    assert_eq!(Some(anchor), put.data.map(Value::Object));
+
+    let line = example("### 6.2 Logzeile");
+    let patch = &lines_of(&fixtures().join("valid/patch-annotation.jsonl"))[0];
+    assert_eq!(line.trim_end(), patch);
+}
+
+/// CRC-32 as in ZIP, written out so the tests do not depend on the crate's own call.
+fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
     for &byte in bytes {
         crc ^= u32::from(byte);

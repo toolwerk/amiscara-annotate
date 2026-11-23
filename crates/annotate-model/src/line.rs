@@ -7,14 +7,15 @@
 
 use std::fmt;
 
-use serde::Serialize;
 use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::anchor::Anchor;
 use crate::annotation::{Annotation, text_enum};
 use crate::hlc::Hlc;
 use crate::id::ObjectId;
+use crate::serde_util::WholeNumber;
 use crate::{FORMAT_VERSION, MAX_LINE_BYTES};
 
 text_enum! {
@@ -79,7 +80,7 @@ const KNOWN_FIELDS: [&str; 9] = ["v", "seq", "op", "t", "id", "doc", "hlc", "dat
 pub struct LogLine {
     /// Format version, [`FORMAT_VERSION`] for lines of this version.
     pub v: u32,
-    /// Running number of the device, from 1.
+    /// Running number of the device, from 1 to `2^53 - 1`.
     pub seq: u64,
     /// Operation.
     pub op: Op,
@@ -234,18 +235,18 @@ impl LogLine {
             return Err(invalid("crc twice"));
         }
 
-        let v = match fields.remove("v") {
-            Some(Value::Number(number)) => number.as_u64(),
-            _ => None,
-        }
-        .filter(|&v| v > 0)
-        .ok_or_else(|| invalid("v missing or not a whole number from 1"))?;
+        let v = fields
+            .remove("v")
+            .and_then(|value| WholeNumber::deserialize(&value).ok())
+            .map(|WholeNumber(v)| v)
+            .filter(|&v| v > 0)
+            .ok_or_else(|| invalid("v missing or not a whole number from 1"))?;
         if v > u64::from(FORMAT_VERSION) {
             return Err(LineError::NewerVersion(v));
         }
         let v = u32::try_from(v).map_err(|_| invalid("v too large"))?;
 
-        let seq: u64 = take(&mut fields, "seq")?;
+        let WholeNumber(seq) = take(&mut fields, "seq")?;
         if seq < 1 {
             return Err(invalid("seq below 1"));
         }
