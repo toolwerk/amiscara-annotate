@@ -81,6 +81,23 @@ final class FolderScannerTests: XCTestCase {
         }
     }
 
+    /// Ein Symlink steht unter seinem eigenen Namen, auch wenn er nach außen oder auf eine
+    /// andere Datei der Bibliothek zeigt.
+    func testSymlinkKeepsItsOwnPath() throws {
+        try put("sub/b.pdf", "bbb")
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolderScannerTests-aussen-\(UUID().uuidString).pdf")
+        try Data("aussen".utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("a.pdf"),
+            withDestinationURL: root.appendingPathComponent("sub/b.pdf"))
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("c.pdf"), withDestinationURL: outside)
+        let files = try FolderScanner.scan(root: root)
+        XCTAssertEqual(files.map(\.path), ["a.pdf", "c.pdf", "sub/b.pdf"])
+    }
+
     /// 500 PDFs in 10 Ordnern liest der Scanner weit unter einer Sekunde ein.
     func testFiveHundredFilesScanQuickly() throws {
         for i in 1...500 {
