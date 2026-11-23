@@ -89,7 +89,8 @@ enum FolderScanner {
             else { continue }
             if let real = placeholderName { parts[parts.count - 1] = real }
             let path = parts.dropFirst(rootParts.count).joined(separator: "/")
-            if let existing = found[path], existing.isLocal { continue }
+            // Der echte Name gewinnt gegen den Platzhalter, in welcher Reihenfolge auch immer.
+            if found[path] != nil, placeholderName != nil { continue }
             found[path] = try file(
                 path: path, url: url, values: values, isPlaceholder: placeholderName != nil)
         }
