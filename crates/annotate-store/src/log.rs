@@ -231,7 +231,7 @@ fn check_lines(bytes: &[u8], device: DeviceId, horizon: u64) -> Lines {
 }
 
 /// Asks for the download of `path` and reports it as not downloaded.
-fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
+pub(crate) fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
     match files.start_download(path) {
         Ok(()) => StoreError::NotDownloaded(path.to_owned()),
         Err(err) => StoreError::File(err),
