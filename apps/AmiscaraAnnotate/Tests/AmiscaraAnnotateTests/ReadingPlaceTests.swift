@@ -110,6 +110,12 @@ final class DocumentModelReadingTests: XCTestCase {
         XCTAssertEqual(other.start?.page, 8)
         XCTAssertEqual(other.start?.offset, 0)
 
+        // Eine Stelle in Höhen der Seite gilt nicht für die horizontale Ansicht (Breiten).
+        let sideways = model(store)
+        await sideways.open(file, page: 5, settings: ViewSettings(mode: .continuousHorizontal))
+        XCTAssertEqual(sideways.start?.page, 5)
+        XCTAssertEqual(sideways.start?.offset, 0)
+
         let empty = model(MemoryReadingStore())
         await empty.open(file)
         XCTAssertEqual(empty.currentPage, 0)

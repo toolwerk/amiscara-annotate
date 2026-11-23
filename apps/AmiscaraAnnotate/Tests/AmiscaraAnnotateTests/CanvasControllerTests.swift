@@ -18,6 +18,12 @@ final class CanvasControllerTests: XCTestCase {
         CGRect(x: 0, y: 16 + CGFloat(page) * 808, width: 644, height: height)
     }
 
+    /// Fortlaufend horizontal: sichtbarer Ausschnitt mit der linken Kante der Seite `page`
+    /// (Seite i ab 16 + i * 628, das Dokument 824 hoch).
+    private func left(of page: Int, width: CGFloat = 400) -> CGRect {
+        CGRect(x: 16 + CGFloat(page) * 628, y: 0, width: width, height: 824)
+    }
+
     /// Ein neuer Stil geht an die Ebenen, derselbe noch einmal nicht; ein neues Dokument
     /// behält ihn.
     func testStyleReachesLayersAndSurvivesNewDocument() {
@@ -106,6 +112,50 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.currentPage, 8)
     }
 
+    /// Der Wechsel zwischen vertikal und horizontal behält die Seite, in beide Richtungen;
+    /// horizontal gilt ganze Seite, die Seite folgt der Mitte in x.
+    func testAxisChangeKeepsPage() {
+        let controller = controller()
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 6), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+
+        XCTAssertEqual(controller.apply(ViewSettings(mode: .continuousHorizontal)), .layout)
+        XCTAssertEqual(controller.axis, .horizontal)
+        XCTAssertFalse(controller.isPaged)
+        XCTAssertFalse(controller.flip(by: 1))
+        XCTAssertEqual(controller.settings.zoom, .fitPage)
+        XCTAssertEqual(controller.currentPage, 6)
+        XCTAssertEqual(controller.currentRowFrame?.minX, 16 + 6 * 628)
+        XCTAssertEqual(controller.layout?.contentSize, CGSize(width: 16 + 10 * 628, height: 824))
+        XCTAssertEqual(controller.targetZoom(viewport: CGSize(width: 1288, height: 412)) ?? 0, 0.5, accuracy: 1e-9)
+
+        // Breites Fenster: die Mitte liegt schon in Seite 7, Seite 6 ist links zu sehen.
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: left(of: 6, width: 1400), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 6)
+        // Seitwärts weitergescrollt: die Seite folgt der Mitte.
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: left(of: 8), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 8)
+
+        XCTAssertEqual(controller.apply(ViewSettings()), .layout)
+        XCTAssertEqual(controller.axis, .vertical)
+        XCTAssertEqual(controller.currentPage, 8)
+        XCTAssertEqual(controller.currentRowFrame?.minY, 16 + 8 * 808)
+    }
+
+    /// Fortlaufend horizontal mit breitem Fenster: am Ende des Scrollbereichs ist die letzte
+    /// Seite die aktuelle, zurück am Anfang die erste.
+    func testHorizontalEndsReachFirstAndLastPage() {
+        let controller = controller(settings: ViewSettings(mode: .continuousHorizontal))
+        let width: CGFloat = 16 + 10 * 628
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: width - 2000, y: 0, width: 2000, height: 824),
+            liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 9)
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 0, width: 2000, height: 824), liveZoom: false)
+        XCTAssertEqual(controller.currentPage, 0)
+    }
+
     /// Blättern geht nur geblättert und endet an Anfang und Ende.
     func testFlipStopsAtEnds() {
         let continuous = controller()
@@ -180,9 +230,9 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(position(of: controller.startAnchor)?.page, 4)
         XCTAssertEqual(position(of: controller.startAnchor)?.offset, 0.5)
         let target: CGFloat = 16 + 4 * 808 + 0.5 * 792
-        XCTAssertEqual(controller.top(page: 4, offset: 0.5), target)
+        XCTAssertEqual(controller.leadingEdge(page: 4, offset: 0.5), target)
         // Bei 0 mit dem Rand darüber, wie nach oben.
-        XCTAssertEqual(controller.top(page: 4, offset: 0), 4 * 808)
+        XCTAssertEqual(controller.leadingEdge(page: 4, offset: 0), 4 * 808)
 
         // Die Scroll-Ansicht hat noch keine Größe: nichts gemeldet, die Seite bleibt.
         controller.viewportChanged(displayScale: 1, zoom: 1, visible: .zero, liveZoom: false)
@@ -247,14 +297,14 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.layout?.spreads, [[3, 4]])
         XCTAssertEqual(controller.currentPage, 3)
         let target: CGFloat = 16 + 0.3 * 792
-        XCTAssertEqual(controller.top(page: 4, offset: 0.3) ?? 0, target, accuracy: 1e-9)
+        XCTAssertEqual(controller.leadingEdge(page: 4, offset: 0.3) ?? 0, target, accuracy: 1e-9)
         controller.startApplied()
         controller.viewportChanged(
             displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: target, width: 1272, height: 400), liveZoom: false)
         XCTAssertEqual(controller.reportedPosition?.page, 3)
         XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.3, accuracy: 1e-9)
         // Eine Seite außerhalb des Layouts hat keine Oberkante.
-        XCTAssertNil(controller.top(page: 7, offset: 0))
+        XCTAssertNil(controller.leadingEdge(page: 7, offset: 0))
     }
 
     /// Ein Wechsel der Ansicht, Blättern oder ein Sprung vor dem Anwenden verwirft die
@@ -278,6 +328,43 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertNotNil(jumped.jump(page: 7, top: nil))
         XCTAssertNil(jumped.pendingStart)
         XCTAssertEqual(jumped.currentPage, 7)
+    }
+
+    /// Fortlaufend horizontal: die Lesestelle ist die linke Kante des Ausschnitts in Breiten
+    /// der Seite, mit dem Einzug links; die Höhe zählt nicht.
+    func testHorizontalPositionInWidths() {
+        let controller = CanvasController()
+        XCTAssertTrue(
+            controller.setDocument(
+                FakeRenderer(pages: 10), settings: ViewSettings(mode: .continuousHorizontal), start: (4, 0.5)))
+        XCTAssertEqual(controller.currentPage, 4)
+        let target: CGFloat = 16 + 4 * 628 + 0.5 * 612
+        XCTAssertEqual(controller.leadingEdge(page: 4, offset: 0.5), target)
+        // Bei 0 mit dem Rand davor, wie nach links.
+        XCTAssertEqual(controller.leadingEdge(page: 4, offset: 0), 4 * 628)
+        XCTAssertNil(controller.leadingEdge(page: 10, offset: 0))
+
+        controller.startApplied()
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: target, y: 300, width: 400, height: 300), liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 4)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.5, accuracy: 1e-9)
+
+        // Mit Einzug links (Leisten) zählt die Kante rechts davon, der Einzug oben nicht.
+        controller.readingInset = CGPoint(x: 0.25 * 612, y: 300)
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 16 + 6 * 628, y: 0, width: 400, height: 824),
+            liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 6)
+        XCTAssertEqual(controller.reportedPosition?.offset ?? 0, 0.25, accuracy: 1e-9)
+
+        // Im Abstand vor einer Seite zählt sie mit Stelle 0.
+        controller.readingInset = .zero
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 16 + 7 * 628 - 8, y: 0, width: 400, height: 824),
+            liveZoom: false)
+        XCTAssertEqual(controller.reportedPosition?.page, 7)
+        XCTAssertEqual(controller.reportedPosition?.offset, 0)
     }
 
     /// Die Lesestelle kommt außerhalb des Updates beim Modell an.
@@ -356,6 +443,37 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.history.backStack, [CanvasLocation(page: 2, left: -16, top: 0)])
     }
 
+    /// Fortlaufend horizontal: Links und Sprünge führen seitwärts an die Seite, ohne
+    /// `left` an ihre linke Kante mit Rand, ohne `top` bleibt die Höhe; Zurück führt an
+    /// die alte Stelle.
+    func testFollowAndJumpHorizontal() throws {
+        let controller = controller(settings: ViewSettings(mode: .continuousHorizontal))
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: left(of: 2), liveZoom: false)
+        let target = CanvasLocation(page: 7, left: 20, top: 50)
+        XCTAssertEqual(controller.follow(target), target)
+        XCTAssertEqual(controller.currentPage, 7)
+        let point = try XCTUnwrap(controller.scrollPoint(for: target))
+        XCTAssertEqual(point.x, 16 + 7 * 628 + 20)
+        XCTAssertEqual(point.y, 16 + 50)
+        let edge = try XCTUnwrap(controller.scrollPoint(for: CanvasLocation(page: 3)))
+        XCTAssertEqual(edge.x, 3 * 628)
+        XCTAssertNil(edge.y)
+
+        controller.viewportChanged(
+            displayScale: 1, zoom: 1, visible: CGRect(x: 16 + 7 * 628 + 20, y: 66, width: 400, height: 300),
+            liveZoom: false)
+        let jumped = try XCTUnwrap(controller.jump(page: 5, top: 100))
+        XCTAssertEqual(jumped.x, 5 * 628)
+        XCTAssertEqual(jumped.y, 116)
+        XCTAssertEqual(controller.currentPage, 5)
+        XCTAssertNil(controller.jump(page: 10, top: nil))
+
+        let back = try XCTUnwrap(controller.goBack())
+        XCTAssertEqual(back, target)
+        XCTAssertEqual(controller.currentPage, 7)
+        XCTAssertEqual(controller.scrollPoint(for: back)?.x, 16 + 7 * 628 + 20)
+    }
+
     /// Ein Auftrag wirkt einmal, ein übergangener gar nicht; ein neues Dokument leert den Verlauf.
     func testNavigationOnceAndNewDocumentClearsHistory() {
         let controller = controller()
@@ -393,14 +511,14 @@ final class CanvasControllerTests: XCTestCase {
     func testJumpContinuous() throws {
         let controller = controller()
         controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 0), liveZoom: false)
-        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 7, top: 100)), 16 + 7 * 808 + 100, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 7, top: 100)?.y), 16 + 7 * 808 + 100, accuracy: 1e-9)
         XCTAssertEqual(controller.currentPage, 7)
         // Hohes Fenster ab der Überschrift: die Mitte liegt schon in Seite 8.
         let landed = CGRect(x: 0, y: 16 + 7 * 808 + 100, width: 644, height: 1700)
         controller.viewportChanged(displayScale: 1, zoom: 1, visible: landed, liveZoom: false)
         XCTAssertEqual(controller.currentPage, 7)
 
-        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 2, top: nil)), 2 * 808, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(controller.jump(page: 2, top: nil)?.y), 2 * 808, accuracy: 1e-9)
         XCTAssertEqual(controller.currentPage, 2)
         XCTAssertNil(controller.jump(page: 10, top: nil))
         XCTAssertNil(controller.jump(page: -1, top: 10))
@@ -411,13 +529,13 @@ final class CanvasControllerTests: XCTestCase {
     /// die rechte Seite; `top` bleibt in der Seite.
     func testJumpPaged() throws {
         let single = controller(settings: settings(.singlePage))
-        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 50)), 16 + 50, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 50)?.y), 16 + 50, accuracy: 1e-9)
         XCTAssertEqual(single.layout?.spreads, [[6]])
         XCTAssertEqual(single.currentPage, 6)
-        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 5000)), 16 + 792, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(single.jump(page: 6, top: 5000)?.y), 16 + 792, accuracy: 1e-9)
 
         let spread = controller(settings: settings(.twoPages))
-        XCTAssertEqual(try XCTUnwrap(spread.jump(page: 4, top: nil)), 0, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(spread.jump(page: 4, top: nil)?.y), 0, accuracy: 1e-9)
         XCTAssertEqual(spread.layout?.spreads, [[3, 4]])
         XCTAssertEqual(spread.currentPage, 3)
         XCTAssertTrue(spread.flip(by: 1))

@@ -361,6 +361,7 @@ final class CoreReadingStore: ReadingPlaceStore {
         let mode: ViewMode =
             switch record.view {
             case .continuous: .continuous
+            case .continuousHorizontal: .continuousHorizontal
             case .singlePage: .singlePage
             case .twoPages: .twoPages
             }
@@ -379,6 +380,7 @@ final class CoreReadingStore: ReadingPlaceStore {
         let view: ReadingView =
             switch position.settings.mode {
             case .continuous: .continuous
+            case .continuousHorizontal: .continuousHorizontal
             case .singlePage: .singlePage
             case .twoPages: .twoPages
             }

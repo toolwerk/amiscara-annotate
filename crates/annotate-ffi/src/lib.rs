@@ -764,6 +764,8 @@ impl AnnotateLibrary {
 pub enum ReadingView {
     /// All pages below each other, scrolled.
     Continuous,
+    /// All pages side by side, scrolled sideways.
+    ContinuousHorizontal,
     /// One page at a time, flipped.
     SinglePage,
     /// Two pages side by side, flipped.
@@ -774,6 +776,7 @@ impl From<annotate_core::ReadingView> for ReadingView {
     fn from(view: annotate_core::ReadingView) -> Self {
         match view {
             annotate_core::ReadingView::Continuous => Self::Continuous,
+            annotate_core::ReadingView::ContinuousHorizontal => Self::ContinuousHorizontal,
             annotate_core::ReadingView::SinglePage => Self::SinglePage,
             annotate_core::ReadingView::TwoPages => Self::TwoPages,
         }
@@ -784,6 +787,7 @@ impl From<ReadingView> for annotate_core::ReadingView {
     fn from(view: ReadingView) -> Self {
         match view {
             ReadingView::Continuous => Self::Continuous,
+            ReadingView::ContinuousHorizontal => Self::ContinuousHorizontal,
             ReadingView::SinglePage => Self::SinglePage,
             ReadingView::TwoPages => Self::TwoPages,
         }
@@ -824,9 +828,10 @@ impl From<ReadingZoom> for annotate_core::ReadingZoom {
 /// Where a document was left, mirrors `annotate_core::ReadingPosition`.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct ReadingPosition {
-    /// Page at the top of the view, index from 0.
+    /// Page at the leading edge of the view (top, side by side left), index from 0.
     pub page: u32,
-    /// Top edge of the view inside `page`, in heights of the page, 0 to 1.
+    /// Leading edge of the view inside `page`, 0 to 1: the top edge in heights of the
+    /// page, side by side the left edge in widths of the page.
     pub offset: f32,
     pub view: ReadingView,
     /// Two pages: the first page stands alone.
