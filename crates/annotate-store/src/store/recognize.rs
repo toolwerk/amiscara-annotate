@@ -2,7 +2,8 @@
 //! that moved, copies, missing documents and two ids for one file.
 //!
 //! The search goes in the order of the data concept: embedded id, path with a fitting
-//! hash, hash at another path, PDF id, text fingerprint. A hit by embedded id or hash is
+//! hash, hash at another path, PDF id, text fingerprint, and last the path alone (a new
+//! version). A hit by embedded id or hash is
 //! sure: at the path of the document it is known, with the document gone from all its
 //! paths it moved, with the document still in place it is a copy. A hit by PDF id or
 //! fingerprint has an unknown hash: it is a new version, or a copy if the document still
@@ -108,19 +109,20 @@ impl LibraryStore {
                 if rows.iter().any(|row| row.path_nfc == here) {
                     return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
                 }
-                // The embedded document gone from all its paths moved here.
-                if !rows.iter().any(|row| present.contains(&row.path_nfc)) {
-                    return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
-                }
-                // It still lies elsewhere. A document of its own at this path (a copy taken
-                // over, or a second registration of the embedded id) is this file, also
-                // changed; one of its own with this hash, gone from its paths, moved here
-                // (a copy taken over and renamed). Else this file is a copy.
+                // A document of its own at this path (a copy taken over, or a second
+                // registration of the embedded id) is this file, also changed, even with the
+                // embedded document gone: else the copy would take its path and join it.
                 let at_here = state.documents_at(&here)?;
                 if !at_here.is_empty() {
                     let known = at_here.iter().any(|row| row.knows(&facts.sha256));
                     return self.sure_hit(&mut state, facts, &here, &present, &at_here, known);
                 }
+                // The embedded document gone from all its paths moved here.
+                if !rows.iter().any(|row| present.contains(&row.path_nfc)) {
+                    return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
+                }
+                // It still lies elsewhere: one of its own with this hash, gone from its
+                // paths, moved here (a copy taken over and renamed). Else this file is a copy.
                 let own_moved = groups(&state, &by_hash)?
                     .values()
                     .any(|members| members.iter().all(|row| !present.contains(&row.path_nfc)));
@@ -164,6 +166,17 @@ impl LibraryStore {
             if found.len() > 1 {
                 return candidates(&state, found);
             }
+        }
+        // Nothing but the path: another program rewrote the file beyond recognition (a scan
+        // with a new `/ID`, no text). It is a new version of the document there, so it gets
+        // no second id at the same path; anchoring again (#37) shows what still fits.
+        let at_here = state.documents_at(&here)?;
+        let found = groups(&state, &at_here)?;
+        if found.len() == 1 {
+            return weak_hit(&state, &found, &here, &present);
+        }
+        if found.len() > 1 {
+            return candidates(&state, found);
         }
         Ok(Recognition::Unknown)
     }

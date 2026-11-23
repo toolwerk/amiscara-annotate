@@ -774,3 +774,62 @@ fn a_file_of_its_own_with_an_embedded_id_of_another_is_known_as_itself() {
         Recognition::Known { doc }
     );
 }
+
+#[test]
+fn a_copy_taken_over_stays_itself_when_the_original_is_gone() {
+    let setup = Setup::new("doc-embedded-gone");
+    let store = setup.open();
+    let mut original = facts("a.pdf", SHA);
+    original.embedded = Some(id(EMBEDDED));
+    let doc = store.register(&original).expect("register");
+    let mut copy = original.clone();
+    copy.path = "x.pdf".into();
+    let adopted = store.adopt_copy(doc, &copy).expect("adopt");
+    // The original is deleted from the disk; the copy keeps its own id and path.
+    let only_copy = listing(&["x.pdf"]);
+    assert_eq!(
+        store.recognize(&copy, &only_copy).expect("copy"),
+        Recognition::Known { doc: adopted }
+    );
+    assert_eq!(path_of(&store, doc), "a.pdf");
+    assert_eq!(store.refresh().expect("refresh").joined, 0);
+    assert_eq!(store.canonical(adopted).expect("canonical"), adopted);
+    // Changed at its path with the original gone: a new version of the copy.
+    let mut changed = copy.clone();
+    changed.sha256 = SHA2.into();
+    assert_eq!(
+        store.recognize(&changed, &only_copy).expect("changed"),
+        Recognition::NewVersion { doc: adopted }
+    );
+    // The original's file shows up again elsewhere: it moved there.
+    let mut back = original.clone();
+    back.path = "neu/a.pdf".into();
+    assert!(matches!(
+        store
+            .recognize(&back, &listing(&["x.pdf", "neu/a.pdf"]))
+            .expect("moved"),
+        Recognition::Moved { doc: d, .. } if d == doc
+    ));
+}
+
+#[test]
+fn an_unknown_file_at_the_path_of_a_document_is_a_new_version() {
+    let setup = Setup::new("doc-path-only");
+    let store = setup.open();
+    let doc = store.register(&facts("Scan.pdf", SHA)).expect("register");
+    let lines = setup.own_lines();
+    // Rewritten by another program: new hash, no PDF id, no text.
+    assert_eq!(
+        store
+            .recognize(&facts("Scan.pdf", SHA3), &listing(&["Scan.pdf"]))
+            .expect("rewritten"),
+        Recognition::NewVersion { doc }
+    );
+    assert_eq!(setup.own_lines(), lines, "nothing is written");
+    assert!(
+        store
+            .missing(&listing(&["Scan.pdf"]))
+            .expect("missing")
+            .is_empty()
+    );
+}
