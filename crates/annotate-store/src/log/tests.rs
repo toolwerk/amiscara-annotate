@@ -424,6 +424,20 @@ fn lines_added_to_the_month_before_renew_the_id_on_a_new_month() {
 }
 
 #[test]
+fn an_evicted_month_before_does_not_hold_up_a_new_month() {
+    let setup = Setup::new("evicted-old-month");
+    let store = setup.open();
+    let first = store.append(change()).expect("november");
+    setup.files.set_state(&first.path, FileState::NotDownloaded);
+    setup.clock.set(DEC);
+    let next = store.append(change()).expect("december");
+    assert_eq!(next.path, setup.log("2026-12"));
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(setup.device(), first.line.hlc.device);
+    assert!(setup.files.with(|fake| fake.downloads.is_empty()));
+}
+
+#[test]
 fn foreign_bytes_before_a_write_renew_the_id() {
     let setup = Setup::new("foreign-append");
     let store = setup.open();

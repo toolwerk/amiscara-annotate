@@ -50,8 +50,8 @@ pub struct Appended {
 /// Error of the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
-    /// The newest own log file is not on the device. Its download has been asked for; the
-    /// store writes again once the file is local.
+    /// The own log file to read or write is not on the device. Its download has been asked
+    /// for; the store reads or writes again once the file is local.
     NotDownloaded(String),
     /// A file access failed. After an append the line may be in the file anyway; the store
     /// finds out before it writes the next one.
@@ -440,9 +440,10 @@ impl LogStore {
                 None => (0, None),
             };
             // On a new month the file before must still end where the store left it, or
-            // a copy of this device kept writing there with the same numbers.
+            // a copy of this device kept writing there with the same numbers. An evicted
+            // file is not fetched for that: the line does not go there.
             let left_foreign = match left {
-                Some(file) => self.is_foreign(&file.path, file.len)?,
+                Some(file) => self.differs(&file.path, file.len)?.unwrap_or(false),
                 None => false,
             };
             if left_foreign || self.is_foreign(&path, offset)? {
@@ -491,14 +492,21 @@ impl LogStore {
     /// Whether the own file at `path` differs from what this store left: with `offset` 0
     /// it must be missing or empty, otherwise end with the store's last line end at
     /// `offset`. Reading from the byte before `offset` shows both added and cut off bytes.
-    fn is_foreign(&self, path: &str, offset: u64) -> Result<bool, StoreError> {
+    /// `None` if the file is not on the device.
+    fn differs(&self, path: &str, offset: u64) -> Result<Option<bool>, FileError> {
         match self.files.read_from(path, offset.saturating_sub(1)) {
-            Ok(bytes) if offset == 0 => Ok(!bytes.is_empty()),
-            Ok(bytes) => Ok(bytes != b"\n"),
-            Err(FileError::NotFound) => Ok(offset > 0),
-            Err(FileError::NotDownloaded) => Err(evicted(&*self.files, path)),
-            Err(err) => Err(err.into()),
+            Ok(bytes) if offset == 0 => Ok(Some(!bytes.is_empty())),
+            Ok(bytes) => Ok(Some(bytes != b"\n")),
+            Err(FileError::NotFound) => Ok(Some(offset > 0)),
+            Err(FileError::NotDownloaded) => Ok(None),
+            Err(err) => Err(err),
         }
+    }
+
+    /// [`Self::differs`] for the file the line goes to, which has to be on the device.
+    fn is_foreign(&self, path: &str, offset: u64) -> Result<bool, StoreError> {
+        self.differs(path, offset)?
+            .ok_or_else(|| evicted(&*self.files, path))
     }
 
     /// Writes under `device` from now on: its device entry, `seq` from 1, a clock after
