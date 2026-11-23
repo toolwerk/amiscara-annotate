@@ -24,7 +24,7 @@ const DEVICE_ENTRY_FORMAT: u32 = 1;
 
 /// Lines more than this far ahead of the wall clock are not taken over by the clock
 /// (data concept, section 6.2: they would be quarantined anyway).
-const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// How often one append takes a new device id before it gives up. A new id never has a
 /// log yet, so a second round only happens with a shell that reports wrong content.

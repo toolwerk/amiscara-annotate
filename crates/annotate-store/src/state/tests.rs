@@ -599,7 +599,7 @@ fn a_long_log_is_read_in_blocks() {
     let path = log_path(device(2), &month_of(NOV));
     let folder = Folder::new("state-blocks");
     let mut state = open(&folder);
-    let mut pass = Refresh::default();
+    let mut pass = Refresh::new(None, u64::MAX);
     assert!(!state.refresh_step(&files, &mut pass).expect("first"));
     assert_eq!(pass.result.lines, BLOCK_LINES);
     let after_first = positions(&state);
@@ -872,4 +872,26 @@ fn a_closed_piece_in_the_own_log_is_passed_over() {
             .lines,
         1
     );
+}
+
+#[test]
+fn a_log_that_cannot_be_read_does_not_stop_the_others() {
+    let files = library();
+    let path = log_path(device(1), &month_of(NOV));
+    files.with(|fake| {
+        fake.read_errors
+            .insert(path.clone(), FileError::Io("gesperrt".into()))
+    });
+    let folder = Folder::new("state-unreadable");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None).expect("refresh");
+    assert_eq!(refreshed.lines, 9);
+    assert_eq!(
+        refreshed.unreadable,
+        vec![(path.clone(), FileError::Io("gesperrt".into()))]
+    );
+
+    files.with(|fake| fake.read_errors.clear());
+    let refreshed = state.refresh(&files, None).expect("again");
+    assert_eq!((refreshed.lines, refreshed.unreadable.len()), (8, 0));
 }

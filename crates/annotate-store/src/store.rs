@@ -16,7 +16,7 @@ use crate::clock::WallClock;
 use crate::device::DeviceIdentity;
 use crate::files::{FileError, LibraryFiles};
 use crate::library::{LIBRARY_FILE, read_library_id};
-use crate::log::{Appended, Change, LogStore, StoreError, evicted};
+use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted};
 use crate::state::{LocalState, Refresh, Refreshed, TrashEntry};
 
 /// Days an object lies in the trash before every device deletes it for good (data
@@ -117,7 +117,8 @@ impl LibraryStore {
     /// The error of reading the logs, of the local state or of the clock. Deleting for
     /// good stops at its first error, which [`Refreshed::purge_error`] carries.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
-        let mut pass = Refresh::new(self.log.device().ok());
+        let horizon = self.clock.now_ms().saturating_add(MAX_AHEAD_MS);
+        let mut pass = Refresh::new(self.log.device().ok(), horizon);
         while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
         let mut result = pass.result;
         for latest in result.latest.values() {

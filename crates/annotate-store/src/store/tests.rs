@@ -383,19 +383,21 @@ fn reading_takes_over_the_time_of_other_devices() {
     let setup = Setup::new("store-observe");
     let store = setup.open();
     let mut mac = Writer::new(2);
-    let ahead = mac.write(
-        &*setup.files,
+    let name = |text: &str| {
         change(
             Op::Patch,
             ObjectType::Device,
             device(2).to_urn(),
-            Some(object(json!({ "name": "Mac" }))),
-        ),
-        NOV + 3_600_000,
-    );
+            Some(object(json!({ "name": text }))),
+        )
+    };
+    let ahead = mac.write(&*setup.files, name("Mac"), NOV + 3_600_000);
+    // A line two days ahead does not count, and does not hide the one before.
+    mac.write(&*setup.files, name("Mac morgen"), NOV + 2 * DAY);
     store.refresh().expect("refresh");
     let written = store.write(put(annotation(1), None)).expect("write");
     assert!(written.appended.line.hlc > ahead.hlc);
+    assert!(written.appended.line.hlc.millis < NOV + DAY);
 }
 
 #[test]

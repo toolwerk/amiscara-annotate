@@ -68,8 +68,13 @@ pub struct Refreshed {
     /// Lines that changed an object.
     pub changed: usize,
     /// The latest time per device of the lines that follow the format and that the merge
-    /// takes, for the clock of this device.
+    /// takes, for the clock of this device. [`crate::LibraryStore::refresh`] counts only
+    /// times up to 24 hours ahead of the wall clock, so a single line far ahead does not
+    /// hide the other times of its device (data concept, section 6.2).
     pub latest: BTreeMap<DeviceId, Hlc>,
+    /// Logs that could not be read in this pass, with the error. The other logs are read;
+    /// these follow with the next pass.
+    pub unreadable: Vec<(String, FileError)>,
     /// Objects deleted for good because they lay in the trash for 30 days
     /// ([`crate::LibraryStore::refresh`]).
     pub purged: usize,
@@ -105,10 +110,11 @@ impl Chunk {
 }
 
 /// Where a pass over the logs stands between two blocks.
-#[derive(Default)]
 pub(crate) struct Refresh {
     /// This device, whose logs hold no line in transfer.
     own: Option<DeviceId>,
+    /// Latest milliseconds that count for [`Refreshed::latest`].
+    horizon: u64,
     /// Logs still to read; `None` before the listing.
     queue: Option<VecDeque<String>>,
     chunk: Option<Chunk>,
@@ -116,10 +122,13 @@ pub(crate) struct Refresh {
 }
 
 impl Refresh {
-    pub(crate) fn new(own: Option<DeviceId>) -> Self {
+    pub(crate) fn new(own: Option<DeviceId>, horizon: u64) -> Self {
         Self {
             own,
-            ..Self::default()
+            horizon,
+            queue: None,
+            chunk: None,
+            result: Refreshed::default(),
         }
     }
 }
@@ -504,14 +513,15 @@ impl LocalState {
     ///
     /// # Errors
     ///
-    /// The error of the file access or [`StoreError::Cache`]. What was applied before
-    /// stays, with its positions.
+    /// The error of listing the library or [`StoreError::Cache`]. What was applied before
+    /// stays, with its positions. A log that cannot be read is passed over and named in
+    /// [`Refreshed::unreadable`].
     pub fn refresh(
         &mut self,
         files: &dyn LibraryFiles,
         own: Option<DeviceId>,
     ) -> Result<Refreshed, StoreError> {
-        let mut pass = Refresh::new(own);
+        let mut pass = Refresh::new(own, u64::MAX);
         while !self.refresh_step(files, &mut pass)? {}
         Ok(pass.result)
     }
@@ -592,7 +602,10 @@ impl LocalState {
                         evicted.push(path);
                         continue;
                     }
-                    Err(err) => return Err(err.into()),
+                    Err(err) => {
+                        pass.result.unreadable.push((path, err));
+                        continue;
+                    }
                 }
             }
             let Some(chunk) = pass.chunk.as_mut() else {
@@ -633,7 +646,7 @@ impl LocalState {
                 budget -= 1;
                 pass.result.lines += 1;
                 pass.result.changed += usize::from(applied.changed);
-                if applied.accepted {
+                if applied.accepted && line.hlc.millis <= pass.horizon {
                     pass.result
                         .latest
                         .entry(line.hlc.device)
@@ -768,7 +781,7 @@ impl LocalState {
         self.trash_where(doc, None)
     }
 
-    /// Objects of [`TRASH_TYPES`] in the trash since `cutoff_ms` or earlier.
+    /// Annotations, excerpts and cards in the trash since `cutoff_ms` or earlier.
     pub(crate) fn expired(&self, cutoff_ms: u64) -> Result<Vec<TrashEntry>, StoreError> {
         self.trash_where(None, Some(cutoff_ms))
     }
