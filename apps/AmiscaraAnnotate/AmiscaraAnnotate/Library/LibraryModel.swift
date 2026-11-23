@@ -26,8 +26,10 @@ struct CatalogItem: Identifiable, Hashable {
         case single(bookmark: Data)
         /// Favorit oder „Zuletzt“, dessen Datei es in der Bibliothek nicht mehr gibt.
         case missing
-        /// Favorit oder „Zuletzt“ einer Bibliothek, die gerade lädt oder nicht erreichbar ist.
+        /// Favorit oder „Zuletzt“ einer Bibliothek, die nicht erreichbar ist.
         case unavailable
+        /// Favorit oder „Zuletzt“ einer Bibliothek, die gerade eingelesen wird.
+        case loading
     }
 
     let id: String
@@ -36,10 +38,12 @@ struct CatalogItem: Identifiable, Hashable {
     let isFavorite: Bool
     /// Zuletzt auf diesem Gerät geöffnet, ms seit 1970; 0 heißt nie.
     let lastOpenedMs: UInt64
+    /// Bibliothek, an der der Favorit hängt; auch bei „Fehlt“, damit er sich entfernen lässt.
+    var favoriteLibrary: String? = nil
 
     var isMissing: Bool { source == .missing }
     /// Lässt sich nicht öffnen: fehlt oder die Bibliothek ist gerade nicht da.
-    var isOpenable: Bool { source != .missing && source != .unavailable }
+    var isOpenable: Bool { source != .missing && source != .unavailable && source != .loading }
     var libraryID: String? {
         if case .document(let library) = source { return library }
         return nil
@@ -344,7 +348,7 @@ final class LibraryModel {
     }
 
     func setFavorite(_ item: CatalogItem, _ favorite: Bool) {
-        guard let shelf, let library = item.libraryID else { return }
+        guard let shelf, let library = item.libraryID ?? item.favoriteLibrary else { return }
         do {
             try shelf.setFavorite(library: library, path: item.document.path, favorite)
         } catch {
@@ -403,7 +407,9 @@ final class LibraryModel {
 
     /// Bibliothek und Pfad darin, wenn `url` in einer erreichbaren Bibliothek liegt.
     private func place(of url: URL) -> (String, String)? {
-        let file = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        // Wie im Scanner: nur der Ordner wird aufgelöst, ein Symlink behält seinen Pfad.
+        let file = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).pathComponents
         for entry in libraries {
             guard let root = entry.url?.standardizedFileURL.resolvingSymlinksInPath().pathComponents,
                 file.count > root.count, Array(file.prefix(root.count)) == root
@@ -515,15 +521,16 @@ final class LibraryModel {
     /// „Fehlt“ nur bei eingelesener Bibliothek; lädt sie noch oder ist sie nicht erreichbar,
     /// ist die Datei womöglich da.
     private func missingItem(library: String, path: String) -> CatalogItem {
-        let known = entry(library)?.status == .ready
+        let status = entry(library)?.status
         let parts = path.split(separator: "/")
         let document = LibraryDocument(
             path: path, name: Self.displayName(String(parts.last ?? "")),
             folder: parts.dropLast().joined(separator: "/"), size: 0, modifiedMs: 0, isLocal: false)
         return CatalogItem(
-            id: "missing/\(library)/\(path)", source: known ? .missing : .unavailable,
+            id: "missing/\(library)/\(path)", source: status == .ready ? .missing : status == .loading ? .loading : .unavailable,
             document: document,
-            isFavorite: isFavorite(library: library, path: path), lastOpenedMs: 0)
+            isFavorite: isFavorite(library: library, path: path), lastOpenedMs: 0,
+            favoriteLibrary: library)
     }
 
     /// Dateiname ohne `.pdf`.

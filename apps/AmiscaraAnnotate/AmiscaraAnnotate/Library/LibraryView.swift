@@ -232,6 +232,8 @@ struct LibraryView: View {
                         Text("Fehlt").foregroundStyle(.secondary)
                     } else if item.source == .unavailable {
                         Text("Nicht erreichbar").foregroundStyle(.secondary)
+                    } else if item.source == .loading {
+                        ProgressView().controlSize(.small)
                     } else if !item.document.isLocal {
                         Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
                     }
@@ -245,7 +247,7 @@ struct LibraryView: View {
                         .foregroundStyle(item.isFavorite ? Color.yellow : Color.secondary)
                 }
                 .buttonStyle(.borderless)
-                .disabled(item.libraryID == nil)
+                .disabled(item.libraryID == nil && item.favoriteLibrary == nil)
             }
             .width(24)
             TableColumn("Ordner") { (item: CatalogItem) in
@@ -273,6 +275,10 @@ struct LibraryView: View {
     private var sortOrder: Binding<[KeyPathComparator<CatalogItem>]> {
         Binding(
             get: {
+                // „Zuletzt“ steht immer neueste zuerst, der Spaltenkopf zeigt das.
+                if selection == .recent {
+                    return [KeyPathComparator(\CatalogItem.lastOpenedMs, order: .reverse)]
+                }
                 let order: SortOrder = library.sortAscending ? .forward : .reverse
                 switch library.sortKey {
                 case .name: return [KeyPathComparator(\CatalogItem.name, order: order)]
@@ -305,7 +311,7 @@ struct LibraryView: View {
     @ViewBuilder private func itemMenu(_ item: CatalogItem) -> some View {
         Button("Öffnen") { actions.open(item) }
             .disabled(!item.isOpenable)
-        if item.libraryID != nil {
+        if item.libraryID != nil || item.favoriteLibrary != nil {
             Button(item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten") {
                 library.setFavorite(item, !item.isFavorite)
             }
@@ -443,6 +449,7 @@ struct LibraryGridCell: View {
     private var symbol: String {
         if item.isMissing { return "questionmark.folder" }
         if item.source == .unavailable { return "exclamationmark.triangle" }
+        if item.source == .loading { return "hourglass" }
         if !item.document.isLocal { return "icloud.and.arrow.down" }
         return "doc"
     }

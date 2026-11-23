@@ -163,6 +163,8 @@ struct ContentView: View {
             library.message = String(localized: "Die Datei gibt es nicht mehr.")
         case .unavailable:
             library.message = String(localized: "Die Bibliothek ist nicht erreichbar.")
+        case .loading:
+            library.message = String(localized: "Die Bibliothek wird noch eingelesen.")
         case .document:
             guard item.document.isLocal else {
                 library.message = String(localized: "Die Datei liegt noch nicht auf diesem Gerät.")

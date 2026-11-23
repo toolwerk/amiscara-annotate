@@ -9,7 +9,8 @@
 //! Every change is written at once and atomically (temporary file, then rename). If a write
 //! fails, the state in memory stays as it was. A change that touches both files
 //! (removing a library) can leave the first one written when the second fails; opening the
-//! shelf drops favorites and "Recent" of libraries that are gone, so that stays harmless.
+//! shelf drops favorites and "Recent" of libraries that are gone. The library itself is then
+//! gone from disk although the app still shows it with the error, until the next start.
 
 use std::collections::HashMap;
 use std::fmt;
