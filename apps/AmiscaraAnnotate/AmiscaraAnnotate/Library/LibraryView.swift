@@ -74,6 +74,9 @@ struct LibraryView: View {
         .onChange(of: selection, initial: true) { _, new in
             search.selection = new
         }
+        // Eine Hälfte, die ein Dokument zeigt, sucht nicht im Hintergrund weiter.
+        .onAppear { search.resume() }
+        .onDisappear { search.stop() }
         .onChange(of: selection) { _, new in
             library.selection = new
             switch new {
@@ -481,6 +484,10 @@ struct LibraryView: View {
                     search.text = ""
                     return .handled
                 }
+                #if os(macOS)
+                // Escape kann der Feldeditor des Mac abfangen, bevor `onKeyPress` es sieht.
+                .onExitCommand { search.text = "" }
+                #endif
                 .onSubmit { searchFocused = false }
             if !search.text.isEmpty {
                 Button {

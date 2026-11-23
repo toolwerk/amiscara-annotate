@@ -255,6 +255,43 @@ final class LibrarySearchModelTests: XCTestCase {
         index.setProgress(IndexProgress(indexed: 3))
     }
 
+    /// Bei mehreren Bibliotheken fehlt bei Gleichstand an der Grenze kein Dokument: Gekürzt
+    /// wird wie im Index nach Pfad, gezeigt nach Name.
+    func testCutOfSeveralLibrariesFollowsTheIndex() async {
+        let first = source.add("A")
+        let second = source.add("B")
+        // A hat 60 Dokumente mit je einer Seite, der Index liefert die ersten 50 nach Pfad;
+        // zusammen mit „Zwei“ aus B bleiben die ersten 49 davon.
+        first.set((0..<60).map { (path: "a-\(String(format: "%02d", $0)).pdf", pages: [0]) })
+        second.set([(path: "Zwei.pdf", pages: [0, 1])])
+        let model = LibrarySearchModel(source: source)
+        model.selection = .recent
+        model.text = "wort"
+        await eventually("Ergebnis") { model.outcome?.groups.count == 50 }
+        let names = model.outcome?.groups.map(\.name) ?? []
+        XCTAssertEqual(names.first, "Zwei")
+        XCTAssertEqual(names.dropFirst().first, "a-00")
+        XCTAssertEqual(names.last, "a-48")
+        XCTAssertEqual(model.outcome?.documentCount, 61)
+    }
+
+    /// Angehalten sucht das Modell nicht weiter; `resume` sucht wieder.
+    func testStopEndsTheLoopAndResumeSearchesAgain() async {
+        let index = source.add("A")
+        index.setProgress(IndexProgress(indexed: 0, pending: 1, busy: true))
+        let model = LibrarySearchModel(source: source)
+        model.selection = .library("A")
+        model.text = "wort"
+        await eventually("Ergebnis") { model.outcome != nil }
+        model.stop()
+        let searches = index.queries.count
+        try? await Task.sleep(for: .milliseconds(2500))
+        XCTAssertEqual(index.queries.count, searches, "keine Suche nach dem Anhalten")
+        model.resume()
+        await eventually("wieder gesucht") { index.queries.count > searches }
+        index.setProgress(IndexProgress(indexed: 1))
+    }
+
     /// Ein Fehler des Index steht als Meldung da.
     func testFailureIsReported() async {
         let index = source.add("A")

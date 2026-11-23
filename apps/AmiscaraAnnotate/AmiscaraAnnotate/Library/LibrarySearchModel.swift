@@ -208,6 +208,9 @@ final class LibrarySearchModel {
             outcome?.groups.first { $0.id == key }.map { ($0.id, $0.library, $0.hits.path) }
         }
         let limit = limit
+        // Vor dem Lauf gelesen: Endet das Laden während des Laufs, liest der Index die
+        // Dateien danach, und die nächste Suche muss trotzdem kommen.
+        let loading = source.isLoading(libraries)
         task = Task { [weak self] in
             if delay > .zero {
                 try? await Task.sleep(for: delay)
@@ -216,15 +219,30 @@ final class LibrarySearchModel {
             let run = await Task.detached(priority: .userInitiated) {
                 Self.run(query, in: targets, limit: limit, expanded: open)
             }.value
-            guard !Task.isCancelled, let self, generation == self.generation else { return }
-            self.apply(run, limit: limit, several: targets.count > 1)
+            guard !Task.isCancelled, let model = self, generation == model.generation else { return }
+            model.apply(run, limit: limit, several: targets.count > 1)
             // Solange ein Index liest oder Dateien aus iCloud kommen, ändert sich das Ergebnis.
-            if case .success(let found) = run, found.busy || self.source.isLoading(libraries) {
-                try? await Task.sleep(for: Self.refreshInterval)
-                guard !Task.isCancelled, generation == self.generation else { return }
-                self.search(delay: .zero)
-            }
+            guard case .success(let found) = run,
+                found.busy || loading || model.source.isLoading(libraries)
+            else { return }
+            // Während der Pause hält die Schleife das Modell nicht fest.
+            try? await Task.sleep(for: Self.refreshInterval)
+            guard !Task.isCancelled, let model = self, generation == model.generation else { return }
+            model.search(delay: .zero)
         }
+    }
+
+    /// Hält die Suche an, etwa wenn die Ansicht verschwindet; `resume` sucht wieder.
+    func stop() {
+        generation += 1
+        task?.cancel()
+        task = nil
+    }
+
+    /// Sucht wieder, wenn die Ansicht erscheint und Text da ist.
+    func resume() {
+        guard isActive else { return }
+        search(delay: .zero)
     }
 
     /// Ergebnis eines Laufs: je Bibliothek das Ergebnis, die aufgeklappten Dokumente neu
@@ -276,6 +294,15 @@ final class LibrarySearchModel {
             }
         }
         if several {
+            // Abgeschnitten wird wie im Index (Seitenzahl, dann Pfad), damit bei Gleichstand
+            // kein Dokument fehlt, das eine Bibliothek jenseits ihrer Grenze hat; gezeigt
+            // wird nach Seitenzahl, dann Name.
+            groups.sort {
+                $0.hits.pageCount != $1.hits.pageCount
+                    ? $0.hits.pageCount > $1.hits.pageCount
+                    : ($0.hits.path, $0.library) < ($1.hits.path, $1.library)
+            }
+            groups = Array(groups.prefix(limit))
             groups.sort {
                 $0.hits.pageCount != $1.hits.pageCount
                     ? $0.hits.pageCount > $1.hits.pageCount
