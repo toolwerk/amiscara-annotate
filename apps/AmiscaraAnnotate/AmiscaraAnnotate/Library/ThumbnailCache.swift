@@ -192,10 +192,14 @@ final class ThumbnailCache {
 enum AppFolders {
     static let identifier = "net.staude.amiscara.annotate"
 
-    /// Datenordner: Liste der Bibliotheken, Favoriten, „Zuletzt“.
+    /// Datenordner: Liste der Bibliotheken, Favoriten, „Zuletzt“. Mac: `Application
+    /// Support/<Bundle-ID>`, iPad: `Application Support` im Container, wie die Lesestellen.
     static var data: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(identifier, isDirectory: true)
+        #if os(macOS)
+        URL.applicationSupportDirectory.appending(path: identifier, directoryHint: .isDirectory)
+        #else
+        URL.applicationSupportDirectory
+        #endif
     }
 
     /// Cache: Titelseiten.

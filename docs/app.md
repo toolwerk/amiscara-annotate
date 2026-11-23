@@ -150,7 +150,7 @@ Ein Tab oder eine Hälfte ohne Dokument zeigt die Bibliothek (alle teilen ein `L
 
 ### Regal
 
-`annotate_core::shelf` hält im Datenordner der App (`Application Support/net.staude.amiscara.annotate/`) die Bibliotheken (`libraries.json`) und Favoriten und „Zuletzt“ (`shelf.json`), Format im Datenkonzept, Abschnitt 10. Favoriten und „Zuletzt“ hängen am Pfad in der Bibliothek und gelten je Gerät; „Zuletzt“ hält 30 Einträge, ein erneut geöffnetes Dokument ersetzt seinen alten. Jede Änderung schreibt sofort und atomar (temporäre Datei, umbenennen); scheitert das, bleibt der Stand im Speicher wie vorher. Eine kaputte Datei wird zu `<name>.broken-<ms>` und das Regal startet leer, eine Datei einer neueren Version (`v` größer 1) öffnet nicht und wird nicht überschrieben.
+`annotate_core::shelf` hält im Datenordner der App (Mac: `Application Support/net.staude.amiscara.annotate/`, iPad: `Application Support` im Container, wie die Lesestellen) die Bibliotheken (`libraries.json`) und Favoriten und „Zuletzt“ (`shelf.json`), Format im Datenkonzept, Abschnitt 10. Favoriten und „Zuletzt“ hängen am Pfad in der Bibliothek und gelten je Gerät; „Zuletzt“ hält 30 Einträge, ein erneut geöffnetes Dokument ersetzt seinen alten. Jede Änderung schreibt sofort und atomar (temporäre Datei, umbenennen); scheitert das, bleibt der Stand im Speicher wie vorher. Eine kaputte Datei wird zu `<name>.broken-<ms>` und das Regal startet leer, eine Datei einer neueren Version (`v` größer 1) öffnet nicht und wird nicht überschrieben.
 
 ## Grenzen
 
