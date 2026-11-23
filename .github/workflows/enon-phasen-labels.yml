@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   entfernen:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux]
     steps:
       - name: Phasen-Labels entfernen
         env:
