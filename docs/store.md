@@ -138,7 +138,7 @@ Das geschieht einmal je Aufruf. Passt auch der neue Cache nicht oder lässt sich
 7. Eine verschwundene Datei verliert ihre Position, ihre Objekte bleiben.
 8. Lässt sich eine Datei nicht lesen (anderer Fehler als „fehlt“ oder „nicht geladen“), übergeht der Store sie in diesem Durchlauf, liest die übrigen und nennt sie in `Refreshed::unreadable`.
 
-Das Ergebnis `Refreshed` nennt die gelesenen und die ändernden Zeilen, die nicht lesbaren Dateien und die späteste Zeit je Gerät, nur aus Zeilen, die dem Format folgen und die das Zusammenführen annimmt; `LibraryStore` zählt dabei nur Zeiten bis 24 Stunden nach der Wanduhr, damit eine einzelne Zeile weit in der Zukunft die übrigen Zeiten ihres Geräts nicht verdeckt.
+Das Ergebnis `Refreshed` nennt die gelesenen und die ändernden Zeilen, die ausgelagerten und die nicht lesbaren Dateien und die späteste Zeit je Gerät, nur aus Zeilen, die dem Format folgen und die das Zusammenführen annimmt; `LibraryStore` zählt dabei nur Zeiten bis 24 Stunden nach der Wanduhr, damit eine einzelne Zeile weit in der Zukunft die übrigen Zeiten ihres Geräts nicht verdeckt.
 
 ### Anker endgültig gelöschter Annotationen
 
@@ -182,7 +182,7 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 
 ## Papierkorb
 
-`del` legt ein Objekt in den Papierkorb, `restore` holt es zurück (Datenkonzept 6.3). Bei jedem Öffnen und jedem `refresh()` löscht jedes Gerät endgültig (`purge`, in sein eigenes Log), was als Annotation, Auszug oder Karteikarte seit 30 Tagen (`TRASH_DAYS`) im Papierkorb liegt: Zeit des maßgeblichen `del` höchstens jetzt minus 30 Tage. Vor jedem `purge` prüft der Store unter der Sperre, ob das Objekt noch so im Papierkorb liegt. Jedes Gerät tut das, damit die Frist nicht an dem Gerät hängt, das gelöscht hat; schreiben zwei Geräte dasselbe `purge`, gilt das frühere. Beim ersten Fehler hört der Store auf und meldet ihn in `Refreshed::purge_error`; der Rest folgt beim nächsten Durchlauf.
+`del` legt ein Objekt in den Papierkorb, `restore` holt es zurück (Datenkonzept 6.3). Bei jedem Öffnen und jedem `refresh()` löscht jedes Gerät endgültig (`purge`, in sein eigenes Log), was als Annotation, Auszug oder Karteikarte seit 30 Tagen (`TRASH_DAYS`) im Papierkorb liegt: Zeit des maßgeblichen `del` höchstens jetzt minus 30 Tage. Vor jedem `purge` prüft der Store unter der Sperre, ob das Objekt noch so im Papierkorb liegt. Jedes Gerät tut das, damit die Frist nicht an dem Gerät hängt, das gelöscht hat; schreiben zwei Geräte dasselbe `purge`, gilt das frühere. Beim ersten Fehler hört der Store auf und meldet ihn in `Refreshed::purge_error`; der Rest folgt beim nächsten Durchlauf. War in diesem Durchlauf ein Log ausgelagert oder nicht lesbar, löscht der Store nichts endgültig: Darin könnte ein `restore` eines anderen Geräts stehen, und ein `purge` lässt sich nicht zurücknehmen.
 
 ## Pflichten der Hülle
 
@@ -209,6 +209,7 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Der lokale Stand anderer Geräte liest bis vor sie; Quarantäne nach 24 Stunden, Zeilen aus der Zukunft und Konfliktkopien folgen mit #33. Bis dahin hält eine dauerhaft ungültige Zeile das Lesen ihrer Datei an dieser Stelle an.
 - Zeilen anderer Geräte mit einer Zeit weit in der Zukunft wendet der lokale Stand bis #33 an; die Uhr übernimmt sie nicht.
+- Hält das Lesen eines fremden Logs an einer ungültigen Zeile an, leert der Store den Papierkorb trotzdem; ein `restore` hinter dieser Zeile kommt dann womöglich zu spät. Das löst die Quarantäne mit #33, die das Lesen nach 24 Stunden weiterführt.
 - Abgeschlossene Reste übergeht der Store nur in den Logs der aktuellen Kennung. Nach einem Wechsel der Kennung gelten die Logs der alten als fremd: Baut sich der Cache danach neu auf, endet das Lesen dort an einem Rest, bis #33 ihn in Quarantäne nimmt. Schreibt eine Kopie des Geräts mit derselben Kennung (oben), kann eine Zeile in Übertragung als Rest gelten; sie fehlt dann bis zum nächsten Neuaufbau.
 - Eine Logdatei fordert der Store einmal je Prozess an. Lagert das System sie nach dem Laden erneut aus, holt die laufende App sie erst nach einem Neustart wieder; wie oft nachgeladen wird, klärt die Anbindung in der App (#27, M4).
 - Beim Öffnen gilt jeder Fehler beim Prüfen der Tabellen als „passt nicht“: Auch ein vorübergehender Fehler von SQLite baut den Cache neu auf. Das kostet nur Zeit.

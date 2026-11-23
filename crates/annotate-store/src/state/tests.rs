@@ -489,6 +489,7 @@ fn an_evicted_log_is_asked_for_once_and_read_when_it_is_there() {
     let mut state = open(&folder);
     let refreshed = state.refresh(&files, None).expect("refresh");
     assert_eq!(refreshed.lines, 8);
+    assert_eq!(refreshed.evicted, vec![path.clone()]);
     state.refresh(&files, None).expect("again");
     assert_eq!(
         files.with(|fake| fake.downloads.clone()),

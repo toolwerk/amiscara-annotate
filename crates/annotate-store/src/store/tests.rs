@@ -257,6 +257,16 @@ fn the_trash_empties_after_30_days_on_every_device() {
     assert_eq!(store.trash(None).expect("trash").len(), 2);
 
     setup.clock.set(NOV + 30 * DAY);
+    // While a log of another device is evicted, a restore could lie in it: nothing is
+    // deleted for good.
+    let mac_log = log_path(device(2), &month_of(NOV));
+    setup.files.set_state(&mac_log, FileState::NotDownloaded);
+    let refreshed = store.refresh().expect("evicted");
+    assert_eq!(refreshed.evicted, vec![mac_log.clone()]);
+    assert_eq!(refreshed.purged, 0);
+    assert_eq!(store.trash(None).expect("trash").len(), 2);
+    setup.files.set_state(&mac_log, FileState::Local);
+
     let refreshed = store.refresh().expect("after");
     assert_eq!((refreshed.purged, refreshed.purge_error), (2, None));
     assert!(store.trash(None).expect("trash").is_empty());

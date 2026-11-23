@@ -110,7 +110,10 @@ impl LibraryStore {
     /// can be written in between. Then the clock of this device takes over the latest
     /// time of every other device, and every object of the types with a trash that lies
     /// there for [`TRASH_DAYS`] is deleted for good (`purge`). Every device does that,
-    /// so the time limit does not hang on the device that deleted.
+    /// so the time limit does not hang on the device that deleted. Deleting for good
+    /// waits while a log is evicted or cannot be read ([`Refreshed::evicted`],
+    /// [`Refreshed::unreadable`]): a `restore` of another device in it would otherwise be
+    /// overtaken by a `purge` that cannot be taken back.
     ///
     /// # Errors
     ///
@@ -123,6 +126,9 @@ impl LibraryStore {
         let mut result = pass.result;
         for latest in result.latest.values() {
             self.log.observe(latest)?;
+        }
+        if !result.evicted.is_empty() || !result.unreadable.is_empty() {
+            return Ok(result);
         }
         let cutoff = self.clock.now_ms().saturating_sub(TRASH_MS);
         let expired = self.lock()?.expired(cutoff)?;

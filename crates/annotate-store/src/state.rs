@@ -75,6 +75,9 @@ pub struct Refreshed {
     /// Logs that could not be read in this pass, with the error. The other logs are read;
     /// these follow with the next pass.
     pub unreadable: Vec<(String, FileError)>,
+    /// Logs that are not on the device in this pass; their download is asked for, and
+    /// they are read once they are there.
+    pub evicted: Vec<String>,
     /// Objects deleted for good because they lay in the trash for 30 days
     /// ([`crate::LibraryStore::refresh`]).
     pub purged: usize,
@@ -540,7 +543,11 @@ impl LocalState {
 
     /// Lists the logs: those on the device go to the queue, evicted ones are asked for,
     /// positions of logs that are gone are forgotten.
-    fn list(&mut self, files: &dyn LibraryFiles) -> Result<VecDeque<String>, StoreError> {
+    fn list(
+        &mut self,
+        files: &dyn LibraryFiles,
+        evicted: &mut Vec<String>,
+    ) -> Result<VecDeque<String>, StoreError> {
         let mut queue = VecDeque::new();
         let mut present = HashSet::new();
         for entry in files.list()? {
@@ -552,6 +559,7 @@ impl LocalState {
                 queue.push_back(entry.path);
             } else {
                 self.ask(files, &entry.path);
+                evicted.push(entry.path);
             }
         }
         let known: Vec<String> = self
@@ -578,7 +586,7 @@ impl LocalState {
         pass: &mut Refresh,
     ) -> Result<bool, StoreError> {
         if pass.queue.is_none() {
-            pass.queue = Some(self.list(files)?);
+            pass.queue = Some(self.list(files, &mut pass.result.evicted)?);
         }
         let mut evicted = Vec::new();
         let tx = self.conn.transaction().map_err(cache)?;
@@ -665,6 +673,7 @@ impl LocalState {
         tx.commit().map_err(cache)?;
         for path in evicted {
             self.ask(files, &path);
+            pass.result.evicted.push(path);
         }
         Ok(done)
     }
