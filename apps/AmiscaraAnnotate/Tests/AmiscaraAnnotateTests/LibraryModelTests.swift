@@ -389,6 +389,21 @@ final class LibraryModelTests: XCTestCase {
         await eventually("Index freigegeben") { index.removed }
     }
 
+    /// Solange eine Bibliothek eingelesen wird oder Dateien aus iCloud kommen, sucht die
+    /// Suche weiter.
+    func testLoadingWhileScanningAndDownloading() async throws {
+        try put("a.pdf")
+        try put(".b.pdf.icloud")
+        let model = model()
+        let id = try XCTUnwrap(model.addLibrary(root))
+        XCTAssertTrue(model.isLoading([id]), "wird eingelesen")
+        await wait(model, id, for: .ready)
+        XCTAssertFalse(model.isLoading([id]))
+        XCTAssertEqual(model.downloadAll(in: [id]), 1)
+        XCTAssertTrue(model.isLoading([id]), "Datei kommt aus iCloud")
+        XCTAssertFalse(model.isLoading(["andere"]))
+    }
+
     /// Liegt der Ordner nach einer Meldung im Papierkorb, folgt die Bibliothek ihm nicht.
     func testTrashedRootIsUnreachable() async throws {
         // `.Trash` im Benutzerordner, `.Trashes/<uid>` auf externen Volumes.

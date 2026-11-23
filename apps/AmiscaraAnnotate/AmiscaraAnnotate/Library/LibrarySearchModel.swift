@@ -12,15 +12,18 @@ protocol LibrarySearchSource: AnyObject {
     func searchIndex(_ id: String) -> (any LibrarySearchIndex)?
     /// Eintrag des Dokuments, nil, wenn die Bibliothek es nicht (mehr) kennt.
     func item(library: String, path: String) -> CatalogItem?
-    /// Ob in einer der Bibliotheken noch Dateien aus iCloud kommen.
+    /// Ob in einer der Bibliotheken noch Dateien aus iCloud kommen oder sie noch eingelesen
+    /// wird.
     func isLoading(_ libraries: [String]) -> Bool
 }
 
 extension LibraryModel: LibrarySearchSource {
     var libraryIDs: [String] { libraries.map(\.id) }
 
+    /// Dateien kommen aus iCloud, oder die Bibliothek wird noch eingelesen: Dann hat ihr
+    /// Index die Dateien noch nicht und meldet trotzdem, dass er nicht liest.
     func isLoading(_ libraries: [String]) -> Bool {
-        libraries.contains { pending[$0] != nil }
+        libraries.contains { pending[$0] != nil || entry($0)?.status == .loading }
     }
 }
 
