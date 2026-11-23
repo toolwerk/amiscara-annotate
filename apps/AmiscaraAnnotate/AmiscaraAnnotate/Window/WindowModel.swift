@@ -9,8 +9,12 @@ final class WindowModel {
     private(set) var state: WorkspaceState
     /// Modelle der Hälften, angelegt, sobald ihr Tab das erste Mal vorn ist.
     private(set) var models: [UUID: DocumentModel] = [:]
-    /// Meldung zum letzten gescheiterten Öffnen; das bisherige Dokument bleibt.
-    var openError: String?
+    /// Meldung zum letzten gescheiterten Öffnen; das bisherige Dokument bleibt. Solange
+    /// sie steht, wartet die Reihe der PDFs von außen, damit keine Meldung die andere
+    /// verdrängt und keine Abfrage des Passworts neben ihr ansteht.
+    var openError: String? {
+        didSet { if openError == nil { resumeOpenQueue() } }
+    }
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
 
@@ -153,7 +157,8 @@ final class WindowModel {
 
     /// PDF von außen: öffnet wie „Öffnen…“, mehrere der Reihe nach. Ein neues Dokument,
     /// das noch keinen Tab hat (etwa ein geschütztes vor und während der Prüfung seines
-    /// Passworts), hält die Reihe an; sonst schlösse das nächste Öffnen es.
+    /// Passworts), hält die Reihe an, sonst schlösse das nächste Öffnen es; ebenso eine
+    /// Meldung, bis der Nutzer sie bestätigt.
     func openExternal(_ url: URL) {
         guard url.isFileURL, !closed else { return }
         openQueue.append(url)
@@ -167,10 +172,10 @@ final class WindowModel {
         Task { await drainOpenQueue() }
     }
 
-    /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt oder ein
-    /// neues Dokument noch keinen Tab hat.
+    /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt, ein neues
+    /// Dokument noch keinen Tab hat oder eine Meldung steht.
     private func drainOpenQueue() async {
-        while !closed, !openQueue.isEmpty, pendingOpen == nil {
+        while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil {
             await open(openQueue.removeFirst())
         }
         draining = false

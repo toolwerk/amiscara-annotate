@@ -351,10 +351,62 @@ final class WindowModelTests: XCTestCase {
 
         await opener.fail("b.pdf")
         window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.openError != nil }
+        XCTAssertNil(window.passwordModel)
+        XCTAssertEqual(names(window), ["a.pdf"])
+
+        window.openError = nil
         await eventually { window.state.tabs.count == 2 }
         XCTAssertEqual(names(window), ["a.pdf", "c.pdf"])
-        XCTAssertNotNil(window.openError)
-        XCTAssertNil(window.passwordModel)
+    }
+
+    /// Scheitert ein PDF der Reihe, wartet die Reihe, bis der Nutzer die Meldung
+    /// bestätigt, und geht dann ohne das PDF weiter.
+    func testOpenExternalWaitsForConfirmedError() async {
+        await opener.fail("b.pdf")
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        window.openExternal(url("c.pdf"))
+        await eventually { window.openError != nil }
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(names(window), ["a.pdf"])
+        let before = await opener.opened
+        XCTAssertEqual(before, ["a.pdf", "b.pdf"])
+
+        window.openError = nil
+        await eventually { window.state.tabs.count == 2 }
+        XCTAssertEqual(names(window), ["a.pdf", "c.pdf"])
+    }
+
+    /// Ein PDF von außen wartet, bis „Öffnen…“ fertig ist, statt es zu schließen.
+    func testOpenExternalWaitsForOpenDialog() async {
+        await opener.hold()
+        let window = window()
+        let opening = Task { await window.open(url("a.pdf")) }
+        await opener.waitForHeld()
+        window.openExternal(url("b.pdf"))
+        for _ in 0..<5 { await Task.yield() }
+        await opener.release()
+        await opening.value
+        await eventually { window.state.tabs.count == 2 }
+        XCTAssertEqual(names(window), ["a.pdf", "b.pdf"])
+    }
+
+    /// Schließt das Fenster, verfällt die Reihe; danach öffnet nichts mehr.
+    func testCloseDropsOpenQueue() async {
+        await opener.hold()
+        let window = window()
+        window.openExternal(url("a.pdf"))
+        window.openExternal(url("b.pdf"))
+        await opener.waitForHeld()
+        window.close()
+        await opener.release()
+        window.openExternal(url("c.pdf"))
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let opened = await opener.opened
+        XCTAssertEqual(opened, ["a.pdf"])
+        XCTAssertTrue(window.models.isEmpty)
     }
 
     /// Eine Adresse, die keine Datei ist, öffnet nichts.
