@@ -413,22 +413,26 @@ final class DocumentModel {
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
         highlight = nil
         if let target {
-            // Treffer der Suche: seine Seite statt der Lesestelle, knapp über dem Treffer;
-            // Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
+            // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
+            // Leserichtung; Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
             let start = min(max(target.page, 0), max(document.pageSizes.count - 1, 0))
-            let height = document.pageSizes.indices.contains(start) ? document.pageSizes[start].height : 0
-            var offset: CGFloat = 0
-            if let first = rects.first, height > 0 {
-                let value = (first.minY - Self.hitMargin) / height
-                offset = value.isFinite ? min(max(value, 0), 1) : 0
-            }
-            position = (start, offset)
-            currentPage = start
             if let stored {
                 self.settings = stored.settings
             } else {
                 self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
             }
+            // Die Stelle misst entlang der Achse der Ansicht wie die Lesestelle: senkrecht die
+            // Oberkante in Höhen, fortlaufend horizontal die linke Kante in Breiten der Seite.
+            let horizontal = self.settings.mode.axis == .horizontal
+            let size = document.pageSizes.indices.contains(start) ? document.pageSizes[start] : .zero
+            let length = horizontal ? size.width : size.height
+            var offset: CGFloat = 0
+            if let first = rects.first, length > 0 {
+                let value = ((horizontal ? first.minX : first.minY) - Self.hitMargin) / length
+                offset = value.isFinite ? min(max(value, 0), 1) : 0
+            }
+            position = (start, offset)
+            currentPage = start
             if !rects.isEmpty, start == target.page { highlight = PageHighlight(page: start, rects: rects) }
         } else if settings == nil, let stored {
             // Neu gewählte Datei: die gemerkte Lesestelle samt Ansicht und Zoom.

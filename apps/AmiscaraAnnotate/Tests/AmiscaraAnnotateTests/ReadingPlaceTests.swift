@@ -141,6 +141,31 @@ final class DocumentModelReadingTests: XCTestCase {
             model.highlight, PageHighlight(page: 4, rects: [CGRect(x: 102, y: 396, width: 50, height: 12)]))
     }
 
+    /// Fortlaufend horizontal misst die Stelle entlang der Leserichtung: 24 Punkte links
+    /// vom Treffer, in Breiten der Seite; die Lesestelle dieser Ansicht bleibt gültig.
+    func testSearchTargetInHorizontalViewUsesTheLeftEdge() async {
+        let store = MemoryReadingStore()
+        let path = file.standardizedFileURL.path
+        let stored = ViewSettings(mode: .continuousHorizontal, coverAlone: false, zoom: .fitPage)
+        store.save(ReadingPlace(page: 1, offset: 0.3, settings: stored), for: path, wait: true)
+
+        let model = model(store)
+        await model.open(file, target: SearchTarget(page: 6, charStart: 8, charCount: 3))
+        XCTAssertEqual(model.currentPage, 6)
+        XCTAssertEqual(model.settings, stored)
+        // Linke Kante 72 + 8 * 10 = 152, minus 24 Punkte, in Breiten der Seite (612).
+        XCTAssertEqual(model.start?.page, 6)
+        XCTAssertEqual(model.start?.offset ?? -1, (152 - DocumentModel.hitMargin) / 612, accuracy: 0.0001)
+        XCTAssertEqual(
+            model.highlight, PageHighlight(page: 6, rects: [CGRect(x: 152, y: 396, width: 30, height: 12)]))
+
+        // Die gemeldete Stelle wird mit der horizontalen Ansicht gemerkt.
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        model.positionChanged(page: 6, offset: 0.2, from: document)
+        model.close()
+        XCTAssertEqual(store.position(for: path), ReadingPlace(page: 6, offset: 0.2, settings: stored))
+    }
+
     /// Ohne Lesestelle öffnet ein Treffer in der Ansicht der Hälfte mit ihrem Standardzoom.
     func testSearchTargetWithoutStoredPlaceKeepsTheView() async {
         let model = DocumentModel(
