@@ -261,6 +261,28 @@ fn higher_priority_overtakes_waiting_lower_ones() {
 }
 
 #[test]
+fn open_and_page_count_take_the_given_priority() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let blocker = hold(&worker, &probe, doc);
+
+    let background_open = worker.open_bytes_with(Vec::new(), None, Priority::Background);
+    let background_count = worker.page_count_with(doc, Priority::Background);
+    let thumbnail = worker.page_text(doc, 2, Priority::Thumbnail);
+    let visible_open = worker.open_bytes(Vec::new(), None);
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    visible_open.wait().expect("visible open");
+    thumbnail.wait().expect("thumbnail");
+    background_open.wait().expect("background open");
+    background_count.wait().expect("background count");
+
+    // The first call is the open of `doc`, the second the blocker.
+    let calls: Vec<_> = probe.calls().into_iter().skip(2).collect();
+    assert_eq!(calls, ["open", "text:2", "open", "count"]);
+}
+
+#[test]
 fn close_runs_before_waiting_jobs_and_cancels_its_own() {
     let (worker, probe) = start();
     let doc = open(&worker);
