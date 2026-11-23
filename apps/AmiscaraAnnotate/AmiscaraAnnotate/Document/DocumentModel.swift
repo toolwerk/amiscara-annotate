@@ -68,6 +68,9 @@ final class DocumentModel {
     /// Ein Dokument ist jetzt offen (auch nach der Abfrage des Passworts); das Fenster
     /// übernimmt damit die Datei.
     @ObservationIgnored var onShow: () -> Void = {}
+    /// Das Öffnen mit dem eingegebenen Passwort ist an etwas anderem als dem Passwort
+    /// gescheitert; die Meldung steht in `openError`.
+    @ObservationIgnored var onPasswordOpenFailed: () -> Void = {}
     @ObservationIgnored private let session: (any DocumentOpener)?
     /// Datei mit Security-Scoped-Zugriff: PDFium liest beim Rendern nach, der Zugriff
     /// bleibt deshalb, bis ein anderes Dokument kommt oder das Fenster schließt.
@@ -353,6 +356,7 @@ final class DocumentModel {
             file.release()
             guard file.attempt == opening else { return }
             openError = Self.message(for: error)
+            onPasswordOpenFailed()
         }
     }
 

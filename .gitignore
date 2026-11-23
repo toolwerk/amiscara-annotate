@@ -4,6 +4,8 @@ target/
 node_modules/
 *.xcodeproj/
 Generated/
+# Erzeugt von xcodegen aus project.yml
+/apps/AmiscaraAnnotate/AmiscaraAnnotate/Info.plist
 .tbd/
 /.worktrees/
 editor/dist/
