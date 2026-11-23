@@ -21,6 +21,10 @@ use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFile
 /// Format version of the device entry `devices/<device>.json`.
 const DEVICE_ENTRY_FORMAT: u32 = 1;
 
+/// Lines more than this far ahead of the wall clock are not taken over by the clock
+/// (data concept, section 6.2: they would be quarantined anyway).
+const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// How often one append takes a new device id before it gives up. A new id never has a
 /// log yet, so a second round only happens with a shell that reports wrong content.
 const MAX_RENEWALS: usize = 3;
@@ -176,14 +180,16 @@ enum Lines {
     Empty,
     /// All valid lines are from this device without a gap: the last `seq` and the latest time.
     Own { seq: u64, latest: Hlc },
-    /// A gap, a doubled number or a line of another device; the latest time of all lines.
-    Foreign { latest: Hlc },
+    /// A gap, a doubled number or a line of another device; the latest time of the lines
+    /// up to the horizon, `None` if every line lies beyond it.
+    Foreign { latest: Option<Hlc> },
 }
 
 /// Checks the valid lines of `bytes`; invalid ones (a half line, a broken checksum) are
-/// passed over.
-fn check_lines(bytes: &[u8], device: DeviceId) -> Lines {
+/// passed over. Of foreign lines only times up to `horizon` count.
+fn check_lines(bytes: &[u8], device: DeviceId, horizon: u64) -> Lines {
     let mut last: Option<(u64, Hlc)> = None;
+    let mut near: Option<Hlc> = None;
     let mut foreign = false;
     for raw in bytes.split(|byte| *byte == b'\n') {
         let Some(line) = std::str::from_utf8(raw)
@@ -196,12 +202,15 @@ fn check_lines(bytes: &[u8], device: DeviceId) -> Lines {
         if !follows || line.hlc.device != device {
             foreign = true;
         }
+        if line.hlc.millis <= horizon {
+            near = near.max(Some(line.hlc));
+        }
         let latest = last.map_or(line.hlc, |(_, latest)| latest.max(line.hlc));
         last = Some((line.seq, latest));
     }
     match last {
         None => Lines::Empty,
-        Some((_, latest)) if foreign => Lines::Foreign { latest },
+        Some(_) if foreign => Lines::Foreign { latest: near },
         Some((seq, latest)) => Lines::Own { seq, latest },
     }
 }
@@ -247,14 +256,14 @@ enum Scan {
         last: Option<(u64, Hlc)>,
     },
     Foreign {
-        latest: Hlc,
+        latest: Option<Hlc>,
     },
 }
 
 /// Reads the own log files of `device`, newest first, until one has a valid line. The
 /// newest gets a line end if it stops in the middle of a line, but only once the files
 /// count as the device's own: a log that turns out foreign is not written to.
-fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreError> {
+fn scan_own(files: &dyn LibraryFiles, device: DeviceId, now: u64) -> Result<Scan, StoreError> {
     let prefix = format!("{LOG_FOLDER}{device}/");
     let mut own: Vec<((u64, u64), String, FileState)> = files
         .list()?
@@ -288,7 +297,7 @@ fn scan_own(files: &dyn LibraryFiles, device: DeviceId) -> Result<Scan, StoreErr
                 len: bytes.len() as u64 + u64::from(open_end),
             });
         }
-        match check_lines(&bytes, device) {
+        match check_lines(&bytes, device, now.saturating_add(MAX_AHEAD_MS)) {
             Lines::Empty => {}
             Lines::Own { seq, latest } => {
                 close(files, newest.as_ref(), open_end)?;
@@ -350,7 +359,7 @@ impl LogStore {
         let now = clock.now_ms();
         let device = identity.id();
         write_device_entry(&*files, device, now)?;
-        let state = match scan_own(&*files, device)? {
+        let state = match scan_own(&*files, device, now)? {
             Scan::Own { file, last } => {
                 let mut state = State::fresh(device);
                 state.file = file;
@@ -364,7 +373,11 @@ impl LogStore {
                 let renewed = identity.renew(device)?;
                 write_device_entry(&*files, renewed, now)?;
                 let mut state = State::fresh(renewed);
-                state.clock.observe(&latest, now)?;
+                // The new id orders after the lines found, unless a clock set ahead wrote
+                // them: those would carry every later line of this device into the future.
+                if let Some(latest) = latest {
+                    state.clock.observe(&latest, now)?;
+                }
                 state
             }
         };

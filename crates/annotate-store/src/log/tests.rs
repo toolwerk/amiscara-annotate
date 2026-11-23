@@ -438,6 +438,25 @@ fn an_evicted_month_before_does_not_hold_up_a_new_month() {
 }
 
 #[test]
+fn foreign_lines_far_ahead_do_not_carry_the_clock_into_the_future() {
+    let setup = Setup::new("foreign-future");
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    // Another device under this id with a clock set two days ahead, one line an hour ahead.
+    let content = format!(
+        "{}\n{}\n",
+        line_text(1, NOV + HOUR, 0, old),
+        line_text(1, NOV + 2 * DAY, 0, other_device()),
+    );
+    setup.files.put(&path, content.as_bytes());
+    let store = setup.open();
+    assert_ne!(setup.device(), old);
+    let appended = store.append(change()).expect("append");
+    assert_eq!(appended.line.hlc.millis, NOV + HOUR);
+    assert_eq!(appended.path, log_path(setup.device(), "2026-11"));
+}
+
+#[test]
 fn foreign_bytes_before_a_write_renew_the_id() {
     let setup = Setup::new("foreign-append");
     let store = setup.open();
