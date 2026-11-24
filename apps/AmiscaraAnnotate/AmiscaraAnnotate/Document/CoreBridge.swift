@@ -327,7 +327,7 @@ final class CoreReadingStore: ReadingPlaceStore {
     }
 
     /// Mac: `Application Support/<Bundle-ID>`, iPad: `Application Support` im Container.
-    private static var dataFolder: URL {
+    static var dataFolder: URL {
         #if os(macOS)
         URL.applicationSupportDirectory.appending(
             path: Bundle.main.bundleIdentifier ?? "net.staude.amiscara.annotate", directoryHint: .isDirectory)
@@ -951,6 +951,135 @@ final class CoreMarkupDocument: MarkupDocumentRef {
     }
 }
 
+/// Breiten und Favoriten der Werkzeuge in `settings.toml` im Datenordner (docs/datenkonzept.md,
+/// Abschnitt 10), eine Ablage für die ganze App. Schreibt nacheinander außerhalb des Main
+/// Actors wie `CoreReadingStore`; ein Fehler steht nur im Log.
+final class CoreToolStore: ToolSettingsStore {
+    static let shared = CoreToolStore()
+    static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "tools")
+
+    private let store: AnnotateToolStore
+    private let queue = DispatchQueue(label: "net.staude.amiscara.annotate.tools", qos: .utility)
+
+    private init() {
+        store = AnnotateToolStore(dataFolder: CoreReadingStore.dataFolder.path)
+        #if os(macOS)
+        let queue = queue
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in queue.sync {} }
+        #endif
+    }
+
+    func load() -> (weights: [ToolChoice: LineWeight], presets: [ToolPreset]) {
+        let store = store
+        let settings = queue.sync { store.settings() }
+        var weights: [ToolChoice: LineWeight] = [:]
+        for entry in settings.widths { weights[Self.choice(entry.tool)] = Self.weight(entry.width) }
+        let presets = settings.favorites.map {
+            ToolPreset(tool: Self.choice($0.tool), color: $0.color, weight: Self.weight($0.width))
+        }
+        return (weights, presets)
+    }
+
+    func setWeight(_ weight: LineWeight, for tool: ToolChoice) {
+        let store = store
+        let kind = Self.kind(tool)
+        let width = Self.width(weight)
+        queue.async {
+            do {
+                try store.setWidth(tool: kind, width: width)
+            } catch {
+                Self.logger.error("Breite nicht gespeichert: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    func setPresets(_ presets: [ToolPreset]) {
+        let store = store
+        let favorites = presets.map {
+            ToolFavorite(tool: Self.kind($0.tool), color: $0.color, width: Self.width($0.weight))
+        }
+        queue.async {
+            do {
+                try store.setFavorites(favorites: favorites)
+            } catch {
+                Self.logger.error("Favoriten nicht gespeichert: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    private static func kind(_ tool: ToolChoice) -> ToolKind {
+        switch tool {
+        case .pen: .pen
+        case .marker: .marker
+        case .fountain: .fountain
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .rect: .rect
+        case .ellipse: .ellipse
+        case .line: .line
+        case .arrow: .arrow
+        case .note: .note
+        case .textbox: .textbox
+        }
+    }
+
+    private static func choice(_ kind: ToolKind) -> ToolChoice {
+        switch kind {
+        case .pen: .pen
+        case .marker: .marker
+        case .fountain: .fountain
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .rect: .rect
+        case .ellipse: .ellipse
+        case .line: .line
+        case .arrow: .arrow
+        case .note: .note
+        case .textbox: .textbox
+        }
+    }
+
+    private static func width(_ weight: LineWeight) -> ToolWidth {
+        switch weight {
+        case .thin: .thin
+        case .medium: .medium
+        case .thick: .thick
+        }
+    }
+
+    private static func weight(_ width: ToolWidth) -> LineWeight {
+        switch width {
+        case .thin: .thin
+        case .medium: .medium
+        case .thick: .thick
+        }
+    }
+}
+
+extension ToolBox {
+    /// Der Werkzeugkasten der App, mit `settings.toml` im Datenordner.
+    static let shared = ToolBox(store: CoreToolStore.shared)
+}
+
+/// Ein Schritt zum Zurücknehmen aus dem Kern.
+final class CoreUndoStep: MarkupUndoStep {
+    fileprivate let step: AnnotateUndoStep
+
+    fileprivate init(_ step: AnnotateUndoStep) {
+        self.step = step
+    }
+
+    fileprivate static func wrap(_ step: AnnotateUndoStep?) -> CoreUndoStep? {
+        step.map(CoreUndoStep.init)
+    }
+}
+
 /// Die Markierungen einer Bibliothek aus dem Kern. Jeder Aufruf läuft außerhalb des Main
 /// Actors; der Kern sperrt selbst.
 final class CoreMarkupStore: MarkupStore {
@@ -1009,7 +1138,7 @@ final class CoreMarkupStore: MarkupStore {
     func create(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
         type: MarkupType, color: String
-    ) async throws(MarkupFailure) -> MarkupItem {
+    ) async throws(MarkupFailure) -> NewMarkup {
         guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0,
             range.lowerBound >= 0
         else { throw .notMarkable }
@@ -1022,12 +1151,16 @@ final class CoreMarkupStore: MarkupStore {
                 start: UInt32(clamping: range.lowerBound), end: UInt32(clamping: range.upperBound), kind: kind,
                 color: color)
         }
-        return Self.item(created.markup)
+        return Self.new(created)
     }
 
-    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) {
+    private static func new(_ created: CreatedMarkup) -> NewMarkup {
+        NewMarkup(item: item(created.markup), undo: CoreUndoStep.wrap(created.undo))
+    }
+
+    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
         let kind = Self.kind(type)
-        _ = try await run { try $0.setStyle(id: id, kind: kind, color: color) }
+        return CoreUndoStep.wrap(try await run { try $0.setStyle(id: id, kind: kind, color: color) }.undo)
     }
 
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
@@ -1043,14 +1176,29 @@ final class CoreMarkupStore: MarkupStore {
         annotator.checkDevice()
     }
 
-    func delete(_ id: String) async throws(MarkupFailure) {
-        _ = try await run { try $0.delete(id: id) }
+    func delete(_ id: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        CoreUndoStep.wrap(try await run { try $0.delete(id: id) }.undo)
+    }
+
+    func deleteAll(_ ids: [String]) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        CoreUndoStep.wrap(try await run { try $0.deleteMany(ids: ids) }.undo)
+    }
+
+    func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult {
+        guard let core = (step as? CoreUndoStep)?.step else { return .outdated }
+        let applied = try await run { try $0.applyUndo(step: core) }
+        return applied.outdated ? .outdated : .done(redo: CoreUndoStep.wrap(applied.redo))
+    }
+
+    func setWidth(_ id: String, width: CGFloat) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        let points = Double(width)
+        return CoreUndoStep.wrap(try await run { try $0.setWidth(id: id, width: points) }.undo)
     }
 
     func createShape(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
-        geometry: ShapeGeometry, color: String, text: String?
-    ) async throws(MarkupFailure) -> MarkupItem {
+        geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?
+    ) async throws(MarkupFailure) -> NewMarkup {
         guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0 else {
             throw .notMarkable
         }
@@ -1058,19 +1206,22 @@ final class CoreMarkupStore: MarkupStore {
         let opened = document.document
         let kind = Self.kind(type)
         let shape = Self.core(geometry)
+        let points = width.map { Double($0) }
         let created = try await run {
             try $0.createShape(
                 handle: handle, document: opened, page: UInt32(clamping: page), kind: kind, geometry: shape,
-                color: color, text: text)
+                color: color, text: text, width: points)
         }
-        return Self.item(created.markup)
+        return Self.new(created)
     }
 
-    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure) {
+    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
+    {
         guard let document = document as? CoreDocument else { throw .notMarkable }
         let opened = document.document
         let shape = Self.core(geometry)
-        _ = try await run { try $0.setGeometry(id: id, document: opened, geometry: shape) }
+        return CoreUndoStep.wrap(try await run { try $0.setGeometry(id: id, document: opened, geometry: shape) }.undo)
     }
 
     func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
@@ -1095,7 +1246,7 @@ final class CoreMarkupStore: MarkupStore {
     func createInk(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
         strokes: [InkStroke]
-    ) async throws(MarkupFailure) -> MarkupItem {
+    ) async throws(MarkupFailure) -> NewMarkup {
         guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0 else {
             throw .notMarkable
         }
@@ -1107,20 +1258,22 @@ final class CoreMarkupStore: MarkupStore {
             try $0.createInk(
                 handle: handle, document: opened, page: UInt32(clamping: page), tool: core, color: color, strokes: lines)
         }
-        return Self.item(created.markup)
+        return Self.new(created)
     }
 
-    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure) {
+    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
+    {
         guard let document = document as? CoreDocument else { throw .notMarkable }
         let opened = document.document
         let dx = Float(delta.width)
         let dy = Float(delta.height)
-        _ = try await run { try $0.moveInk(id: id, document: opened, dx: dx, dy: dy) }
+        return CoreUndoStep.wrap(try await run { try $0.moveInk(id: id, document: opened, dx: dx, dy: dy) }.undo)
     }
 
-    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) {
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
         let core = Self.core(tool)
-        _ = try await run { try $0.setInkTool(id: id, tool: core) }
+        return CoreUndoStep.wrap(try await run { try $0.setInkTool(id: id, tool: core) }.undo)
     }
 
     func colors() async -> [MarkupColor] {

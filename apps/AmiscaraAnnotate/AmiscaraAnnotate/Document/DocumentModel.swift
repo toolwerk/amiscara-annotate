@@ -127,10 +127,11 @@ final class DocumentModel {
         settings: ViewSettings = ViewSettings(),
         passwordStore: any PasswordStore = KeychainPasswordStore(),
         readingStore: (any ReadingPlaceStore)? = nil,
-        markupLibraries: (any MarkupLibraries)? = nil
+        markupLibraries: (any MarkupLibraries)? = nil,
+        toolBox: ToolBox? = nil
     ) {
         self.settings = settings
-        markups = MarkupModel(libraries: markupLibraries)
+        markups = MarkupModel(libraries: markupLibraries, toolBox: toolBox ?? ToolBox(store: nil))
         self.passwordStore = passwordStore
         self.readingStore = readingStore
         let queue = TileRenderQueue()

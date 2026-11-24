@@ -661,10 +661,85 @@
     "Freihand" : {
 
     },
-    "Freihand beenden" : {
+    "Freihand: Stift, Marker, Füller" : {
 
     },
-    "Freihand: Stift, Marker, Füller" : {
+    "Anlegen" : {
+
+    },
+    "Art ändern" : {
+
+    },
+    "Auswahl" : {
+
+    },
+    "Breite" : {
+
+    },
+    "Breite ändern" : {
+
+    },
+    "Das hat ein anderes Gerät inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen." : {
+
+    },
+    "Farbe ändern" : {
+
+    },
+    "Favorit entfernen" : {
+
+    },
+    "Favoriten: Werkzeug, Farbe und Breite" : {
+
+    },
+    "Fein" : {
+
+    },
+    "Größe ändern" : {
+
+    },
+    "Hand" : {
+
+    },
+    "Kräftig" : {
+
+    },
+    "Mittel" : {
+
+    },
+    "Radieren" : {
+
+    },
+    "Radierer" : {
+
+    },
+    "Stiftart ändern" : {
+
+    },
+    "Verschieben" : {
+
+    },
+    "Wellenlinie" : {
+
+    },
+    "Werkzeug als Favorit sichern" : {
+
+    },
+    "Werkzeuge einklappen" : {
+
+    },
+    "Werkzeuge zeigen" : {
+
+    },
+    "Widerrufen" : {
+
+    },
+    "Widerrufen (⌘Z)" : {
+
+    },
+    "Wiederholen" : {
+
+    },
+    "Wiederholen (⇧⌘Z)" : {
 
     }
   },

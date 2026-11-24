@@ -112,7 +112,8 @@ targets:
     # Dateibeobachter, das Modell der Bibliothek, die Suche darin und die Titelseiten
     # (Regal, Katalog, Index und Rendern als Attrappen), dazu Markierungen, Auswahl und
     # Notiz mit einem Store als Attrappe, das Anhängen an Dateien der Bibliothek und der
-    # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern.
+    # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern, dazu
+    # Rückgängig mit echtem UndoManager und der Werkzeugkasten mit einer Ablage als Attrappe.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -143,6 +144,8 @@ targets:
       - path: AmiscaraAnnotate/Library/BackupExclusion.swift
       - path: AmiscaraAnnotate/Document/MarkupTypes.swift
       - path: AmiscaraAnnotate/Document/MarkupModel.swift
+      - path: AmiscaraAnnotate/Document/MarkupUndo.swift
+      - path: AmiscaraAnnotate/Document/ToolBox.swift
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
       - path: AmiscaraAnnotate/TileView/InkImageCache.swift
       - path: AmiscaraAnnotate/Document/InkCodec.swift

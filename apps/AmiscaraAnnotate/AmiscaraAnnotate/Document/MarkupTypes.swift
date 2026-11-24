@@ -9,7 +9,7 @@ enum MarkupType: Equatable, Hashable, Sendable {
     case highlight
     case underline
     case strikeout
-    /// Wellenlinie, aus anderen Programmen; die App bietet sie nicht zur Wahl an.
+    /// Wellenlinie unter dem Text.
     case squiggly
     /// Pop-up-Notiz an einer Stelle.
     case note
@@ -25,8 +25,9 @@ enum MarkupType: Equatable, Hashable, Sendable {
     /// Eine Art einer neueren Version, gezeichnet wie Hervorheben.
     case other(String)
 
-    /// Die Arten zur Wahl im Menü: Hervorheben, Unterstreichen, Durchstreichen.
-    static let choices: [MarkupType] = [.highlight, .underline, .strikeout]
+    /// Die Arten zur Wahl im Menü und in der Werkzeugleiste: Hervorheben, Unterstreichen,
+    /// Durchstreichen, Wellenlinie.
+    static let choices: [MarkupType] = [.highlight, .underline, .strikeout, .squiggly]
 
     /// Die Formen zur Wahl in der Werkzeugleiste.
     static let shapes: [MarkupType] = [.rect, .ellipse, .line, .arrow]
@@ -443,6 +444,25 @@ enum MarkupFailure: Error, Equatable, Sendable {
     }
 }
 
+/// Was eine Änderung zurücknimmt; in der App `CoreUndoStep`, in den Tests eine Attrappe. Der
+/// Kern rechnet den Schritt, der Verlauf ist der des Fensters (docs/app.md, Abschnitt
+/// „Werkzeugleiste, Palette und Rückgängig“).
+protocol MarkupUndoStep: AnyObject, Sendable {}
+
+/// Eine neue Annotation und was sie wieder löscht.
+struct NewMarkup: Sendable {
+    let item: MarkupItem
+    let undo: (any MarkupUndoStep)?
+}
+
+/// Was das Anwenden eines Schritts bewirkt hat.
+enum MarkupUndoResult: Sendable {
+    /// Geschrieben; `redo` nimmt ihn wieder zurück.
+    case done(redo: (any MarkupUndoStep)?)
+    /// Ein anderes Gerät hat die Annotation inzwischen geändert oder gelöscht: nichts geschrieben.
+    case outdated
+}
+
 /// Eine offene Datei, wie die Markierungen sie kennen; in der App `CoreMarkupDocument`.
 protocol MarkupDocumentRef: AnyObject, Sendable {
     var state: MarkupDocumentState { get }
@@ -460,8 +480,11 @@ protocol MarkupStore: AnyObject, Sendable {
     func create(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
         type: MarkupType, color: String
-    ) async throws(MarkupFailure) -> MarkupItem
+    ) async throws(MarkupFailure) -> NewMarkup
+    /// Ändert Art und Farbe; der Schritt nimmt es zurück, wie bei jedem Schreiben unten.
+    @discardableResult
     func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
     /// Setzt die Notiz (leer entfernt sie) und verwirft die anderen Fassungen `dropping`.
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure)
     /// Wie `setNote`, aber im Thread des Aufrufers und erst zurück, wenn die Notiz im Log
@@ -469,12 +492,18 @@ protocol MarkupStore: AnyObject, Sendable {
     func setNoteNow(_ id: String, text: String?)
     /// Legt eine Notiz, ein Textfeld oder eine Form an `geometry` der Seite `page` an; Notiz
     /// und Textfeld brauchen einen Text (docs/app.md, Abschnitt „Notizen, Textfelder und Formen“).
+    /// `width` ist die Linienbreite einer Form in PDF-Punkten, ohne 2.
     func createShape(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
-        geometry: ShapeGeometry, color: String, text: String?
-    ) async throws(MarkupFailure) -> MarkupItem
+        geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?
+    ) async throws(MarkupFailure) -> NewMarkup
     /// Verschiebt eine Notiz, ein Textfeld oder eine Form oder ändert ihre Größe.
+    @discardableResult
     func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
+    /// Gibt einer Form mit Linie die Breite `width` in PDF-Punkten.
+    @discardableResult
+    func setWidth(_ id: String, width: CGFloat) async throws(MarkupFailure) -> (any MarkupUndoStep)?
     /// Setzt den Text eines Textfelds (nicht leer) und, wenn angegeben, seine Lage.
     func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
         async throws(MarkupFailure)
@@ -484,12 +513,22 @@ protocol MarkupStore: AnyObject, Sendable {
     func createInk(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
         strokes: [InkStroke]
-    ) async throws(MarkupFailure) -> MarkupItem
+    ) async throws(MarkupFailure) -> NewMarkup
     /// Verschiebt die Freihand `id` um `delta` Punkte der Seite; der Kern hält sie auf der Seite.
+    @discardableResult
     func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
     /// Zeichnet die Freihand `id` mit einer anderen Stiftart.
-    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure)
-    func delete(_ id: String) async throws(MarkupFailure)
+    @discardableResult
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    @discardableResult
+    func delete(_ id: String) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    /// Löscht alle lebenden unter `ids` als einen Schritt (ein Zug des Radierers); nil, wenn
+    /// keine mehr lebte.
+    @discardableResult
+    func deleteAll(_ ids: [String]) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    /// Wendet einen Schritt als neue Änderung im eigenen Log an.
+    func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult
     /// Farben der Bibliothek mit Bedeutung.
     func colors() async -> [MarkupColor]
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
@@ -509,6 +548,8 @@ protocol MarkupLibraries: AnyObject {
     /// Die Markierungen der Bibliothek, eine je Bibliothek. Ohne Begleitordner nil, außer
     /// mit `create`: dann legt die erste Markierung ihn an.
     func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)?
+    /// Ein Rückgängig hat Markierungen geändert: alle offenen Dokumente zeigen sie neu.
+    func markupsChanged()
 }
 
 /// Ein Dokument, in dessen Text sich auswählen lässt; in der App `CoreDocument`.

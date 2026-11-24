@@ -21,7 +21,8 @@ struct ContentView: View {
                     .onAppear {
                         let model = WindowModel(
                             stored: stored, initialTab: initialTab, session: CoreSession.opener,
-                            readingStore: CoreReadingStore.shared, markupLibraries: LibraryModel.shared)
+                            readingStore: CoreReadingStore.shared, markupLibraries: LibraryModel.shared,
+                            toolBox: .shared)
                         let library = LibraryModel.shared
                         model.onOpened = { url in library.noteOpened(file: url) }
                         window = model
@@ -161,6 +162,9 @@ private struct WindowView: View {
             TabStrip(window: window, onClose: closeTab, onDetach: detachTab)
             Divider()
             PaneSplit(window: window, tab: window.activeTab, themes: themes, onImport: showImporter(for:))
+                #if os(iOS)
+                .overlay { ToolPalette(markups: model?.document != nil ? model?.markups : nil) }
+                #endif
         }
         .navigationTitle(title)
         #if os(macOS)
@@ -168,7 +172,11 @@ private struct WindowView: View {
         #else
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if os(macOS)
+        .toolbar(id: "document") { macToolbar }
+        #else
         .toolbar { toolbar }
+        #endif
         .alert(
             Text("„\(window.passwordModel?.passwordPrompt?.fileName ?? "")“ ist geschützt"),
             // Schließen geht nur über die Knöpfe, die die Abfrage selbst beenden.
@@ -309,11 +317,6 @@ private struct WindowView: View {
             }
         }
         #endif
-        if let model, model.document != nil {
-            ToolbarItemGroup(placement: .primaryAction) {
-                AnnotationToolButtons(markups: model.markups)
-            }
-        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 SplitMenuItems(actions: windowActions)
@@ -359,6 +362,131 @@ private struct WindowView: View {
         }
     }
 }
+
+#if os(macOS)
+extension WindowView {
+    /// Markierungen der aktiven Hälfte, nil ohne Dokument.
+    fileprivate var activeMarkups: MarkupModel? {
+        guard let model, model.document != nil else { return nil }
+        return model.markups
+    }
+
+    /// Werkzeugleiste des Mac: über „Symbolleiste anpassen…“ des Systems änderbar (docs/app.md,
+    /// Abschnitt „Werkzeugleiste, Palette und Rückgängig“).
+    @ToolbarContentBuilder fileprivate var macToolbar: some CustomizableToolbarContent {
+        navigationItems
+        markupItems
+        drawingItems
+        trailingItems
+    }
+
+    @ToolbarContentBuilder private var navigationItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "library", placement: .navigation) {
+            Button {
+                window.newTab()
+            } label: {
+                Label("Bibliothek", systemImage: "books.vertical")
+            }
+            .help("Bibliothek in einem neuen Tab")
+        }
+        ToolbarItem(id: "back", placement: .navigation) {
+            Button {
+                model?.goBack()
+            } label: {
+                Label("Zurück", systemImage: "chevron.left")
+            }
+            .help("Zurück (⌘[)")
+            .disabled(!(model?.canGoBack ?? false))
+        }
+        ToolbarItem(id: "forward", placement: .navigation) {
+            Button {
+                model?.goForward()
+            } label: {
+                Label("Vorwärts", systemImage: "chevron.right")
+            }
+            .help("Vorwärts (⌘])")
+            .disabled(!(model?.canGoForward ?? false))
+        }
+    }
+
+    @ToolbarContentBuilder private var markupItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "select") { ToolToggle(markups: activeMarkups, tool: nil) }
+        ToolbarItem(id: "hand") { ToolToggle(markups: activeMarkups, tool: .hand) }
+        ToolbarItem(id: "highlight") { ToolToggle(markups: activeMarkups, tool: .text(.highlight)) }
+        ToolbarItem(id: "underline") { ToolToggle(markups: activeMarkups, tool: .text(.underline)) }
+        ToolbarItem(id: "strikeout") { ToolToggle(markups: activeMarkups, tool: .text(.strikeout)) }
+        ToolbarItem(id: "squiggly") { ToolToggle(markups: activeMarkups, tool: .text(.squiggly)) }
+    }
+
+    @ToolbarContentBuilder private var drawingItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "ink") { InkToolMenu(markups: activeMarkups) }
+        ToolbarItem(id: "shapes") { ShapeToolMenu(markups: activeMarkups) }
+        ToolbarItem(id: "note") { ToolToggle(markups: activeMarkups, tool: .note) }
+        ToolbarItem(id: "textbox") { ToolToggle(markups: activeMarkups, tool: .textbox) }
+        ToolbarItem(id: "eraser") { ToolToggle(markups: activeMarkups, tool: .eraser) }
+        ToolbarItem(id: "colors") {
+            HStack(spacing: 2) { ColorSwatches(markups: activeMarkups) }
+        }
+        ToolbarItem(id: "favorites") {
+            Menu {
+                PresetMenuItems(markups: activeMarkups)
+            } label: {
+                Label("Favoriten", systemImage: "star")
+            }
+            .help("Favoriten: Werkzeug, Farbe und Breite")
+            .disabled(activeMarkups == nil)
+        }
+    }
+
+    @ToolbarContentBuilder private var trailingItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "undo") { UndoButton(redo: false) }
+        ToolbarItem(id: "redo") { UndoButton(redo: true) }
+        ToolbarItem(id: "split") {
+            Menu {
+                SplitMenuItems(actions: windowActions)
+            } label: {
+                Label("Teilen", systemImage: "rectangle.split.2x1")
+            }
+            .help("Teilen")
+            .disabled(!windowActions.canSplit)
+        }
+        ToolbarItem(id: "view") {
+            Menu {
+                ViewMenuItems(actions: viewActions, shortcuts: false)
+            } label: {
+                Label("Darstellung", systemImage: "book.pages")
+            }
+            .help("Darstellung")
+            .disabled(viewActions == nil)
+        }
+        ToolbarItem(id: "appearance") {
+            Menu {
+                Picker("Erscheinungsbild", selection: themeSelection) {
+                    ForEach(PageTheme.allCases, id: \.self) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
+                Toggle("Nur für dieses Dokument", isOn: documentOnly)
+                    .disabled(model?.filePath == nil)
+            } label: {
+                Label("Erscheinungsbild", systemImage: "circle.lefthalf.filled")
+            }
+            .help("Erscheinungsbild")
+        }
+        ToolbarItem(id: "open") {
+            Button {
+                showImporter(for: .window)
+            } label: {
+                Label("Öffnen", systemImage: "folder")
+            }
+            .help("PDF öffnen (⌘O)")
+            .disabled(window.sessionError != nil)
+        }
+    }
+}
+#endif
 
 extension WindowView {
     /// Auswahl im Menü: ändert die Ausnahme des Dokuments, wenn es eine hat, sonst das
@@ -505,70 +633,70 @@ struct ViewMenuItems: View {
     }
 }
 
-/// Notiz, Textfeld, Formen und Freihand in der Werkzeugleiste: wählt das Werkzeug der aktiven
-/// Hälfte; nach jeder angelegten Annotation ist wieder die Auswahl aktiv, nur die Freihand
-/// bleibt, bis sie abgewählt wird oder Escape kommt (docs/app.md, Abschnitte „Notizen,
-/// Textfelder und Formen“ und „Freihand“).
-private struct AnnotationToolButtons: View {
-    let markups: MarkupModel
+/// Freihand in der Werkzeugleiste: Stift, Marker, Füller und die Breite der gewählten
+/// Stiftart (docs/app.md, Abschnitt „Freihand“).
+struct InkToolMenu: View {
+    let markups: MarkupModel?
+    /// Die Stiftarten zur Wahl; die Palette des iPad zeigt den Marker für sich.
+    var tools: [InkTool] = InkTool.choices
 
     var body: some View {
-        toggle(.note)
-        toggle(.textbox)
         Menu {
-            ForEach(MarkupType.shapes, id: \.self) { type in
-                let (title, symbol) = MarkupMenu.label(of: type)
-                Button {
-                    markups.tool = .shape(type)
-                } label: {
-                    Label(title, systemImage: symbol)
-                }
-            }
-        } label: {
-            Label("Formen", systemImage: shapeSymbol)
-        }
-        .help("Formen: Rechteck, Ellipse, Linie, Pfeil")
-        .disabled(!markups.canMark)
-        Menu {
-            ForEach(InkTool.choices, id: \.self) { tool in
+            ForEach(tools, id: \.self) { tool in
                 let (title, symbol) = MarkupMenu.label(of: tool)
                 Toggle(
-                    isOn: Binding(get: { markups.tool == .ink(tool) }, set: { markups.tool = $0 ? .ink(tool) : nil })
+                    isOn: Binding(
+                        get: { markups?.tool == .ink(tool) }, set: { markups?.tool = $0 ? .ink(tool) : nil })
                 ) {
                     Label(title, systemImage: symbol)
                 }
             }
-            if markups.tool?.inkTool != nil {
+            if let tool = markups?.tool?.inkTool, let choice = ToolChoice(.ink(tool)) {
                 Divider()
-                Button("Freihand beenden") { markups.tool = nil }
+                WeightMenuSection(markups: markups, choice: choice)
             }
         } label: {
-            Label("Freihand", systemImage: inkSymbol)
+            Label("Freihand", systemImage: symbol)
         }
         .help("Freihand: Stift, Marker, Füller")
-        .disabled(!markups.canMark)
+        .disabled(!(markups?.canMark ?? false))
     }
 
     /// Symbol der gewählten Stiftart, sonst das der Freihand.
-    private var inkSymbol: String {
-        if let tool = markups.tool?.inkTool { return MarkupMenu.label(of: tool).1 }
-        return "scribble"
+    private var symbol: String {
+        if let tool = markups?.tool?.inkTool, tools.contains(tool) { return MarkupMenu.label(of: tool).1 }
+        return tools == [.pen, .fountainPen] ? "pencil.tip" : "scribble"
     }
+}
 
-    /// Symbol der gewählten Form, sonst das des Rechtecks.
-    private var shapeSymbol: String {
-        if case .shape(let type) = markups.tool { return MarkupMenu.label(of: type).1 }
-        return "square.on.circle"
-    }
+/// Formen in der Werkzeugleiste: Rechteck, Ellipse, Linie, Pfeil und die Breite der gewählten.
+struct ShapeToolMenu: View {
+    let markups: MarkupModel?
 
-    private func toggle(_ tool: MarkupModel.Tool) -> some View {
-        let (title, symbol) = MarkupMenu.label(of: tool.type)
-        return Toggle(
-            isOn: Binding(get: { markups.tool == tool }, set: { markups.tool = $0 ? tool : nil })
-        ) {
-            Label(title, systemImage: symbol)
+    var body: some View {
+        Menu {
+            ForEach(MarkupType.shapes, id: \.self) { type in
+                let (title, symbol) = MarkupMenu.label(of: type)
+                Button {
+                    markups?.tool = .shape(type)
+                } label: {
+                    Label(title, systemImage: symbol)
+                }
+            }
+            if case .shape(let type) = markups?.tool, let choice = ToolChoice(shape: type) {
+                Divider()
+                WeightMenuSection(markups: markups, choice: choice)
+            }
+        } label: {
+            Label("Formen", systemImage: symbol)
         }
-        .help(title)
-        .disabled(!markups.canMark)
+        .help("Formen: Rechteck, Ellipse, Linie, Pfeil")
+        .disabled(!(markups?.canMark ?? false))
+    }
+
+    /// Symbol der gewählten Form, sonst das der Formen.
+    private var symbol: String {
+        if case .shape(let type) = markups?.tool { return MarkupMenu.label(of: type).1 }
+        return "square.on.circle"
     }
 }

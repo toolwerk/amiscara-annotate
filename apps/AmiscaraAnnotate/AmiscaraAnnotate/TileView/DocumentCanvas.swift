@@ -43,6 +43,10 @@ struct DocumentCanvas: NSViewRepresentable {
     var inkStyle: MarkupModel.InkStyle? = nil
     /// Ein Strich der Freihand ist fertig: Seite und Strich in Punkten der Seite.
     var onInk: (Int, InkStroke) -> Void = { _, _ in }
+    /// Hand oder Radierer, nach dem Werkzeug der Hälfte.
+    var pointer: CanvasPointer = .normal
+    /// Ein Zug des Radierers.
+    var onErase: (CanvasEraseEvent) -> Void = { _ in }
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -85,6 +89,8 @@ struct DocumentCanvas: NSViewRepresentable {
         view.toolActive = toolActive
         view.onInk = onInk
         view.inkStyle = inkStyle
+        view.pointer = pointer
+        view.onErase = onErase
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -141,20 +147,37 @@ final class CanvasScrollView: NSScrollView {
     var toolActive = false {
         didSet {
             guard toolActive != oldValue else { return }
-            canvas.cursor = drawsCrosshair ? .crosshair : .arrow
+            canvas.cursor = baseCursor
         }
     }
     /// Mit der Freihand zeichnet ein Ziehen einen Strich; der Zeiger zeigt ein Fadenkreuz.
     var inkStyle: MarkupModel.InkStyle? {
         didSet {
             guard inkStyle != oldValue else { return }
-            canvas.cursor = drawsCrosshair ? .crosshair : .arrow
+            canvas.cursor = baseCursor
             // Werkzeug mitten im Strich abgelegt (Escape): der Strich entfällt.
             if inkStyle == nil { cancelInk() }
         }
     }
     var onInk: (Int, InkStroke) -> Void = { _, _ in }
-    private var drawsCrosshair: Bool { toolActive || inkStyle != nil }
+    /// Mit der Hand schiebt ein Ziehen die Seiten, mit dem Radierer radiert es.
+    var pointer: CanvasPointer = .normal {
+        didSet {
+            guard pointer != oldValue else { return }
+            canvas.cursor = baseCursor
+        }
+    }
+    var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    private var drawsCrosshair: Bool { toolActive || inkStyle != nil || pointer == .eraser }
+    /// Zeiger ohne Rücksicht auf Links und Text darunter.
+    private var baseCursor: CanvasCursor {
+        if pointer == .hand { return .hand }
+        return drawsCrosshair ? .crosshair : .arrow
+    }
+    /// Wo das Ziehen mit der Hand begann, Punkt im Dokument.
+    private var handStart: CGPoint?
+    /// Seite, auf der der laufende Zug des Radierers begann.
+    private var erasePage: Int?
     /// Der laufende Strich der Freihand: Seite, Stil, Punkte, Beginn; dazu, ob sein Bild
     /// neu entstehen muss, und der Takt des Bildschirms, der es höchstens einmal je Bild malt.
     private var ink: (page: Int, style: MarkupModel.InkStyle, points: [InkPoint], start: TimeInterval)?
@@ -300,12 +323,22 @@ final class CanvasScrollView: NSScrollView {
     /// Ziehen mit Werkzeug, auf einer Form oder an einem Anfasser gilt den Formen, sonst
     /// der Auswahl im Text.
     private func dragBegan(at point: CGPoint) {
+        if pointer == .hand {
+            handStart = point
+            return
+        }
         guard let hit = controller.layout?.page(at: point) else {
             selectionPage = nil
             shapePage = nil
+            erasePage = nil
             return
         }
         let zoom = max(magnification, 0.01)
+        if pointer == .eraser {
+            erasePage = hit.page
+            onErase(.began(page: hit.page, point: hit.point, zoom: zoom))
+            return
+        }
         let tolerance = 2 / zoom
         if claimsShapeDrag(hit.page, hit.point, tolerance, zoom, true) {
             shapePage = hit.page
@@ -317,6 +350,16 @@ final class CanvasScrollView: NSScrollView {
     }
 
     private func dragMoved(to point: CGPoint) {
+        if let start = handStart {
+            // Die Stelle, an der das Ziehen begann, bleibt unter dem Zeiger.
+            let origin = canvas.visibleRect.origin
+            canvas.scroll(CGPoint(x: origin.x + start.x - point.x, y: origin.y + start.y - point.y))
+            return
+        }
+        if let page = erasePage, let frame = controller.layout?.pageFrames[page] {
+            onErase(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+            return
+        }
         if let page = shapePage, let frame = controller.layout?.pageFrames[page] {
             onShape(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
             return
@@ -326,6 +369,15 @@ final class CanvasScrollView: NSScrollView {
     }
 
     private func dragEnded(at point: CGPoint) {
+        if handStart != nil {
+            handStart = nil
+            return
+        }
+        if erasePage != nil {
+            erasePage = nil
+            onErase(.ended)
+            return
+        }
         if shapePage != nil {
             shapePage = nil
             onShape(.ended(location: location(of: point)))
@@ -392,7 +444,7 @@ final class CanvasScrollView: NSScrollView {
     private func renderLiveInk() {
         inkDirty = false
         guard let ink else { return }
-        let stroke = InkStroke(points: ink.points, width: ink.style.tool.width, height: ink.style.tool.width)
+        let stroke = InkStroke(points: ink.points, width: ink.style.width, height: ink.style.width)
         let image = InkCodec.image(
             of: [stroke], tool: ink.style.tool, color: ink.style.color, scale: displayScale * max(magnification, 0.01))
         controller.tiled.setLiveInk(image, page: ink.page)
@@ -415,8 +467,8 @@ final class CanvasScrollView: NSScrollView {
             self.controller.tiled.setLiveInk(nil, page: page)
         }
         let stroke = InkStroke(
-            points: InkCodec.thinned(current.points), width: current.style.tool.width,
-            height: current.style.tool.width)
+            points: InkCodec.thinned(current.points), width: current.style.width,
+            height: current.style.width)
         onInk(page, stroke)
     }
 
@@ -434,8 +486,8 @@ final class CanvasScrollView: NSScrollView {
             canvas.cursor = .arrow
             return
         }
-        if drawsCrosshair {
-            canvas.cursor = .crosshair
+        if drawsCrosshair || pointer == .hand {
+            canvas.cursor = baseCursor
             return
         }
         Task { [weak self] in
@@ -446,7 +498,9 @@ final class CanvasScrollView: NSScrollView {
             {
                 cursor = .text
             }
-            guard let self, query == self.hoverQuery, document === self.document, !self.drawsCrosshair else { return }
+            guard let self, query == self.hoverQuery, document === self.document, !self.drawsCrosshair,
+                self.pointer != .hand
+            else { return }
             self.canvas.cursor = cursor
         }
     }
@@ -734,6 +788,8 @@ enum CanvasCursor: Equatable {
     case text
     /// Mit Werkzeug: Klick setzt, Ziehen zieht auf.
     case crosshair
+    /// Mit der Hand: Ziehen schiebt die Seiten.
+    case hand
 
     var nsCursor: NSCursor {
         switch self {
@@ -741,6 +797,7 @@ enum CanvasCursor: Equatable {
         case .link: .pointingHand
         case .text: .iBeam
         case .crosshair: .crosshair
+        case .hand: .openHand
         }
     }
 }
@@ -936,6 +993,10 @@ struct DocumentCanvas: UIViewRepresentable {
     var inkStyle: MarkupModel.InkStyle? = nil
     /// Ein Strich der Freihand ist fertig: Seite und Strich in Punkten der Seite.
     var onInk: (Int, InkStroke) -> Void = { _, _ in }
+    /// Hand oder Radierer, nach dem Werkzeug der Hälfte.
+    var pointer: CanvasPointer = .normal
+    /// Ein Zug des Radierers.
+    var onErase: (CanvasEraseEvent) -> Void = { _ in }
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -978,6 +1039,8 @@ struct DocumentCanvas: UIViewRepresentable {
         view.toolActive = toolActive
         view.onInk = onInk
         view.inkStyle = inkStyle
+        view.pointer = pointer
+        view.onErase = onErase
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -1024,13 +1087,36 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         didSet {
             guard inkStyle != oldValue else { return }
             inkCapture.style = inkStyle
-            let types = inkStyle == nil ? nil : [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-            for recognizer in fingerGestures {
-                let id = ObjectIdentifier(recognizer)
-                if originalTouchTypes[id] == nil { originalTouchTypes[id] = recognizer.allowedTouchTypes }
-                recognizer.allowedTouchTypes = types ?? originalTouchTypes[id] ?? recognizer.allowedTouchTypes
-            }
+            updateTouchTypes()
             setNeedsLayout()
+        }
+    }
+    /// Mit dem Radierer radiert der Stift, der Finger scrollt weiter.
+    var pointer: CanvasPointer = .normal {
+        didSet {
+            guard pointer != oldValue else { return }
+            erasePan.isEnabled = pointer == .eraser
+            if pointer != .eraser, erasePage != nil {
+                erasePage = nil
+                onErase(.cancelled)
+            }
+            updateTouchTypes()
+        }
+    }
+    var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    /// Zug des Radierers, nur mit dem Pencil.
+    private let erasePan = UIPanGestureRecognizer()
+    /// Seite, auf der der laufende Zug des Radierers begann.
+    private var erasePage: Int?
+
+    /// Gehört der Stift der Freihand oder dem Radierer, nehmen die übrigen Gesten nur den Finger.
+    private func updateTouchTypes() {
+        let pencil = inkStyle != nil || pointer == .eraser
+        let types = pencil ? [NSNumber(value: UITouch.TouchType.direct.rawValue)] : nil
+        for recognizer in fingerGestures {
+            let id = ObjectIdentifier(recognizer)
+            if originalTouchTypes[id] == nil { originalTouchTypes[id] = recognizer.allowedTouchTypes }
+            recognizer.allowedTouchTypes = types ?? originalTouchTypes[id] ?? recognizer.allowedTouchTypes
         }
     }
     var onInk: (Int, InkStroke) -> Void = { _, _ in } {
@@ -1041,7 +1127,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private var fingerGestures: [UIGestureRecognizer] {
         var recognizers = (gestureRecognizers ?? []) + (canvas.gestureRecognizers ?? [])
         if let pinch = pinchGestureRecognizer { recognizers.append(pinch) }
-        return recognizers
+        return recognizers.filter { $0 !== erasePan }
     }
     private var originalTouchTypes: [ObjectIdentifier: [NSNumber]] = [:]
     /// Seite, auf der die laufende Auswahl begann.
@@ -1105,6 +1191,12 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
+        // Der Radierer nimmt nur den Pencil; aus, solange er nicht das Werkzeug ist.
+        erasePan.addTarget(self, action: #selector(erased))
+        erasePan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        erasePan.maximumNumberOfTouches = 1
+        erasePan.isEnabled = false
+        canvas.addGestureRecognizer(erasePan)
         // Tippen macht die Hälfte zur aktiven, ohne Scrollen und Wischen zu stören.
         let activation = UITapGestureRecognizer(target: self, action: #selector(activated))
         activation.cancelsTouchesInView = false
@@ -1211,6 +1303,30 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             guard shapePage != nil else { return }
             shapePage = nil
             onShape(.cancelled)
+        default:
+            break
+        }
+    }
+
+    @objc private func erased(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard let hit = controller.layout?.page(at: startPoint(recognizer)) else { return }
+            erasePage = hit.page
+            onErase(.began(page: hit.page, point: hit.point, zoom: zoomScale))
+            fallthrough
+        case .changed:
+            guard let page = erasePage, let frame = controller.layout?.pageFrames[page] else { return }
+            let point = recognizer.location(in: canvas)
+            onErase(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+        case .ended:
+            guard erasePage != nil else { return }
+            erasePage = nil
+            onErase(.ended)
+        case .cancelled, .failed:
+            guard erasePage != nil else { return }
+            erasePage = nil
+            onErase(.cancelled)
         default:
             break
         }
