@@ -71,7 +71,7 @@ enum ShapeClass: Equatable, Sendable {
 /// Lage einer Notiz, eines Textfelds oder einer Form in Punkten der angezeigten Seite,
 /// oben links 0.
 enum ShapeGeometry: Equatable, Sendable {
-    /// Obere linke Ecke des Notizsymbols.
+    /// Stelle einer Notiz: die Mitte ihres Symbols, unabhängig von der Seitendrehung.
     case point(CGPoint)
     /// Textfeld, Rechteck, Ellipse; Breite und Höhe nicht negativ.
     case rect(CGRect)
@@ -89,7 +89,7 @@ enum ShapeGeometry: Equatable, Sendable {
     /// Umgebendes Rechteck; das Notizsymbol mit seiner Kante `noteSize`.
     func bounds(noteSize: CGFloat = MarkupLayer.noteSymbolSize) -> CGRect {
         switch self {
-        case .point(let point): CGRect(origin: point, size: CGSize(width: noteSize, height: noteSize))
+        case .point(let point): CGRect(x: point.x - noteSize / 2, y: point.y - noteSize / 2, width: noteSize, height: noteSize)
         case .rect(let rect): rect.standardized
         case .line(let from, let to):
             CGRect(x: min(from.x, to.x), y: min(from.y, to.y), width: abs(to.x - from.x), height: abs(to.y - from.y))

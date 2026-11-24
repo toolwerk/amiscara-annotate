@@ -890,7 +890,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         delegate = self
         canvas.layer.addSublayer(controller.tiled.root)
         addSubview(canvas)
-        swipeGate.shouldBegin = { [weak self] in (self?.canSwipe ?? false) && self?.toolActive == false }
+        // Nicht mit Werkzeug und nicht, während ein Finger eine Form zieht.
+        swipeGate.shouldBegin = { [weak self] in
+            guard let self else { return false }
+            return self.canSwipe && !self.toolActive && self.shapePage == nil
+        }
         for (direction, delta) in [(UISwipeGestureRecognizer.Direction.left, 1), (.right, -1)] {
             let swipe = UISwipeGestureRecognizer(target: self, action: delta > 0 ? #selector(swipeForward) : #selector(swipeBack))
             swipe.direction = direction
@@ -916,7 +920,6 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         shapeGate.shouldBegin = { [weak self] recognizer in self?.shapePanShouldBegin(recognizer) ?? false }
         shapePan.delegate = shapeGate
         canvas.addGestureRecognizer(shapePan)
-        panGestureRecognizer.require(toFail: shapePan)
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
@@ -988,9 +991,18 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     private func shapePanShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = recognizer as? UIPanGestureRecognizer, let hit = controller.layout?.page(at: startPoint(pan))
+        guard let pan = recognizer as? UIPanGestureRecognizer, pan.numberOfTouches <= 1,
+            let hit = controller.layout?.page(at: startPoint(pan))
         else { return false }
         return claimsShapeDrag(hit.page, hit.point, Self.touchTolerance / zoomScale, zoomScale, false)
+    }
+
+    /// Ein Finger, der eine Form zieht, scrollt nicht; zwei Finger scrollen immer.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, shapePage != nil || shapePanShouldBegin(panGestureRecognizer) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     @objc private func shapePanned(_ recognizer: UIPanGestureRecognizer) {

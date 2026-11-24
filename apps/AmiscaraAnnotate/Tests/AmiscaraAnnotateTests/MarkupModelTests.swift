@@ -863,7 +863,7 @@ final class MarkupModelTests: XCTestCase {
         model.tool = .note
         XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: CGPoint(x: 5, y: 6)))
         await eventually(model.note != nil)
-        XCTAssertEqual(model.note?.place, MarkupModel.NotePlace(page: 1, point: CGPoint(x: 292, y: 192), color: "#FFD60A"))
+        XCTAssertEqual(model.note?.place, MarkupModel.NotePlace(page: 1, point: CGPoint(x: 300, y: 200), color: "#FFD60A"))
         XCTAssertEqual(model.displayed.last?.type, .note, "das Symbol steht schon")
         model.closeNote()
         try? await Task.sleep(for: .milliseconds(50))
@@ -875,7 +875,7 @@ final class MarkupModelTests: XCTestCase {
         model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero)
         await eventually(model.note != nil)
         model.editNote("H")
-        await eventually(libraries.store.calls.contains("shape 1 note point 292,192 #FFD60A H"))
+        await eventually(libraries.store.calls.contains("shape 1 note point 300,200 #FFD60A H"))
         guard let id = model.markups.first?.id else { return XCTFail("keine Notiz") }
         XCTAssertEqual(model.note?.markup, id)
         model.editNote("Hier **nachrechnen**")
@@ -932,6 +932,63 @@ final class MarkupModelTests: XCTestCase {
         model.viewMoved()
         XCTAssertNil(model.textBox, "Scrollen schließt das Feld")
         await eventually(libraries.store.calls.last == "delete \(id)")
+    }
+
+    /// Wechselt das Dokument, schreibt ein offenes Textfeld noch seinen Text, und eine
+    /// geleerte Pop-up-Notiz geht in den Papierkorb.
+    func testTextBoxAndEmptiedNoteAreWrittenWhenTheDocumentChanges() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero)
+        await eventually(model.textBox != nil)
+        model.editText("H")
+        await eventually(model.textBox?.markup != nil)
+        guard let box = model.textBox?.markup else { return XCTFail("kein Textfeld") }
+        model.editText("Hallo Welt")
+        model.setDocument(FakeRenderer(pages: 2), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(libraries.store.calls.contains { $0.hasPrefix("text \(box) Hallo Welt") })
+
+        await eventually(model.availability == .ready)
+        model.tool = .note
+        model.tapped(page: 0, point: CGPoint(x: 50, y: 50), tolerance: 1, location: .zero)
+        await eventually(model.note != nil)
+        model.editNote("N")
+        await eventually(model.markups.contains { $0.type == .note })
+        guard let note = model.markups.first(where: { $0.type == .note })?.id else { return XCTFail("keine Notiz") }
+        model.editNote("")
+        model.setDocument(FakeRenderer(pages: 2), url: file)
+        await eventually(libraries.store.calls.contains("delete \(note)"))
+        XCTAssertFalse(libraries.store.calls.contains("note \(note) - []"), "nicht leer geschrieben")
+    }
+
+    /// Die erste Pop-up-Notiz einer Bibliothek legt den Begleitordner an und schreibt auch
+    /// ihren ganzen Text, wenn sie gleich geschlossen wird.
+    func testFirstPopupNoteOfALibraryKeepsItsText() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .note
+        model.tapped(page: 0, point: CGPoint(x: 50, y: 50), tolerance: 1, location: .zero)
+        await eventually(model.note != nil)
+        model.editNote("H")
+        model.editNote("Hallo")
+        model.closeNote()
+        await eventually(libraries.store.calls.contains { $0.hasPrefix("note ") && $0.contains("Hallo") })
+        XCTAssertEqual(libraries.opened, [false, true])
+    }
+
+    /// Ein aufgezogenes Textfeld behält beim Tippen seine Höhe und wächst erst darüber hinaus.
+    func testDrawnTextBoxKeepsItsHeight() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 272, y: 220))
+        await model.endShapeDrag()
+        XCTAssertEqual(model.textBox?.rect, CGRect(x: 72, y: 100, width: 200, height: 120))
+        model.editText("a")
+        XCTAssertEqual(model.textBox?.rect.height, 120)
+        await eventually(libraries.store.calls.contains("shape 0 textbox rect 72,100 200x120 #FFD60A a"))
     }
 }
 

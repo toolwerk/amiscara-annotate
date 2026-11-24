@@ -48,7 +48,7 @@ final class MarkupModel {
     /// Wo eine Pop-up-Notiz entsteht, bevor ihr erstes Zeichen sie anlegt.
     struct NotePlace: Equatable {
         let page: Int
-        /// Obere linke Ecke des Symbols, Punkte der Seite.
+        /// Mitte des Symbols, Punkte der Seite.
         let point: CGPoint
         let color: String
     }
@@ -95,6 +95,8 @@ final class MarkupModel {
         var text: String
         let fontSize: CGFloat
         let color: String
+        /// Höhe beim Öffnen: kleiner wird das Feld beim Tippen nicht.
+        var minHeight: CGFloat = 0
         /// Wo die obere linke Ecke des Felds in der Kachelansicht steht, und der Zoom dabei.
         let origin: CGPoint
         let zoom: CGFloat
@@ -599,6 +601,11 @@ final class MarkupModel {
 
     private func delete(_ id: String) async {
         guard let store else { return }
+        await delete(id, in: store)
+    }
+
+    /// Löscht `id` in `store`, auch wenn das Dokument der Hälfte inzwischen ein anderes ist.
+    private func delete(_ id: String, in store: any MarkupStore) async {
         menu = nil
         if note?.markup == id {
             noteTask?.cancel()
@@ -724,7 +731,8 @@ final class MarkupModel {
         {
             creatingNotes.insert(current.markup)
             let draft = note
-            Task { await self.saveNote(draft, store: self.store) }
+            let version = noteVersion
+            Task { await self.saveNote(draft, store: self.store, version: version) }
         }
         if let store { unwritten = (current.markup, Self.noteText(text), noteVersion, store) }
         noteTask?.cancel()
@@ -811,44 +819,54 @@ final class MarkupModel {
         noteTask = nil
         let store = store
         let version = noteVersion
-        Task { await self.saveNote(current, store: store, version: version, closing: closing) }
+        let popup = isPopupNote(current)
+        let generation = generation
+        Task {
+            await self.saveNote(
+                current, store: store, version: version, closing: closing, popup: popup, generation: generation)
+        }
     }
 
-    /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben.
+    /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben. Ob sie eine
+    /// Pop-up-Notiz ist, gilt wie beim Aufruf, auch wenn das Dokument danach wechselt.
     private func saveNote(
         _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil,
-        closing: Bool = false
+        closing: Bool = false, popup: Bool? = nil, generation: Int? = nil
     ) async {
         let previous = noteWrites
         let version = version ?? noteVersion
+        let popup = popup ?? note.map(isPopupNote) ?? false
+        let generation = generation ?? self.generation
         let write = Task { [weak self] in
             await previous?.value
-            await self?.writeNote(note, store: store, dropping: dropping, version: version, closing: closing)
+            await self?.writeNote(
+                note, store: store, dropping: dropping, version: version, closing: closing, popup: popup,
+                generation: generation)
         }
         noteWrites = write
         await write.value
     }
 
     private func writeNote(
-        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String], version: Int, closing: Bool = false
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String], version: Int, closing: Bool,
+        popup: Bool, generation: Int
     ) async {
-        guard let note, let store else {
-            // Die erste Pop-up-Notiz der Bibliothek hat noch keinen Store.
-            if let note, note.place != nil { await createNote(note, version: version) }
-            return
-        }
+        guard let note else { return }
         if note.place != nil, createdNotes[note.markup] == nil {
             await createNote(note, version: version)
             return
         }
+        // Die erste Pop-up-Notiz einer Bibliothek legt den Store erst an: dann gilt er, solange
+        // das Dokument dasselbe ist.
+        guard let store = store ?? (generation == self.generation ? self.store : nil) else { return }
         let id = createdNotes[note.markup] ?? note.markup
         // Ein neuerer Text ist schon geschrieben (etwa beim Beenden): dieser ist veraltet.
         guard version > writtenVersion || !dropping.isEmpty || closing else { return }
         let text = Self.noteText(note.text)
         let shown = markups.first { $0.id == id }
-        if shown?.type == .note, text == nil {
+        if popup, text == nil {
             // Eine geleerte Pop-up-Notiz geht beim Schließen in den Papierkorb, nicht vorher.
-            if closing { await delete(id) }
+            if closing { await delete(id, in: store) }
             return
         }
         guard version > writtenVersion || !dropping.isEmpty else { return }
@@ -962,7 +980,7 @@ final class MarkupModel {
             guard canMark else { return }
             let geometry: ShapeGeometry =
                 switch tool.type.shapeClass {
-                case .point: .point(CGPoint(x: point.x - MarkupLayer.noteSymbolSize / 2, y: point.y - MarkupLayer.noteSymbolSize / 2))
+                case .point: .point(point)
                 case .stroke: .line(from: point, to: point)
                 default: .rect(CGRect(origin: point, size: .zero))
                 }
@@ -999,8 +1017,7 @@ final class MarkupModel {
         case .create(let type):
             switch type.shapeClass {
             case .point:
-                drag.geometry = .point(
-                    CGPoint(x: point.x - MarkupLayer.noteSymbolSize / 2, y: point.y - MarkupLayer.noteSymbolSize / 2))
+                drag.geometry = .point(point)
             case .stroke: drag.geometry = .line(from: drag.start, to: point)
             default:
                 drag.geometry = .rect(
@@ -1062,12 +1079,12 @@ final class MarkupModel {
     ) async {
         switch type {
         case .note:
-            guard case .point(let corner) = geometry else { return }
+            guard case .point(let middle) = geometry else { return }
             saveNoteNow(closing: true)
             nextDraft += 1
             note = NoteEditor(
                 markup: "draft-note-\(nextDraft)", text: "", location: location, editing: true,
-                place: NotePlace(page: page, point: corner, color: lastColor))
+                place: NotePlace(page: page, point: middle, color: lastColor))
         case .textbox:
             guard case .rect(var rect) = geometry else { return }
             rect.size.height = max(rect.height, TextBoxLayout.defaultSize.height)
@@ -1075,6 +1092,7 @@ final class MarkupModel {
             nextDraft += 1
             textBox = TextBoxEditor(
                 key: nextDraft, markup: nil, page: page, rect: rect, text: "", fontSize: 12, color: lastColor,
+                minHeight: rect.height,
                 origin: CGPoint(x: location.x - (point.x - rect.minX) * zoom, y: location.y - (point.y - rect.minY) * zoom),
                 zoom: zoom)
         default:
@@ -1097,7 +1115,8 @@ final class MarkupModel {
         switch type.shapeClass {
         case .point:
             let side = MarkupLayer.noteSymbolSize
-            return .point(inside(CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side)).origin)
+            let symbol = inside(CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side))
+            return .point(CGPoint(x: symbol.midX, y: symbol.midY))
         case .textbox: return .rect(inside(CGRect(origin: point, size: TextBoxLayout.defaultSize)))
         case .stroke:
             let line = inside(CGRect(x: point.x, y: point.y, width: Self.defaultLength, height: 0))
@@ -1142,6 +1161,8 @@ final class MarkupModel {
     private func move(_ id: String, to geometry: ShapeGeometry, from original: ShapeGeometry) async {
         guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
         markups[index].geometry = geometry
+        // Erst nach dem Text eines gerade geschlossenen Textfelds, sonst gewänne dessen ältere Lage.
+        await textWrites?.value
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setGeometry(id, document: document, geometry: geometry)
@@ -1168,7 +1189,7 @@ final class MarkupModel {
         nextDraft += 1
         textBox = TextBoxEditor(
             key: nextDraft, markup: item.id, page: item.page, rect: rect, text: item.note ?? "", fontSize: item.fontSize ?? 12,
-            color: item.color, origin: origin, zoom: zoom)
+            color: item.color, minHeight: rect.height, origin: origin, zoom: zoom)
     }
 
     /// Getippt im Textfeld: es wächst mit dem Text, entsteht mit dem ersten Zeichen und
@@ -1176,7 +1197,8 @@ final class MarkupModel {
     func editText(_ text: String) {
         guard var editor = textBox, editor.text != text else { return }
         editor.text = text
-        editor.rect.size.height = TextBoxLayout.height(text: text, width: editor.rect.width, fontSize: editor.fontSize)
+        editor.rect.size.height = max(
+            editor.minHeight, TextBoxLayout.height(text: text, width: editor.rect.width, fontSize: editor.fontSize))
         textBox = editor
         textDirty = true
         textTask?.cancel()
@@ -1205,28 +1227,44 @@ final class MarkupModel {
         queueTextWrite(editor, closing: true)
     }
 
-    /// Beim Beenden: was getippt ist, sofort ins Log.
+    /// Beim Beenden: was getippt ist, sofort ins Log, auch ein gerade geschlossenes Textfeld,
+    /// dessen Schreiben noch in der Reihe steht.
     private func flushTextBox() {
         textTask?.cancel()
         textTask = nil
-        guard textDirty, let editor = textBox, let id = editor.markup ?? createdTextBoxes[editor.key], let store,
-            let document, Self.noteText(editor.text) != nil
+        let open = textDirty ? textBox.map { (editor: $0, store: store, document: document) } : nil
+        guard let pending = open ?? unwrittenText,
+            let id = pending.editor.markup ?? createdTextBoxes[pending.editor.key], let store = pending.store,
+            let document = pending.document, Self.noteText(pending.editor.text) != nil
         else { return }
-        store.setTextNow(id, document: document, text: editor.text, geometry: .rect(editor.rect))
+        store.setTextNow(id, document: document, text: pending.editor.text, geometry: .rect(pending.editor.rect))
         textDirty = false
+        unwrittenText = nil
     }
 
+    /// Stellt das Schreiben von `editor` in die Reihe, mit Store und Dokument von jetzt,
+    /// damit ein Wechsel des Dokuments es nicht verliert.
     private func queueTextWrite(_ editor: TextBoxEditor, closing: Bool) {
         let previous = textWrites
+        let store = store
+        let document = document
+        let generation = generation
+        unwrittenText = (editor, store, document)
         textWrites = Task { [weak self] in
             await previous?.value
-            await self?.writeText(editor, closing: closing)
+            await self?.writeText(editor, closing: closing, store: store, document: document, generation: generation)
         }
     }
 
     /// Schreibt den Stand `editor` des Textfelds: legt es mit dem ersten Zeichen an, setzt
     /// danach Text und Lage, geleert beim Schließen in den Papierkorb.
-    private func writeText(_ editor: TextBoxEditor, closing: Bool) async {
+    private func writeText(
+        _ editor: TextBoxEditor, closing: Bool, store: (any MarkupStore)?, document: (any OpenedDocument)?,
+        generation: Int
+    ) async {
+        defer {
+            if let pending = unwrittenText, pending.editor == editor { unwrittenText = nil }
+        }
         let text = Self.noteText(editor.text)
         guard let id = editor.markup ?? createdTextBoxes[editor.key] else {
             defer { creatingTextBoxes.remove(editor.key) }
@@ -1242,9 +1280,10 @@ final class MarkupModel {
             }
             return
         }
-        guard let store, let document else { return }
+        // Das erste Textfeld einer Bibliothek legt den Store erst an.
+        guard let store = store ?? (generation == self.generation ? self.store : nil), let document else { return }
         guard let text else {
-            if closing { await delete(id) }
+            if closing { await delete(id, in: store) }
             return
         }
         let shown = markups.first { $0.id == id }
@@ -1269,6 +1308,8 @@ final class MarkupModel {
     /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung), und
     /// solche, deren Anlegen gerade läuft.
     @ObservationIgnored private var createdTextBoxes: [Int: String] = [:]
+    /// Zuletzt in die Reihe gestellter Stand des Textfelds, bis er geschrieben ist.
+    @ObservationIgnored private var unwrittenText: (editor: TextBoxEditor, store: (any MarkupStore)?, document: (any OpenedDocument)?)?
     @ObservationIgnored private var creatingTextBoxes: Set<Int> = []
 
     // MARK: Bibliothek

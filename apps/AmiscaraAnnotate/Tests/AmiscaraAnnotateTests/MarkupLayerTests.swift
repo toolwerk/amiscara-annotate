@@ -113,7 +113,8 @@ final class MarkupLayerTests: XCTestCase {
         let line = shape(.line, .line(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 100, y: 100)))
         XCTAssertTrue(line.contains(CGPoint(x: 50, y: 52), tolerance: 2))
         XCTAssertFalse(line.contains(CGPoint(x: 50, y: 60), tolerance: 2))
-        let note = shape(.note, .point(CGPoint(x: 10, y: 10)))
+        // Die Stelle einer Notiz ist die Mitte ihres Symbols.
+        let note = shape(.note, .point(CGPoint(x: 18, y: 18)))
         XCTAssertTrue(note.contains(CGPoint(x: 25, y: 25)))
         XCTAssertFalse(note.contains(CGPoint(x: 27, y: 27)))
         let text = shape(.textbox, .rect(CGRect(x: 0, y: 0, width: 180, height: 36)), note: "Text")

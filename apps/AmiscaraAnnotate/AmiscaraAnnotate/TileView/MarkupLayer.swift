@@ -112,7 +112,7 @@ enum MarkupLayer {
         switch markup.type {
         case .note:
             guard case .point(let point) = geometry else { return }
-            let symbol = CGRect(origin: point, size: CGSize(width: noteSymbolSize, height: noteSymbolSize))
+            let symbol = ShapeGeometry.point(point).bounds()
             shape.path = CGPath(roundedRect: symbol, cornerWidth: 3, cornerHeight: 3, transform: nil)
             shape.fillColor = color
             shape.strokeColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45)
@@ -201,7 +201,7 @@ enum MarkupLayer {
                 path.addLine(to: head.right)
             }
         case (_, .point(let point)):
-            path.addRect(CGRect(origin: point, size: CGSize(width: noteSymbolSize, height: noteSymbolSize)))
+            path.addRect(ShapeGeometry.point(point).bounds())
         }
         return path
     }
