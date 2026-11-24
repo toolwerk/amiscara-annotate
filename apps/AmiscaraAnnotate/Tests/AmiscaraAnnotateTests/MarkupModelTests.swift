@@ -34,6 +34,15 @@ final class FakeMarkupDocument: MarkupDocumentRef, @unchecked Sendable {
     }
 }
 
+/// Schritt der Attrappe: setzt die genannten Markierungen auf ihren Stand davor (nil: weg).
+final class FakeUndoStep: MarkupUndoStep, @unchecked Sendable {
+    let restore: [(id: String, item: MarkupItem?)]
+
+    init(_ restore: [(id: String, item: MarkupItem?)]) {
+        self.restore = restore
+    }
+}
+
 /// Store im Speicher: zeichnet Aufrufe auf und kann scheitern.
 final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private let lock = NSLock()
@@ -43,6 +52,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var next = 0
     private var identified: MarkupDocumentState = .unknown
     private var failing: MarkupFailure?
+    private var outdating = false
 
     /// Die Aufrufe, die etwas lesen oder schreiben, in ihrer Reihenfolge.
     var calls: [String] { lock.withLock { log } }
@@ -68,6 +78,57 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     var notes: [String: String?] { lock.withLock { Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.note) }) } }
+
+    /// Was der Store gerade hält.
+    var current: [MarkupItem] { lock.withLock { items } }
+
+    /// Wenn gesetzt, ist jeder Schritt veraltet, als hätte ein anderes Gerät geändert.
+    var outdated: Bool {
+        get { lock.withLock { outdating } }
+        set { lock.withLock { outdating = newValue } }
+    }
+
+    /// Ein Schritt, der `ids` auf ihren Stand von jetzt zurücksetzt; unter der Sperre.
+    private func snapshot(_ ids: [String]) -> FakeUndoStep {
+        FakeUndoStep(ids.map { id in (id, items.first { $0.id == id }) })
+    }
+
+    func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult {
+        guard let step = step as? FakeUndoStep else { return .outdated(here: false) }
+        try record("apply \(step.restore.map(\.id))")
+        return lock.withLock { () -> MarkupUndoResult in
+            if outdating { return .outdated(here: false) }
+            let redo = snapshot(step.restore.map(\.id))
+            for (id, item) in step.restore {
+                if let index = items.firstIndex(where: { $0.id == id }) {
+                    if let item { items[index] = item } else { items.remove(at: index) }
+                } else if let item {
+                    items.append(item)
+                }
+            }
+            return .done(redo: redo)
+        }
+    }
+
+    func deleteAll(_ ids: [String]) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        try record("deleteAll \(ids)")
+        return lock.withLock { () -> FakeUndoStep? in
+            let live = ids.filter { id in items.contains { $0.id == id } }
+            guard !live.isEmpty else { return nil }
+            let step = snapshot(live)
+            items.removeAll { live.contains($0.id) }
+            return step
+        }
+    }
+
+    func setWidth(_ id: String, width: CGFloat) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        try record("width \(id) \(width)")
+        return lock.withLock {
+            let step = snapshot([id])
+            if let index = items.firstIndex(where: { $0.id == id }) { items[index].lineWidth = width }
+            return step
+        }
+    }
 
     /// Eine Markierung, als hätte ein anderes Gerät sie geschrieben.
     func add(_ item: MarkupItem) { lock.withLock { items.append(item) } }
@@ -109,7 +170,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func create(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
         type: MarkupType, color: String
-    ) async throws(MarkupFailure) -> MarkupItem {
+    ) async throws(MarkupFailure) -> NewMarkup {
         try record("create \(page) \(range) \(type) \(color)")
         let item = lock.withLock { () -> MarkupItem in
             next += 1
@@ -126,15 +187,17 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             return item
         }
         (ref as? FakeMarkupDocument)?.state = .document
-        return item
+        return NewMarkup(item: item, undo: FakeUndoStep([(item.id, nil)]))
     }
 
-    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) {
+    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
         try record("style \(id) \(type) \(color)")
-        lock.withLock {
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        return lock.withLock {
+            let step = snapshot([id])
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
             items[index].type = type
             items[index].color = color
+            return step
         }
     }
 
@@ -155,9 +218,13 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
     }
 
-    func delete(_ id: String) async throws(MarkupFailure) {
+    func delete(_ id: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
         try record("delete \(id)")
-        lock.withLock { items.removeAll { $0.id == id } }
+        return lock.withLock {
+            let step = snapshot([id])
+            items.removeAll { $0.id == id }
+            return step
+        }
     }
 
     /// Wie eine Lage im Log steht: Punkte gerundet auf ganze Zahlen.
@@ -173,28 +240,34 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     func createShape(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
-        geometry: ShapeGeometry, color: String, text: String?
-    ) async throws(MarkupFailure) -> MarkupItem {
-        try record("shape \(page) \(type) \(Self.describe(geometry)) \(color) \(text ?? "-")")
+        geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?
+    ) async throws(MarkupFailure) -> NewMarkup {
+        try record(
+            "shape \(page) \(type) \(Self.describe(geometry)) \(color) \(text ?? "-")"
+                + (width.map { $0 == 2 ? "" : " width \($0)" } ?? ""))
         let item = lock.withLock { () -> MarkupItem in
             next += 1
             let item = MarkupItem(
                 id: "s\(next)", type: type, color: color, opacity: type.opacity, page: page, corners: [], chars: 0..<0,
                 quote: "", note: text, time: Date(), author: nil, own: true, geometry: geometry,
-                lineWidth: type.shapeClass == .area || type.shapeClass == .stroke ? 2 : nil,
+                lineWidth: type.shapeClass == .area || type.shapeClass == .stroke ? width ?? 2 : nil,
                 fontSize: type == .textbox ? 12 : nil)
             items.append(item)
             return item
         }
         (ref as? FakeMarkupDocument)?.state = .document
-        return item
+        return NewMarkup(item: item, undo: FakeUndoStep([(item.id, nil)]))
     }
 
-    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure) {
+    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
+    {
         try record("geometry \(id) \(Self.describe(geometry))")
-        lock.withLock {
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        return lock.withLock {
+            let step = snapshot([id])
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
             items[index].geometry = geometry
+            return step
         }
     }
 
@@ -232,7 +305,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func createInk(
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
         strokes: [InkStroke]
-    ) async throws(MarkupFailure) -> MarkupItem {
+    ) async throws(MarkupFailure) -> NewMarkup {
         if lock.withLock({ inkHeld }) {
             await withCheckedContinuation { continuation in lock.withLock { inkWaiting.append(continuation) } }
         }
@@ -247,22 +320,28 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             return item
         }
         (ref as? FakeMarkupDocument)?.state = .document
-        return item
+        return NewMarkup(item: item, undo: FakeUndoStep([(item.id, nil)]))
     }
 
-    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure) {
+    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure)
+        -> (any MarkupUndoStep)?
+    {
         try record("moveInk \(id) \(Int(delta.width.rounded())),\(Int(delta.height.rounded()))")
-        lock.withLock {
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        return lock.withLock {
+            let step = snapshot([id])
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
             items[index].ink = items[index].ink?.map { $0.moved(by: delta) }
+            return step
         }
     }
 
-    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) {
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
         try record("inkTool \(id) \(tool)")
-        lock.withLock {
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        return lock.withLock {
+            let step = snapshot([id])
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
             items[index].inkTool = tool
+            return step
         }
     }
 
@@ -306,6 +385,11 @@ final class FakeLibraries: MarkupLibraries {
         exists = true
         return store
     }
+
+    /// Wie oft ein Rückgängig alle Hälften neu zeigen ließ.
+    private(set) var changes = 0
+
+    func markupsChanged() { changes += 1 }
 }
 
 @MainActor
@@ -1080,7 +1164,7 @@ final class MarkupModelTests: XCTestCase {
         model.setDocument(FakeRenderer(pages: 3), url: file)
         await eventually(model.availability == .ready)
         model.tool = .ink(.pen)
-        XCTAssertEqual(model.inkStyle, MarkupModel.InkStyle(tool: .pen, color: MarkupColor.defaults[0].hex))
+        XCTAssertEqual(model.inkStyle, MarkupModel.InkStyle(tool: .pen, color: MarkupColor.defaults[0].hex, width: 2))
         XCTAssertFalse(model.placingTool)
         // Mit der Freihand gilt ein Ziehen nicht den Formen und ein Klick keinem Werkzeug.
         XCTAssertFalse(model.claimsDrag(page: 1, point: CGPoint(x: 10, y: 10), tolerance: 2, zoom: 1, anyShape: true))

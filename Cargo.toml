@@ -38,4 +38,5 @@ tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4
 uniffi = "0.32.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+toml = "1.2.2"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }

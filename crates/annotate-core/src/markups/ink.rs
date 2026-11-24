@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use super::shapes::{annotation_page, display_size};
 use super::{
     Created, DEFAULT_COLOR, DocumentHandle, LibraryMarkups, Markup, MarkupError, OtherNote,
-    Written, new_id, note_of, pdf_nm, to_map,
+    UndoStep, Written, new_id, note_of, pdf_nm, to_map,
 };
 use crate::session::Document;
 
@@ -422,13 +422,17 @@ impl LibraryMarkups {
             markup,
             written: Written {
                 device_changed: self.identity.id() != before,
+                undo: Some(UndoStep::delete(id, doc)),
             },
         })
     }
 
-    /// The live ink annotation `id` with its document and strokes.
-    fn ink(&self, id: ObjectId) -> Result<(Annotation, ObjectId, Ink), MarkupError> {
-        let (annotation, doc) = self.annotation(id)?;
+    /// The live ink annotation `id` with its document, strokes and fields.
+    fn ink(
+        &self,
+        id: ObjectId,
+    ) -> Result<(Annotation, ObjectId, Ink, Map<String, Value>), MarkupError> {
+        let (annotation, doc, fields) = self.annotation(id)?;
         if annotation.style.kind != StyleKind::Ink {
             return Err(MarkupError::Invalid("no ink".into()));
         }
@@ -436,7 +440,7 @@ impl LibraryMarkups {
             .ink
             .clone()
             .ok_or_else(|| MarkupError::Invalid("ink without strokes".into()))?;
-        Ok((annotation, doc, ink))
+        Ok((annotation, doc, ink, fields))
     }
 
     /// Moves the ink annotation `id` by `dx`, `dy` (points of its displayed page in
@@ -455,7 +459,7 @@ impl LibraryMarkups {
         dx: f32,
         dy: f32,
     ) -> Result<Written, MarkupError> {
-        let (annotation, doc, mut ink) = self.ink(id)?;
+        let (annotation, doc, mut ink, fields) = self.ink(id)?;
         let page = annotation_page(&annotation)
             .filter(|page| *page < document.page_count())
             .ok_or_else(|| MarkupError::Invalid("page not in the file".into()))?;
@@ -499,7 +503,7 @@ impl LibraryMarkups {
             .map_err(|err| MarkupError::Invalid(err.to_string()))?;
         let mut data = Map::new();
         data.insert("aa:ink".into(), Value::Object(to_map(&ink)?));
-        self.patch(id, doc, data, None)
+        self.patch(id, doc, data, None, Some(&fields))
     }
 
     /// Draws the ink annotation `id` with `tool`: one `patch` of `aa:style` with the tool
@@ -509,7 +513,7 @@ impl LibraryMarkups {
     ///
     /// As [`LibraryMarkups::move_ink`].
     pub fn set_ink_tool(&self, id: ObjectId, tool: InkTool) -> Result<Written, MarkupError> {
-        let (annotation, doc, _) = self.ink(id)?;
+        let (annotation, doc, _, fields) = self.ink(id)?;
         let style = Style {
             opacity: Some(ink_opacity(Some(&tool))),
             tool: Some(tool),
@@ -517,7 +521,7 @@ impl LibraryMarkups {
         };
         let mut data = Map::new();
         data.insert("aa:style".into(), Value::Object(to_map(&style)?));
-        self.patch(id, doc, data, None)
+        self.patch(id, doc, data, None, Some(&fields))
     }
 }
 

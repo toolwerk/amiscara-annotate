@@ -1,8 +1,9 @@
 // Markierungen einer Hälfte: was die offene Datei für die Bibliothek ist, ihre
 // Markierungen, die Auswahl im Text, das Menü und die Notiz (docs/app.md, Abschnitt
 // „Markierungen“), dazu Werkzeug, Notizen, Textfelder und Formen (Abschnitt „Notizen,
-// Textfelder und Formen“) und die Freihand (Abschnitt „Freihand“). Ohne die Typen des
-// Kerns, die Tests geben eine Attrappe des Stores.
+// Textfelder und Formen“), die Freihand (Abschnitt „Freihand“), Radierer und Rückgängig
+// (Abschnitt „Werkzeugleiste, Palette und Rückgängig“). Ohne die Typen des Kerns, die Tests
+// geben eine Attrappe des Stores.
 import CoreGraphics
 import Foundation
 import Observation
@@ -69,20 +70,28 @@ final class MarkupModel {
     }
 
     /// Werkzeug der Werkzeugleiste; ohne Werkzeug gilt die Auswahl.
-    enum Tool: Equatable {
+    enum Tool: Equatable, Hashable {
         case note
         case textbox
         /// Rechteck, Ellipse, Linie oder Pfeil.
         case shape(MarkupType)
         /// Freihand mit Stift, Marker oder Füller; bleibt nach jedem Strich aktiv.
         case ink(InkTool)
+        /// Markieren an Text: eine Auswahl wird ohne Menü markiert; bleibt aktiv.
+        case text(MarkupType)
+        /// Hand (Mac): Ziehen schiebt die Seiten; bleibt aktiv.
+        case hand
+        /// Radierer: löscht ganze Striche der Freihand, ein Zug ist ein Schritt; bleibt aktiv.
+        case eraser
 
-        var type: MarkupType {
+        /// Die Art, die ein Klick oder Ziehen auf der Seite anlegt: Notiz, Textfeld, Form; nil
+        /// für die übrigen Werkzeuge, die nach Gebrauch aktiv bleiben.
+        var placedType: MarkupType? {
             switch self {
             case .note: .note
             case .textbox: .textbox
             case .shape(let type): type
-            case .ink: .ink
+            case .ink, .text, .hand, .eraser: nil
             }
         }
 
@@ -96,6 +105,19 @@ final class MarkupModel {
     struct InkStyle: Equatable {
         let tool: InkTool
         let color: String
+        /// Breite der Spitze in Punkten der Seite.
+        var width: CGFloat
+    }
+
+    /// Ein laufender Zug des Radierers auf der Seite `page`.
+    struct Erasing: Equatable {
+        let serial: Int
+        let page: Int
+        /// Wie weit neben einem Strich der Radierer noch trifft, in Punkten der Seite.
+        let reach: CGFloat
+        var last: CGPoint
+        /// Getroffene Striche in ihrer Reihenfolge; sie sind bis zum Ende des Zugs verborgen.
+        var hits: [String] = []
     }
 
     /// Das offene Textfeld: ein Feld zum Tippen über seiner Stelle auf der Seite.
@@ -146,14 +168,18 @@ final class MarkupModel {
     private(set) var note: NoteEditor?
     /// Meldung zur letzten gescheiterten Änderung.
     var message: String?
-    /// Art und Farbe für die nächste Markierung: die zuletzt gewählten.
+    /// Art für die nächste Markierung: die zuletzt gewählte.
     private(set) var lastType: MarkupType = .highlight
-    private(set) var lastColor = MarkupColor.defaults[0].hex
-    /// Werkzeug der Werkzeugleiste; nach jeder angelegten Annotation wieder nil (Auswahl).
+    /// Farbe für die nächste Markierung und das nächste Werkzeug, für alle Hälften gleich.
+    var lastColor: String { toolBox.color }
+    /// Werkzeug der Werkzeugleiste; nach jeder angelegten Notiz, jedem Textfeld und jeder
+    /// Form wieder nil (Auswahl), die übrigen bleiben aktiv.
     var tool: Tool? {
         didSet {
             guard tool != oldValue else { return }
+            previousTool = oldValue
             shapeDrag = nil
+            if tool != .eraser { erasing = nil }
             if tool != nil {
                 clearSelection()
                 selectedShape = nil
@@ -167,6 +193,16 @@ final class MarkupModel {
     private(set) var textBox: TextBoxEditor?
     /// Laufendes Ziehen; die Lage ändert sich nur hier, bis es endet.
     private var shapeDrag: ShapeDrag?
+    /// Laufender Zug des Radierers.
+    private(set) var erasing: Erasing?
+    /// Das Werkzeug davor, für den Doppeltipp des Pencil.
+    @ObservationIgnored private(set) var previousTool: Tool?
+    /// Farbe, Breiten und Favoriten, für alle Hälften gleich.
+    let toolBox: ToolBox
+    /// Verlauf des Fensters für Rückgängig und Wiederholen; ohne ihn wird nichts eingetragen.
+    @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored private let undo: MarkupUndo
+    @ObservationIgnored private var nextErasing = 0
 
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
@@ -178,6 +214,15 @@ final class MarkupModel {
     /// Größen eines neuen Rechtecks und einer neuen Ellipse, Länge einer neuen Linie.
     static let defaultArea = CGSize(width: 72, height: 48)
     static let defaultLength: CGFloat = 72
+    /// Bildschirmpunkte, die der Radierer neben einem Strich noch trifft (zur halben Breite).
+    static let eraserReach: CGFloat = 4
+    /// Ob ein Klick mit dem Radierer radiert: auf dem Mac die Maus; auf dem iPad radiert nur
+    /// der Pencil (über die Ansicht), ein Tippen mit dem Finger wirkt wie ohne Werkzeug.
+    #if os(macOS)
+    static let tapErases = true
+    #else
+    static let tapErases = false
+    #endif
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "markups")
 
     @ObservationIgnored private let libraries: (any MarkupLibraries)?
@@ -248,10 +293,27 @@ final class MarkupModel {
     /// `copyText` legt Text in die Zwischenablage.
     init(
         libraries: (any MarkupLibraries)? = nil,
+        toolBox: ToolBox = ToolBox(store: nil),
+        undo: MarkupUndo = .shared,
         copyText: @escaping @MainActor (String) -> Void = MarkupModel.pasteboard
     ) {
         self.libraries = libraries
+        self.toolBox = toolBox
+        self.undo = undo
         self.copyText = copyText
+    }
+
+    // MARK: Rückgängig
+
+    /// Trägt `step` unter `name` in den Verlauf des Fensters ein; ohne Schritt oder Verlauf nichts.
+    private func register(_ step: (any MarkupUndoStep)?, _ name: String, store: any MarkupStore) {
+        guard let step, let undoManager else { return }
+        let libraries = libraries
+        undo.register(
+            step, name: name, store: store, manager: undoManager,
+            report: MarkupUndo.Report(
+                changed: { libraries?.markupsChanged() },
+                message: { [weak self] text in self?.message = text }))
     }
 
     /// Die Zwischenablage des Systems.
@@ -281,6 +343,7 @@ final class MarkupModel {
         tool = nil
         selectedShape = nil
         shapeDrag = nil
+        erasing = nil
         createdNotes = [:]
         writtenInk = [:]
         message = nil
@@ -458,6 +521,10 @@ final class MarkupModel {
         guard let selection else { return }
         if selection.isEmpty {
             self.selection = nil
+        } else if case .text(let type) = tool {
+            // Mit einem Werkzeug zum Markieren gilt die Auswahl gleich, ohne Menü.
+            let color = lastColor
+            Task { _ = await self.create(type: type, color: color) }
         } else {
             menu = Menu(target: .selection, location: location)
         }
@@ -487,17 +554,29 @@ final class MarkupModel {
     /// Werkzeug (außer der Freihand, die selbst zeichnet) und auf einer Notiz, einem
     /// Textfeld, einer Form oder der Freihand.
     func claimsTap(page: Int, point: CGPoint, tolerance: CGFloat) -> Bool {
-        (tool != nil && tool?.inkTool == nil) || shapeHit(page: page, point: point, tolerance: tolerance) != nil
+        tool?.placedType != nil || (tool == .eraser && Self.tapErases)
+            || shapeHit(page: page, point: point, tolerance: tolerance) != nil
     }
 
-    /// Stiftart und Farbe für die Ansicht, solange die Freihand das Werkzeug ist.
+    /// Stiftart, Farbe und Breite für die Ansicht, solange die Freihand das Werkzeug ist.
     var inkStyle: InkStyle? {
         guard canMark, let ink = tool?.inkTool else { return nil }
-        return InkStyle(tool: ink, color: lastColor)
+        return InkStyle(tool: ink, color: lastColor, width: toolBox.inkWidth(ink))
     }
 
-    /// Ob ein Werkzeug außer der Freihand aktiv ist: dann zieht ein Finger eine Annotation auf.
-    var placingTool: Bool { tool != nil && tool?.inkTool == nil }
+    /// Ob ein Werkzeug aktiv ist, das eine Notiz, ein Textfeld oder eine Form anlegt: dann
+    /// zieht ein Finger sie auf.
+    var placingTool: Bool { tool?.placedType != nil }
+
+    /// Wie die Ansicht Ziehen und Zeiger behandelt.
+    var pointer: CanvasPointer {
+        guard canMark else { return tool == .hand ? .hand : .normal }
+        switch tool {
+        case .hand: return .hand
+        case .eraser: return .eraser
+        default: return .normal
+        }
+    }
 
     /// Klick oder Tippen ohne Link an `point` der Seite `page`: mit Werkzeug entsteht dort
     /// eine Annotation in Standardgröße; sonst schließt eine offene Auswahl, ein offenes Menü
@@ -505,8 +584,14 @@ final class MarkupModel {
     /// Text. true, wenn der Klick etwas bewirkt hat.
     @discardableResult
     func tapped(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat = 1) -> Bool {
-        if let tool, tool.inkTool == nil {
+        if let tool, tool.placedType != nil {
             Task { await place(tool: tool, page: page, at: point, location: location, zoom: zoom) }
+            return true
+        }
+        if tool == .eraser, Self.tapErases {
+            // Ein Klick ist ein kurzer Zug.
+            beginErase(page: page, point: point, zoom: zoom)
+            Task { await endErase() }
             return true
         }
         if textBox != nil {
@@ -568,7 +653,7 @@ final class MarkupModel {
     /// Farbe gewählt: eine Auswahl wird markiert (in der zuletzt gewählten Art), eine
     /// Markierung bekommt die Farbe.
     func choose(color: MarkupColor) async {
-        lastColor = color.hex
+        toolBox.color = color.hex
         switch menu?.target {
         case .selection: _ = await create(type: lastType, color: color.hex)
         case .markup(let id): await restyle(id, type: nil, color: color.hex)
@@ -663,9 +748,10 @@ final class MarkupModel {
         if selectedShape == id { selectedShape = nil }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.delete(id)
+            let step = try await store.delete(id)
             localChanges += 1
             markups.removeAll { $0.id == id }
+            register(step, String(localized: "Löschen"), store: store)
         } catch {
             message = error.message
         }
@@ -710,10 +796,12 @@ final class MarkupModel {
             let (store, ref) = target
             let start = ContinuousClock.now
             localChanges += 1
-            let item = try await store.create(
+            let created = try await store.create(
                 in: ref, document: document, page: selection.page, range: selection.range, type: type,
                 color: color)
+            let item = created.item
             localChanges += 1
+            register(created.undo, String(localized: "Anlegen"), store: store)
             let elapsed = start.duration(to: .now).components
             let milliseconds = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
             Self.logger.info("Markierung im Log nach \(milliseconds, format: .fixed(precision: 1)) ms")
@@ -748,8 +836,11 @@ final class MarkupModel {
         guard type != item.type || color != item.color else { return }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.setStyle(id, type: type, color: color)
+            let step = try await store.setStyle(id, type: type, color: color)
             localChanges += 1
+            register(
+                step, type != item.type ? String(localized: "Art ändern") : String(localized: "Farbe ändern"),
+                store: store)
             guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
             markups[index].type = type
             markups[index].color = color
@@ -987,6 +1078,7 @@ final class MarkupModel {
             items.append(item)
         }
         if let id = textBox?.markup { items.removeAll { $0.id == id } }
+        if let erasing, !erasing.hits.isEmpty { items.removeAll { erasing.hits.contains($0.id) } }
         return items
     }
 
@@ -1000,7 +1092,7 @@ final class MarkupModel {
         MarkupItem(
             id: id, type: type, color: lastColor, opacity: type.opacity, page: page, corners: [], chars: 0..<0,
             quote: "", note: nil, time: nil, author: nil, own: true, geometry: geometry,
-            lineWidth: type.shapeClass == .area || type.shapeClass == .stroke ? 2 : nil,
+            lineWidth: ToolChoice(shape: type).flatMap(toolBox.width(for:)),
             fontSize: type == .textbox ? 12 : nil)
     }
 
@@ -1008,10 +1100,10 @@ final class MarkupModel {
     /// an der ausgewählten Form und ihren Anfassern, mit `anyShape` (Mac) an jeder.
     func claimsDrag(page: Int, point: CGPoint, tolerance: CGFloat, zoom: CGFloat, anyShape: Bool) -> Bool {
         guard canMark else { return false }
-        // Mit der Freihand zeichnet der Stift (iPad) oder die Ansicht selbst (Mac); ein
-        // Finger scrollt weiter.
-        if tool?.inkTool != nil { return false }
-        if tool != nil { return true }
+        // Mit der Freihand zeichnet der Stift (iPad) oder die Ansicht selbst (Mac), ebenso
+        // radiert der Radierer und schiebt die Hand; ein Finger scrollt weiter.
+        if tool?.inkTool != nil || tool == .eraser || tool == .hand { return false }
+        if tool?.placedType != nil { return true }
         if handleHit(page: page, point: point, tolerance: tolerance, zoom: zoom) != nil { return true }
         guard let hit = shapeHit(page: page, point: point, tolerance: tolerance) else { return false }
         return anyShape || hit.id == selectedShape
@@ -1034,16 +1126,16 @@ final class MarkupModel {
     func beginShapeDrag(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat) {
         menu = nil
         if textBox != nil { closeTextBox() }
-        if let tool {
+        if let type = tool?.placedType {
             guard canMark else { return }
             let geometry: ShapeGeometry =
-                switch tool.type.shapeClass {
+                switch type.shapeClass {
                 case .point: .point(point)
                 case .stroke: .line(from: point, to: point)
                 default: .rect(CGRect(origin: point, size: .zero))
                 }
             shapeDrag = ShapeDrag(
-                kind: .create(tool.type), page: page, start: point, location: location, zoom: zoom, geometry: geometry,
+                kind: .create(type), page: page, start: point, location: location, zoom: zoom, geometry: geometry,
                 current: point)
             return
         }
@@ -1120,18 +1212,23 @@ final class MarkupModel {
             let geometry =
                 distance < Self.clickDistance ? defaultGeometry(type, at: drag.start, page: drag.page) : drag.geometry
             await start(type, page: drag.page, geometry: geometry, at: drag.start, location: drag.location, zoom: drag.zoom)
-        case .move(let id, let original), .resize(let id, _, let original):
+        case .move(let id, let original):
             guard distance >= 1, drag.geometry != original else { return }
-            await move(id, to: drag.geometry, from: original)
+            await move(id, to: drag.geometry, from: original, name: String(localized: "Verschieben"))
+        case .resize(let id, _, let original):
+            guard distance >= 1, drag.geometry != original else { return }
+            await move(id, to: drag.geometry, from: original, name: String(localized: "Größe ändern"))
         case .moveInk(let id, let original, _):
             guard distance >= 1, drag.delta != .zero else { return }
             await moveInk(id, by: drag.delta, from: original)
         }
     }
 
-    /// Escape oder abgebrochene Geste: Ziehen, Werkzeug und ausgewählte Form weg.
+    /// Escape oder abgebrochene Geste: Ziehen, Zug des Radierers (ohne Löschen), Werkzeug und
+    /// ausgewählte Form weg.
     func cancelShapes() {
         shapeDrag = nil
+        erasing = nil
         tool = nil
         selectedShape = nil
         if textBox != nil { closeTextBox() }
@@ -1139,10 +1236,10 @@ final class MarkupModel {
 
     /// Klick mit Werkzeug: eine Annotation in Standardgröße an `point`.
     private func place(tool: Tool, page: Int, at point: CGPoint, location: CGPoint, zoom: CGFloat) async {
-        guard canMark else { return }
+        guard canMark, let type = tool.placedType else { return }
         self.tool = nil
         clearSelection()
-        await start(tool.type, page: page, geometry: defaultGeometry(tool.type, at: point, page: page), at: point,
+        await start(type, page: page, geometry: defaultGeometry(type, at: point, page: page), at: point,
             location: location, zoom: zoom)
     }
 
@@ -1222,9 +1319,12 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             guard let target = try await writableTarget() else { return nil }
             localChanges += 1
-            let item = try await target.store.createShape(
-                in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text)
+            let created = try await target.store.createShape(
+                in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text,
+                width: ToolChoice(shape: type).flatMap(toolBox.width(for:)))
+            let item = created.item
             localChanges += 1
+            register(created.undo, String(localized: "Anlegen"), store: target.store)
             // Angelegt ist sie auch, wenn das Dokument inzwischen wechselte: dann schreibt
             // das folgende Schreiben mit der Kennung weiter, gezeigt wird sie hier nicht.
             if generation == self.generation { insert(item) }
@@ -1237,7 +1337,7 @@ final class MarkupModel {
     }
 
     /// Schreibt die neue Lage nach einem Ziehen; scheitert es, gilt die alte wieder.
-    private func move(_ id: String, to geometry: ShapeGeometry, from original: ShapeGeometry) async {
+    private func move(_ id: String, to geometry: ShapeGeometry, from original: ShapeGeometry, name: String) async {
         guard let store, let document else { return }
         // Erst nach dem Text eines gerade geschlossenen Textfelds, sonst gewänne dessen ältere Lage.
         await textWrites?.value
@@ -1245,8 +1345,9 @@ final class MarkupModel {
         markups[index].geometry = geometry
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.setGeometry(id, document: document, geometry: geometry)
+            let step = try await store.setGeometry(id, document: document, geometry: geometry)
             localChanges += 1
+            register(step, name, store: store)
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].geometry = original }
@@ -1288,8 +1389,10 @@ final class MarkupModel {
                 markups.removeAll { $0.id == draft.id }
                 return
             }
-            let item = try await target.store.createInk(
+            let created = try await target.store.createInk(
                 in: target.ref, document: document, page: draft.page, tool: tool, color: draft.color, strokes: strokes)
+            let item = created.item
+            register(created.undo, String(localized: "Anlegen"), store: target.store)
             guard generation == self.generation else { return }
             // Der Strich bleibt, wo er ist; nur die Kennung und die Werte des Kerns kommen dazu.
             writtenInk[draft.id] = item.id
@@ -1330,8 +1433,9 @@ final class MarkupModel {
         guard let id = await written(item.id), store === self.store else { return }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.setInkTool(id, tool: inkTool)
+            let step = try await store.setInkTool(id, tool: inkTool)
             localChanges += 1
+            register(step, String(localized: "Stiftart ändern"), store: store)
             guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
             markups[index].inkTool = inkTool
             markups[index].opacity = inkTool.opacity
@@ -1351,13 +1455,133 @@ final class MarkupModel {
         markups[index].ink = original.map { $0.moved(by: delta) }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.moveInk(id, document: document, by: delta)
+            let step = try await store.moveInk(id, document: document, by: delta)
             localChanges += 1
+            register(step, String(localized: "Verschieben"), store: store)
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original }
             message = error.message
         }
+    }
+
+    // MARK: Breite
+
+    /// Breite im Menü einer Form gewählt: Faktor auf die Grundbreite 2.
+    func choose(weight: LineWeight) async {
+        guard let item = menuMarkup, let choice = ToolChoice(shape: item.type), let base = choice.baseWidth,
+            let store
+        else { return }
+        let width = base * weight.factor
+        guard item.lineWidth != width else { return }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.setWidth(item.id, width: width)
+            localChanges += 1
+            register(step, String(localized: "Breite ändern"), store: store)
+            guard let index = markups.firstIndex(where: { $0.id == item.id }) else { return }
+            markups[index].lineWidth = width
+            markups[index].time = Date()
+        } catch {
+            message = error.message
+        }
+    }
+
+    // MARK: Radierer
+
+    /// Der Radierer setzt an `point` der Seite `page` auf; `zoom` rechnet die Reichweite in
+    /// Punkte der Seite um.
+    func beginErase(page: Int, point: CGPoint, zoom: CGFloat) {
+        guard tool == .eraser, canMark else { return }
+        menu = nil
+        selectedShape = nil
+        nextErasing += 1
+        erasing = Erasing(serial: nextErasing, page: page, reach: Self.eraserReach / max(zoom, 0.01), last: point)
+        erase(at: point)
+    }
+
+    /// Der Radierer ist an `point` der Seite, auf der er aufsetzte; dazwischen trifft er alles
+    /// auf dem Weg, auch bei einem schnellen Zug.
+    func moveErase(to point: CGPoint) {
+        guard let current = erasing else { return }
+        let distance = hypot(point.x - current.last.x, point.y - current.last.y)
+        let steps = max(1, Int((distance / max(current.reach, 0.5)).rounded(.up)))
+        for step in 1...steps {
+            let share = CGFloat(step) / CGFloat(steps)
+            erase(
+                at: CGPoint(
+                    x: current.last.x + (point.x - current.last.x) * share,
+                    y: current.last.y + (point.y - current.last.y) * share))
+        }
+        erasing?.last = point
+    }
+
+    private func erase(at point: CGPoint) {
+        guard let current = erasing else { return }
+        for item in markups where item.page == current.page && item.ink != nil && !current.hits.contains(item.id) {
+            if item.contains(point, tolerance: current.reach) { erasing?.hits.append(item.id) }
+        }
+    }
+
+    /// Der Radierer hebt ab: alle getroffenen Striche gehen in einem Schritt in den Papierkorb.
+    /// Scheitert das, kommen sie mit einer Meldung zurück.
+    func endErase() async {
+        guard let current = erasing, let store else {
+            erasing = nil
+            return
+        }
+        guard !current.hits.isEmpty else {
+            erasing = nil
+            return
+        }
+        // Striche, die der Kern noch schreibt, löscht er unter ihrer Kennung.
+        if current.hits.contains(where: { $0.hasPrefix(MarkupItem.inkDraftPrefix) }) { await inkWrites?.value }
+        // Ein Zug, der in der Zeit begann, läuft weiter; dieser löscht trotzdem.
+        if erasing?.serial == current.serial { erasing = nil }
+        let ids = current.hits.compactMap { id in
+            id.hasPrefix(MarkupItem.inkDraftPrefix) ? writtenInk[id] : id
+        }
+        let removed = markups.filter { ids.contains($0.id) || current.hits.contains($0.id) }
+        markups.removeAll { ids.contains($0.id) || current.hits.contains($0.id) }
+        guard !ids.isEmpty else { return }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.deleteAll(ids)
+            localChanges += 1
+            register(step, String(localized: "Radieren"), store: store)
+        } catch {
+            // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
+            // Stand des Logs, bis dahin stehen alle wieder da.
+            for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }
+            message = error.message
+            reload()
+        }
+    }
+
+    /// Escape oder abgebrochene Geste: der Zug endet ohne Löschen.
+    func cancelErase() {
+        erasing = nil
+    }
+
+    // MARK: Favoriten und Pencil
+
+    /// Ein Favorit gewählt: Werkzeug, Farbe und Breite gelten in dieser Hälfte; nur, wo
+    /// Markieren geht.
+    func apply(_ preset: ToolPreset) {
+        guard canMark else { return }
+        toolBox.color = preset.color
+        toolBox.setWeight(preset.weight, for: preset.tool)
+        tool = preset.tool.tool
+    }
+
+    /// Doppeltipp auf den Pencil mit „Zum Radierer wechseln“: zum Radierer und zurück.
+    func toggleEraser() {
+        tool = tool == .eraser ? (previousTool == .eraser ? nil : previousTool) : .eraser
+    }
+
+    /// Doppeltipp mit „Zum letzten Werkzeug wechseln“.
+    func switchToPrevious() {
+        tool = previousTool
     }
 
     // MARK: Textfeld

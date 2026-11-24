@@ -40,11 +40,13 @@ use crate::session::{Document, Session};
 
 mod ink;
 mod shapes;
+mod undo;
 
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
 use shapes::{Class, class_of};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
+pub use undo::{Applied, UndoStep};
 
 /// Opacity of a highlight; underline and strike-out are drawn opaque.
 pub const HIGHLIGHT_OPACITY: f64 = 0.4;
@@ -370,11 +372,15 @@ pub fn parse_version(key: &str) -> Option<Hlc> {
 }
 
 /// What a change did besides writing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     /// The device id changed while writing (the store found lines in its own log it did
     /// not write): the shell excludes the new `device.json` from backups again.
     pub device_changed: bool,
+    /// What takes the change back ([`LibraryMarkups::apply`]); `None` for a change that is
+    /// no step of its own (the text of a note or text box, the colors of the library,
+    /// taking over a copy) and for a change that wrote nothing.
+    pub undo: Option<UndoStep>,
 }
 
 /// A markup just created.
@@ -748,6 +754,7 @@ impl LibraryMarkups {
             markup,
             written: Written {
                 device_changed: self.identity.id() != before,
+                undo: Some(UndoStep::delete(id, doc)),
             },
         })
     }
@@ -769,8 +776,11 @@ impl LibraryMarkups {
         }
     }
 
-    /// The live annotation `id` and its document.
-    fn annotation(&self, id: ObjectId) -> Result<(Annotation, ObjectId), MarkupError> {
+    /// The live annotation `id`, its document and its fields, all from one reading.
+    fn annotation(
+        &self,
+        id: ObjectId,
+    ) -> Result<(Annotation, ObjectId, Map<String, Value>), MarkupError> {
         let state = self
             .store
             .object(&ObjectType::Annotation, id)?
@@ -778,20 +788,25 @@ impl LibraryMarkups {
             .ok_or(MarkupError::UnknownMarkup)?;
         let annotation = state.annotation().ok_or(MarkupError::UnknownMarkup)?;
         let doc = state.doc().unwrap_or(annotation.target.source);
-        Ok((annotation, doc))
+        let fields = state.fields().unwrap_or_default();
+        Ok((annotation, doc, fields))
     }
 
     /// Writes a `patch` of the annotation `id` with `data` and the time of the change.
+    /// With `before`, the fields as read before the change, [`Written::undo`] sets the
+    /// fields of `data` back to them.
     fn patch(
         &self,
         id: ObjectId,
         doc: ObjectId,
         mut data: Map<String, Value>,
         base: Option<Vec<Hlc>>,
+        before: Option<&Map<String, Value>>,
     ) -> Result<Written, MarkupError> {
-        let before = self.identity.id();
+        let device = self.identity.id();
         data.insert("modified".into(), Value::from(time_of(self.clock.now_ms())));
-        self.store.write(Change {
+        let undo_data = before.map(|_| data.clone());
+        let written = self.store.write(Change {
             op: Op::Patch,
             t: ObjectType::Annotation,
             id,
@@ -799,8 +814,16 @@ impl LibraryMarkups {
             base,
             data: Some(data),
         })?;
+        let after = written
+            .state
+            .as_ref()
+            .and_then(annotate_model::ObjectState::fields);
+        let undo = before
+            .zip(undo_data)
+            .map(|(before, data)| UndoStep::patch(id, doc, &data, before, after.as_ref()));
         Ok(Written {
-            device_changed: self.identity.id() != before,
+            device_changed: self.identity.id() != device,
+            undo,
         })
     }
 
@@ -820,7 +843,7 @@ impl LibraryMarkups {
         kind: StyleKind,
         color: &str,
     ) -> Result<Written, MarkupError> {
-        let (annotation, doc) = self.annotation(id)?;
+        let (annotation, doc, fields) = self.annotation(id)?;
         // A kind of a newer version on text counts as a markup on text.
         let current = class_of(&annotation.style.kind)
             .or_else(|| (annotation.motivation == Motivation::Highlighting).then_some(Class::Text));
@@ -849,7 +872,7 @@ impl LibraryMarkups {
         };
         let mut data = Map::new();
         data.insert("aa:style".into(), Value::Object(to_map(&style)?));
-        self.patch(id, doc, data, None)
+        self.patch(id, doc, data, None, Some(&fields))
     }
 
     /// Sets the note of the markup `id` to `text` (Markdown); empty or only white space
@@ -867,7 +890,7 @@ impl LibraryMarkups {
         text: Option<&str>,
         dropped: &[Hlc],
     ) -> Result<Written, MarkupError> {
-        let (annotation, doc) = self.annotation(id)?;
+        let (annotation, doc, _) = self.annotation(id)?;
         let mut bodies = annotation.body.unwrap_or_default();
         let at = bodies.iter().position(|body| body.value.is_some());
         match (text.filter(|text| !text.trim().is_empty()), at) {
@@ -892,7 +915,7 @@ impl LibraryMarkups {
         let mut data = Map::new();
         data.insert("body".into(), body);
         let base = (!dropped.is_empty()).then(|| dropped.to_vec());
-        self.patch(id, doc, data, base)
+        self.patch(id, doc, data, base, None)
     }
 
     /// Moves the markup `id` to the trash.
@@ -901,11 +924,12 @@ impl LibraryMarkups {
     ///
     /// As [`LibraryMarkups::set_style`].
     pub fn delete(&self, id: ObjectId) -> Result<Written, MarkupError> {
-        let (_, doc) = self.annotation(id)?;
+        let (_, doc, _) = self.annotation(id)?;
         let before = self.identity.id();
         self.store.delete(ObjectType::Annotation, id, Some(doc))?;
         Ok(Written {
             device_changed: self.identity.id() != before,
+            undo: UndoStep::restore(vec![(id, doc)]),
         })
     }
 
@@ -981,6 +1005,7 @@ impl LibraryMarkups {
         }
         Ok(Written {
             device_changed: self.identity.id() != before,
+            undo: None,
         })
     }
 
@@ -1021,6 +1046,7 @@ impl LibraryMarkups {
         *status = DocumentStatus::Document(doc);
         Ok(Written {
             device_changed: self.identity.id() != before,
+            undo: None,
         })
     }
 

@@ -236,8 +236,8 @@ Liegen mehrere Treffer über Hash vor (etwa ein Original und eine übernommene K
 
 Dieselben `LibraryMarkups` schreiben Pop-up-Notizen, Textfelder und Formen (`markups/shapes.rs`, `docs/app.md`, Abschnitt „Notizen, Textfelder und Formen“):
 
-- `create_shape(handle, dokument, seite, art, geometrie, farbe, text)` schreibt ein `put` ohne Anker: Motivation `commenting`, nur der Seiten-Selektor, `aa:style` mit Deckkraft 1, `width` 2 bei Formen und `fontSize` 12 beim Textfeld, `aa:geometry` in PDF-Punkten der ungedrehten Seite (auf die Seite geklemmt, auf 1/100 gerundet, ein Rechteck geordnet), `aa:pdf` wie bei `create`. Eine Notiz und ein Textfeld brauchen einen Text (sonst `Invalid`, bevor etwas geschrieben ist), die Notiz als `text/markdown`, das Textfeld als `text/plain`; eine Form kann eine Notiz tragen. Eine Lage, die nicht zur Art passt, und eine andere Art lehnt es mit `Invalid` ab.
-- `set_geometry(id, dokument, geometrie)` schreibt `patch` nur mit `aa:geometry` (und `modified`), `set_text(id, dokument, text, geometrie)` beim Textfeld `patch` mit `body` und, wenn angegeben, `aa:geometry`; leerer Text ist `Invalid`, die Hülle löscht ein geleertes Textfeld. `set_style` wechselt die Art nur innerhalb ihrer Klasse (Markierungen an Text untereinander, Rechteck und Ellipse, Linie und Pfeil) und behält `width` und `fontSize`.
+- `create_shape(handle, dokument, seite, art, geometrie, farbe, text, breite)` schreibt ein `put` ohne Anker: Motivation `commenting`, nur der Seiten-Selektor, `aa:style` mit Deckkraft 1, `width` bei Formen (die übergebene Breite über 0 und höchstens 1000, sonst `Invalid`; ohne 2; Notiz und Textfeld haben keine) und `fontSize` 12 beim Textfeld, `aa:geometry` in PDF-Punkten der ungedrehten Seite (auf die Seite geklemmt, auf 1/100 gerundet, ein Rechteck geordnet), `aa:pdf` wie bei `create`. Eine Notiz und ein Textfeld brauchen einen Text (sonst `Invalid`, bevor etwas geschrieben ist), die Notiz als `text/markdown`, das Textfeld als `text/plain`; eine Form kann eine Notiz tragen. Eine Lage, die nicht zur Art passt, und eine andere Art lehnt es mit `Invalid` ab.
+- `set_geometry(id, dokument, geometrie)` schreibt `patch` nur mit `aa:geometry` (und `modified`), `set_text(id, dokument, text, geometrie)` beim Textfeld `patch` mit `body` und, wenn angegeben, `aa:geometry`; leerer Text ist `Invalid`, die Hülle löscht ein geleertes Textfeld. `set_style` wechselt die Art nur innerhalb ihrer Klasse (Markierungen an Text untereinander, Rechteck und Ellipse, Linie und Pfeil) und behält `width` und `fontSize`. `set_width(id, breite)` schreibt bei Rechteck, Ellipse, Linie und Pfeil `patch` mit `aa:style` als Ganzes und der neuen `width`; alles andere ist `Invalid`.
 - `markups` gibt Notizen, Textfelder und Formen mit ihrer Lage in Punkten der angezeigten Seite zurück (`Markup::geometry`, `line_width`, `font_size`; `quads` leer, `chars` `[0, 0]`, `quote` leer), nach Seite und oberer Kante geordnet. Stempel und Arten einer neueren Version zeigt es noch nicht. Weil `aa:geometry` ein eigenes Feld ist, bleiben Verschieben auf einem Gerät und Umfärben auf einem anderen beide erhalten (Datenkonzept 6.3).
 - `adopt_copy` kopiert `aa:geometry` mit; Index, Regal und Lesestelle berührt das nicht.
 
@@ -250,6 +250,42 @@ Dieselben `LibraryMarkups` schreiben Striche der Freihand (`markups/ink.rs`, `do
 - `create_ink(handle, dokument, seite, stiftart, farbe, striche)` schreibt ein `put` ohne Anker: Motivation `commenting`, nur der Seiten-Selektor, `aa:style` mit `kind` `ink`, `tool` (`pen`, `marker`, `fountain`) und Deckkraft 0,4 beim Marker, sonst 1, `aa:ink` mit den Strichen in 1/100 PDF-Punkt der ungedrehten Seite (auf die Seite geklemmt), `aa:pdf` wie bei `create`. Die App gibt je Punkt Lage, Druck (Anteil der Breite des Strichs, 0 bis 1), Zeit, Azimut und Höhe in Punkten der angezeigten Seite (`InkPoint`) und je Strich Breite und Höhe der Spitze (`InkStroke`); der Kern rechnet den Azimut mit dem linearen Teil der Abbildung der Seite in PDF-Richtung um und speichert die Neigung nur bei Marker und Füller (`stores_tilt`). Ohne Strich, mit mehr als 1000 Strichen, einem leeren Strich, einem mit mehr als 10.000 Punkten oder auf einer Seite, die die Datei nicht hat, ist es `Invalid`, bevor etwas geschrieben ist.
 - `move_ink(id, dokument, dx, dy)` schreibt `patch` nur mit `aa:ink` (und `modified`): nur der erste Punkt jedes Strichs steht als Wert da, er wandert um den Weg in 1/100 PDF-Punkt, so gekürzt, dass alle Punkte auf der Seite bleiben; Druck, Zeit, Neigung und Felder einer neueren Version bleiben. `set_ink_tool(id, stiftart)` schreibt `patch` mit `aa:style` samt Deckkraft der Stiftart, `set_style` behält `tool` und die Deckkraft der Stiftart. `set_geometry` und `create_shape` lehnen Freihand ab, `move_ink` und `set_ink_tool` alles andere.
 - `markups` gibt Freihand mit ihren Strichen in Punkten der angezeigten Seite zurück (`Markup::ink`, `tool`, ohne Stiftart im Format ein Stift; ohne gespeicherte Neigung Azimut 0 und Höhe π/2), geordnet nach dem obersten Punkt. Weil `aa:ink` ein eigenes Feld ist, bleiben Verschieben auf einem Gerät und Umfärben auf einem anderen beide erhalten.
+
+## Rückgängig
+
+Jede Änderung, die die App als eigenen Schritt zurücknimmt, gibt in `Written::undo` einen `UndoStep` zurück (`markups/undo.rs`, `docs/app.md`, Abschnitt „Werkzeugleiste, Palette und Rückgängig“). Den Verlauf führt die Hülle; der Kern rechnet nur Schritt und Gegenschritt. Ein Schritt ist eine Liste von Reverts je Annotation:
+
+| Änderung | Revert | erwartet |
+|---|---|---|
+| `create`, `create_shape`, `create_ink` | `del` | lebt |
+| `delete`, `delete_many` | `restore` | im Papierkorb, nicht endgültig gelöscht |
+| `set_style`, `set_ink_tool`, `set_geometry`, `move_ink`, `set_width` | `patch` mit den Feldern von vorher (fehlende als `null`), ohne `modified` | lebt, jedes Feld des Schritts hat noch den Wert nach der Änderung |
+
+- Die Werte von vorher kommen aus derselben Lesung wie die Annotation (`ObjectState::fields`), die Werte danach aus dem Stand nach dem Schreiben. `set_note`, `set_text`, `set_colors` und `adopt_copy` geben keinen Schritt: Der Text einer Notiz oder eines Textfelds ist kein eigener Schritt, und `body` mit seinen Fassungen (`base`, Datenkonzept 6.3) bleibt so außen vor.
+- `apply(schritt)` prüft erst jeden Revert gegen den Stand. Passt einer nicht (ein Feld des Schritts hat einen anderen Wert, die Annotation ist gelöscht oder endgültig gelöscht), schreibt es nichts und meldet `Applied::Outdated`; `here` sagt, ob nur Felder im Weg stehen, die dieses Gerät zuletzt schrieb (`ObjectState::field_time`), damit die Hülle die Meldung richtig fasst. Die Prüfung bleibt auch dann streng: Ein eigenes Widerrufen kann den Wert eines anderen Geräts zurückschreiben, wer ein Feld zuletzt schrieb, sagt also nicht, wessen Arbeit darin steht. Sonst schreibt es der Reihe nach, einen `patch` mit `modified` von jetzt, und gibt in `Applied::Done` den Gegenschritt (Felder und Erwartung getauscht, `del` und `restore` getauscht, in umgekehrter Reihenfolge). Ein Fehler mittendrin kommt zurück, Geschriebenes bleibt. Ein anderes Feld, das ein anderes Gerät geändert hat, stört nicht.
+- `delete_many(ids)` legt die lebenden unter `ids` in den Papierkorb, jede einmal, als einen Schritt mit einem `restore` je Annotation (ein Zug des Radierers); ohne lebende schreibt es nichts und gibt keinen Schritt.
+- Das Format der Logzeile wächst dafür nicht: Ein Schritt ist eine gewöhnliche Änderung des Geräts, das widerruft, und kommt so auf alle Geräte. `annotate-ffi` reicht den Schritt als undurchsichtiges `AnnotateUndoStep` durch (`MarkupWritten`, `CreatedMarkup.undo`, `apply_undo` mit `UndoApplied`).
+
+## Werkzeuge
+
+`annotate_core::tools::ToolStore` hält die Breite je Werkzeug und die Favoriten dieses Geräts im Abschnitt `[tools]` von `settings.toml` im Datenordner der App (Datenkonzept, Abschnitt 10):
+
+```toml
+[tools]
+version = 1
+
+[tools.widths]
+pen = "thick"
+
+[[tools.favorites]]
+tool = "marker"
+color = "#FFD60A"
+width = "medium"
+```
+
+- Werkzeuge: `pen`, `marker`, `fountain`, `highlight`, `underline`, `strikeout`, `squiggly`, `rect`, `ellipse`, `line`, `arrow`, `note`, `textbox`; Breiten `thin`, `medium`, `thick` (die Grundbreite kennt die Hülle). Ohne Eintrag gilt `medium`. Solange `favorites` fehlt (ohne Datei, ohne `[tools]`, nach dem Setzen nur einer Breite), gelten zwei Favoriten: Marker `#FFD60A` und Stift `#FF453A`; eine leere Liste heißt keine.
+- Gelesen wird einmal beim Öffnen. Eine Datei, die kein TOML ist, wird zu `settings.toml.broken-<ms>`, danach gilt alles wie ohne Datei. Eine höhere `version` liest der Store, soweit er sie kennt, und schreibt nie; eine Datei, die da ist, aber nicht lesbar, ebenso nicht.
+- Schreiben ersetzt nur, was sich ändert: die Breite eines Werkzeugs oder die Liste der Favoriten. Andere Abschnitte (die Einstellungen von #50), andere Schlüssel in `[tools]`, Breiten und Favoriten unbekannter Werkzeuge bleiben, für die App unsichtbar; Favoriten unbekannter Werkzeuge stehen hinter den eigenen. Geschrieben wird atomar (temporäre Datei, umbenennen). Mehr als zwölf Favoriten oder eine Farbe, die kein `#RRGGBB` ist, sind `Invalid`, nichts ändert sich.
 
 ## Pflichten der Hülle
 

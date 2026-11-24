@@ -87,6 +87,8 @@ private struct PaneView: View {
     let showsHeader: Bool
     let themes: ThemeStore
     let onImport: (ImportTarget) -> Void
+    /// Verlauf des Fensters: Rückgängig der Markierungen trägt sich hier ein.
+    @Environment(\.undoManager) private var undoManager
 
     private var model: DocumentModel? { window.models[pane.id] }
 
@@ -195,6 +197,17 @@ private struct PaneView: View {
                 toolActive: model.markups.placingTool,
                 inkStyle: model.markups.inkStyle,
                 onInk: { page, stroke in model.markups.addInk(page: page, stroke: stroke) },
+                pointer: model.markups.pointer,
+                onErase: { event in
+                    let markups = model.markups
+                    switch event {
+                    case .began(let page, let point, let zoom): markups.beginErase(page: page, point: point, zoom: zoom)
+                    case .moved(let point): markups.moveErase(to: point)
+                    case .ended: Task { await markups.endErase() }
+                    case .cancelled: markups.cancelErase()
+                    }
+                },
+                history: undoManager,
                 onSelect: { event in
                     let markups = model.markups
                     switch event {
@@ -236,6 +249,8 @@ private struct PaneView: View {
             )
             .overlay { MarkupOverlay(model: model.markups) }
             .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
+            .onChange(of: ObjectIdentifier(model.markups), initial: true) { model.markups.undoManager = undoManager }
+            .onChange(of: undoManager) { _, manager in model.markups.undoManager = manager }
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)

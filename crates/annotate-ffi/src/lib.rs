@@ -273,6 +273,14 @@ impl From<annotate_core::ReadingError> for AnnotateError {
     }
 }
 
+impl From<annotate_core::ToolError> for AnnotateError {
+    fn from(err: annotate_core::ToolError) -> Self {
+        Self::Storage {
+            detail: err.to_string(),
+        }
+    }
+}
+
 /// A session of the app, wraps `annotate_core::Session`.
 #[derive(uniffi::Object)]
 pub struct AnnotateSession {
@@ -912,6 +920,179 @@ impl AnnotateReadingStore {
         position: ReadingPosition,
     ) -> Result<(), AnnotateError> {
         Ok(self.inner.set_position(&path, position.into())?)
+    }
+}
+
+/// A tool with a width or a favorite, mirrors `annotate_core::Tool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolKind {
+    Pen,
+    Marker,
+    Fountain,
+    Highlight,
+    Underline,
+    Strikeout,
+    Squiggly,
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
+    Note,
+    Textbox,
+}
+
+impl From<annotate_core::Tool> for ToolKind {
+    fn from(tool: annotate_core::Tool) -> Self {
+        use annotate_core::Tool as T;
+        match tool {
+            T::Pen => Self::Pen,
+            T::Marker => Self::Marker,
+            T::Fountain => Self::Fountain,
+            T::Highlight => Self::Highlight,
+            T::Underline => Self::Underline,
+            T::Strikeout => Self::Strikeout,
+            T::Squiggly => Self::Squiggly,
+            T::Rect => Self::Rect,
+            T::Ellipse => Self::Ellipse,
+            T::Line => Self::Line,
+            T::Arrow => Self::Arrow,
+            T::Note => Self::Note,
+            T::Textbox => Self::Textbox,
+        }
+    }
+}
+
+impl From<ToolKind> for annotate_core::Tool {
+    fn from(tool: ToolKind) -> Self {
+        match tool {
+            ToolKind::Pen => Self::Pen,
+            ToolKind::Marker => Self::Marker,
+            ToolKind::Fountain => Self::Fountain,
+            ToolKind::Highlight => Self::Highlight,
+            ToolKind::Underline => Self::Underline,
+            ToolKind::Strikeout => Self::Strikeout,
+            ToolKind::Squiggly => Self::Squiggly,
+            ToolKind::Rect => Self::Rect,
+            ToolKind::Ellipse => Self::Ellipse,
+            ToolKind::Line => Self::Line,
+            ToolKind::Arrow => Self::Arrow,
+            ToolKind::Note => Self::Note,
+            ToolKind::Textbox => Self::Textbox,
+        }
+    }
+}
+
+/// Width of a tool, mirrors `annotate_core::ToolWidth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolWidth {
+    Thin,
+    Medium,
+    Thick,
+}
+
+impl From<annotate_core::ToolWidth> for ToolWidth {
+    fn from(width: annotate_core::ToolWidth) -> Self {
+        match width {
+            annotate_core::ToolWidth::Thin => Self::Thin,
+            annotate_core::ToolWidth::Medium => Self::Medium,
+            annotate_core::ToolWidth::Thick => Self::Thick,
+        }
+    }
+}
+
+impl From<ToolWidth> for annotate_core::ToolWidth {
+    fn from(width: ToolWidth) -> Self {
+        match width {
+            ToolWidth::Thin => Self::Thin,
+            ToolWidth::Medium => Self::Medium,
+            ToolWidth::Thick => Self::Thick,
+        }
+    }
+}
+
+/// The width of one tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ToolWidthEntry {
+    pub tool: ToolKind,
+    pub width: ToolWidth,
+}
+
+/// A favorite, mirrors `annotate_core::ToolFavorite`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ToolFavorite {
+    pub tool: ToolKind,
+    /// `#RRGGBB`.
+    pub color: String,
+    pub width: ToolWidth,
+}
+
+/// Widths and favorites of this device, mirrors `annotate_core::ToolSettings`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ToolSettings {
+    /// Tools without an entry are medium.
+    pub widths: Vec<ToolWidthEntry>,
+    pub favorites: Vec<ToolFavorite>,
+}
+
+/// The tools of this device in `settings.toml`, wraps `annotate_core::ToolStore`.
+#[derive(uniffi::Object)]
+pub struct AnnotateToolStore {
+    inner: annotate_core::ToolStore,
+}
+
+#[uniffi::export]
+impl AnnotateToolStore {
+    /// Reads the tools from `data_folder`, the data folder of the app. Never fails: a
+    /// missing or broken file gives the defaults.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Arc<Self> {
+        Arc::new(Self {
+            inner: annotate_core::ToolStore::open(Path::new(&data_folder)),
+        })
+    }
+
+    /// The widths and favorites.
+    pub fn settings(&self) -> ToolSettings {
+        let settings = self.inner.settings();
+        ToolSettings {
+            widths: settings
+                .widths
+                .into_iter()
+                .map(|(tool, width)| ToolWidthEntry {
+                    tool: tool.into(),
+                    width: width.into(),
+                })
+                .collect(),
+            favorites: settings
+                .favorites
+                .into_iter()
+                .map(|favorite| ToolFavorite {
+                    tool: favorite.tool.into(),
+                    color: favorite.color,
+                    width: favorite.width.into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Sets the width of `tool` and writes the file. Throws `Storage` when the file was not
+    /// written; the store keeps the value for this run.
+    pub fn set_width(&self, tool: ToolKind, width: ToolWidth) -> Result<(), AnnotateError> {
+        Ok(self.inner.set_width(tool.into(), width.into())?)
+    }
+
+    /// Replaces the favorites (at most 12) and writes the file. Throws `Storage` when they
+    /// break a rule (nothing changes) or the file was not written.
+    pub fn set_favorites(&self, favorites: Vec<ToolFavorite>) -> Result<(), AnnotateError> {
+        let favorites: Vec<annotate_core::ToolFavorite> = favorites
+            .into_iter()
+            .map(|favorite| annotate_core::ToolFavorite {
+                tool: favorite.tool.into(),
+                color: favorite.color,
+                width: favorite.width.into(),
+            })
+            .collect();
+        Ok(self.inner.set_favorites(&favorites)?)
     }
 }
 
@@ -1885,12 +2066,67 @@ impl From<annotate_core::Markup> for Markup {
     }
 }
 
+/// What takes one change back, wraps `annotate_core::UndoStep`; the shell keeps it in its
+/// history and hands it to `AnnotateLibraryMarkups::apply_undo`.
+#[derive(uniffi::Object)]
+pub struct AnnotateUndoStep {
+    inner: annotate_core::UndoStep,
+}
+
+fn undo_step(step: Option<annotate_core::UndoStep>) -> Option<Arc<AnnotateUndoStep>> {
+    step.map(|inner| Arc::new(AnnotateUndoStep { inner }))
+}
+
 /// A markup just created, mirrors `annotate_core::Created`.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct CreatedMarkup {
     pub markup: Markup,
     /// The device id changed while writing: exclude `device.json` from backups again.
     pub device_changed: bool,
+    /// What deletes it again.
+    pub undo: Option<Arc<AnnotateUndoStep>>,
+}
+
+impl From<annotate_core::Created> for CreatedMarkup {
+    fn from(created: annotate_core::Created) -> Self {
+        Self {
+            markup: created.markup.into(),
+            device_changed: created.written.device_changed,
+            undo: undo_step(created.written.undo),
+        }
+    }
+}
+
+/// What a change did besides writing, mirrors `annotate_core::Written`.
+#[derive(Clone, uniffi::Record)]
+pub struct MarkupWritten {
+    /// The device id changed while writing: exclude `device.json` from backups again.
+    pub device_changed: bool,
+    /// What takes the change back; `None` if it wrote nothing.
+    pub undo: Option<Arc<AnnotateUndoStep>>,
+}
+
+impl From<annotate_core::Written> for MarkupWritten {
+    fn from(written: annotate_core::Written) -> Self {
+        Self {
+            device_changed: written.device_changed,
+            undo: undo_step(written.undo),
+        }
+    }
+}
+
+/// What applying an undo step did, mirrors `annotate_core::Applied`.
+#[derive(Clone, uniffi::Record)]
+pub struct UndoApplied {
+    /// The device id changed while writing.
+    pub device_changed: bool,
+    /// What takes the step back again (redo); `None` if it was outdated.
+    pub redo: Option<Arc<AnnotateUndoStep>>,
+    /// The annotation changed since or is deleted: nothing was written.
+    pub outdated: bool,
+    /// Outdated only by fields this device wrote last (another window, a text box growing
+    /// with its text); false if another device changed it.
+    pub changed_here: bool,
 }
 
 /// Which document an open file is, mirrors `annotate_core::DocumentStatus`.
@@ -2044,21 +2280,21 @@ impl AnnotateLibraryMarkups {
         kind: MarkupKind,
         color: String,
     ) -> Result<CreatedMarkup, MarkupError> {
-        let created = self.inner.create(
-            &handle.inner,
-            &document.inner,
-            annotate_core::Selection { page, start, end },
-            kind.into(),
-            &color,
-        )?;
-        Ok(CreatedMarkup {
-            markup: created.markup.into(),
-            device_changed: created.written.device_changed,
-        })
+        Ok(self
+            .inner
+            .create(
+                &handle.inner,
+                &document.inner,
+                annotate_core::Selection { page, start, end },
+                kind.into(),
+                &color,
+            )?
+            .into())
     }
 
     /// Creates a note, text box or shape of `kind` at `geometry` on `page`, in `color`; a
-    /// note and a text box need a `text`.
+    /// note and a text box need a `text`. `width` is the line width of a shape in PDF
+    /// points, 2 without one.
     #[allow(clippy::too_many_arguments, reason = "a flat call for Swift")]
     pub fn create_shape(
         &self,
@@ -2069,20 +2305,21 @@ impl AnnotateLibraryMarkups {
         geometry: MarkupGeometry,
         color: String,
         text: Option<String>,
+        width: Option<f64>,
     ) -> Result<CreatedMarkup, MarkupError> {
-        let created = self.inner.create_shape(
-            &handle.inner,
-            &document.inner,
-            page,
-            kind.into(),
-            geometry.into(),
-            &color,
-            text.as_deref(),
-        )?;
-        Ok(CreatedMarkup {
-            markup: created.markup.into(),
-            device_changed: created.written.device_changed,
-        })
+        Ok(self
+            .inner
+            .create_shape(
+                &handle.inner,
+                &document.inner,
+                page,
+                kind.into(),
+                geometry.into(),
+                &color,
+                text.as_deref(),
+                width,
+            )?
+            .into())
     }
 
     /// Creates an ink annotation with `strokes` on `page`, drawn with `tool` in `color`.
@@ -2096,54 +2333,62 @@ impl AnnotateLibraryMarkups {
         strokes: Vec<MarkupInkStroke>,
     ) -> Result<CreatedMarkup, MarkupError> {
         let strokes: Vec<annotate_core::InkStroke> = strokes.into_iter().map(Into::into).collect();
-        let created = self.inner.create_ink(
-            &handle.inner,
-            &document.inner,
-            page,
-            tool.into(),
-            &color,
-            &strokes,
-        )?;
-        Ok(CreatedMarkup {
-            markup: created.markup.into(),
-            device_changed: created.written.device_changed,
-        })
+        Ok(self
+            .inner
+            .create_ink(
+                &handle.inner,
+                &document.inner,
+                page,
+                tool.into(),
+                &color,
+                &strokes,
+            )?
+            .into())
     }
 
-    /// Moves the ink annotation `id` by `dx`, `dy` points, kept on the page; true if the
-    /// device id changed.
+    /// Moves the ink annotation `id` by `dx`, `dy` points, kept on the page.
     pub fn move_ink(
         &self,
         id: String,
         document: Arc<AnnotateDocument>,
         dx: f32,
         dy: f32,
-    ) -> Result<bool, MarkupError> {
+    ) -> Result<MarkupWritten, MarkupError> {
         Ok(self
             .inner
             .move_ink(markup_id(&id)?, &document.inner, dx, dy)?
-            .device_changed)
+            .into())
     }
 
-    /// Draws the ink annotation `id` with `tool`; true if the device id changed.
-    pub fn set_ink_tool(&self, id: String, tool: MarkupInkTool) -> Result<bool, MarkupError> {
+    /// Draws the ink annotation `id` with `tool`.
+    pub fn set_ink_tool(
+        &self,
+        id: String,
+        tool: MarkupInkTool,
+    ) -> Result<MarkupWritten, MarkupError> {
         Ok(self
             .inner
             .set_ink_tool(markup_id(&id)?, tool.into())?
-            .device_changed)
+            .into())
     }
 
-    /// Moves or resizes the note, text box or shape `id`; true if the device id changed.
+    /// Moves or resizes the note, text box or shape `id`.
     pub fn set_geometry(
         &self,
         id: String,
         document: Arc<AnnotateDocument>,
         geometry: MarkupGeometry,
-    ) -> Result<bool, MarkupError> {
+    ) -> Result<MarkupWritten, MarkupError> {
         Ok(self
             .inner
             .set_geometry(markup_id(&id)?, &document.inner, geometry.into())?
-            .device_changed)
+            .into())
+    }
+
+    /// Gives the rectangle, ellipse, line or arrow `id` the line width `width` in PDF
+    /// points.
+    pub fn set_width(&self, id: String, width: f64) -> Result<MarkupWritten, MarkupError> {
+        Ok(self.inner.set_width(markup_id(&id)?, width)?.into())
     }
 
     /// Sets the text of the text box `id` (not empty) and, if given, its geometry; true
@@ -2166,17 +2411,17 @@ impl AnnotateLibraryMarkups {
             .device_changed)
     }
 
-    /// Sets kind and color of the markup `id`; true if the device id changed.
+    /// Sets kind and color of the markup `id`.
     pub fn set_style(
         &self,
         id: String,
         kind: MarkupKind,
         color: String,
-    ) -> Result<bool, MarkupError> {
+    ) -> Result<MarkupWritten, MarkupError> {
         Ok(self
             .inner
             .set_style(markup_id(&id)?, kind.into(), &color)?
-            .device_changed)
+            .into())
     }
 
     /// Sets the note of the markup `id` (Markdown, empty removes it) and drops the other
@@ -2197,9 +2442,38 @@ impl AnnotateLibraryMarkups {
             .device_changed)
     }
 
-    /// Moves the markup `id` to the trash; true if the device id changed.
-    pub fn delete(&self, id: String) -> Result<bool, MarkupError> {
-        Ok(self.inner.delete(markup_id(&id)?)?.device_changed)
+    /// Moves the markup `id` to the trash.
+    pub fn delete(&self, id: String) -> Result<MarkupWritten, MarkupError> {
+        Ok(self.inner.delete(markup_id(&id)?)?.into())
+    }
+
+    /// Moves the live markups among `ids` to the trash, as one step (an eraser stroke);
+    /// unknown ids and those already in the trash are left out.
+    pub fn delete_many(&self, ids: Vec<String>) -> Result<MarkupWritten, MarkupError> {
+        let ids = ids
+            .iter()
+            .map(|id| markup_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.inner.delete_many(&ids)?.into())
+    }
+
+    /// Applies an undo step as a new change in the own log; outdated if another device
+    /// changed the annotation since.
+    pub fn apply_undo(&self, step: Arc<AnnotateUndoStep>) -> Result<UndoApplied, MarkupError> {
+        Ok(match self.inner.apply(&step.inner)? {
+            annotate_core::Applied::Done(written) => UndoApplied {
+                device_changed: written.device_changed,
+                redo: undo_step(written.undo),
+                outdated: false,
+                changed_here: false,
+            },
+            annotate_core::Applied::Outdated { here } => UndoApplied {
+                device_changed: false,
+                redo: None,
+                outdated: true,
+                changed_here: here,
+            },
+        })
     }
 
     /// The colors of the library with their meanings.

@@ -1,0 +1,195 @@
+// Bausteine für Werkzeugleiste (Mac) und Palette (iPad): Werkzeuge, Farben, Breiten,
+// Favoriten, Widerrufen und Wiederholen (docs/app.md, Abschnitt „Werkzeugleiste, Palette
+// und Rückgängig“).
+import SwiftUI
+
+/// Name und Symbol der Werkzeuge ohne eigene Art.
+@MainActor
+enum ToolLabel {
+    static func of(_ tool: MarkupModel.Tool?) -> (String, String) {
+        switch tool {
+        case nil: (String(localized: "Auswahl"), "cursorarrow")
+        case .hand: (String(localized: "Hand"), "hand.raised")
+        case .eraser: (String(localized: "Radierer"), "eraser")
+        case .ink(let tool): MarkupMenu.label(of: tool)
+        case .text(let type), .shape(let type): MarkupMenu.label(of: type)
+        case .note: MarkupMenu.label(of: .note)
+        case .textbox: MarkupMenu.label(of: .textbox)
+        }
+    }
+
+    /// Name eines Favoriten: Werkzeug und Farbe, etwa „Marker Gelb“.
+    static func of(_ preset: ToolPreset) -> String {
+        let color = MarkupColor(hex: preset.color).name
+        return "\(of(preset.tool.tool).0) \(color)"
+    }
+}
+
+/// Ein Werkzeug zum Ein- und Ausschalten; „Auswahl“ (nil) schaltet alle aus.
+struct ToolToggle: View {
+    let markups: MarkupModel?
+    let tool: MarkupModel.Tool?
+    var showsTitle = false
+
+    var body: some View {
+        let (title, symbol) = ToolLabel.of(tool)
+        Toggle(
+            isOn: Binding(
+                get: { markups.map { $0.tool == tool } ?? (tool == nil) },
+                set: { on in
+                    guard let markups else { return }
+                    markups.tool = on ? tool : nil
+                })
+        ) {
+            if showsTitle {
+                Label(title, systemImage: symbol)
+            } else {
+                Label(title, systemImage: symbol).labelStyle(.iconOnly)
+            }
+        }
+        .toggleStyle(.button)
+        .help(title)
+        .disabled(!(markups?.canMark ?? false) && tool != nil && tool != .hand)
+    }
+}
+
+/// Die Farben der Bibliothek; die gewählte gilt für das nächste Werkzeug.
+struct ColorSwatches: View {
+    let markups: MarkupModel?
+    var size: CGFloat = 16
+
+    var body: some View {
+        ForEach(markups?.colors ?? MarkupColor.defaults) { color in
+            let chosen = markups?.toolBox.color.uppercased() == color.id
+            let label = color.meaning.map { "\(color.name): \($0)" } ?? color.name
+            Button {
+                markups?.toolBox.color = color.hex
+            } label: {
+                Circle()
+                    .fill(Color(cgColor: color.cgColor))
+                    .frame(width: size, height: size)
+                    .overlay(Circle().strokeBorder(.primary.opacity(chosen ? 0.9 : 0.15), lineWidth: chosen ? 2 : 1))
+                    .padding(2)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(label)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .disabled(markups == nil)
+        }
+    }
+}
+
+/// Fein, mittel, kräftig für das Werkzeug der Hälfte; aus für Werkzeuge ohne Breite.
+struct WeightPicker: View {
+    let markups: MarkupModel?
+
+    private var choice: ToolChoice? {
+        markups?.tool.flatMap(ToolChoice.init).flatMap { $0.baseWidth == nil ? nil : $0 }
+    }
+
+    var body: some View {
+        ForEach(LineWeight.allCases, id: \.self) { weight in
+            let chosen = choice.map { markups?.toolBox.weight(for: $0) == weight } ?? false
+            Button {
+                if let choice { markups?.toolBox.setWeight(weight, for: choice) }
+            } label: {
+                Circle()
+                    .frame(width: weight.dotSize, height: weight.dotSize)
+                    .frame(width: 28, height: 28)
+                    .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(weight.title)
+            .accessibilityLabel(weight.title)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .disabled(choice == nil)
+        }
+    }
+}
+
+/// Die Breite des Werkzeugs als Auswahl in einem Menü.
+struct WeightMenuSection: View {
+    let markups: MarkupModel?
+    let choice: ToolChoice
+
+    var body: some View {
+        if let markups {
+            Picker(
+                "Breite",
+                selection: Binding(
+                    get: { markups.toolBox.weight(for: choice) },
+                    set: { markups.toolBox.setWeight($0, for: choice) })
+            ) {
+                ForEach(LineWeight.allCases, id: \.self) { weight in Text(weight.title).tag(weight) }
+            }
+            .pickerStyle(.inline)
+        }
+    }
+}
+
+/// Inhalt des Menüs der Favoriten: anwenden, sichern, entfernen.
+struct PresetMenuItems: View {
+    let markups: MarkupModel?
+
+    var body: some View {
+        if let markups {
+            let presets = markups.toolBox.presets
+            ForEach(presets) { preset in
+                Button(ToolLabel.of(preset)) { markups.apply(preset) }
+                    .disabled(!markups.canMark)
+            }
+            if presets.isEmpty {
+                Text("Keine Favoriten")
+            }
+            Divider()
+            if let choice = markups.tool.flatMap(ToolChoice.init) {
+                Button("Werkzeug als Favorit sichern") { markups.toolBox.addPreset(tool: choice) }
+                    .disabled(presets.count >= ToolBox.maxPresets)
+            }
+            if !presets.isEmpty {
+                Menu("Favorit entfernen") {
+                    ForEach(presets) { preset in
+                        Button(ToolLabel.of(preset), role: .destructive) { markups.toolBox.removePreset(preset) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Widerrufen oder Wiederholen im Verlauf des Fensters, aus, wenn es nichts gibt.
+struct UndoButton: View {
+    let redo: Bool
+    var showsTitle = false
+    @Environment(\.undoManager) private var undoManager
+    @State private var possible = false
+
+    var body: some View {
+        let title = redo ? String(localized: "Wiederholen") : String(localized: "Widerrufen")
+        Button {
+            if redo { undoManager?.redo() } else { undoManager?.undo() }
+            update()
+        } label: {
+            if showsTitle {
+                Label(title, systemImage: redo ? "arrow.uturn.forward" : "arrow.uturn.backward")
+            } else {
+                Label(title, systemImage: redo ? "arrow.uturn.forward" : "arrow.uturn.backward").labelStyle(.iconOnly)
+            }
+        }
+        .help(redo ? String(localized: "Wiederholen (⇧⌘Z)") : String(localized: "Widerrufen (⌘Z)"))
+        .disabled(!possible)
+        .onAppear(perform: update)
+        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerCheckpoint)) { _ in update() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup)) { _ in update() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in update() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in update() }
+        .onReceive(NotificationCenter.default.publisher(for: MarkupUndo.historyChanged)) { _ in update() }
+    }
+
+    private func update() {
+        possible = (redo ? undoManager?.canRedo : undoManager?.canUndo) ?? false
+    }
+}

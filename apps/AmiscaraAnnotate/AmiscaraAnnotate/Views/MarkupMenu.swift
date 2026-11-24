@@ -132,6 +132,10 @@ struct MarkupMenu: View {
                         ForEach(current?.type.siblings ?? [], id: \.self) { type in typeButton(type) }
                     }
                     Divider().frame(height: 22)
+                    HStack(spacing: 2) {
+                        ForEach(LineWeight.allCases, id: \.self) { weight in weightButton(weight) }
+                    }
+                    Divider().frame(height: 22)
                     Button("Notiz") { Task { await model.openNote() } }
                 case .textbox:
                     Divider().frame(height: 22)
@@ -229,6 +233,21 @@ struct MarkupMenu: View {
         .accessibilityLabel(title)
     }
 
+    /// Fein, mittel, kräftig: Linienbreite 1, 2 oder 4 Punkte.
+    private func weightButton(_ weight: LineWeight) -> some View {
+        let chosen = current?.lineWidth.map { LineWeight.nearest(to: $0, base: 2) == weight } ?? false
+        return Button {
+            Task { await model.choose(weight: weight) }
+        } label: {
+            Circle()
+                .frame(width: weight.dotSize, height: weight.dotSize)
+                .frame(width: 26, height: 22)
+                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .help(weight.title)
+        .accessibilityLabel(weight.title)
+    }
+
     private func inkToolButton(_ tool: InkTool) -> some View {
         let chosen = current?.inkTool == tool
         let (title, symbol) = Self.label(of: tool)
@@ -259,6 +278,7 @@ struct MarkupMenu: View {
         case .highlight: (String(localized: "Hervorheben"), "highlighter")
         case .underline: (String(localized: "Unterstreichen"), "underline")
         case .strikeout: (String(localized: "Durchstreichen"), "strikethrough")
+        case .squiggly: (String(localized: "Wellenlinie"), "water.waves")
         case .note: (String(localized: "Notiz"), "note.text")
         case .textbox: (String(localized: "Textfeld"), "character.textbox")
         case .rect: (String(localized: "Rechteck"), "rectangle")
@@ -266,7 +286,7 @@ struct MarkupMenu: View {
         case .line: (String(localized: "Linie"), "line.diagonal")
         case .arrow: (String(localized: "Pfeil"), "arrow.up.right")
         case .ink: (String(localized: "Freihand"), "scribble")
-        case .squiggly, .other: ("", "")
+        case .other: ("", "")
         }
     }
 }

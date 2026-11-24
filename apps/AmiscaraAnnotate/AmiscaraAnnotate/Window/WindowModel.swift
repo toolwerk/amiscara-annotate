@@ -24,6 +24,8 @@ final class WindowModel {
     @ObservationIgnored private let readingStore: (any ReadingPlaceStore)?
     /// Bibliotheken für die Markierungen der Hälften; ohne gibt es keine.
     @ObservationIgnored private let markupLibraries: (any MarkupLibraries)?
+    /// Werkzeugkasten der App; nil in Tests, dann hat jede Hälfte einen im Speicher.
+    @ObservationIgnored private let toolBox: ToolBox?
     /// Das Fenster ist zu; ein Öffnen, das danach fertig wird, gibt sein Dokument frei.
     @ObservationIgnored private var closed = false
     /// Meldet jede Datei, die eine Hälfte auf Wunsch des Nutzers zeigt (nicht beim
@@ -46,9 +48,11 @@ final class WindowModel {
         stored: Data?, initialTab: TabState?, session: Result<any DocumentOpener, CoreError>,
         passwordStore: any PasswordStore = KeychainPasswordStore(),
         readingStore: (any ReadingPlaceStore)? = nil,
-        markupLibraries: (any MarkupLibraries)? = nil
+        markupLibraries: (any MarkupLibraries)? = nil,
+        toolBox: ToolBox? = nil
     ) {
         self.markupLibraries = markupLibraries
+        self.toolBox = toolBox
         self.session = session
         self.passwordStore = passwordStore
         self.readingStore = readingStore
@@ -337,7 +341,7 @@ final class WindowModel {
     private func newModel(settings: ViewSettings) -> DocumentModel {
         let model = DocumentModel(
             session: session, settings: settings, passwordStore: passwordStore, readingStore: readingStore,
-            markupLibraries: markupLibraries)
+            markupLibraries: markupLibraries, toolBox: toolBox)
         model.onShow = { [weak self, weak model] in
             guard let self, let model else { return }
             self.shown(model)

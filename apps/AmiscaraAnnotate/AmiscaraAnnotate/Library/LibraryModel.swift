@@ -625,6 +625,10 @@ final class LibraryModel: MarkupLibraries {
 
     /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die
     /// offenen Dokumente sie neu.
+    func markupsChanged() {
+        markupRevision += 1
+    }
+
     private func refreshMarkups(_ id: String) {
         guard let store = markupStores[id] else {
             markupRevision += 1

@@ -31,6 +31,26 @@ enum CanvasShapeEvent: Equatable {
     case cancelled
 }
 
+/// Wie die Ansicht Ziehen und Zeiger behandelt, nach dem Werkzeug der Hälfte.
+enum CanvasPointer: Equatable {
+    /// Auswahl, Formen und Freihand wie bisher.
+    case normal
+    /// Hand (Mac): Ziehen schiebt die Seiten.
+    case hand
+    /// Radierer: Ziehen mit Maus (Mac) oder Pencil (iPad) radiert, ein Finger scrollt.
+    case eraser
+}
+
+/// Ein Zug des Radierers.
+enum CanvasEraseEvent: Equatable {
+    /// Aufgesetzt an `point` der Seite `page`; `zoom` beim Beginn.
+    case began(page: Int, point: CGPoint, zoom: CGFloat)
+    /// Weiter an `point` in Punkten der Seite, auf der der Zug begann.
+    case moved(point: CGPoint)
+    case ended
+    case cancelled
+}
+
 /// Auswahl im Text durch Ziehen (Mac) oder langes Drücken und Ziehen (iPad).
 enum CanvasSelectionEvent: Equatable {
     /// Beginn an `point` der Seite `page`; nur über Text, bis `tolerance` daneben.
