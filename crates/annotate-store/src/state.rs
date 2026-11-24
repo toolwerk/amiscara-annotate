@@ -51,6 +51,7 @@ CREATE TABLE logs (
     path TEXT PRIMARY KEY,
     offset INTEGER NOT NULL,
     seq INTEGER,
+    seq_end INTEGER,
     waiting_since INTEGER
 );
 CREATE TABLE quarantine (
@@ -220,6 +221,9 @@ struct LogPosition {
     offset: u64,
     /// `seq` of the last valid line before `offset`, `None` if unknown.
     seq: Option<u64>,
+    /// Where that line ends: broken lines between here and the next valid line are the
+    /// rest of a crash if the next number follows `seq`.
+    seq_end: Option<u64>,
     /// Since when reading waits at `offset` for a line that may still be in transfer.
     waiting_since: Option<u64>,
 }
@@ -236,6 +240,8 @@ struct Chunk {
     pos: usize,
     /// `seq` of the last valid line before `pos`.
     seq: Option<u64>,
+    /// Where that line ends in the file.
+    seq_end: Option<u64>,
     /// Since when reading waits at `pos`.
     waiting_since: Option<u64>,
 }
@@ -250,6 +256,7 @@ impl Chunk {
         LogPosition {
             offset: self.offset(),
             seq: self.seq,
+            seq_end: self.seq_end,
             waiting_since: self.waiting_since,
         }
     }
@@ -265,9 +272,6 @@ enum Verdict {
         entry: Option<(QuarantineReason, Option<String>)>,
         seq: Option<u64>,
     },
-    /// Pass over it into quarantine as damaged: it waited 24 hours at the end of its log.
-    /// The wait goes on to what follows, so a piece behind it does not wait again.
-    Expired,
     /// The log ends here for this pass: the line may still be in transfer.
     Wait,
 }
@@ -409,7 +413,7 @@ fn connect(path: &Path, library: &str) -> rusqlite::Result<Option<Connection>> {
         )
         .optional()?;
         conn.query_row(
-            "SELECT path, offset, seq, waiting_since FROM logs LIMIT 1",
+            "SELECT path, offset, seq, seq_end, waiting_since FROM logs LIMIT 1",
             [],
             |_| Ok(()),
         )
@@ -461,34 +465,42 @@ fn parse_id(text: &str) -> Result<ObjectId, StoreError> {
 
 /// What is stored about a log, all empty if nothing is.
 fn position(conn: &Connection, path: &str) -> Result<LogPosition, StoreError> {
-    let row: Option<(i64, Option<i64>, Option<i64>)> = conn
-        .prepare_cached("SELECT offset, seq, waiting_since FROM logs WHERE path = ?1")
+    type Row = (i64, Option<i64>, Option<i64>, Option<i64>);
+    let row: Option<Row> = conn
+        .prepare_cached("SELECT offset, seq, seq_end, waiting_since FROM logs WHERE path = ?1")
         .and_then(|mut stmt| {
-            stmt.query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                .optional()
+            stmt.query_row([path], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()
         })
         .map_err(cache)?;
     let number = |value: i64| u64::try_from(value).ok();
     Ok(
-        row.map_or_else(LogPosition::default, |(offset, seq, waiting)| LogPosition {
-            offset: number(offset).unwrap_or(0),
-            seq: seq.and_then(number),
-            waiting_since: waiting.and_then(number),
+        row.map_or_else(LogPosition::default, |(offset, seq, seq_end, waiting)| {
+            LogPosition {
+                offset: number(offset).unwrap_or(0),
+                seq: seq.and_then(number),
+                seq_end: seq_end.and_then(number),
+                waiting_since: waiting.and_then(number),
+            }
         }),
     )
 }
 
 fn set_position(conn: &Connection, path: &str, position: LogPosition) -> Result<(), StoreError> {
     conn.prepare_cached(
-        "INSERT INTO logs (path, offset, seq, waiting_since) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO logs (path, offset, seq, seq_end, waiting_since)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (path) DO UPDATE SET offset = excluded.offset, seq = excluded.seq,
-             waiting_since = excluded.waiting_since",
+             seq_end = excluded.seq_end, waiting_since = excluded.waiting_since",
     )
     .and_then(|mut stmt| {
         stmt.execute(params![
             path,
             millis(position.offset),
             position.seq.map(millis),
+            position.seq_end.map(millis),
             position.waiting_since.map(millis)
         ])
     })
@@ -507,7 +519,8 @@ fn quarantined(conn: &Connection, key: &str) -> Result<bool, StoreError> {
         .map_err(cache)
 }
 
-/// Puts a line into quarantine unless it is there; returns whether it is new.
+/// Puts a line into quarantine unless it is there; returns whether it is new. The same
+/// line at the same place, judged again, keeps its entry with the new reason.
 fn put_in_quarantine(
     conn: &Connection,
     key: &str,
@@ -517,6 +530,11 @@ fn put_in_quarantine(
     since: u64,
     line: Option<&str>,
 ) -> Result<bool, StoreError> {
+    conn.prepare_cached(
+        "UPDATE quarantine SET reason = ?4 WHERE key = ?1 AND path = ?2 AND offset = ?3",
+    )
+    .and_then(|mut stmt| stmt.execute(params![key, path, millis(offset), reason.as_str()]))
+    .map_err(cache)?;
     let added = conn
         .prepare_cached(
             "INSERT OR IGNORE INTO quarantine (key, path, offset, reason, since, line)
@@ -537,12 +555,42 @@ fn put_in_quarantine(
 }
 
 /// Forgets the entries for a line that waited at this place and was quarantined as
-/// damaged before it was complete.
-fn forget_waiting(conn: &Connection, path: &str, offset: u64) -> Result<(), StoreError> {
+/// damaged before it was complete, except the entry of `keep`, the line as it is now.
+fn forget_waiting(
+    conn: &Connection,
+    path: &str,
+    offset: u64,
+    keep: Option<&str>,
+) -> Result<(), StoreError> {
     conn.prepare_cached(
-        "DELETE FROM quarantine WHERE path = ?1 AND offset = ?2 AND reason = 'damaged'",
+        "DELETE FROM quarantine WHERE path = ?1 AND offset = ?2 AND reason = 'damaged'
+             AND (?3 IS NULL OR key <> ?3)",
     )
-    .and_then(|mut stmt| stmt.execute(params![path, millis(offset)]))
+    .and_then(|mut stmt| stmt.execute(params![path, millis(offset), keep]))
+    .map_err(cache)?;
+    Ok(())
+}
+
+/// A valid line right after broken ones whose number follows the valid line before them:
+/// the broken lines in between are the rest of a crash, also those that went into
+/// quarantine as damaged while they were the last line.
+fn mark_rests(
+    conn: &Connection,
+    chunk: &Chunk,
+    line: &LogLine,
+    start: u64,
+) -> Result<(), StoreError> {
+    let (Some(seq), Some(seq_end)) = (chunk.seq, chunk.seq_end) else {
+        return Ok(());
+    };
+    if seq_end >= start || seq.checked_add(1) != Some(line.seq) {
+        return Ok(());
+    }
+    conn.prepare_cached(
+        "UPDATE quarantine SET reason = 'rest'
+         WHERE path = ?1 AND reason = 'damaged' AND offset >= ?2 AND offset < ?3",
+    )
+    .and_then(|mut stmt| stmt.execute(params![chunk.path, millis(seq_end), millis(start)]))
     .map_err(cache)?;
     Ok(())
 }
@@ -581,17 +629,17 @@ fn next_checked(bytes: &[u8]) -> Option<Option<u64>> {
 /// Checks the lines in quarantine that wait for their time or for this version of the
 /// app again and applies those that are due.
 fn retry_quarantine(conn: &Connection, pass: &mut Refresh) -> Result<(), StoreError> {
-    let rows: Vec<(String, String)> = conn
+    let rows: Vec<(String, String, String)> = conn
         .prepare_cached(
-            "SELECT key, line FROM quarantine
+            "SELECT key, path, line FROM quarantine
              WHERE reason IN ('future', 'newer') AND line IS NOT NULL ORDER BY since, key",
         )
         .and_then(|mut stmt| {
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(cache)?;
-    for (key, text) in rows {
+    for (key, path, text) in rows {
         let Ok(line) = LogLine::decode(&text) else {
             continue;
         };
@@ -599,8 +647,10 @@ fn retry_quarantine(conn: &Connection, pass: &mut Refresh) -> Result<(), StoreEr
             continue;
         }
         let applied = apply_line(conn, &line)?;
-        // A line against the format stays listed, as `format`.
-        let sql = if applied.valid {
+        // A line against the format stays listed, as `format`, unless it is an own one.
+        let own =
+            pass.own.is_some() && log_file(&path) == pass.own.map(|own| (own, LogKind::Month));
+        let sql = if applied.valid || own {
             "DELETE FROM quarantine WHERE key = ?1"
         } else {
             "UPDATE quarantine SET reason = 'format', line = NULL WHERE key = ?1"
@@ -881,6 +931,7 @@ fn read_chunk(
             bytes,
             pos: 0,
             seq: stored.seq.filter(|_| kept),
+            seq_end: stored.seq_end.filter(|_| kept),
             waiting_since: stored.waiting_since.filter(|_| kept),
         }
     };
@@ -918,7 +969,7 @@ fn read_lines(
                 // What reading waited for is gone (an older version of the file ends
                 // here): a line arriving later waits from its own start.
                 if chunk.waiting_since.take().is_some() {
-                    forget_waiting(conn, &chunk.path, chunk.offset())?;
+                    forget_waiting(conn, &chunk.path, chunk.offset(), None)?;
                 }
             } else if !chunk.own {
                 wait_for_tail(conn, pass, chunk)?;
@@ -938,19 +989,16 @@ fn read_lines(
             Verdict::Pass { entry, seq } => {
                 if seq.is_some() {
                     chunk.seq = seq;
+                    chunk.seq_end = Some(line_start + end as u64 + 1);
                 }
                 (entry, None)
             }
-            Verdict::Expired => {
-                chunk.waiting_since = waited;
-                (Some((QuarantineReason::Damaged, None)), None)
-            }
         };
+        let key = line_key(&chunk.bytes[chunk.pos..chunk.pos + end]);
         if waited.is_some() {
-            forget_waiting(conn, &chunk.path, line_start)?;
+            forget_waiting(conn, &chunk.path, line_start, Some(&key))?;
         }
         if let Some((reason, text)) = entry {
-            let key = line_key(&chunk.bytes[chunk.pos..chunk.pos + end]);
             if put_in_quarantine(
                 conn,
                 &key,
@@ -966,19 +1014,24 @@ fn read_lines(
                 // The number of such a line is not read: a broken line behind it counts
                 // as damaged, never as the rest of a write.
                 chunk.seq = None;
+                chunk.seq_end = None;
             }
         }
         chunk.pos += end + 1;
         *budget -= 1;
         if let Some(line) = line {
+            if !chunk.own {
+                mark_rests(conn, chunk, &line, line_start)?;
+            }
             let applied = apply_line(conn, &line)?;
             chunk.seq = Some(line.seq);
+            chunk.seq_end = Some(chunk.offset());
             pass.count(&line, &applied);
             if !applied.valid
                 && !chunk.own
                 && put_in_quarantine(
                     conn,
-                    &line_key(&chunk.bytes[chunk.pos - end - 1..chunk.pos - 1]),
+                    &key,
                     &chunk.path,
                     line_start,
                     QuarantineReason::Format,
@@ -1045,7 +1098,9 @@ fn judge(
         return pass_over(Some((reason, None)));
     }
     match chunk.waiting_since {
-        Some(since) if pass.now >= since.saturating_add(MAX_AHEAD_MS) => Ok(Verdict::Expired),
+        Some(since) if pass.now >= since.saturating_add(MAX_AHEAD_MS) => {
+            pass_over(Some((QuarantineReason::Damaged, None)))
+        }
         _ => Ok(Verdict::Wait),
     }
 }
@@ -1068,7 +1123,7 @@ fn wait_for_tail(
         return Ok(());
     }
     // A piece that grew since its entry: only the latest stays.
-    forget_waiting(conn, &chunk.path, chunk.offset())?;
+    forget_waiting(conn, &chunk.path, chunk.offset(), None)?;
     if put_in_quarantine(
         conn,
         &key,
@@ -1295,6 +1350,7 @@ impl LocalState {
                 LogPosition {
                     offset: appended.end,
                     seq: Some(appended.line.seq),
+                    seq_end: Some(appended.end),
                     waiting_since: None,
                 },
             )?;

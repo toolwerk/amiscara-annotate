@@ -618,17 +618,50 @@ fn a_crash_piece_in_quarantine_becomes_a_rest_once_the_device_writes_on() {
         [(path.clone(), at, QuarantineReason::Damaged)]
     );
 
-    // Back again, it closes the piece and writes the line again with the same number.
+    // Back again, it closes the piece on opening; the entry stays as it is.
     files.add(&path, b"\n");
+    let refreshed = state.refresh(&files, None, NOV + 2 * DAY).expect("closed");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (0, 0));
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(state.quarantine().expect("quarantine")[0].since, NOV + DAY);
+
+    // With its next change it writes the line again with the same number: nothing is
+    // missing, the piece was the rest of the crash.
     ipad.seq -= 1;
     ipad.write(&files, put(b), NOV + 2 * DAY);
     let refreshed = state.refresh(&files, None, NOV + 2 * DAY).expect("back");
-    assert_eq!((refreshed.lines, refreshed.quarantined), (1, 1));
+    assert_eq!((refreshed.lines, refreshed.quarantined), (1, 0));
     assert_eq!(
         quarantine_of(&state),
         [(path.clone(), at, QuarantineReason::Rest)]
     );
     assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+}
+
+#[test]
+fn a_crash_piece_closed_and_continued_in_one_go_is_a_rest() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    let line = ipad.line(put(b), NOV + 1).encode();
+    files.add(&path, &line.as_bytes()[..30]);
+    let folder = Folder::new("state-crash-rest-at-once");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV).expect("refresh");
+    state.refresh(&files, None, NOV + DAY).expect("a day");
+
+    files.add(&path, b"\n");
+    ipad.seq -= 1;
+    ipad.write(&files, put(b), NOV + 2 * DAY);
+    let refreshed = state.refresh(&files, None, NOV + 2 * DAY).expect("back");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (1, 0));
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Rest)]
+    );
 }
 
 #[test]
@@ -656,10 +689,16 @@ fn only_the_last_line_waits() {
     assert_eq!(refreshed.waiting, vec![path.clone()]);
     assert_eq!(positions(&state), [(path.clone(), starts[2])]);
 
-    // After a day the last line and the piece behind it go into quarantine together.
+    // After a day the last line goes into quarantine; the piece behind it may be a line
+    // in transfer and waits a day of its own.
     let refreshed = state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    assert_eq!(refreshed.quarantined, 1);
+    let refreshed = state
+        .refresh(&files, None, NOV + 2 * DAY)
+        .expect("two days");
     assert!(refreshed.waiting.is_empty());
-    assert_eq!(refreshed.quarantined, 2);
+    assert_eq!(refreshed.quarantined, 1);
     assert_eq!(
         quarantine_of(&state),
         [
@@ -813,6 +852,34 @@ fn a_line_far_ahead_waits_in_quarantine_for_its_time() {
     assert_eq!(refreshed.latest[&device(1)].millis, NOV + 2 * DAY);
     assert!(quarantine_of(&state).is_empty());
     assert_eq!(state.trash(None).expect("trash").len(), 1);
+}
+
+#[test]
+fn a_line_far_ahead_against_the_format_is_listed_once_due_except_an_own_one() {
+    for own in [None, Some(device(1))] {
+        let files = FakeFiles::default();
+        let mut ipad = Writer::new(1);
+        let a = annotation(1);
+        let mut line = ipad.line(put(a), NOV + 2 * DAY);
+        line.data = Some(object(json!({ "farbe": "gelb" })));
+        let path = log_path(device(1), &month_of(NOV));
+        files.add(&path, format!("{}\n", line.encode()).as_bytes());
+        let folder = Folder::new("state-future-format");
+        let mut state = open(&folder);
+        state.refresh(&files, own, NOV).expect("refresh");
+        assert_eq!(
+            quarantine_of(&state),
+            [(path.clone(), 0, QuarantineReason::Future)]
+        );
+        let refreshed = state.refresh(&files, own, NOV + DAY).expect("due");
+        assert_eq!((refreshed.lines, refreshed.changed), (1, 0));
+        let expected = if own.is_some() {
+            Vec::new()
+        } else {
+            vec![(path.clone(), 0, QuarantineReason::Format)]
+        };
+        assert_eq!(quarantine_of(&state), expected);
+    }
 }
 
 #[test]
