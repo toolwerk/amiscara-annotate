@@ -16,6 +16,7 @@ use crate::annotation::{Annotation, text_enum};
 use crate::document::{Document, is_sha256};
 use crate::hlc::Hlc;
 use crate::id::ObjectId;
+use crate::library::LibrarySettings;
 use crate::serde_util::WholeNumber;
 use crate::{FORMAT_VERSION, MAX_LINE_BYTES};
 
@@ -355,6 +356,15 @@ impl LogLine {
             }
             (Op::Patch, ObjectType::Document, _) => {
                 Document::validate_patch(data, self.id).map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Put, ObjectType::Library, _) => {
+                let settings: LibrarySettings = from_value("data", Value::Object(data.clone()))?;
+                settings
+                    .validate()
+                    .map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Patch, ObjectType::Library, _) => {
+                LibrarySettings::validate_patch(data).map_err(|err| invalid(err.to_string()))?;
             }
             (Op::Add | Op::Remove, ObjectType::Document, _) => {
                 let element = set_element(&self.op, data).map_err(invalid)?;
