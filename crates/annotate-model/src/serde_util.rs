@@ -99,6 +99,72 @@ pub(crate) fn whole_u32_pair<'de, D: Deserializer<'de>>(
     Ok([a, b])
 }
 
+/// A whole number from `-(2^53 - 1)` to `2^53 - 1`, also written as float (`-12.0`), for
+/// the delta-coded numbers of ink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WholeI64(pub(crate) i64);
+
+impl<'de> Deserialize<'de> for WholeI64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SignedVisitor;
+
+        impl Visitor<'_> for SignedVisitor {
+            type Value = WholeI64;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a whole number from -(2^53 - 1) to 2^53 - 1")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<WholeI64, E> {
+                if value > MAX_SAFE_INTEGER {
+                    return Err(E::custom(format!("{value} above 2^53 - 1")));
+                }
+                i64::try_from(value).map(WholeI64).map_err(E::custom)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<WholeI64, E> {
+                if value.unsigned_abs() > MAX_SAFE_INTEGER {
+                    return Err(E::custom(format!("{value} beyond 2^53 - 1")));
+                }
+                Ok(WholeI64(value))
+            }
+
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                reason = "checked: whole and within 2^53 - 1, so exact"
+            )]
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<WholeI64, E> {
+                let max = MAX_SAFE_INTEGER as f64;
+                if value.fract() != 0.0 || !(-max..=max).contains(&value) {
+                    return Err(E::custom(format!(
+                        "{value} is not a whole number within 2^53 - 1"
+                    )));
+                }
+                Ok(WholeI64(value as i64))
+            }
+        }
+
+        deserializer.deserialize_any(SignedVisitor)
+    }
+}
+
+/// A list of [`WholeI64`].
+pub(crate) fn whole_i64_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<i64>, D::Error> {
+    let list = Vec::<WholeI64>::deserialize(deserializer)?;
+    Ok(list.into_iter().map(|WholeI64(value)| value).collect())
+}
+
+/// An optional list of [`WholeI64`] that may be missing but not `null`. Use with
+/// `#[serde(default)]`.
+pub(crate) fn whole_i64_list_not_null<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<i64>>, D::Error> {
+    whole_i64_list(deserializer).map(Some)
+}
+
 /// An optional field that may be missing but not `null`. Use with `#[serde(default)]`.
 pub(crate) fn not_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -114,6 +180,24 @@ mod tests {
 
     fn read(text: &str) -> Result<u64, serde_json::Error> {
         serde_json::from_str::<WholeNumber>(text).map(|WholeNumber(v)| v)
+    }
+
+    #[test]
+    fn signed_whole_numbers_also_in_float_notation() {
+        let read = |text: &str| serde_json::from_str::<WholeI64>(text).map(|WholeI64(v)| v);
+        assert_eq!(read("-12").ok(), Some(-12));
+        assert_eq!(read("-12.0").ok(), Some(-12));
+        assert_eq!(read("7").ok(), Some(7));
+        assert_eq!(read("-9007199254740991").ok(), Some(-9_007_199_254_740_991));
+        for bad in [
+            "-0.5",
+            "9007199254740992",
+            "-9007199254740992",
+            "\"1\"",
+            "null",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

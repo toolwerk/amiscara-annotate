@@ -18,6 +18,7 @@
     "target": { "$ref": "#/$defs/target" },
     "aa:style": { "$ref": "#/$defs/style" },
     "aa:geometry": { "$ref": "#/$defs/geometry" },
+    "aa:ink": { "$ref": "#/$defs/ink" },
     "aa:pdf": { "$ref": "#/$defs/pdf" },
     "generator": {}
   },
@@ -135,6 +136,11 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 400
+        },
+        "tool": {
+          "description": "Kind of pencil of an ink annotation: pen, marker, fountain or a value of a newer version; without it a pen.",
+          "type": "string",
+          "examples": ["pen", "marker", "fountain"]
         }
       }
     },
@@ -152,6 +158,45 @@
           { "required": ["point", "line"] },
           { "required": ["rect", "line"] }
         ]
+      }
+    },
+    "ink": {
+      "description": "Strokes of an ink annotation (docs/datenkonzept.md 5.3). Per point x, y in 1/100 PDF point of the page (origin bottom left, without page rotation), pressure 0 to 1000 and milliseconds since the start of the first stroke; per stroke the first point as it is, every further one as the difference to the point before. The reader checks what the schema cannot: four numbers per point, at most 10000 points, the values after adding up (coordinates within 10^8, pressure 0 to 1000, time from 0 and not falling, azimuth 0 to 6283 and altitude 0 to 1571 in 1/1000 rad) and a tilt half as long as the points.",
+      "type": "object",
+      "required": ["strokes"],
+      "properties": {
+        "strokes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": { "$ref": "#/$defs/inkStroke" }
+        }
+      }
+    },
+    "inkStroke": {
+      "type": "object",
+      "required": ["points", "width"],
+      "properties": {
+        "points": { "type": "array", "items": { "type": "integer" }, "minItems": 4, "maxItems": 40000 },
+        "width": {
+          "description": "Width of the tip in PDF points.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "height": {
+          "description": "Height of the tip in PDF points, only where it differs from the width.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "tilt": {
+          "description": "Azimuth (counterclockwise from the x axis of the page) and altitude in 1/1000 rad per point, coded like the points.",
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 2,
+          "maxItems": 20000
+        }
       }
     },
     "pdf": {
@@ -182,6 +227,7 @@
         "target": { "$ref": "#/$defs/target" },
         "aa:style": { "$ref": "#/$defs/style" },
         "aa:geometry": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/geometry" }] },
+        "aa:ink": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/ink" }] },
         "aa:pdf": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/pdf" }] }
       }
     }

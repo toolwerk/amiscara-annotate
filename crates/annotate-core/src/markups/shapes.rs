@@ -363,6 +363,7 @@ impl LibraryMarkups {
             opacity: Some(opacity_of(&kind)),
             width: matches!(class, Class::Area | Class::Stroke).then_some(SHAPE_LINE_WIDTH),
             font_size: (class == Class::TextBox).then_some(TEXTBOX_FONT_SIZE),
+            tool: None,
             extra: Map::new(),
         };
         let annotation = Annotation {
@@ -387,6 +388,7 @@ impl LibraryMarkups {
             },
             style,
             geometry: Some(shown.to_pdf(&frame)),
+            ink: None,
             pdf: Some(PdfRef {
                 nm: pdf_nm(id),
                 origin: PdfOrigin::App,
