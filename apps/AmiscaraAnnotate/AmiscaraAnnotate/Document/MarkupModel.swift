@@ -138,6 +138,7 @@ final class MarkupModel {
             if tool != nil {
                 clearSelection()
                 selectedShape = nil
+                if textBox != nil { closeTextBox() }
             }
         }
     }
@@ -853,7 +854,8 @@ final class MarkupModel {
     ) async {
         guard let note else { return }
         if note.place != nil, createdNotes[note.markup] == nil {
-            await createNote(note, version: version)
+            // Nur im Dokument, in dem die Notiz begann.
+            if generation == self.generation { await createNote(note, version: version) }
             return
         }
         // Die erste Pop-up-Notiz einer Bibliothek legt den Store erst an: dann gilt er, solange
@@ -952,7 +954,7 @@ final class MarkupModel {
     /// Ob ein Ziehen an `point` den Formen gilt und nicht der Auswahl im Text: mit Werkzeug,
     /// an der ausgewählten Form und ihren Anfassern, mit `anyShape` (Mac) an jeder.
     func claimsDrag(page: Int, point: CGPoint, tolerance: CGFloat, zoom: CGFloat, anyShape: Bool) -> Bool {
-        guard canMark || tool == nil else { return false }
+        guard canMark else { return false }
         if tool != nil { return true }
         if handleHit(page: page, point: point, tolerance: tolerance, zoom: zoom) != nil { return true }
         guard let hit = shapeHit(page: page, point: point, tolerance: tolerance) else { return false }
@@ -1087,6 +1089,8 @@ final class MarkupModel {
                 place: NotePlace(page: page, point: middle, color: lastColor))
         case .textbox:
             guard case .rect(var rect) = geometry else { return }
+            // Ein offenes Textfeld schreibt erst, bevor ein neues es ersetzt.
+            if textBox != nil { closeTextBox() }
             rect.size.height = max(rect.height, TextBoxLayout.defaultSize.height)
             rect.size.width = max(rect.width, 24)
             nextDraft += 1
@@ -1096,8 +1100,10 @@ final class MarkupModel {
                 origin: CGPoint(x: location.x - (point.x - rect.minX) * zoom, y: location.y - (point.y - rect.minY) * zoom),
                 zoom: zoom)
         default:
+            let generation = generation
             guard
-                let item = await createShape(page: page, type: type, geometry: geometry, color: lastColor, text: nil)
+                let item = await createShape(page: page, type: type, geometry: geometry, color: lastColor, text: nil),
+                generation == self.generation
             else { return }
             selectedShape = item.id
         }
@@ -1147,8 +1153,9 @@ final class MarkupModel {
             let item = try await target.store.createShape(
                 in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text)
             localChanges += 1
-            guard generation == self.generation else { return nil }
-            insert(item)
+            // Angelegt ist sie auch, wenn das Dokument inzwischen wechselte: dann schreibt
+            // das folgende Schreiben mit der Kennung weiter, gezeigt wird sie hier nicht.
+            if generation == self.generation { insert(item) }
             return item
         } catch {
             guard generation == self.generation else { return nil }
@@ -1159,10 +1166,11 @@ final class MarkupModel {
 
     /// Schreibt die neue Lage nach einem Ziehen; scheitert es, gilt die alte wieder.
     private func move(_ id: String, to geometry: ShapeGeometry, from original: ShapeGeometry) async {
-        guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
-        markups[index].geometry = geometry
+        guard let store, let document else { return }
         // Erst nach dem Text eines gerade geschlossenen Textfelds, sonst gewänne dessen ältere Lage.
         await textWrites?.value
+        guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
+        markups[index].geometry = geometry
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setGeometry(id, document: document, geometry: geometry)
@@ -1179,6 +1187,7 @@ final class MarkupModel {
     /// „Text bearbeiten“ im Menü eines Textfelds: das Feld zum Tippen öffnet über ihm.
     func editTextBox() {
         guard let item = menuMarkup, item.type == .textbox, case .rect(let rect) = item.geometry else { return }
+        if textBox != nil { closeTextBox() }
         let tap = menuTap
         menu = nil
         let zoom = tap?.zoom ?? 1
@@ -1268,7 +1277,8 @@ final class MarkupModel {
         let text = Self.noteText(editor.text)
         guard let id = editor.markup ?? createdTextBoxes[editor.key] else {
             defer { creatingTextBoxes.remove(editor.key) }
-            guard let text else { return }
+            // Nur im Dokument, in dem das Textfeld begann.
+            guard let text, generation == self.generation else { return }
             guard
                 let item = await createShape(
                     page: editor.page, type: .textbox, geometry: .rect(editor.rect), color: editor.color, text: text)

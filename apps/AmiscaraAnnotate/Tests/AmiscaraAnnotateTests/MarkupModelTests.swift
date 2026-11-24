@@ -990,5 +990,22 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(model.textBox?.rect.height, 120)
         await eventually(libraries.store.calls.contains("shape 0 textbox rect 72,100 200x120 #FFD60A a"))
     }
+
+    /// Ein neues Textfeld ersetzt ein offenes erst, nachdem dieses geschrieben hat.
+    func testNewTextBoxWritesTheOpenOneFirst() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero)
+        await eventually(model.textBox != nil)
+        model.editText("A")
+        await eventually(model.textBox?.markup != nil)
+        guard let first = model.textBox?.markup else { return XCTFail("kein Textfeld") }
+        model.editText("Alles drin")
+        model.tool = .textbox
+        model.tapped(page: 0, point: CGPoint(x: 72, y: 300), tolerance: 1, location: .zero)
+        await eventually(libraries.store.calls.contains { $0.hasPrefix("text \(first) Alles drin") })
+        XCTAssertEqual(model.textBox?.markup, nil, "das neue Feld ist noch ein Entwurf")
+    }
 }
 

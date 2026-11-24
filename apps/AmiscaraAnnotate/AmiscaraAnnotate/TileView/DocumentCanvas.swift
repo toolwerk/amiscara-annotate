@@ -876,6 +876,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     /// Seite, auf der das laufende Ziehen einer Form begann.
     private var shapePage: Int?
     private let shapeGate = ShapeGate()
+    private let pressGate = ShapeGate()
     /// Tippen und Auswahl suchen bis 6 Bildschirmpunkte daneben.
     private static let touchTolerance: CGFloat = 6
 
@@ -912,6 +913,14 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         // Langes Drücken und Ziehen wählt Text aus, ohne Anfasser.
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
         press.minimumPressDuration = 0.3
+        // Nicht mit Werkzeug und nicht auf der ausgewählten Form: dort zieht der Finger sie.
+        pressGate.shouldBegin = { [weak self] recognizer in
+            guard let self else { return false }
+            guard !self.toolActive else { return false }
+            guard let hit = self.controller.layout?.page(at: recognizer.location(in: self.canvas)) else { return true }
+            return !self.claimsShapeDrag(hit.page, hit.point, Self.touchTolerance / self.zoomScale, self.zoomScale, false)
+        }
+        press.delegate = pressGate
         canvas.addGestureRecognizer(press)
         // Ein Finger zieht eine Form nur mit Werkzeug oder an der ausgewählten Form und ihren
         // Anfassern; sonst scrollt er wie immer.
@@ -1310,7 +1319,8 @@ private final class TapGate: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-/// Lässt das Ziehen einer Form nur zu, wenn `shouldBegin` es erlaubt.
+/// Lässt eine Geste nur zu, wenn `shouldBegin` es erlaubt (Ziehen einer Form, langes
+/// Drücken zum Auswählen).
 private final class ShapeGate: NSObject, UIGestureRecognizerDelegate {
     var shouldBegin: (UIGestureRecognizer) -> Bool = { _ in false }
 
