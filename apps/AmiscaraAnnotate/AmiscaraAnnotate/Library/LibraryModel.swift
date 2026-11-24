@@ -676,6 +676,8 @@ final class LibraryModel: MarkupLibraries {
         // Auch eine nicht erreichbare Bibliothek gibt ihren Store an ihren gemerkten Ordner.
         let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
+        followUps.removeValue(forKey: id)?.cancel()
+        markupRefreshQueued[id] = nil
         releaseAccess(id)
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
@@ -734,8 +736,12 @@ final class LibraryModel: MarkupLibraries {
             return
         }
         if markupRefreshing.contains(id) {
+            // Ein Takt wartet nur, solange nichts anderes kommt: Das Log soll „Meldung“ nennen,
+            // wenn das System gemeldet hat, sonst führte es bei der Prüfung in die Irre.
             markupRefreshQueued[id] = markupRefreshQueued[id].map {
-                MarkupRefreshRequest(always: $0.always || always, trigger: $0.trigger, since: $0.since)
+                $0.trigger == .tick && trigger != .tick
+                    ? MarkupRefreshRequest(always: $0.always || always, trigger: trigger, since: since)
+                    : MarkupRefreshRequest(always: $0.always || always, trigger: $0.trigger, since: $0.since)
             } ?? MarkupRefreshRequest(always: always, trigger: trigger, since: since)
             return
         }
@@ -889,6 +895,10 @@ final class LibraryModel: MarkupLibraries {
     /// nimmt ihn mit. Ist die Bibliothek inzwischen entfernt, wartet er unter seinem Ordner
     /// (`root`), damit derselbe Ordner keinen zweiten bekommt.
     private func keep(_ result: Result<(any MarkupStore)?, MarkupFailure>, for id: String, root: URL) {
+        // Lag `library.json` oder das eigene Log nicht auf dem Gerät, ist ihr Laden angestoßen.
+        // Das Nachsehen hebt dann die Revision, und offene Dokumente versuchen es erneut, auch
+        // wenn das System die Ankunft nicht meldet (#35).
+        if case .failure(.notDownloaded) = result { scheduleFollowUp(id) }
         guard case .success(let store?) = result else { return }
         guard let url = entry(id)?.url else {
             let path = Self.canonicalPath(root)

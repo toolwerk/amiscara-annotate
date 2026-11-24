@@ -43,7 +43,11 @@ final class FolderWatcher: FolderWatching, @unchecked Sendable {
     fileprivate static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
     init(url: URL, companionFolder: String? = nil, onChange: @escaping @Sendable (FolderChange) -> Void) {
-        sink = ChangeSink(root: url.path, companionFolder: companionFolder, onChange: onChange)
+        // Ganz aufgelöst wie der Pfad des FSEvents-Stroms: Ist die Wurzel selbst ein Symlink,
+        // tragen die Ereignisse ihr Ziel.
+        sink = ChangeSink(
+            root: url.standardizedFileURL.resolvingSymlinksInPath().path, companionFolder: companionFolder,
+            onChange: onChange)
         #if os(macOS)
         stream = Self.startStream(url, sink: sink)
         #else

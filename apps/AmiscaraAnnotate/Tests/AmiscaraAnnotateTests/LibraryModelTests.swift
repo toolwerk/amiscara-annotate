@@ -102,6 +102,17 @@ final class FakeWatcher: FolderWatching, @unchecked Sendable {
     func stop() { stopped = true }
 }
 
+/// Ein Schalter, den Test und Attrappe aus verschiedenen Threads lesen.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = false
+
+    var value: Bool {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}
+
 /// Katalog wie `SimpleCatalog`, der mitzählt, wie oft PDFs eingelesen wurden.
 final class CountingCatalog: LibraryCatalog, @unchecked Sendable {
     private let lock = NSLock()
@@ -583,7 +594,6 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .notDownloaded)
     }
 
-    /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.
     // MARK: Live-Aktualisierung (#35)
 
     /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
@@ -704,6 +714,37 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.entry(id)?.status, .ready)
     }
 
+    /// Lässt sich der Store nicht öffnen, weil eine Datei noch in iCloud liegt, hebt das
+    /// Nachsehen die Revision, damit offene Dokumente es erneut versuchen, auch wenn das
+    /// System die Ankunft nicht meldet.
+    func testStoreWaitingForADownloadIsTriedAgain() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        let arrived = Flag()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads,
+            openMarkups: { _, _, _ throws(MarkupFailure) in
+                guard arrived.value else { throw .notDownloaded }
+                return store
+            },
+            tick: nil, followUp: .milliseconds(50))
+        let id = try await addedLibrary(model)
+        let revision = model.markupRevision
+        do {
+            _ = try await model.markupStore(library: id, create: false)
+            XCTFail("Store trotz ausgelagerter Datei")
+        } catch {
+            XCTAssertEqual(error, .notDownloaded)
+        }
+        await eventually("nachgesehen") { model.markupRevision == revision + 1 }
+        arrived.value = true
+        let opened = try await model.markupStore(library: id, create: false)
+        XCTAssertTrue(opened === store)
+    }
+
+    /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.
     func testShelfFailureIsReported() {
         let model = LibraryModel(shelf: .failure(.newerFormat), catalog: SimpleCatalog(), defaults: defaults)
         XCTAssertEqual(model.shelfError, ShelfFailure.newerFormat.message)

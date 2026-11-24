@@ -103,14 +103,19 @@ impl LibraryFiles for FsFiles {
     }
 
     /// Walks only `folder`. A path that leaves the library is an error, a missing folder
-    /// yields no files.
+    /// yields no files. Anything that fails during the walk is an error, as in `list`: a
+    /// file or folder that vanishes then must not make the logs look empty.
     fn list_folder(&self, folder: &str) -> Result<Vec<FileEntry>, FileError> {
         let full = self.full(folder.trim_end_matches('/'))?;
+        match fs::symlink_metadata(&full) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(FileError::Io(format!("{folder}: {err}"))),
+            Ok(_) => {}
+        }
         let prefix = format!("{}/", folder.trim_end_matches('/'));
         let mut out = Vec::new();
         match self.walk(&full, &prefix, &mut out) {
             Ok(()) => Ok(out),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(err) => Err(FileError::Io(format!("{folder}: {err}"))),
         }
     }
