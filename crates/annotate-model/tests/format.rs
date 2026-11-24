@@ -226,7 +226,11 @@ fn notes_text_boxes_and_shapes_carry_their_geometry() {
     );
     let moved = read_line(&lines[6]).expect("move");
     let data = moved.data.expect("data");
-    assert_eq!(data.len(), 2, "a move patches only aa:geometry and modified");
+    assert_eq!(
+        data.len(),
+        2,
+        "a move patches only aa:geometry and modified"
+    );
     assert!(data.contains_key("aa:geometry"));
 }
 
@@ -285,7 +289,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("newer-version", Error::NewerVersion(2), Schema::Rejects),
     ("not-json", Error::Json, Schema::NotApplicable),
     ("patch-annotation-id", Error::Invalid, Schema::Rejects),
-    ("patch-annotation-font-size", Error::Invalid, Schema::Rejects),
+    (
+        "patch-annotation-font-size",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
     ("patch-document-path-null", Error::Invalid, Schema::Rejects),
     (
         "patch-library-color-not-hex",
@@ -309,9 +317,21 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("put-anchor-quad-short", Error::Invalid, Schema::Rejects),
     ("put-anchor-sha-upper-case", Error::Invalid, Schema::Rejects),
     ("put-annotation-color", Error::Invalid, Schema::Rejects),
-    ("put-annotation-geometry-two", Error::Invalid, Schema::Rejects),
-    ("put-annotation-point-short", Error::Invalid, Schema::Rejects),
-    ("put-annotation-rect-reversed", Error::Invalid, Schema::Accepts),
+    (
+        "put-annotation-geometry-two",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-annotation-point-short",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-annotation-rect-reversed",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
     ("put-annotation-width-zero", Error::Invalid, Schema::Rejects),
     ("put-annotation-context", Error::Invalid, Schema::Rejects),
     ("put-annotation-device", Error::Invalid, Schema::Rejects),

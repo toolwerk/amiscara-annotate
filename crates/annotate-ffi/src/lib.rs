@@ -1502,13 +1502,20 @@ fn markup_id(id: &str) -> Result<annotate_core::ObjectId, MarkupError> {
     id.parse().map_err(|_| invalid_id(id))
 }
 
-/// Kind of a markup on text, mirrors `annotate_model::StyleKind` for text markups.
+/// Kind of a markup, mirrors `annotate_model::StyleKind` for markups on text, notes,
+/// text boxes and shapes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum MarkupKind {
     Highlight,
     Underline,
     Strikeout,
     Squiggly,
+    Note,
+    Textbox,
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
     /// A kind of a newer version or of another tool, kept as written.
     Other {
         name: String,
@@ -1523,6 +1530,12 @@ impl From<annotate_core::StyleKind> for MarkupKind {
             K::Underline => Self::Underline,
             K::Strikeout => Self::Strikeout,
             K::Squiggly => Self::Squiggly,
+            K::Note => Self::Note,
+            K::Textbox => Self::Textbox,
+            K::Rect => Self::Rect,
+            K::Ellipse => Self::Ellipse,
+            K::Line => Self::Line,
+            K::Arrow => Self::Arrow,
             other => Self::Other {
                 name: other.as_str().to_owned(),
             },
@@ -1537,6 +1550,12 @@ impl From<MarkupKind> for annotate_core::StyleKind {
             MarkupKind::Underline => Self::Underline,
             MarkupKind::Strikeout => Self::Strikeout,
             MarkupKind::Squiggly => Self::Squiggly,
+            MarkupKind::Note => Self::Note,
+            MarkupKind::Textbox => Self::Textbox,
+            MarkupKind::Rect => Self::Rect,
+            MarkupKind::Ellipse => Self::Ellipse,
+            MarkupKind::Line => Self::Line,
+            MarkupKind::Arrow => Self::Arrow,
             MarkupKind::Other { name } => Self::parse(&name),
         }
     }
@@ -1598,6 +1617,70 @@ impl From<[f32; 8]> for MarkupQuad {
     }
 }
 
+/// Place of a note, text box or shape in points of the displayed page, mirrors
+/// `annotate_core::ShapeGeometry`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum MarkupGeometry {
+    Point {
+        x: f32,
+        y: f32,
+    },
+    Rect {
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    },
+    /// From the start to the end (the head of an arrow).
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    },
+}
+
+impl From<annotate_core::ShapeGeometry> for MarkupGeometry {
+    fn from(geometry: annotate_core::ShapeGeometry) -> Self {
+        use annotate_core::ShapeGeometry as G;
+        match geometry {
+            G::Point { x, y } => Self::Point { x, y },
+            G::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            } => Self::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            G::Line { x1, y1, x2, y2 } => Self::Line { x1, y1, x2, y2 },
+        }
+    }
+}
+
+impl From<MarkupGeometry> for annotate_core::ShapeGeometry {
+    fn from(geometry: MarkupGeometry) -> Self {
+        match geometry {
+            MarkupGeometry::Point { x, y } => Self::Point { x, y },
+            MarkupGeometry::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            } => Self::Rect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            MarkupGeometry::Line { x1, y1, x2, y2 } => Self::Line { x1, y1, x2, y2 },
+        }
+    }
+}
+
 /// Another version of a note, mirrors `annotate_core::OtherNote`; `version` is handed back
 /// to drop it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1606,7 +1689,7 @@ pub struct OtherNote {
     pub text: Option<String>,
 }
 
-/// One markup on text, mirrors `annotate_core::Markup`.
+/// One markup on text, note, text box or shape, mirrors `annotate_core::Markup`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Markup {
     /// Id of the annotation as `urn:uuid:`.
@@ -1622,7 +1705,7 @@ pub struct Markup {
     pub char_start: u32,
     pub char_end: u32,
     pub quote: String,
-    /// Note in Markdown.
+    /// Note in Markdown; the plain text of a text box.
     pub note: Option<String>,
     pub other_notes: Vec<OtherNote>,
     /// Time of the last change, else of creation, `yyyy-mm-ddThh:mm:ssZ`.
@@ -1630,6 +1713,12 @@ pub struct Markup {
     pub author: Option<String>,
     /// Whether this device created it.
     pub own: bool,
+    /// Place of a note, text box or shape; `None` for a markup on text.
+    pub geometry: Option<MarkupGeometry>,
+    /// Line width of a shape in PDF points.
+    pub line_width: Option<f64>,
+    /// Font size of a text box in PDF points.
+    pub font_size: Option<f64>,
 }
 
 impl From<annotate_core::Markup> for Markup {
@@ -1656,6 +1745,9 @@ impl From<annotate_core::Markup> for Markup {
             time: markup.time,
             author: markup.author,
             own: markup.own,
+            geometry: markup.geometry.map(Into::into),
+            line_width: markup.line_width,
+            font_size: markup.font_size,
         }
     }
 }
@@ -1830,6 +1922,67 @@ impl AnnotateLibraryMarkups {
             markup: created.markup.into(),
             device_changed: created.written.device_changed,
         })
+    }
+
+    /// Creates a note, text box or shape of `kind` at `geometry` on `page`, in `color`; a
+    /// note and a text box need a `text`.
+    #[allow(clippy::too_many_arguments, reason = "a flat call for Swift")]
+    pub fn create_shape(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        page: u32,
+        kind: MarkupKind,
+        geometry: MarkupGeometry,
+        color: String,
+        text: Option<String>,
+    ) -> Result<CreatedMarkup, MarkupError> {
+        let created = self.inner.create_shape(
+            &handle.inner,
+            &document.inner,
+            page,
+            kind.into(),
+            geometry.into(),
+            &color,
+            text.as_deref(),
+        )?;
+        Ok(CreatedMarkup {
+            markup: created.markup.into(),
+            device_changed: created.written.device_changed,
+        })
+    }
+
+    /// Moves or resizes the note, text box or shape `id`; true if the device id changed.
+    pub fn set_geometry(
+        &self,
+        id: String,
+        document: Arc<AnnotateDocument>,
+        geometry: MarkupGeometry,
+    ) -> Result<bool, MarkupError> {
+        Ok(self
+            .inner
+            .set_geometry(markup_id(&id)?, &document.inner, geometry.into())?
+            .device_changed)
+    }
+
+    /// Sets the text of the text box `id` (not empty) and, if given, its geometry; true
+    /// if the device id changed.
+    pub fn set_text(
+        &self,
+        id: String,
+        document: Arc<AnnotateDocument>,
+        text: String,
+        geometry: Option<MarkupGeometry>,
+    ) -> Result<bool, MarkupError> {
+        Ok(self
+            .inner
+            .set_text(
+                markup_id(&id)?,
+                &document.inner,
+                &text,
+                geometry.map(Into::into),
+            )?
+            .device_changed)
     }
 
     /// Sets kind and color of the markup `id`; true if the device id changed.
