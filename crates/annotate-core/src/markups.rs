@@ -251,6 +251,7 @@ impl Annotator {
             clock: Arc::clone(&self.clock),
             library,
             defaults: colors.to_vec(),
+            registering: Mutex::new(()),
         };
         if !existed
             && let Some(id) = library
@@ -412,6 +413,9 @@ pub struct LibraryMarkups {
     library: Option<ObjectId>,
     /// Colors when the library has none stored.
     defaults: Vec<ColorMeaning>,
+    /// Held while a file becomes a document, so two handles of the same file (two halves
+    /// of a window) register it once.
+    registering: Mutex<()>,
 }
 
 fn new_id() -> ObjectId {
@@ -774,13 +778,34 @@ impl LibraryMarkups {
     }
 
     /// The document id to write under: the document of `handle`, or a new one for a file
-    /// that is none yet.
+    /// that is none yet. Another handle of this library may have made the file a document
+    /// in the meantime (the same file in two halves, also when opening takes over the
+    /// annotations of the PDF): the file is recognized again first, under a lock, and
+    /// `handle` takes what it is now.
     fn document_for_writing(&self, handle: &DocumentHandle) -> Result<ObjectId, MarkupError> {
         let mut status = handle.lock();
         match &*status {
             DocumentStatus::Document(doc) => Ok(*doc),
             DocumentStatus::Unknown => {
-                let doc = self.store.register(&handle.facts)?;
+                let _registering = self
+                    .registering
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let listing = self.files.list().map_err(DocumentError::File)?;
+                let doc = match self.store.recognize(&handle.facts, &listing)? {
+                    Recognition::Known { doc }
+                    | Recognition::Moved { doc, .. }
+                    | Recognition::NewVersion { doc } => doc,
+                    Recognition::Unknown => self.store.register(&handle.facts)?,
+                    Recognition::Copy { original } => {
+                        *status = DocumentStatus::Copy { original };
+                        return Err(MarkupError::NotMarkable);
+                    }
+                    Recognition::Ambiguous { candidates } => {
+                        *status = DocumentStatus::Ambiguous { candidates };
+                        return Err(MarkupError::NotMarkable);
+                    }
+                };
                 *status = DocumentStatus::Document(doc);
                 Ok(doc)
             }

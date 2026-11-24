@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use annotate_engine::TileRequest;
 use annotate_model::Hlc;
 use annotate_store::FsFiles;
 
@@ -2024,7 +2025,17 @@ fn annotations_of_the_pdf_are_taken_over_once() -> TestResult {
     assert_eq!(fs::read(fixture.root.join("Notizen.pdf"))?, bytes);
     let again = markups.import_pdf(&handle, &document)?;
     assert_eq!(counts(&again), (0, 10, 5, 10));
+    // Opened again, the page drawn before reading (PDFium changes annotations without
+    // appearance when it draws them): the same keys.
     let reopened = fixture.document("Notizen.pdf")?;
+    reopened.render_tile(&TileRequest {
+        page: 0,
+        x: 0,
+        y: 0,
+        width: 300,
+        height: 200,
+        scale: 1.0,
+    })?;
     assert_eq!(
         counts(&markups.import_pdf(&handle, &reopened)?),
         (0, 10, 5, 10)
@@ -2270,5 +2281,33 @@ fn corpus_annotations_are_taken_over() -> TestResult {
     if !problems.is_empty() {
         return Err(problems.join("\n").into());
     }
+    Ok(())
+}
+
+#[test]
+fn two_halves_with_the_same_new_file_register_it_once() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("Notizen.pdf"), annots_pdf()?)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let left = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let right = markups.identify(&fixture.session, "Notizen.pdf")?;
+    assert_eq!(right.status(), DocumentStatus::Unknown);
+    let shown = fixture.document("Notizen.pdf")?;
+    assert_eq!(counts(&markups.import_pdf(&left, &shown)?), (10, 0, 5, 10));
+    let other = fixture.document("Notizen.pdf")?;
+    // The other half renders first; its handle is still unknown.
+    other.render_tile(&TileRequest {
+        page: 0,
+        x: 0,
+        y: 0,
+        width: 300,
+        height: 200,
+        scale: 1.0,
+    })?;
+    assert_eq!(counts(&markups.import_pdf(&right, &other)?), (0, 10, 5, 10));
+    assert_eq!(right.status(), left.status());
+    assert_eq!(markups.store.documents()?.len(), 1);
+    assert_eq!(markups.markups(&right, &other)?.len(), 10);
     Ok(())
 }

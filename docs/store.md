@@ -260,7 +260,7 @@ Dieselben `LibraryMarkups` schreiben Striche der Freihand (`markups/ink.rs`, `do
 - Freihand, Vielecke (geschlossen) und Linienzüge werden Striche eines Stifts mit Druck 1000 und Zeit 0.
 - Deckkraft aus `/CA`, sonst wie beim Anlegen; Farbe aus der Engine, sonst die Standardfarbe.
 
-Danach blendet es die Originale der neuen und bekannten in der offenen Datei aus (`Document::hide_annotations`). `PdfImport` zählt `added`, `known`, `skipped` und `hidden`. Eine Kopie und eine mehrdeutige Datei lesen nichts; eine unbekannte Datei wird erst angemeldet (`document_for_writing`), wenn etwas übernommen wird. Scheitert das Schreiben, bleibt das Geschriebene stehen und ausgeblendet, der Fehler geht an die App, und das nächste Öffnen holt den Rest nach. Die PDF-Datei wird nie geschrieben; die Tests prüfen das an der Prüfsumme.
+Danach blendet es die Originale der neuen und bekannten in der offenen Datei aus (`Document::hide_annotations`). `PdfImport` zählt `added`, `known`, `skipped` und `hidden`. Eine Kopie und eine mehrdeutige Datei lesen nichts; eine unbekannte Datei wird erst angemeldet (`document_for_writing`), wenn etwas übernommen wird. Vor dem Anmelden erkennt `document_for_writing` die Datei unter einer Sperre der Bibliothek noch einmal: Hat ein anderer Handle derselben Datei (die zweite Hälfte eines Fensters) sie schon angemeldet, schreibt es unter diesem Dokument, statt ein zweites anzulegen. Scheitert das Schreiben, bleibt das Geschriebene stehen und ausgeblendet, der Fehler geht an die App, und das nächste Öffnen holt den Rest nach. Die PDF-Datei wird nie geschrieben; die Tests prüfen das an der Prüfsumme.
 
 ## Tags und Lesezeichen
 

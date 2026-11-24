@@ -112,7 +112,15 @@ impl LibraryMarkups {
                 result.skipped += count(items.len());
                 return Ok(result);
             }
-            self.document_for_writing(handle)?
+            match self.document_for_writing(handle) {
+                Ok(doc) => doc,
+                // Another handle made it a copy or ambiguous in the meantime.
+                Err(MarkupError::NotMarkable) => {
+                    result.skipped += count(items.len());
+                    return Ok(result);
+                }
+                Err(err) => return Err(err),
+            }
         };
         let mut hide: Vec<(u32, u32)> = Vec::new();
         let written = self.take_over(&items, doc, handle, document, &mut result, &mut hide);

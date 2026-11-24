@@ -26,7 +26,7 @@ annots = [
     # 1: its pop-up.
     b"<< /Type /Annot /Subtype /Popup /Rect [70 120 170 170] /Parent 6 0 R >>",
     # 2: note without /NM.
-    b"<< /Type /Annot /Subtype /Text /Rect [200 150 220 170] /C [0 0 1]"
+    b"<< /Type /Annot /Subtype /Text /Rect [195 145 225 175] /C [0 0 1]"
     b" /Contents (Eine Notiz) >>",
     # 3 and 4: two squares with the same /NM; the second has only an appearance (blue,
     # filled, line width 4), no /C.

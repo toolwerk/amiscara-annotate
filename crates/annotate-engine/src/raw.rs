@@ -275,8 +275,18 @@ impl<'a> Annot<'a> {
         })
     }
 
-    /// `/C` as PDFium reads it: `None` for an annotation with an appearance stream.
+    fn has(&self, key: &str) -> bool {
+        // SAFETY: `handle` is open.
+        let ok = unsafe { self.bindings.FPDFAnnot_HasKey(self.handle, key) };
+        self.bindings.is_true(ok)
+    }
+
+    /// `/C` as PDFium reads it: `None` without `/C` (PDFium would report black or yellow)
+    /// and for an annotation with an appearance stream.
     fn color(&self) -> Option<[f32; 3]> {
+        if !self.has("C") {
+            return None;
+        }
         let (mut r, mut g, mut b, mut a): (c_uint, c_uint, c_uint, c_uint) = (0, 0, 0, 0);
         // SAFETY: `handle` is open; the four values are locals PDFium writes into.
         let ok = unsafe {
