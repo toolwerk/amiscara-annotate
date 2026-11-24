@@ -19,8 +19,9 @@ mod serde_util;
 
 pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource, InvalidAnchor};
 pub use annotation::{
-    Annotation, Body, Creator, FragmentSelector, InvalidAnnotation, Motivation, PdfOrigin, PdfRef,
-    Selector, Style, StyleKind, Target, TextQuoteSelector,
+    Annotation, Body, Creator, FragmentSelector, Geometry, InvalidAnnotation, MAX_FONT_SIZE,
+    MAX_LINE_WIDTH, Motivation, PdfOrigin, PdfRef, Selector, Style, StyleKind, Target,
+    TextQuoteSelector,
 };
 pub use document::{Document, EMBEDDED_ID_KEY, InvalidDocument, MAX_PDF_ID_BYTES, is_sha256};
 pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};

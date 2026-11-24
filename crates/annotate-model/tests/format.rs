@@ -193,6 +193,43 @@ fn base_names_the_replaced_versions_and_is_written_after_hlc() {
     assert!(!plain.encode().contains("\"base\""));
 }
 
+#[test]
+fn notes_text_boxes_and_shapes_carry_their_geometry() {
+    let lines = lines_of(&fixtures().join("valid/put-shapes.jsonl"));
+    let mut kinds = Vec::new();
+    for text in &lines[..6] {
+        let line = read_line(text).expect("put");
+        let annotation: Annotation =
+            serde_json::from_value(Value::Object(line.data.expect("data"))).expect("annotation");
+        let geometry = annotation.geometry.expect("geometry");
+        let kind = annotation.style.kind.clone();
+        match kind {
+            StyleKind::Note => assert!(geometry.point.is_some()),
+            StyleKind::Textbox | StyleKind::Rect | StyleKind::Ellipse => {
+                assert!(geometry.rect.is_some());
+            }
+            StyleKind::Line | StyleKind::Arrow => assert!(geometry.line.is_some()),
+            other => panic!("unexpected kind {other:?}"),
+        }
+        kinds.push(kind);
+    }
+    assert_eq!(
+        kinds,
+        [
+            StyleKind::Note,
+            StyleKind::Textbox,
+            StyleKind::Rect,
+            StyleKind::Ellipse,
+            StyleKind::Line,
+            StyleKind::Arrow
+        ]
+    );
+    let moved = read_line(&lines[6]).expect("move");
+    let data = moved.data.expect("data");
+    assert_eq!(data.len(), 2, "a move patches only aa:geometry and modified");
+    assert!(data.contains_key("aa:geometry"));
+}
+
 /// What the reader and the schema say about an invalid line.
 #[derive(Debug, Clone, Copy)]
 enum Schema {
@@ -248,6 +285,7 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("newer-version", Error::NewerVersion(2), Schema::Rejects),
     ("not-json", Error::Json, Schema::NotApplicable),
     ("patch-annotation-id", Error::Invalid, Schema::Rejects),
+    ("patch-annotation-font-size", Error::Invalid, Schema::Rejects),
     ("patch-document-path-null", Error::Invalid, Schema::Rejects),
     (
         "patch-library-color-not-hex",
@@ -271,6 +309,10 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("put-anchor-quad-short", Error::Invalid, Schema::Rejects),
     ("put-anchor-sha-upper-case", Error::Invalid, Schema::Rejects),
     ("put-annotation-color", Error::Invalid, Schema::Rejects),
+    ("put-annotation-geometry-two", Error::Invalid, Schema::Rejects),
+    ("put-annotation-point-short", Error::Invalid, Schema::Rejects),
+    ("put-annotation-rect-reversed", Error::Invalid, Schema::Accepts),
+    ("put-annotation-width-zero", Error::Invalid, Schema::Rejects),
     ("put-annotation-context", Error::Invalid, Schema::Rejects),
     ("put-annotation-device", Error::Invalid, Schema::Rejects),
     ("put-annotation-id-differs", Error::Invalid, Schema::Accepts),
@@ -545,6 +587,16 @@ fn examples_in_the_data_concept_are_the_fixtures() {
         annotation,
         read_json(&fixtures().join("annotation-5-1.json"))
     );
+
+    let shape: Value =
+        serde_json::from_str(&example("Beispiel einer Form")).expect("shape example");
+    let rect = LogLine::decode(&lines_of(&fixtures().join("valid/put-shapes.jsonl"))[2])
+        .expect("rect line")
+        .data
+        .expect("data");
+    for (key, value) in shape.as_object().expect("object") {
+        assert_eq!(rect.get(key), Some(value), "{key} of the shape example");
+    }
 
     let anchor: Value = serde_json::from_str(&example("### 5.2 Anker")).expect("5.2");
     let put = LogLine::decode(&lines_of(&fixtures().join("valid/put-anchor.jsonl"))[0])

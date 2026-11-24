@@ -17,6 +17,7 @@
     "aa:tags": { "$ref": "#/$defs/tags" },
     "target": { "$ref": "#/$defs/target" },
     "aa:style": { "$ref": "#/$defs/style" },
+    "aa:geometry": { "$ref": "#/$defs/geometry" },
     "aa:pdf": { "$ref": "#/$defs/pdf" },
     "generator": {}
   },
@@ -122,7 +123,35 @@
           "examples": ["highlight", "underline", "strikeout", "squiggly", "note", "textbox", "ink", "line", "arrow", "rect", "ellipse", "polygon", "cloud", "stamp", "image", "bookmark", "link"]
         },
         "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
-        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "width": {
+          "description": "Line width of a shape in PDF points.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "fontSize": {
+          "description": "Font size of a text box in PDF points.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 400
+        }
+      }
+    },
+    "geometry": {
+      "description": "Place of a note, text box or shape in PDF points of the page (origin bottom left, without page rotation): point [x, y], rect [x1, y1, x2, y2] with x1 <= x2 and y1 <= y2 (the order is checked by the reader only), or line [x1, y1, x2, y2] from start to end. At most one of them; a kind of a newer version may bring its own field.",
+      "type": "object",
+      "properties": {
+        "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "line": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["point", "rect"] },
+          { "required": ["point", "line"] },
+          { "required": ["rect", "line"] }
+        ]
       }
     },
     "pdf": {
@@ -152,6 +181,7 @@
         "aa:tags": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/tags" }] },
         "target": { "$ref": "#/$defs/target" },
         "aa:style": { "$ref": "#/$defs/style" },
+        "aa:geometry": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/geometry" }] },
         "aa:pdf": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/pdf" }] }
       }
     }

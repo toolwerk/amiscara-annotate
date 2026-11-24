@@ -625,6 +625,8 @@ impl LibraryMarkups {
             kind: kind.clone(),
             color: Some(color.to_owned()),
             opacity: Some(opacity_of(&kind)),
+            width: None,
+            font_size: None,
             extra: Map::new(),
         };
         let annotation = Annotation {
@@ -651,6 +653,7 @@ impl LibraryMarkups {
                 extra: Map::new(),
             },
             style,
+            geometry: None,
             pdf: Some(PdfRef {
                 nm: pdf_nm(id),
                 origin: PdfOrigin::App,
@@ -773,6 +776,8 @@ impl LibraryMarkups {
             opacity: Some(opacity_of(&kind)),
             kind,
             color: Some(color.to_owned()),
+            width: annotation.style.width,
+            font_size: annotation.style.font_size,
             extra: annotation.style.extra,
         };
         let mut data = Map::new();
