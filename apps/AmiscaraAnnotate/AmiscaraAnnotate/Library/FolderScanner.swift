@@ -1,7 +1,8 @@
 // Liest einen Bibliotheksordner ein, ohne den Kern: Pfad, Größe, Änderungsdatum und ob
 // die Datei auf dem Gerät liegt (docs/app.md, Abschnitt „Bibliothek“). Bewusst ohne
-// NSFileCoordinator: gelesen werden nur Metadaten, kein Inhalt; das koordinierte Lesen der
-// Begleitdaten kommt mit dem Abgleich (#35).
+// NSFileCoordinator: gelesen werden nur Metadaten, kein Inhalt; den Inhalt liest
+// `LibraryFileReader` koordiniert. Auch der Kern listet über diesen Scanner, für die Logs
+// nur ihren Ordner.
 import Foundation
 
 /// Eine Datei des Ordners, Pfad relativ zur Wurzel, Teile mit `/`.
