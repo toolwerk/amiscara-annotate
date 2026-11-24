@@ -38,6 +38,7 @@ OUT="${CARGO_TARGET_DIR:-$ROOT/target}/ffi-smoke"
 mkdir -p "$OUT"
 swiftc -O -swift-version 6 -I "$SLICE/Headers" -L "$SLICE" -lannotate_ffi \
   "$GEN/annotate_ffi.swift" "$ROOT/apps/AmiscaraAnnotate/AmiscaraAnnotate/Library/LibraryFileWriter.swift" \
+  "$ROOT/apps/AmiscaraAnnotate/AmiscaraAnnotate/Library/LibraryFileReader.swift" \
   "$ROOT/apps/AmiscaraAnnotate/Tests/FFISmoke/main.swift" \
   -o "$OUT/ffi-smoke"
 

@@ -576,8 +576,9 @@ extension PageRect {
 
 // MARK: Suche
 
-/// Dateizugriff einer Bibliothek für den Index: liest Dateien unter ihrem Ordner. Der Ordner
-/// lässt sich ändern, wenn die Bibliothek ihm nach dem Umbenennen folgt.
+/// Dateizugriff einer Bibliothek für den Index und die Markierungen (Datenkonzept 6.4): liest
+/// koordiniert Dateien unter ihrem Ordner, ohne auf iCloud zu warten. Der Ordner lässt sich
+/// ändern, wenn die Bibliothek ihm nach dem Umbenennen folgt.
 final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     private let lock = NSLock()
     private var root: URL
@@ -600,10 +601,24 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
 
     func list() throws -> [FileEntry] {
         let root = lock.withLock { self.root }
+        return try Self.entries(of: root, prefix: "")
+    }
+
+    /// Nur der Ordner `folder` (relativ, endet auf `/`), etwa die Logs: So läuft der Abgleich
+    /// nicht bei jeder Änderung über alle PDFs (#35). Ein fehlender Ordner ist leer.
+    func listFolder(folder: String) throws -> [FileEntry] {
+        let url = url(of: folder)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { return [] }
+        guard isFolder.boolValue else { throw FileAccessError.Io(detail: "\(folder) ist kein Ordner") }
+        return try Self.entries(of: url, prefix: folder.hasSuffix("/") ? folder : folder + "/")
+    }
+
+    private static func entries(of root: URL, prefix: String) throws -> [FileEntry] {
         do throws(FolderScanError) {
             return try FolderScanner.scan(root: root).map {
                 FileEntry(
-                    path: $0.path, size: $0.size, modified: $0.modifiedMs,
+                    path: prefix + $0.path, size: $0.size, modified: $0.modifiedMs,
                     state: CoreCatalog.state($0.availability))
             }
         } catch {
@@ -611,21 +626,17 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    /// Liest koordiniert und wartet nie auf iCloud: Eine ausgelagerte Datei, auch die
+    /// Kennungsdatei der Bibliothek, kommt als `NotDownloaded` zurück (`LibraryFileReader`).
     func readFrom(path: String, offset: UInt64) throws -> Data {
-        let url = url(of: path)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            let placeholder = url.deletingLastPathComponent()
-                .appendingPathComponent(".\(url.lastPathComponent).icloud")
-            if FileManager.default.fileExists(atPath: placeholder.path) { throw FileAccessError.NotDownloaded }
-            throw FileAccessError.NotFound
-        }
-        do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            try handle.seek(toOffset: offset)
-            return try handle.readToEnd() ?? Data()
+        do throws(LibraryReadError) {
+            return try LibraryFileReader.read(url: url(of: path), from: offset)
         } catch {
-            throw FileAccessError.Io(detail: error.localizedDescription)
+            switch error {
+            case .notFound: throw FileAccessError.NotFound
+            case .notDownloaded: throw FileAccessError.NotDownloaded
+            case .failed(let detail): throw FileAccessError.Io(detail: detail)
+            }
         }
     }
 
