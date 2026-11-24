@@ -47,6 +47,9 @@ struct DocumentCanvas: NSViewRepresentable {
     var pointer: CanvasPointer = .normal
     /// Ein Zug des Radierers.
     var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    /// Verlauf des Fensters aus SwiftUI: Die Ansicht meldet ihn als Erstantworter, damit
+    /// Menü Bearbeiten und Drei-Finger-Geste denselben Verlauf nehmen wie die Markierungen.
+    var history: UndoManager? = nil
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -91,6 +94,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.inkStyle = inkStyle
         view.pointer = pointer
         view.onErase = onErase
+        view.history = history
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -168,6 +172,8 @@ final class CanvasScrollView: NSScrollView {
         }
     }
     var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    weak var history: UndoManager?
+    override var undoManager: UndoManager? { history ?? super.undoManager }
     private var drawsCrosshair: Bool { toolActive || inkStyle != nil || pointer == .eraser }
     /// Zeiger ohne Rücksicht auf Links und Text darunter.
     private var baseCursor: CanvasCursor {
@@ -997,6 +1003,9 @@ struct DocumentCanvas: UIViewRepresentable {
     var pointer: CanvasPointer = .normal
     /// Ein Zug des Radierers.
     var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    /// Verlauf des Fensters aus SwiftUI: Die Ansicht meldet ihn als Erstantworter, damit
+    /// Menü Bearbeiten und Drei-Finger-Geste denselben Verlauf nehmen wie die Markierungen.
+    var history: UndoManager? = nil
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -1041,6 +1050,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.inkStyle = inkStyle
         view.pointer = pointer
         view.onErase = onErase
+        view.history = history
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -1104,6 +1114,8 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
     var onErase: (CanvasEraseEvent) -> Void = { _ in }
+    weak var history: UndoManager?
+    override var undoManager: UndoManager? { history ?? super.undoManager }
     /// Zug des Radierers, nur mit dem Pencil.
     private let erasePan = UIPanGestureRecognizer()
     /// Seite, auf der der laufende Zug des Radierers begann.

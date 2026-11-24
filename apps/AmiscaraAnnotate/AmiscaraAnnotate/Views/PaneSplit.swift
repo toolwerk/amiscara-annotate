@@ -207,6 +207,7 @@ private struct PaneView: View {
                     case .cancelled: markups.cancelErase()
                     }
                 },
+                history: undoManager,
                 onSelect: { event in
                     let markups = model.markups
                     switch event {
