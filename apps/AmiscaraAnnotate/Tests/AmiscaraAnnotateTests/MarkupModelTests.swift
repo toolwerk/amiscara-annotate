@@ -6,6 +6,7 @@ import XCTest
 /// Punkte breit, 40 Zeichen.
 extension FakeRenderer: TextSelecting {
     func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int? {
+        await passText()
         guard pageSizes.indices.contains(page) else { return nil }
         let line = CGRect(x: 72, y: 396, width: 400, height: 12)
         let dx = max(line.minX - point.x, point.x - line.maxX, 0)
@@ -520,15 +521,40 @@ final class MarkupModelTests: XCTestCase {
     func testEndWaitsForTheLastMove() async {
         let libraries = FakeLibraries()
         let model = model(libraries)
-        model.setDocument(FakeRenderer(pages: 3), url: file)
+        let renderer = FakeRenderer(pages: 3)
+        model.setDocument(renderer, url: file)
         await eventually(model.availability == .ready)
         await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
         let move = Task { await model.moveSelection(to: CGPoint(x: 132, y: 402)) }
-        await Task.yield()
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
         model.endSelection(at: CGPoint(x: 10, y: 20))
+        XCTAssertNil(model.menu, "das Ende wartet auf die Abfrage")
+        await renderer.releaseText()
         await move.value
         XCTAssertEqual(model.selection?.range, 2..<6)
         XCTAssertEqual(model.menu?.target, .selection)
+
+        // Escape mitten im Ziehen: die späte Abfrage zählt nicht, das nächste Ziehen wartet
+        // wieder richtig.
+        model.clearSelection()
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
+        let stale = Task { await model.moveSelection(to: CGPoint(x: 132, y: 402)) }
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
+        model.clearSelection()
+        await renderer.releaseText()
+        await stale.value
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
+        let next = Task { await model.moveSelection(to: CGPoint(x: 152, y: 402)) }
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
+        model.endSelection(at: .zero)
+        XCTAssertNil(model.menu)
+        await renderer.releaseText()
+        await next.value
+        XCTAssertEqual(model.selection?.range, 2..<8)
+        XCTAssertNotNil(model.menu)
     }
 
     /// Beim Beenden kommt eine getippte Notiz sofort ins Log, ohne auf die Pause zu warten.
@@ -544,6 +570,15 @@ final class MarkupModelTests: XCTestCase {
         model.flushNote(wait: true)
         XCTAssertEqual(libraries.store.calls.last, "noteNow \(id) Kurz vor dem Beenden")
         XCTAssertEqual(model.markups.first?.note, "Kurz vor dem Beenden")
+        // Geschlossen und gleich beendet: auch dann kommt die Notiz noch ins Log.
+        model.editNote("Geschlossen")
+        model.closeNote()
+        model.flushNote(wait: true)
+        XCTAssertTrue(libraries.store.calls.contains("noteNow \(id) Geschlossen"))
+        // Eine ältere Fassung in der Reihe überschreibt die beim Beenden geschriebene nicht.
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(libraries.store.calls.contains("note \(id) Geschlossen []"), "nicht doppelt")
+        model.openNote(for: id, at: .zero)
         // „Fertig“ schreibt und zeigt die Notiz in Markdown.
         model.editNote("Fertig getippt")
         model.setNoteEditing(false)

@@ -148,7 +148,7 @@ final class LibraryModel: MarkupLibraries {
     @ObservationIgnored private var retiredStores: [String: any MarkupStore] = [:]
     /// Laufendes Öffnen je Bibliothek; ein zweites wartet darauf.
     @ObservationIgnored private var markupOpening:
-        [String: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>] = [:]
+        [String: (task: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>, root: URL)] = [:]
     /// Steigt nach jedem Einlesen einer Bibliothek; offene Dokumente zeigen danach ihre
     /// Markierungen neu, auch die anderer Geräte.
     private(set) var markupRevision = 0
@@ -581,9 +581,9 @@ final class LibraryModel: MarkupLibraries {
             message = error.message
             return
         }
-        if let store = markupStores.removeValue(forKey: id), let url = entry(id)?.url {
-            retiredStores[Self.canonicalPath(url)] = store
-        }
+        // Auch eine nicht erreichbare Bibliothek gibt ihren Store an ihren gemerkten Ordner.
+        let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
+        if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
         releaseAccess(id)
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
@@ -727,9 +727,9 @@ final class LibraryModel: MarkupLibraries {
         // Läuft schon ein Öffnen, wartet dieser Aufruf darauf; wer zuerst weiterläuft, räumt
         // es ab, damit keiner auf ein fertiges wartet und keine zwei zugleich laufen.
         while let running = markupOpening[id] {
-            let result = await running.value
-            if markupOpening[id] == running { markupOpening[id] = nil }
-            keep(result, for: id)
+            let result = await running.task.value
+            if markupOpening[id]?.task == running.task { markupOpening[id] = nil }
+            keep(result, for: id, root: running.root)
             if let store = markupStores[id] { return store }
             if !create { return try result.get() }
         }
@@ -750,18 +750,25 @@ final class LibraryModel: MarkupLibraries {
                 return .failure(error)
             }
         }
-        markupOpening[id] = task
+        markupOpening[id] = (task, root)
         let result = await task.value
-        if markupOpening[id] == task { markupOpening[id] = nil }
-        keep(result, for: id)
+        if markupOpening[id]?.task == task { markupOpening[id] = nil }
+        keep(result, for: id, root: root)
         if let store = markupStores[id] { return store }
         return try result.get()
     }
 
     /// Merkt einen geöffneten Store, solange es die Bibliothek gibt; ein umgezogener Ordner
-    /// nimmt ihn mit.
-    private func keep(_ result: Result<(any MarkupStore)?, MarkupFailure>, for id: String) {
-        guard case .success(let store?) = result, markupStores[id] == nil, let url = entry(id)?.url else { return }
+    /// nimmt ihn mit. Ist die Bibliothek inzwischen entfernt, wartet er unter seinem Ordner
+    /// (`root`), damit derselbe Ordner keinen zweiten bekommt.
+    private func keep(_ result: Result<(any MarkupStore)?, MarkupFailure>, for id: String, root: URL) {
+        guard case .success(let store?) = result else { return }
+        guard let url = entry(id)?.url else {
+            let path = Self.canonicalPath(root)
+            if retiredStores[path] == nil { retiredStores[path] = store }
+            return
+        }
+        guard markupStores[id] == nil else { return }
         markupStores[id] = store
         store.setRoot(url)
     }

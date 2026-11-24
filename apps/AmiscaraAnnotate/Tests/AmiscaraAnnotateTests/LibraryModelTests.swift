@@ -410,9 +410,10 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(place?.path, "a.pdf")
         XCTAssertNil(model.markupPlace(of: URL(fileURLWithPath: "/anderswo/a.pdf")))
 
-        async let first = model.markupStore(library: id, create: false)
-        async let second = model.markupStore(library: id, create: true)
-        let (without, with) = try await (first, second)
+        let first = Task { try await model.markupStore(library: id, create: false) }
+        await eventually("erstes Öffnen läuft") { opener.calls.count == 1 }
+        let with = try await model.markupStore(library: id, create: true)
+        let without = try await first.value
         XCTAssertNil(without)
         let store = try XCTUnwrap(with)
         XCTAssertEqual(opener.calls, [false, true], "nacheinander, nie zugleich")

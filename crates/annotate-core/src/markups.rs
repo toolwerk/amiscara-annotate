@@ -170,8 +170,9 @@ impl Annotator {
     }
 
     /// Path of `device.json`, for the shell to exclude it from backups. A new id replaces
-    /// the file, so the shell sets the exclusion again whenever a write reports a new id
-    /// ([`Written::device_changed`]).
+    /// the file, so the shell sets the exclusion again whenever [`Annotator::device`] names
+    /// another id: after a write ([`Written::device_changed`]), but also after opening or
+    /// refreshing a library, which can renew the id as well.
     #[must_use]
     pub fn device_file(&self) -> PathBuf {
         self.identity.path()

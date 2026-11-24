@@ -24,6 +24,26 @@ actor FakeRenderer: TileRenderer {
 
     func hold() { held = true }
 
+    /// Hält Abfragen des Texts an (`MarkupModelTests`), bis `releaseText()` kommt.
+    private var textHeld = false
+    private var textWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdText() { textHeld = true }
+
+    func releaseText() {
+        textHeld = false
+        let continuations = textWaiting
+        textWaiting = []
+        for continuation in continuations { continuation.resume() }
+    }
+
+    var textWaitingCount: Int { textWaiting.count }
+
+    /// Wartet, solange Abfragen des Texts angehalten sind.
+    func passText() async {
+        if textHeld { await withCheckedContinuation { textWaiting.append($0) } }
+    }
+
     func release() {
         held = false
         let continuations = waiting

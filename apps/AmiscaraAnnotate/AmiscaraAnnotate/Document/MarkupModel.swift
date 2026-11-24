@@ -91,13 +91,22 @@ final class MarkupModel {
     @ObservationIgnored private var beginning = false
     @ObservationIgnored private var pendingMove: CGPoint?
     @ObservationIgnored private var pendingEnd: CGPoint?
-    /// Laufende Abfragen des Ziehens; das Ende wartet auf sie.
+    /// Laufende Abfragen des Ziehens dieser Runde (`moveRound`); das Ende wartet auf sie.
     @ObservationIgnored private var movesInFlight = 0
+    /// Steigt, wenn eine Auswahl endet oder abbricht; Abfragen einer älteren Runde zählen
+    /// nicht mehr mit.
+    @ObservationIgnored private var moveRound = 0
     /// Ob gerade eine Markierung entsteht; ein zweiter Klick legt keine zweite an.
     @ObservationIgnored private var creating = false
     /// Letztes Schreiben einer Notiz; das nächste wartet darauf, damit nie ein älterer Text
     /// zuletzt ankommt.
     @ObservationIgnored private var noteWrites: Task<Void, Never>?
+    /// Zählt den Text der Notiz; ein Schreiben mit älterem Stand als dem zuletzt
+    /// geschriebenen entfällt.
+    @ObservationIgnored private var noteVersion = 0
+    @ObservationIgnored private var writtenVersion = 0
+    /// Getippt oder geschlossen, aber noch nicht im Log: wird beim Beenden sofort geschrieben.
+    @ObservationIgnored private var unwritten: (markup: String, text: String?, version: Int, store: any MarkupStore)?
     @ObservationIgnored private var noteTask: Task<Void, Never>?
     /// Ob gerade geladen wird; ein Einlesen der Bibliothek währenddessen lädt danach neu.
     @ObservationIgnored private var loading = false
@@ -201,8 +210,9 @@ final class MarkupModel {
             if ref == nil || ref?.state == .unknown {
                 let identified = try await store.identify(path: place.path)
                 guard generation == self.generation else { return }
-                // Eine Markierung dazwischen hat den neueren Handle.
-                if ref == nil || ref?.state == .unknown { ref = identified }
+                // Eine Markierung dazwischen hat den neueren Handle; ein unbekannter ersetzt
+                // nie einen anderen, sonst meldete eine laufende Markierung die Datei doppelt an.
+                if ref == nil || (ref?.state == .unknown && identified.state != .unknown) { ref = identified }
             }
             guard let ref else { return }
             let shown = try await store.markups(of: ref, in: document)
@@ -268,10 +278,11 @@ final class MarkupModel {
         guard let text = document as? TextSelecting, let document, let current = selection else { return }
         moveQuery += 1
         let query = moveQuery
+        let round = moveRound
         movesInFlight += 1
         defer {
-            movesInFlight -= 1
-            if movesInFlight == 0, !beginning, let end = pendingEnd {
+            if round == moveRound { movesInFlight -= 1 }
+            if round == moveRound, movesInFlight == 0, !beginning, let end = pendingEnd {
                 pendingEnd = nil
                 endSelection(at: end)
             }
@@ -314,6 +325,7 @@ final class MarkupModel {
         moveQuery += 1
         beginning = false
         movesInFlight = 0
+        moveRound += 1
         pendingMove = nil
         pendingEnd = nil
         selection = nil
@@ -437,11 +449,14 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             if store == nil {
                 // Die erste Markierung der Bibliothek legt den Begleitordner an.
-                store = try await libraries.markupStore(library: place.library, create: true)
+                let opened = try await libraries.markupStore(library: place.library, create: true)
+                guard generation == self.generation else { return nil }
+                if store == nil { store = opened }
             }
             guard let store, generation == self.generation else { return nil }
             if ref == nil {
                 let identified = try await store.identify(path: place.path)
+                guard generation == self.generation else { return nil }
                 if ref == nil { ref = identified }
             }
             guard let ref, generation == self.generation else { return nil }
@@ -492,9 +507,11 @@ final class MarkupModel {
 
     /// Getippt: geschrieben wird `noteDelay` nach dem letzten Tippen und beim Schließen.
     func editNote(_ text: String) {
-        guard note != nil, note?.text != text else { return }
+        guard let current = note, current.text != text else { return }
         note?.text = text
         note?.editing = true
+        noteVersion += 1
+        if let store { unwritten = (current.markup, Self.noteText(text), noteVersion, store) }
         noteTask?.cancel()
         noteTask = Task { [weak self] in
             try? await Task.sleep(for: Self.noteDelay)
@@ -513,13 +530,20 @@ final class MarkupModel {
     /// Die App geht in den Hintergrund oder wird beendet: was getippt, aber noch nicht
     /// geschrieben ist, kommt ins Log; mit `wait` (beim Beenden) im Thread des Aufrufers.
     func flushNote(wait: Bool) {
-        guard noteTask != nil else { return }
-        guard wait, let note, let store else { return saveNoteNow() }
+        guard wait else { return saveNoteNow() }
         noteTask?.cancel()
         noteTask = nil
-        let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.text
-        store.setNoteNow(note.markup, text: text)
-        if let index = markups.firstIndex(where: { $0.id == note.markup }) { markups[index].note = text }
+        // Auch eine geschlossene Notiz, deren Schreiben noch in der Reihe steht.
+        guard let pending = unwritten, pending.version > writtenVersion else { return }
+        pending.store.setNoteNow(pending.markup, text: pending.text)
+        writtenVersion = pending.version
+        unwritten = nil
+        if let index = markups.firstIndex(where: { $0.id == pending.markup }) { markups[index].note = pending.text }
+    }
+
+    /// Der Text, wie er geschrieben wird: nur Leerraum ist keine Notiz.
+    private static func noteText(_ text: String) -> String? {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     /// Schließt die Notiz und schreibt, was noch nicht geschrieben ist.
@@ -534,6 +558,7 @@ final class MarkupModel {
         noteTask?.cancel()
         noteTask = nil
         note?.text = version.text ?? ""
+        noteVersion += 1
         await saveNote(note, store: store, dropping: [version.version])
     }
 
@@ -552,29 +577,41 @@ final class MarkupModel {
         noteTask = nil
         let pending = note
         let store = store
-        Task { await self.saveNote(pending, store: store) }
+        let version = noteVersion
+        Task { await self.saveNote(pending, store: store, version: version) }
     }
 
     /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben.
-    private func saveNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = []) async {
+    private func saveNote(
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil
+    ) async {
         let previous = noteWrites
+        let version = version ?? noteVersion
         let write = Task { [weak self] in
             await previous?.value
-            await self?.writeNote(note, store: store, dropping: dropping)
+            await self?.writeNote(note, store: store, dropping: dropping, version: version)
         }
         noteWrites = write
         await write.value
     }
 
-    private func writeNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String]) async {
+    private func writeNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String], version: Int) async {
         guard let note, let store else { return }
-        let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.text
+        // Ein neuerer Text ist schon geschrieben (etwa beim Beenden): dieser ist veraltet.
+        guard version > writtenVersion || !dropping.isEmpty else { return }
+        let text = Self.noteText(note.text)
         let shown = markups.first { $0.id == note.markup }
         // Unverändert ist nichts zu schreiben; eine Notiz eines anderen Dokuments schreibt
         // immer, weil ihr alter Text nicht mehr hier steht.
-        if let shown, text == shown.note, dropping.isEmpty { return }
+        if let shown, text == shown.note, dropping.isEmpty {
+            writtenVersion = max(writtenVersion, version)
+            if let pending = unwritten, pending.version <= version { unwritten = nil }
+            return
+        }
         do throws(MarkupFailure) {
             try await store.setNote(note.markup, text: text, dropping: dropping)
+            writtenVersion = max(writtenVersion, version)
+            if let pending = unwritten, pending.version <= version { unwritten = nil }
             guard let index = markups.firstIndex(where: { $0.id == note.markup }) else { return }
             markups[index].note = text
             markups[index].otherNotes.removeAll { dropping.contains($0.version) }
