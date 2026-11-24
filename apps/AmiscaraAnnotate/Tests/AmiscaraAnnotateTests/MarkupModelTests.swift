@@ -1091,7 +1091,7 @@ final class MarkupModelTests: XCTestCase {
         model.addInk(page: 1, stroke: stroke(from: CGPoint(x: 100, y: 100)))
         XCTAssertEqual(model.markups.count, 2, "beide Striche stehen sofort da")
         XCTAssertEqual(model.markups.map(\.ink?.first?.points.first?.location.y), [100, 200])
-        XCTAssertTrue(model.markups.allSatisfy { $0.id.hasPrefix("draft-ink-") })
+        XCTAssertTrue(model.markups.allSatisfy { $0.id.hasPrefix(MarkupItem.inkDraftPrefix) })
         await eventually(libraries.store.inkWaitingCount == 1)
         libraries.store.releaseInk()
         await eventually(model.markups.allSatisfy { $0.id.hasPrefix("i") })

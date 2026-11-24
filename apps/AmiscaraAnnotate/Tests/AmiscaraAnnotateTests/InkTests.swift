@@ -227,8 +227,9 @@ final class InkLayerTests: XCTestCase {
         XCTAssertEqual(cache.cachedIDs, ["x", "y"], "unter der Grenze bleibt alles")
     }
 
-    /// Ein neuer Strich steht sofort als Bild in der Ebene; der laufende Strich verschwindet,
-    /// sobald die Markierungen seiner Seite sich ändern.
+    /// Ein neuer Strich (Entwurf des Modells) steht sofort als Bild in der Ebene, gespeicherte
+    /// entstehen im Hintergrund; der laufende Strich verschwindet, sobald die Markierungen
+    /// seiner Seite sich ändern.
     func testNewInkIsDrawnAtOnceAndTheLiveStrokeWaitsForIt() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer()
@@ -245,11 +246,17 @@ final class InkLayerTests: XCTestCase {
         layer.awaitInk(page: 3) { done = true }
         layer.setMarkups([], selection: nil)
         XCTAssertFalse(done, "nichts geändert")
-        layer.setMarkups([ink("x")], selection: nil)
+        let draft = MarkupItem.inkDraftPrefix + "1"
+        layer.setMarkups([ink(draft)], selection: nil)
         XCTAssertTrue(done)
-        XCTAssertTrue(layer.inkImages.cachedIDs.contains("x"), "sofort gerendert")
+        XCTAssertTrue(layer.inkImages.cachedIDs.contains(draft), "sofort gerendert")
         let images = (layer.markupLayer(page: 3)?.sublayers ?? []).filter { !($0 is CAShapeLayer) }
         XCTAssertEqual(images.count, 1)
+        layer.setMarkups([ink(draft), ink("x", from: CGPoint(x: 100, y: 300))], selection: nil)
+        XCTAssertFalse(layer.inkImages.cachedIDs.contains("x"), "gespeicherte im Hintergrund")
+        await eventually(layer.inkImages.cachedIDs.contains("x"))
+        await eventually(
+            (layer.markupLayer(page: 3)?.sublayers ?? []).filter { !($0 is CAShapeLayer) }.count == 2)
         layer.setLiveInk(nil, page: 3)
         XCTAssertFalse(layer.showsLiveInk(page: 3))
         layer.setDocument(FakeRenderer(pages: 2))

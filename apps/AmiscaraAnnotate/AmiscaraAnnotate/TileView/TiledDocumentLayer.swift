@@ -149,9 +149,13 @@ final class TiledDocumentLayer: TileJobSource {
             }
             changed.formUnion([page(selected), page(selectedShape)].compactMap { $0 })
         }
-        // Ein neuer Strich der Freihand wird sofort gezeichnet, nicht erst im Hintergrund.
+        // Ein neuer Strich der Freihand (ein Entwurf des Modells) wird sofort gezeichnet, nicht
+        // erst im Hintergrund; gespeicherte Striche eines neu geöffneten Dokuments nicht, damit
+        // das Öffnen nicht wartet.
         let known = Set(self.markups.values.joined().map(\.id))
-        let fresh = Set(markups.filter { $0.ink != nil && !known.contains($0.id) }.map(\.id))
+        let fresh = Set(
+            markups.filter { $0.ink != nil && $0.id.hasPrefix(MarkupItem.inkDraftPrefix) && !known.contains($0.id) }
+                .map(\.id))
         self.markups = grouped
         self.selection = selection
         selectedShape = selected
@@ -407,6 +411,7 @@ final class TiledDocumentLayer: TileJobSource {
             }
         }
         queue.kick()
+        trimInkImages()
     }
 
     /// Entfernt die Kacheln der vorigen Skala, sobald alle gewünschten da (oder

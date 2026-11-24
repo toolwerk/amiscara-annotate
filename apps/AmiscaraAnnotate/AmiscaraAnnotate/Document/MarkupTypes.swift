@@ -290,6 +290,8 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     var fontSize: CGFloat? = nil
     /// Striche der Freihand; nil für jede andere Markierung.
     var ink: [InkStroke]? = nil
+    /// Anfang der Kennung eines Strichs, den das Modell zeigt, bevor der Kern ihn geschrieben hat.
+    static let inkDraftPrefix = "draft-ink-"
     /// Stiftart der Freihand.
     var inkTool: InkTool? = nil
 

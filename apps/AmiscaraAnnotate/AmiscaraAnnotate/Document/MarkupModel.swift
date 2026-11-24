@@ -1250,7 +1250,7 @@ final class MarkupModel {
         selectedShape = nil
         nextInk += 1
         let draft = MarkupItem(
-            id: "draft-ink-\(nextInk)", type: .ink, color: style.color, opacity: style.tool.opacity, page: page,
+            id: "\(MarkupItem.inkDraftPrefix)\(nextInk)", type: .ink, color: style.color, opacity: style.tool.opacity, page: page,
             corners: [], chars: 0..<0, quote: "", note: nil, time: nil, author: nil, own: true, ink: [stroke],
             inkTool: style.tool)
         insert(draft)

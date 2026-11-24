@@ -149,6 +149,8 @@ final class CanvasScrollView: NSScrollView {
         didSet {
             guard inkStyle != oldValue else { return }
             canvas.cursor = drawsCrosshair ? .crosshair : .arrow
+            // Werkzeug mitten im Strich abgelegt (Escape): der Strich entfällt.
+            if inkStyle == nil { cancelInk() }
         }
     }
     var onInk: (Int, InkStroke) -> Void = { _, _ in }
@@ -366,6 +368,17 @@ final class CanvasScrollView: NSScrollView {
         current.points.append(InkPoint(location: location, pressure: 1, time: max(0, (time - current.start) * 1000)))
         ink = current
         inkDirty = true
+    }
+
+    /// Bricht einen laufenden Strich ab: sein Bild geht, die Kacheln laufen weiter.
+    private func cancelInk() {
+        inkLink?.invalidate()
+        inkLink = nil
+        guard let current = ink else { return }
+        ink = nil
+        inkSerial += 1
+        controller.tiled.setLiveInk(nil, page: current.page)
+        controller.tiled.resumeRendering()
     }
 
     @objc private func inkFrame() {
