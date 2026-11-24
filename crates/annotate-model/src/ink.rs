@@ -3,7 +3,8 @@
 //! Every stroke is a list of whole numbers, four per point: `x`, `y` in 1/100 PDF point
 //! in the coordinate system of the page (origin bottom left, without page rotation, like
 //! `aa:geometry`), pressure from 0 to 1000 and time in milliseconds since the start of the
-//! first stroke. The first point of a stroke stands as it is, every further one as the
+//! first stroke. The pressure is the share of the width of the stroke at that point: the tip
+//! is `width * pressure / 1000` wide there. The first point of a stroke stands as it is, every further one as the
 //! difference to the point before. A stroke may carry the tilt of the pencil, two numbers
 //! per point coded the same way: azimuth in 1/1000 rad from 0 to 6283 (counterclockwise
 //! from the x axis of the PDF page) and altitude in 1/1000 rad from 0 (flat) to 1571
@@ -57,7 +58,8 @@ pub struct InkStroke {
     /// Four numbers per point, delta coded (module documentation).
     #[serde(deserialize_with = "whole_i64_list")]
     pub points: Vec<i64>,
-    /// Width of the tip in PDF points, above 0 and at most [`MAX_LINE_WIDTH`].
+    /// Largest width of the tip in the stroke in PDF points, above 0 and at most
+    /// [`MAX_LINE_WIDTH`].
     pub width: f64,
     /// Height of the tip in PDF points where it differs from the width.
     #[serde(

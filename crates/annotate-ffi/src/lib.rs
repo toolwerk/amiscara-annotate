@@ -1725,7 +1725,7 @@ impl From<MarkupInkTool> for annotate_core::InkTool {
 pub struct MarkupInkPoint {
     pub x: f32,
     pub y: f32,
-    /// From 0 to 1.
+    /// Share of the width of the stroke at this point, from 0 to 1.
     pub pressure: f32,
     /// Milliseconds since the start of the first stroke.
     pub time_ms: f64,

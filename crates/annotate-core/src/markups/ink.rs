@@ -4,9 +4,9 @@
 //! The strokes stand in `aa:ink` in 1/100 PDF point of the unrotated page, origin bottom
 //! left; the app sees them as [`InkStroke`] in points of the displayed page, origin top
 //! left, like the geometry of a shape. Every stroke the user draws becomes an annotation
-//! of its own, written when the pencil is lifted. A pen stores place, pressure and time per
-//! point and one width per stroke; a fountain pen and a marker store the tilt of the
-//! pencil in addition ([`stores_tilt`]).
+//! of its own, written when the pencil is lifted. A pen stores place, pressure (the share of
+//! the width) and time per point and one width per stroke; a fountain pen and a marker
+//! store the tilt of the pencil in addition ([`stores_tilt`]).
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -37,7 +37,8 @@ pub const MARKER_OPACITY: f64 = 0.4;
 pub struct InkPoint {
     pub x: f32,
     pub y: f32,
-    /// From 0 to 1; 1 without a pressure (mouse, trackpad).
+    /// Share of the width of the stroke at this point, from 0 to 1 (data concept, 5.3); 1
+    /// for mouse and trackpad.
     pub pressure: f32,
     /// Milliseconds since the start of the first stroke of the annotation.
     pub time_ms: f64,
@@ -53,9 +54,10 @@ pub struct InkPoint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct InkStroke {
     pub points: Vec<InkPoint>,
-    /// Width of the tip in points.
+    /// Largest width of the tip in the stroke, in points.
     pub width: f32,
-    /// Height of the tip in points; equal to the width for a round tip.
+    /// Largest height of the tip in the stroke, in points; equal to the width for a round
+    /// tip.
     pub height: f32,
 }
 
