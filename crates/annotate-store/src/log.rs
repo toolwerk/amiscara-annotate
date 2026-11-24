@@ -561,6 +561,57 @@ impl LogStore {
         Ok(())
     }
 
+    /// Checks the own log against `known_seq`, the highest number the local state has
+    /// read or recorded in the logs of `device` (#188). Is it higher than the last own
+    /// line, or does the own file no longer end where this store left it, a sync service
+    /// brought back an older version of the own log: the store takes a new device id at
+    /// once, as after a restored backup, so it never writes a number or a time twice.
+    /// A line of a failed append that landed in the file counts as written.
+    ///
+    /// Does nothing if the store no longer writes under `device` or another store of
+    /// this device has renewed the id (the next append switches), and leaves out the
+    /// check of the file while it is evicted.
+    ///
+    /// Returns whether the store took a new id.
+    ///
+    /// # Errors
+    ///
+    /// The error of renewing the id or of writing the device entry,
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub(crate) fn verify(
+        &self,
+        device: DeviceId,
+        known_seq: Option<u64>,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock()?;
+        if state.device != device || self.identity.id() != state.device {
+            return Ok(false);
+        }
+        let written = state
+            .pending
+            .as_ref()
+            .map_or(state.seq, |pending| state.seq.max(pending.seq));
+        let behind = known_seq.is_some_and(|known| known > written);
+        // With a failed append the file may hold more than the store left; `settle`
+        // finds out with the next append.
+        let cut = state.pending.is_none()
+            && match &state.file {
+                Some(file) => self
+                    .differs(&file.path, file.len)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+                None => false,
+            };
+        if !behind && !cut {
+            return Ok(false);
+        }
+        let now = self.clock.now_ms();
+        let renewed = self.identity.renew(state.device)?;
+        self.switch(&mut state, renewed, now)?;
+        Ok(true)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {
         self.state
             .lock()

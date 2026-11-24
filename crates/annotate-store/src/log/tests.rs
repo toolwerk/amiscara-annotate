@@ -798,3 +798,97 @@ fn observe_takes_over_foreign_times_that_are_not_far_ahead() {
     let line = store.append(change()).expect("append").line;
     assert_eq!((line.hlc.millis, line.hlc.counter), (NOV + HOUR, 7));
 }
+
+#[test]
+fn a_higher_known_number_takes_a_new_id_at_once() {
+    let setup = Setup::new("verify-behind");
+    let store = setup.open();
+    let old = setup.device();
+    let last = store.append(change()).expect("one").line.hlc;
+    store.append(change()).expect("two");
+    // The service brought back the version with the first line: this store goes on from
+    // there after a restart, while the local state knows the second line.
+    let first = setup.files.content(&setup.log("2026-11"));
+    let first = first.lines().next().expect("first line").to_owned();
+    drop(store);
+    setup
+        .files
+        .put(&setup.log("2026-11"), format!("{first}\n").as_bytes());
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), old);
+    assert!(store.verify(old, Some(2)).expect("verify"));
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    assert_eq!(setup.device(), renewed);
+    assert!(setup.files.exists(&device_entry_path(renewed)));
+    // Nothing was appended for the check; the next line starts the new log.
+    assert_eq!(seqs(&setup.files, &log_path(old, "2026-11")), [1]);
+    let next = store.append(change()).expect("next");
+    assert_eq!(next.line.seq, 1);
+    assert_eq!(next.line.hlc.device, renewed);
+    assert!(next.line.hlc > last);
+    // The old id is no longer the one this store writes under: a late check does nothing.
+    assert!(!store.verify(old, Some(5)).expect("late"));
+}
+
+#[test]
+fn the_same_a_lower_or_no_known_number_keeps_the_id() {
+    let setup = Setup::new("verify-same");
+    let store = setup.open();
+    let device = setup.device();
+    assert!(!store.verify(device, None).expect("empty"));
+    store.append(change()).expect("one");
+    store.append(change()).expect("two");
+    for known in [None, Some(1), Some(2)] {
+        assert!(!store.verify(device, known).expect("verify"), "{known:?}");
+    }
+    assert_eq!(store.device().expect("device"), device);
+    assert_eq!(store.append(change()).expect("three").line.seq, 3);
+}
+
+#[test]
+fn a_cut_own_file_takes_a_new_id_without_appending() {
+    let setup = Setup::new("verify-cut");
+    let store = setup.open();
+    let old = setup.device();
+    store.append(change()).expect("one");
+    store.append(change()).expect("two");
+    let path = setup.log("2026-11");
+    let first = setup.files.content(&path);
+    let first = first.lines().next().expect("first line").to_owned();
+    setup.files.put(&path, format!("{first}\n").as_bytes());
+    // The local state has not read the cut file yet: it knows only the first line.
+    assert!(store.verify(old, Some(1)).expect("verify"));
+    assert_ne!(store.device().expect("device"), old);
+    assert_eq!(setup.files.content(&path), format!("{first}\n"));
+}
+
+#[test]
+fn a_failed_append_that_landed_counts_in_the_check() {
+    let setup = Setup::new("verify-landed");
+    let store = setup.open();
+    let device = setup.device();
+    store.append(change()).expect("one");
+    setup
+        .files
+        .fail_next(usize::MAX, FileError::Io("fsync".into()));
+    assert!(store.append(change()).is_err());
+    // The local state has read the line that landed; the store has not settled it yet.
+    assert!(!store.verify(device, Some(2)).expect("verify"));
+    assert_eq!(store.device().expect("device"), device);
+    assert_eq!(store.append(change()).expect("next").line.seq, 3);
+    assert_eq!(seqs(&setup.files, &setup.log("2026-11")), [1, 2, 3]);
+}
+
+#[test]
+fn an_evicted_own_file_is_left_out_of_the_check() {
+    let setup = Setup::new("verify-evicted");
+    let store = setup.open();
+    let device = setup.device();
+    store.append(change()).expect("one");
+    setup
+        .files
+        .set_state(&setup.log("2026-11"), FileState::NotDownloaded);
+    assert_eq!(store.verify(device, Some(1)), Ok(false));
+    assert_eq!(store.device().expect("device"), device);
+}

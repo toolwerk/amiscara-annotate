@@ -489,3 +489,160 @@ fn recording_a_change_takes_less_than_10_ms() {
     println!("median of record over 200 changes: {median:?}");
     assert!(median < Duration::from_millis(10), "{median:?}");
 }
+
+/// Writes the notes "Eins" and "Zwei" to annotation 1, then lets the sync service bring
+/// back the version of the own log with only the first line, with or without the newer
+/// version as a conflict copy beside it (#188). Returns the old id and the time of the
+/// lost line.
+fn bring_back_own_log(setup: &Setup, copy: bool) -> (DeviceId, Hlc) {
+    let store = setup.open();
+    let a = annotation(1);
+    store.write(put(a, Some("Eins"))).expect("put");
+    let lost = store.write(note(a, "Zwei", None)).expect("note");
+    drop(store);
+    let path = setup.own_log();
+    let content = setup.files.content(&path);
+    let first = content.lines().next().expect("first line");
+    setup.files.put(&path, format!("{first}\n").as_bytes());
+    if copy {
+        let copy = path.replace(".jsonl", " (Konflikt).jsonl");
+        setup.files.put(&copy, content.as_bytes());
+    }
+    (setup.identity.id(), lost.appended.line.hlc)
+}
+
+/// The note text of annotation 1 in a local state built from the logs alone.
+fn fresh_note(setup: &Setup) -> Option<String> {
+    let dir = setup.folder.path().join("fresh");
+    let library = crate::library::read_library_id(&*setup.files).expect("library");
+    let mut state = LocalState::open(&dir, library.as_deref()).expect("state");
+    state.refresh(&*setup.files, None, NOV).expect("refresh");
+    let object = state
+        .object(&ObjectType::Annotation, annotation(1))
+        .expect("object")?;
+    object.fields()?["body"][0]["value"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Every valid line in the logs, with its time: no two may share one.
+fn assert_unique_times(setup: &Setup) {
+    let mut times = std::collections::BTreeMap::new();
+    for path in setup.files.paths(crate::files::LOG_FOLDER) {
+        for text in setup.files.content(&path).lines() {
+            let Ok(line) = annotate_model::LogLine::decode(text) else {
+                continue;
+            };
+            if let Some(other) = times.insert(line.hlc, text.to_owned()) {
+                assert_eq!(other, text, "two lines with the same time");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_log_brought_back_with_a_conflict_copy_takes_a_new_id_on_reopen() {
+    let setup = Setup::new("store-revert-copy");
+    let (old, lost) = bring_back_own_log(&setup, true);
+    let store = setup.open();
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    let written = store
+        .write(note(annotation(1), "Drei", None))
+        .expect("note");
+    assert_eq!(written.appended.line.seq, 1);
+    assert_eq!(written.appended.line.hlc.device, renewed);
+    assert!(written.appended.line.hlc > lost);
+    assert_eq!(fresh_note(&setup).as_deref(), Some("Drei"));
+    assert_unique_times(&setup);
+}
+
+#[test]
+fn a_log_brought_back_without_a_copy_takes_a_new_id_on_reopen() {
+    let setup = Setup::new("store-revert-gone");
+    let (old, _) = bring_back_own_log(&setup, false);
+    let store = setup.open();
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    let written = store
+        .write(note(annotation(1), "Drei", None))
+        .expect("note");
+    assert_eq!(written.appended.line.seq, 1);
+    assert_eq!(fresh_note(&setup).as_deref(), Some("Drei"));
+    assert_unique_times(&setup);
+}
+
+#[test]
+fn a_log_cut_while_open_takes_one_new_id() {
+    let setup = Setup::new("store-revert-running");
+    let store = setup.open();
+    let old = store.device().expect("device");
+    store.write(put(annotation(1), Some("Eins"))).expect("put");
+    store
+        .write(note(annotation(1), "Zwei", None))
+        .expect("note");
+    let path = setup.own_log();
+    let content = setup.files.content(&path);
+    let first = content.lines().next().expect("first line");
+    setup.files.put(&path, format!("{first}\n").as_bytes());
+    // Reading forgets the second line in the local state; the id changes before that.
+    store.refresh().expect("refresh");
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    drop(store);
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), renewed);
+    let written = store
+        .write(note(annotation(1), "Drei", None))
+        .expect("note");
+    assert_eq!(written.appended.line.hlc.device, renewed);
+    assert_eq!(written.appended.line.seq, 1);
+    assert_unique_times(&setup);
+}
+
+#[test]
+fn a_new_local_state_finds_the_newer_own_lines_in_the_copy() {
+    let setup = Setup::new("store-revert-new-cache");
+    let (old, lost) = bring_back_own_log(&setup, true);
+    std::fs::remove_dir_all(setup.cache()).expect("remove cache");
+    let store = setup.open();
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    // The clock goes on after the lines of the copy, also those of the old id.
+    let written = store
+        .write(note(annotation(1), "Drei", None))
+        .expect("note");
+    assert!(written.appended.line.hlc > lost);
+    assert_eq!(fresh_note(&setup).as_deref(), Some("Drei"));
+    assert_unique_times(&setup);
+}
+
+#[test]
+fn a_restart_or_an_older_copy_keeps_the_id() {
+    let setup = Setup::new("store-revert-none");
+    let store = setup.open();
+    let device = store.device().expect("device");
+    store.write(put(annotation(1), Some("Eins"))).expect("put");
+    store
+        .write(note(annotation(1), "Zwei", None))
+        .expect("note");
+    drop(store);
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), device);
+    // A conflict copy with an older version of the own log is no step back.
+    let path = setup.own_log();
+    let content = setup.files.content(&path);
+    let first = content.lines().next().expect("first line");
+    let copy = path.replace(".jsonl", " (Konflikt).jsonl");
+    setup.files.put(&copy, format!("{first}\n").as_bytes());
+    store.refresh().expect("refresh");
+    assert_eq!(store.device().expect("device"), device);
+    drop(store);
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), device);
+    let written = store
+        .write(note(annotation(1), "Drei", None))
+        .expect("note");
+    assert_eq!(written.appended.line.seq, 3);
+    assert_eq!(written.appended.line.hlc.device, device);
+}

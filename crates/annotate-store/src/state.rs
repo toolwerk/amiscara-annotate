@@ -1700,6 +1700,26 @@ impl LocalState {
         Ok(documents)
     }
 
+    /// The highest number of a valid line this state has read or recorded in a log of
+    /// `device`, month files and conflict copies alike; `None` if it knows none. The
+    /// store compares it with its own log to find out that a sync service brought back
+    /// an older version (#188, `docs/store.md`, "Gerätekennung").
+    pub(crate) fn own_seq(&self, device: DeviceId) -> Result<Option<u64>, StoreError> {
+        let rows: Vec<(String, i64)> = self
+            .conn
+            .prepare_cached("SELECT path, seq FROM logs WHERE seq IS NOT NULL")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(cache)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(path, _)| log_file(path).is_some_and(|(id, _)| id == device))
+            .filter_map(|(_, seq)| u64::try_from(seq).ok())
+            .max())
+    }
+
     /// Annotations, excerpts and cards in the trash since `cutoff_ms` or earlier.
     pub(crate) fn expired(&self, cutoff_ms: u64) -> Result<Vec<TrashEntry>, StoreError> {
         self.trash_where(None, Some(cutoff_ms))
