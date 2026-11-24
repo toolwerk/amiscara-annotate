@@ -1,0 +1,287 @@
+//! Anchors of Amiscara Annotate: where a text markup lies, and finding it again.
+//!
+//! [`mark`] turns a selection in the page text of the engine into an [`Anchor`] (position:
+//! page, character range, quads) and the selectors of the annotation (page and quote with
+//! context). [`resolve`] finds the place again in the same version of the file: by the
+//! stored anchor, else exactly by quote and context. Searching other pages, new versions of
+//! the file and fuzzy matching are not part of this crate yet.
+//!
+//! The rules for quote, context and quads are in `docs/anker.md`; the anchor itself in
+//! `docs/datenkonzept.md`, section 5.2.
+
+mod quads;
+mod text;
+
+use std::fmt;
+
+use annotate_engine::PageText;
+use annotate_model::TextQuoteSelector;
+use annotate_model::{Anchor, AnchorSource, FragmentSelector, InvalidAnchor, ObjectId};
+use serde_json::Map;
+
+pub use quads::{line_rects, quads, same_line};
+pub use text::{Normalized, normalize};
+
+use text::is_content;
+
+/// Characters of context before and after the quote, counted in the normalised text.
+pub const CONTEXT_CHARS: usize = 32;
+
+/// `conformsTo` of the page selector of a PDF (RFC 3778, `page=<n>` from 1).
+pub const PDF_FRAGMENT_SPEC: &str = "http://tools.ietf.org/rfc/rfc3778";
+
+/// Why a selection cannot be marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorError {
+    /// The range does not lie in the page text: start after end or end beyond `len`.
+    OutOfRange { start: u32, end: u32, len: usize },
+    /// The range holds no drawn character besides white space.
+    EmptySelection,
+    /// The anchor breaks a rule of the data model (for example no character has a box,
+    /// so there is no quad).
+    Invalid(InvalidAnchor),
+}
+
+impl fmt::Display for AnchorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfRange { start, end, len } => write!(
+                f,
+                "range {start}..{end} does not lie in a page text of {len} characters"
+            ),
+            Self::EmptySelection => write!(f, "the selection holds no drawn character"),
+            Self::Invalid(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AnchorError {}
+
+/// A marked selection: the anchor for this version of the file and the selectors of the
+/// annotation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marked {
+    /// Position in this version, `source` [`AnchorSource::Created`].
+    pub anchor: Anchor,
+    /// `page=<n>` from 1.
+    pub page_selector: FragmentSelector,
+    /// Quote with up to [`CONTEXT_CHARS`] characters of context on each side.
+    pub quote: TextQuoteSelector,
+}
+
+/// Marks the characters `start..end` (end exclusive) of `text`, the text of page `page`
+/// (from 0) of the file version `sha256`, for `annotation`. `engine` names the engine and
+/// version, for example [`annotate_engine::PDFIUM_VERSION`].
+///
+/// The range is cut to its first and last drawn character that is no white space. The
+/// quote is the normalised text of the cut range, the context the normalised text before
+/// and after it (see [`normalize`]).
+///
+/// # Errors
+///
+/// [`AnchorError::OutOfRange`] for a range outside the text, [`AnchorError::EmptySelection`]
+/// if nothing drawn is left after cutting, [`AnchorError::Invalid`] if the anchor breaks a
+/// rule of the data model.
+pub fn mark(
+    text: &PageText,
+    page: u32,
+    start: u32,
+    end: u32,
+    annotation: ObjectId,
+    sha256: &str,
+    engine: &str,
+) -> Result<Marked, AnchorError> {
+    let len = text.chars.len();
+    let out_of_range = AnchorError::OutOfRange { start, end, len };
+    let (from, to) = match (usize::try_from(start), usize::try_from(end)) {
+        (Ok(from), Ok(to)) if from <= to && to <= len => (from, to),
+        _ => return Err(out_of_range),
+    };
+    let selected = &text.chars[from..to];
+    let first = selected
+        .iter()
+        .position(is_content)
+        .ok_or(AnchorError::EmptySelection)?;
+    let last = selected
+        .iter()
+        .rposition(is_content)
+        .ok_or(AnchorError::EmptySelection)?;
+    let (from, to) = (from + first, from + last + 1);
+
+    let normalized = Normalized::of_page(text);
+    // Both ends are content characters, so both are in the normalised text.
+    let (Some(begin), Some(finish)) =
+        (normalized.position_of(from), normalized.position_of(to - 1))
+    else {
+        return Err(AnchorError::EmptySelection);
+    };
+    let finish = finish + 1;
+    let exact: String = normalized.chars[begin..finish].iter().collect();
+    let prefix: String = normalized.chars[begin.saturating_sub(CONTEXT_CHARS)..begin]
+        .iter()
+        .collect();
+    let suffix: String = normalized.chars
+        [finish..(finish + CONTEXT_CHARS).min(normalized.chars.len())]
+        .iter()
+        .collect();
+
+    let chars = [index_u32(from)?, index_u32(to)?];
+    let anchor = Anchor {
+        annotation,
+        sha256: sha256.to_owned(),
+        page,
+        quads: quads(text, from, to),
+        chars,
+        engine: engine.to_owned(),
+        source: AnchorSource::Created,
+        extra: Map::new(),
+    };
+    anchor.validate().map_err(AnchorError::Invalid)?;
+    Ok(Marked {
+        anchor,
+        page_selector: page_selector(page),
+        quote: TextQuoteSelector {
+            exact,
+            prefix: non_empty(prefix),
+            suffix: non_empty(suffix),
+            extra: Map::new(),
+        },
+    })
+}
+
+/// The page selector of page `page` (from 0): `page=<page + 1>` after RFC 3778.
+#[must_use]
+pub fn page_selector(page: u32) -> FragmentSelector {
+    FragmentSelector {
+        conforms_to: Some(PDF_FRAGMENT_SPEC.to_owned()),
+        value: format!("page={}", u64::from(page) + 1),
+        extra: Map::new(),
+    }
+}
+
+fn index_u32(index: usize) -> Result<u32, AnchorError> {
+    u32::try_from(index)
+        .map_err(|_| AnchorError::Invalid(InvalidAnchor("page text too long".into())))
+}
+
+fn non_empty(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// Finds the quote on the page: every place where the normalised `exact` stands in the
+/// normalised page text, the one whose surroundings agree most with the context. The
+/// score of a place is the number of characters that end it like `prefix` plus those that
+/// follow it like `suffix`; on a tie the first place wins. Returns the character range in
+/// [`PageText::chars`], end exclusive, or `None` if `exact` is empty or not on the page.
+#[must_use]
+pub fn find_quote(text: &PageText, quote: &TextQuoteSelector) -> Option<[u32; 2]> {
+    let exact: Vec<char> = normalize(&quote.exact).trim_matches(' ').chars().collect();
+    if exact.is_empty() {
+        return None;
+    }
+    let prefix: Vec<char> = quote
+        .prefix
+        .as_deref()
+        .map(normalize)
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let suffix: Vec<char> = quote
+        .suffix
+        .as_deref()
+        .map(normalize)
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let normalized = Normalized::of_page(text);
+    let page = &normalized.chars;
+
+    let mut best: Option<(usize, usize)> = None;
+    for at in 0..page.len().saturating_sub(exact.len() - 1) {
+        if page[at..at + exact.len()] != exact[..] {
+            continue;
+        }
+        let before = page[..at]
+            .iter()
+            .rev()
+            .zip(prefix.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let after = page[at + exact.len()..]
+            .iter()
+            .zip(suffix.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let score = before + after;
+        if best.is_none_or(|(_, top)| score > top) {
+            best = Some((at, score));
+        }
+    }
+    let (at, _) = best?;
+    let start = normalized.source[at];
+    let end = normalized.source[at + exact.len() - 1] + 1;
+    Some([u32::try_from(start).ok()?, u32::try_from(end).ok()?])
+}
+
+/// Where an annotation lies on a page of the same file version.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolution {
+    /// The stored anchor still holds: same page, its range in the text and quoting `exact`.
+    /// Its quads apply as they are.
+    Exact { chars: [u32; 2] },
+    /// Found again by quote and context, with new quads.
+    Found {
+        chars: [u32; 2],
+        quads: Vec<[f64; 8]>,
+    },
+    /// The quote is not on this page.
+    NotFound,
+}
+
+/// Finds an annotation on page `page` (from 0) whose text is `text`, by its `quote` and,
+/// if given, its anchor `stored` for this file version. The caller passes the anchor that
+/// belongs to the local version; this function does not compare `sha256`.
+#[must_use]
+pub fn resolve(
+    text: &PageText,
+    page: u32,
+    quote: &TextQuoteSelector,
+    stored: Option<&Anchor>,
+) -> Resolution {
+    if let Some(anchor) = stored
+        && anchor.page == page
+        && quotes(text, anchor.chars, &quote.exact)
+    {
+        return Resolution::Exact {
+            chars: anchor.chars,
+        };
+    }
+    match find_quote(text, quote) {
+        Some(chars) => Resolution::Found {
+            chars,
+            quads: quads(text, chars[0] as usize, chars[1] as usize),
+        },
+        None => Resolution::NotFound,
+    }
+}
+
+/// Whether the characters `chars` of `text` lie in it and their normalised text is the
+/// normalised `exact`, both without white space at the ends.
+fn quotes(text: &PageText, [start, end]: [u32; 2], exact: &str) -> bool {
+    let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+        return false;
+    };
+    if start > end || end > text.chars.len() {
+        return false;
+    }
+    let range: String = text.chars[start..end]
+        .iter()
+        .map(|c| if c.generated { ' ' } else { c.ch })
+        .collect();
+    let wanted = normalize(exact);
+    let wanted = wanted.trim_matches(' ');
+    !wanted.is_empty() && normalize(&range).trim_matches(' ') == wanted
+}
+
+#[cfg(test)]
+mod tests;

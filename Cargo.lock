@@ -47,9 +47,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "annotate-anchor"
+version = "0.1.0"
+dependencies = [
+ "annotate-engine",
+ "annotate-model",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "annotate-core"
 version = "0.1.0"
 dependencies = [
+ "annotate-anchor",
  "annotate-engine",
  "annotate-index",
  "annotate-model",
