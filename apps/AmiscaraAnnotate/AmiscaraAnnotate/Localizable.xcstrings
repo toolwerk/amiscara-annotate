@@ -624,6 +624,30 @@
     },
     "Die Markierung ließ sich nicht speichern: %@" : {
 
+    },
+    "Textfeld" : {
+
+    },
+    "Rechteck" : {
+
+    },
+    "Ellipse" : {
+
+    },
+    "Linie" : {
+
+    },
+    "Pfeil" : {
+
+    },
+    "Formen" : {
+
+    },
+    "Formen: Rechteck, Ellipse, Linie, Pfeil" : {
+
+    },
+    "Text bearbeiten" : {
+
     }
   },
   "version" : "1.0"

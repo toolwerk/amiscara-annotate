@@ -29,7 +29,8 @@ pub use library::{
 };
 pub use markups::{
     Annotator, Created, DocumentHandle, DocumentStatus, LibraryMarkups, Markup, MarkupError,
-    OtherNote, Selection, Written, parse_version,
+    OtherNote, SHAPE_LINE_WIDTH, Selection, ShapeGeometry, TEXTBOX_FONT_SIZE, Written,
+    parse_version,
 };
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,

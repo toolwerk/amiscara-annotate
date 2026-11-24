@@ -1,19 +1,37 @@
 // Ebene der Markierungen einer Seite, über den Kacheln und unter der Markierung eines
-// Treffers (docs/app.md, Abschnitt „Markierungen“): Fläche, Linie unten, Linie mittig,
-// Welle, Notizsymbol und die Auswahl. Alles in Punkten der Seite, den Zoom übernimmt die
-// Scroll-Ansicht.
+// Treffers (docs/app.md, Abschnitte „Markierungen“ und „Notizen, Textfelder und Formen“):
+// Fläche, Linie unten, Linie mittig, Welle, Notizsymbol, Textfeld, Formen, Anfasser der
+// ausgewählten Form und die Auswahl. Alles in Punkten der Seite, den Zoom übernimmt die
+// Scroll-Ansicht; Text und Formen sind Wege und bleiben bei jedem Zoom scharf.
+import CoreText
 import QuartzCore
+
+/// Die ausgewählte Notiz, das ausgewählte Textfeld oder die ausgewählte Form mit der
+/// Kante ihrer Anfasser in Punkten der Seite (8 Bildschirmpunkte beim aktuellen Zoom).
+struct ShapeSelectionMark: Equatable, Sendable {
+    let id: String
+    let handleSize: CGFloat
+}
 
 enum MarkupLayer {
     /// Farbe der Auswahl im Text.
     static let selectionColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.28)
-    /// Kante des Notizsymbols in Punkten der Seite.
+    /// Rahmen und Anfasser der ausgewählten Form.
+    static let handleColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1)
+    /// Kante des Notizsymbols an einer Markierung in Punkten der Seite.
     static let noteSize: CGFloat = 7
+    /// Kante des Symbols einer Pop-up-Notiz in Punkten der Seite.
+    static let noteSymbolSize: CGFloat = 16
+    /// Kante der Anfasser in Bildschirmpunkten.
+    static let handleScreenSize: CGFloat = 8
 
     /// Die Ebene für `markups` und die Rechtecke der Auswahl `selection` auf einer Seite der
-    /// Größe `size`; nil, wenn es nichts zu zeichnen gibt.
+    /// Größe `size`, dazu Rahmen und Anfasser der Form `selected`; nil, wenn es nichts zu
+    /// zeichnen gibt.
     @MainActor
-    static func layer(markups: [MarkupItem], selection: [CGRect], size: CGSize) -> CALayer? {
+    static func layer(
+        markups: [MarkupItem], selection: [CGRect], size: CGSize, selected: ShapeSelectionMark? = nil
+    ) -> CALayer? {
         guard !markups.isEmpty || !selection.isEmpty else { return nil }
         let container = CALayer()
         container.actions = TiledDocumentLayer.noAnimations
@@ -22,6 +40,13 @@ enum MarkupLayer {
         container.bounds = CGRect(origin: .zero, size: size)
         for markup in markups {
             let color = MarkupColor.cgColor(hex: markup.color)
+            if let geometry = markup.geometry {
+                addShape(markup, geometry: geometry, color: color, to: container)
+                if let selected, selected.id == markup.id {
+                    addSelection(geometry, handleSize: selected.handleSize, to: container)
+                }
+                continue
+            }
             let shape = CAShapeLayer()
             shape.actions = TiledDocumentLayer.noAnimations
             shape.frame = container.bounds
@@ -64,9 +89,139 @@ enum MarkupLayer {
     /// Ob die Art als Fläche gezeichnet wird (Hervorheben und unbekannte Arten), sonst als Linie.
     static func fills(_ type: MarkupType) -> Bool {
         switch type {
-        case .highlight, .other: true
-        case .underline, .strikeout, .squiggly: false
+        case .highlight, .other, .note, .textbox: true
+        case .underline, .strikeout, .squiggly, .rect, .ellipse, .line, .arrow: false
         }
+    }
+
+    @MainActor
+    private static func shapeLayer(in container: CALayer) -> CAShapeLayer {
+        let shape = CAShapeLayer()
+        shape.actions = TiledDocumentLayer.noAnimations
+        shape.frame = container.bounds
+        container.addSublayer(shape)
+        return shape
+    }
+
+    /// Notizsymbol, Text eines Textfelds oder Form, eine Form mit Notiz mit dem kleinen
+    /// Notizsymbol oben rechts.
+    @MainActor
+    private static func addShape(_ markup: MarkupItem, geometry: ShapeGeometry, color: CGColor, to container: CALayer) {
+        let shape = shapeLayer(in: container)
+        shape.opacity = Float(min(max(markup.opacity, 0), 1))
+        switch markup.type {
+        case .note:
+            guard case .point(let point) = geometry else { return }
+            let symbol = ShapeGeometry.point(point).bounds()
+            shape.path = CGPath(roundedRect: symbol, cornerWidth: 3, cornerHeight: 3, transform: nil)
+            shape.fillColor = color
+            shape.strokeColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45)
+            shape.lineWidth = 0.75
+            let lines = shapeLayer(in: container)
+            lines.path = noteLines(in: symbol)
+            lines.strokeColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.55)
+            lines.lineWidth = 1.25
+            lines.lineCap = .round
+            lines.fillColor = nil
+        case .textbox:
+            guard case .rect(let rect) = geometry else { return }
+            shape.path = TextBoxLayout.path(text: markup.note ?? "", in: rect, fontSize: markup.fontSize ?? 12)
+            shape.fillColor = color
+        default:
+            shape.path = shapePath(type: markup.type, geometry: geometry, lineWidth: markup.lineWidth ?? 2)
+            shape.fillColor = nil
+            shape.strokeColor = color
+            shape.lineWidth = markup.lineWidth ?? 2
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            if markup.note != nil, let symbol = noteSymbol(for: markup) {
+                let note = shapeLayer(in: container)
+                note.path = CGPath(roundedRect: symbol, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
+                note.fillColor = color
+                note.strokeColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45)
+                note.lineWidth = 0.5
+            }
+        }
+    }
+
+    /// Drei Zeilen im Notizsymbol.
+    static func noteLines(in symbol: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        let inset = symbol.width * 0.25
+        for row in 1...3 {
+            let y = symbol.minY + symbol.height * CGFloat(row) / 4
+            path.move(to: CGPoint(x: symbol.minX + inset, y: y))
+            path.addLine(to: CGPoint(x: symbol.maxX - inset, y: y))
+        }
+        return path
+    }
+
+    /// Rahmen um die ausgewählte Form und ihre Anfasser, `handleSize` Punkte der Seite.
+    @MainActor
+    private static func addSelection(_ geometry: ShapeGeometry, handleSize: CGFloat, to container: CALayer) {
+        let frame = shapeLayer(in: container)
+        let bounds = geometry.bounds().insetBy(dx: -handleSize / 4, dy: -handleSize / 4)
+        frame.path = CGPath(rect: bounds, transform: nil)
+        frame.fillColor = nil
+        frame.strokeColor = handleColor
+        frame.lineWidth = handleSize / 8
+        frame.lineDashPattern = [NSNumber(value: Double(handleSize / 2)), NSNumber(value: Double(handleSize / 4))]
+        guard !geometry.handles.isEmpty else { return }
+        let handles = shapeLayer(in: container)
+        handles.path = handlePath(geometry, handleSize: handleSize)
+        handles.fillColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        handles.strokeColor = handleColor
+        handles.lineWidth = handleSize / 8
+    }
+
+    /// Weg der Anfasser: ein Quadrat der Kante `handleSize` je Anfasser.
+    static func handlePath(_ geometry: ShapeGeometry, handleSize: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        for handle in geometry.handles {
+            path.addRect(
+                CGRect(x: handle.x - handleSize / 2, y: handle.y - handleSize / 2, width: handleSize, height: handleSize))
+        }
+        return path
+    }
+
+    /// Weg einer Form: Rechteck, Ellipse im Rechteck, Linie, Pfeil mit offener Spitze am Ende.
+    static func shapePath(type: MarkupType, geometry: ShapeGeometry, lineWidth: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        switch (type, geometry) {
+        case (.ellipse, .rect(let rect)):
+            path.addEllipse(in: rect.standardized)
+        case (_, .rect(let rect)):
+            path.addRect(rect.standardized)
+        case (_, .line(let from, let to)):
+            path.move(to: from)
+            path.addLine(to: to)
+            if type == .arrow, let head = arrowHead(from: from, to: to, lineWidth: lineWidth) {
+                path.move(to: head.left)
+                path.addLine(to: to)
+                path.addLine(to: head.right)
+            }
+        case (_, .point(let point)):
+            path.addRect(ShapeGeometry.point(point).bounds())
+        }
+        return path
+    }
+
+    /// Die zwei Enden der offenen Spitze: Länge 4 Breiten und 4 Punkte, 30 Grad zur Linie;
+    /// nil für eine Linie ohne Länge.
+    static func arrowHead(from: CGPoint, to: CGPoint, lineWidth: CGFloat) -> (left: CGPoint, right: CGPoint)? {
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let length = hypot(dx, dy)
+        guard length > 0 else { return nil }
+        let head = 4 * lineWidth + 4
+        let back = CGPoint(x: -dx / length, y: -dy / length)
+        let angle = CGFloat.pi / 6
+        func turned(_ by: CGFloat) -> CGPoint {
+            CGPoint(
+                x: to.x + head * (back.x * cos(by) - back.y * sin(by)),
+                y: to.y + head * (back.x * sin(by) + back.y * cos(by)))
+        }
+        return (turned(angle), turned(-angle))
     }
 
     /// Stärke einer Linie: ein Zwölftel der Zeilenhöhe, mindestens ein halber Punkt.
@@ -83,7 +238,7 @@ enum MarkupLayer {
         let width = lineWidth(for: markup)
         for corners in markup.corners {
             switch markup.type {
-            case .highlight, .other:
+            case .highlight, .other, .note, .textbox, .rect, .ellipse, .line, .arrow:
                 path.addLines(between: corners.outline)
                 path.closeSubpath()
             case .underline:
@@ -152,5 +307,68 @@ enum MarkupLayer {
             distance = next
             sign = -sign
         }
+    }
+}
+
+/// Satz eines Textfelds mit CoreText: Klartext in der Systemschrift, an der Breite
+/// umbrochen, als Weg der Glyphen in Punkten der Seite.
+enum TextBoxLayout {
+    /// Abstand des Texts zum Rand des Felds.
+    static let padding: CGFloat = 2
+    /// Größe eines neuen Textfelds.
+    static let defaultSize = CGSize(width: 180, height: 36)
+
+    private static func font(size: CGFloat) -> CTFont {
+        CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+    }
+
+    private static func framesetter(_ text: String, fontSize: CGFloat) -> CTFramesetter {
+        let attributed = NSAttributedString(
+            string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font(size: fontSize)])
+        return CTFramesetterCreateWithAttributedString(attributed)
+    }
+
+    /// Höhe des Felds für `text` bei `width`: mindestens die Höhe eines neuen Felds.
+    static func height(text: String, width: CGFloat, fontSize: CGFloat) -> CGFloat {
+        let inner = max(1, width - 2 * padding)
+        let size = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter(text.isEmpty ? " " : text, fontSize: fontSize), CFRange(location: 0, length: 0), nil,
+            CGSize(width: inner, height: .greatestFiniteMagnitude), nil)
+        return max(defaultSize.height, ceil(size.height) + 2 * padding)
+    }
+
+    /// Die Glyphen von `text` in `rect`, Zeilen von oben, an der Breite umbrochen.
+    static func path(text: String, in rect: CGRect, fontSize: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        guard !text.isEmpty else { return path }
+        let inner = max(1, rect.width - 2 * padding)
+        let height: CGFloat = 100_000
+        let frame = CTFramesetterCreateFrame(
+            framesetter(text, fontSize: fontSize), CFRange(location: 0, length: 0),
+            CGPath(rect: CGRect(x: 0, y: 0, width: inner, height: height), transform: nil), nil)
+        guard let lines = CTFrameGetLines(frame) as? [CTLine] else { return path }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        for (line, origin) in zip(lines, origins) {
+            guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { continue }
+            for run in runs {
+                let count = CTRunGetGlyphCount(run)
+                guard count > 0 else { continue }
+                var glyphs = [CGGlyph](repeating: 0, count: count)
+                var positions = [CGPoint](repeating: .zero, count: count)
+                CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+                CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                let runFont = attributes[kCTFontAttributeName as String].map { $0 as! CTFont } ?? font(size: fontSize)
+                for (glyph, position) in zip(glyphs, positions) {
+                    // CoreText zählt y nach oben, die Seite nach unten.
+                    var transform = CGAffineTransform(
+                        a: 1, b: 0, c: 0, d: -1, tx: rect.minX + padding + origin.x + position.x,
+                        ty: rect.minY + padding + height - origin.y - position.y)
+                    if let outline = CTFontCreatePathForGlyph(runFont, glyph, &transform) { path.addPath(outline) }
+                }
+            }
+        }
+        return path
     }
 }

@@ -1,6 +1,7 @@
 //! Markups on text: highlighting, underlining and striking out a selection, in a color
 //! with a meaning and with a note in Markdown (concept, section 6.2; data concept, sections
-//! 3, 5.1 to 5.3; `docs/app.md`, section „Markierungen“).
+//! 3, 5.1 to 5.3; `docs/app.md`, section „Markierungen“). Notes, text boxes and shapes
+//! are markups as well, placed by a geometry instead of an anchor (`shapes`).
 //!
 //! [`Annotator`] holds the id of this device, one for the app. [`Annotator::open_library`]
 //! opens the store of one library as [`LibraryMarkups`]; the companion folder
@@ -35,6 +36,11 @@ use uuid::Uuid;
 use crate::documents::DocumentError;
 use crate::library::{FileError, LibraryFiles};
 use crate::session::{Document, Session};
+
+mod shapes;
+
+use shapes::{Class, class_of};
+pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
 
 /// Opacity of a highlight; underline and strike-out are drawn opaque.
 pub const HIGHLIGHT_OPACITY: f64 = 0.4;
@@ -309,6 +315,13 @@ pub struct Markup {
     pub author: Option<String>,
     /// Whether this device created it.
     pub own: bool,
+    /// Place of a note, text box or shape on the displayed page; `None` for a markup on
+    /// text, whose place are the quads.
+    pub geometry: Option<ShapeGeometry>,
+    /// Line width of a shape in PDF points.
+    pub line_width: Option<f64>,
+    /// Font size of a text box in PDF points.
+    pub font_size: Option<f64>,
 }
 
 /// Another version of a note ("Andere Fassung", data concept 6.3).
@@ -468,12 +481,14 @@ impl LibraryMarkups {
         })
     }
 
-    /// The markups of the document of `handle` on the pages of `document`, the open file.
+    /// The markups of the document of `handle` on the pages of `document`, the open file:
+    /// markups on text, notes, text boxes and shapes.
     ///
     /// The anchor of the local file version applies where it still quotes the text;
     /// else the quote is looked for on the page of the anchor or of the annotation. A
-    /// markup whose quote is not on its page is left out. Nothing is written. Ordered by
-    /// page and position.
+    /// markup whose quote is not on its page is left out, as is a note, text box or shape
+    /// on a page the file does not have. Ink, stamps and kinds of a newer version are not
+    /// shown yet. Nothing is written. Ordered by page and upper edge.
     ///
     /// # Errors
     ///
@@ -507,12 +522,19 @@ impl LibraryMarkups {
             let anchor = anchors
                 .iter()
                 .find(|anchor| anchor.annotation == annotation.id);
-            if let Some(markup) = self.place(&state, &annotation, anchor, document, device) {
+            let placed = self
+                .place(&state, &annotation, anchor, document, device)
+                .or_else(|| Self::place_shape(&state, &annotation, document, device));
+            if let Some(markup) = placed {
                 markups.push(markup);
             }
         }
         markups.sort_by(|a, b| {
-            let top = |m: &Markup| m.quads.first().map_or(0.0, |q| q[1]);
+            let top = |m: &Markup| {
+                m.geometry
+                    .as_ref()
+                    .map_or_else(|| m.quads.first().map_or(0.0, |q| q[1]), ShapeGeometry::top)
+            };
             a.page
                 .cmp(&b.page)
                 .then(top(a).total_cmp(&top(b)))
@@ -585,6 +607,9 @@ impl LibraryMarkups {
                 .unwrap_or_else(|| annotation.created.clone()),
             author: annotation.creator.name.clone(),
             own: annotation.creator.device == device,
+            geometry: None,
+            line_width: None,
+            font_size: None,
         })
     }
 
@@ -625,6 +650,8 @@ impl LibraryMarkups {
             kind: kind.clone(),
             color: Some(color.to_owned()),
             opacity: Some(opacity_of(&kind)),
+            width: None,
+            font_size: None,
             extra: Map::new(),
         };
         let annotation = Annotation {
@@ -651,6 +678,7 @@ impl LibraryMarkups {
                 extra: Map::new(),
             },
             style,
+            geometry: None,
             pdf: Some(PdfRef {
                 nm: pdf_nm(id),
                 origin: PdfOrigin::App,
@@ -694,6 +722,9 @@ impl LibraryMarkups {
             time: annotation.created,
             author: None,
             own: true,
+            geometry: None,
+            line_width: None,
+            font_size: None,
         };
         Ok(Created {
             markup,
@@ -755,13 +786,16 @@ impl LibraryMarkups {
         })
     }
 
-    /// Gives the markup `id` the kind `kind` and the color `color`. Fields of a newer
-    /// version in its style stay.
+    /// Gives the markup `id` the kind `kind` and the color `color`. The kind changes only
+    /// within its class: among the markups on text, between rectangle and ellipse, between
+    /// line and arrow. Line width, font size and fields of a newer version in its style
+    /// stay.
     ///
     /// # Errors
     ///
     /// [`MarkupError::UnknownMarkup`] if there is no such markup outside the trash,
-    /// [`MarkupError::Store`] if writing fails.
+    /// [`MarkupError::Invalid`] for a kind of another class, [`MarkupError::Store`] if
+    /// writing fails.
     pub fn set_style(
         &self,
         id: ObjectId,
@@ -769,10 +803,24 @@ impl LibraryMarkups {
         color: &str,
     ) -> Result<Written, MarkupError> {
         let (annotation, doc) = self.annotation(id)?;
+        // A kind of a newer version on text counts as a markup on text.
+        let current = class_of(&annotation.style.kind)
+            .or_else(|| (annotation.motivation == Motivation::Highlighting).then_some(Class::Text));
+        let same_class = kind == annotation.style.kind
+            || class_of(&kind).is_some_and(|class| Some(class) == current);
+        if !same_class {
+            return Err(MarkupError::Invalid(format!(
+                "{} cannot become {}",
+                annotation.style.kind.as_str(),
+                kind.as_str()
+            )));
+        }
         let style = Style {
             opacity: Some(opacity_of(&kind)),
             kind,
             color: Some(color.to_owned()),
+            width: annotation.style.width,
+            font_size: annotation.style.font_size,
             extra: annotation.style.extra,
         };
         let mut data = Map::new();

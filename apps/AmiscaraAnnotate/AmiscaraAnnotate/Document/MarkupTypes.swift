@@ -4,21 +4,141 @@
 import CoreGraphics
 import Foundation
 
-/// Art einer Markierung an Text.
+/// Art einer Markierung an Text, einer Notiz, eines Textfelds oder einer Form.
 enum MarkupType: Equatable, Hashable, Sendable {
     case highlight
     case underline
     case strikeout
     /// Wellenlinie, aus anderen Programmen; die App bietet sie nicht zur Wahl an.
     case squiggly
+    /// Pop-up-Notiz an einer Stelle.
+    case note
+    /// Textfeld auf der Seite, Klartext.
+    case textbox
+    case rect
+    case ellipse
+    case line
+    /// Linie mit offener Spitze am Ende.
+    case arrow
     /// Eine Art einer neueren Version, gezeichnet wie Hervorheben.
     case other(String)
 
     /// Die Arten zur Wahl im Menü: Hervorheben, Unterstreichen, Durchstreichen.
     static let choices: [MarkupType] = [.highlight, .underline, .strikeout]
 
+    /// Die Formen zur Wahl in der Werkzeugleiste.
+    static let shapes: [MarkupType] = [.rect, .ellipse, .line, .arrow]
+
     /// Deckkraft, mit der die Art geschrieben wird (wie im Kern).
     var opacity: Double { self == .highlight ? 0.4 : 1 }
+
+    /// Welche Lage die Art hat; nil für Markierungen an Text und unbekannte Arten.
+    var shapeClass: ShapeClass? {
+        switch self {
+        case .note: .point
+        case .textbox: .textbox
+        case .rect, .ellipse: .area
+        case .line, .arrow: .stroke
+        case .highlight, .underline, .strikeout, .squiggly, .other: nil
+        }
+    }
+
+    /// Ob die Art eine Notiz, ein Textfeld oder eine Form ist.
+    var isShape: Bool { shapeClass != nil }
+
+    /// Die Arten, zwischen denen das Menü wechselt: Rechteck und Ellipse, Linie und Pfeil.
+    var siblings: [MarkupType] {
+        switch shapeClass {
+        case .area: [.rect, .ellipse]
+        case .stroke: [.line, .arrow]
+        case .point, .textbox, nil: []
+        }
+    }
+}
+
+/// Lage einer Notiz, eines Textfelds oder einer Form (wie `aa:geometry` im Kern).
+enum ShapeClass: Equatable, Sendable {
+    /// Notiz an einem Punkt.
+    case point
+    /// Textfeld im Rechteck.
+    case textbox
+    /// Rechteck und Ellipse.
+    case area
+    /// Linie und Pfeil.
+    case stroke
+}
+
+/// Lage einer Notiz, eines Textfelds oder einer Form in Punkten der angezeigten Seite,
+/// oben links 0.
+enum ShapeGeometry: Equatable, Sendable {
+    /// Stelle einer Notiz: die Mitte ihres Symbols, unabhängig von der Seitendrehung.
+    case point(CGPoint)
+    /// Textfeld, Rechteck, Ellipse; Breite und Höhe nicht negativ.
+    case rect(CGRect)
+    /// Von `from` nach `to` (die Spitze eines Pfeils).
+    case line(from: CGPoint, to: CGPoint)
+
+    /// Ob die Lage zur Art passt.
+    func fits(_ type: MarkupType) -> Bool {
+        switch (type.shapeClass, self) {
+        case (.point, .point), (.textbox, .rect), (.area, .rect), (.stroke, .line): true
+        default: false
+        }
+    }
+
+    /// Umgebendes Rechteck; das Notizsymbol mit seiner Kante `noteSize`.
+    func bounds(noteSize: CGFloat = MarkupLayer.noteSymbolSize) -> CGRect {
+        switch self {
+        case .point(let point): CGRect(x: point.x - noteSize / 2, y: point.y - noteSize / 2, width: noteSize, height: noteSize)
+        case .rect(let rect): rect.standardized
+        case .line(let from, let to):
+            CGRect(x: min(from.x, to.x), y: min(from.y, to.y), width: abs(to.x - from.x), height: abs(to.y - from.y))
+        }
+    }
+
+    /// Um `delta` verschoben.
+    func moved(by delta: CGSize) -> ShapeGeometry {
+        switch self {
+        case .point(let point): .point(CGPoint(x: point.x + delta.width, y: point.y + delta.height))
+        case .rect(let rect): .rect(rect.offsetBy(dx: delta.width, dy: delta.height))
+        case .line(let from, let to):
+            .line(
+                from: CGPoint(x: from.x + delta.width, y: from.y + delta.height),
+                to: CGPoint(x: to.x + delta.width, y: to.y + delta.height))
+        }
+    }
+
+    /// Die Anfasser: Ecken eines Rechtecks (oben links, oben rechts, unten rechts, unten
+    /// links), Anfang und Ende einer Strecke; eine Notiz hat keine.
+    var handles: [CGPoint] {
+        switch self {
+        case .point: []
+        case .rect(let rect):
+            [
+                CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+            ]
+        case .line(let from, let to): [from, to]
+        }
+    }
+
+    /// Der Anfasser `index` an `point` gezogen: eine Ecke gegen die gegenüberliegende, ein
+    /// Ende gegen das andere.
+    func dragging(handle index: Int, to point: CGPoint) -> ShapeGeometry {
+        switch self {
+        case .point: return self
+        case .rect:
+            let corners = handles
+            guard corners.indices.contains(index) else { return self }
+            let opposite = corners[(index + 2) % 4]
+            return .rect(
+                CGRect(
+                    x: min(opposite.x, point.x), y: min(opposite.y, point.y), width: abs(point.x - opposite.x),
+                    height: abs(point.y - opposite.y)))
+        case .line(let from, let to):
+            return index == 0 ? .line(from: point, to: to) : .line(from: from, to: point)
+        }
+    }
 }
 
 /// Ein Viereck einer Markierung in Punkten der angezeigten Seite, oben links 0: die Ecken
@@ -91,14 +211,35 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     let author: String?
     /// Auf diesem Gerät angelegt.
     let own: Bool
+    /// Lage einer Notiz, eines Textfelds oder einer Form; nil an Text.
+    var geometry: ShapeGeometry? = nil
+    /// Linienbreite einer Form in PDF-Punkten.
+    var lineWidth: CGFloat? = nil
+    /// Schriftgröße eines Textfelds in PDF-Punkten.
+    var fontSize: CGFloat? = nil
 
-    /// Ob `point` (Punkte der Seite) auf der Markierung liegt, bis `tolerance` daneben.
-    func contains(_ point: CGPoint, tolerance: CGFloat = 0) -> Bool {
-        corners.contains { $0.contains(point, tolerance: tolerance) }
+    /// Ob `point` (Punkte der Seite) auf der Markierung liegt, bis `tolerance` daneben:
+    /// Notizsymbol und Textfeld ganz, Formen am Strich, ausgewählt (`selected`) auch innen.
+    func contains(_ point: CGPoint, tolerance: CGFloat = 0, selected: Bool = false) -> Bool {
+        guard let geometry else { return corners.contains { $0.contains(point, tolerance: tolerance) } }
+        switch type {
+        case .note, .textbox:
+            return geometry.bounds().insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+        default:
+            let path = MarkupLayer.shapePath(type: type, geometry: geometry, lineWidth: lineWidth ?? 2)
+            if selected, geometry.bounds().insetBy(dx: -tolerance, dy: -tolerance).contains(point) { return true }
+            let wide = path.copy(
+                strokingWithWidth: (lineWidth ?? 2) + tolerance * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            return wide.contains(point)
+        }
     }
 
-    /// Wo das Notizsymbol steht: oben rechts am letzten Viereck.
-    var end: CGPoint? { corners.last?.topRight }
+    /// Wo das Notizsymbol steht: oben rechts am letzten Viereck, an einer Form oben rechts.
+    var end: CGPoint? {
+        guard let geometry else { return corners.last?.topRight }
+        let bounds = geometry.bounds()
+        return CGPoint(x: bounds.maxX, y: bounds.minY)
+    }
 }
 
 /// Eine Farbe der Bibliothek mit ihrer Bedeutung.
@@ -221,6 +362,19 @@ protocol MarkupStore: AnyObject, Sendable {
     /// Wie `setNote`, aber im Thread des Aufrufers und erst zurück, wenn die Notiz im Log
     /// steht: beim Beenden der App, wenn nichts mehr warten kann. Ein Fehler steht im Log.
     func setNoteNow(_ id: String, text: String?)
+    /// Legt eine Notiz, ein Textfeld oder eine Form an `geometry` der Seite `page` an; Notiz
+    /// und Textfeld brauchen einen Text (docs/app.md, Abschnitt „Notizen, Textfelder und Formen“).
+    func createShape(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
+        geometry: ShapeGeometry, color: String, text: String?
+    ) async throws(MarkupFailure) -> MarkupItem
+    /// Verschiebt eine Notiz, ein Textfeld oder eine Form oder ändert ihre Größe.
+    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure)
+    /// Setzt den Text eines Textfelds (nicht leer) und, wenn angegeben, seine Lage.
+    func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
+        async throws(MarkupFailure)
+    /// Wie `setText` im Thread des Aufrufers, beim Beenden der App; ein Fehler steht im Log.
+    func setTextNow(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
     func delete(_ id: String) async throws(MarkupFailure)
     /// Farben der Bibliothek mit Bedeutung.
     func colors() async -> [MarkupColor]

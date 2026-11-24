@@ -170,6 +170,16 @@ pub struct Annotation {
     /// Kind, color and opacity. One field when merging.
     #[serde(rename = "aa:style")]
     pub style: Style,
+    /// Place of a note, text box or shape on its page, in PDF points (data concept, 5.1).
+    /// A field of its own when merging, so moving on one device and recoloring on another
+    /// keeps both.
+    #[serde(
+        rename = "aa:geometry",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub geometry: Option<Geometry>,
     /// Link to the annotation in the PDF when embedding.
     #[serde(
         rename = "aa:pdf",
@@ -398,9 +408,139 @@ pub struct Style {
         skip_serializing_if = "Option::is_none"
     )]
     pub opacity: Option<f64>,
-    /// Fields of a newer version (geometry of shapes, ink).
+    /// Line width of a shape in PDF points, above 0 and at most [`MAX_LINE_WIDTH`].
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub width: Option<f64>,
+    /// Font size of a text box in PDF points, above 0 and at most [`MAX_FONT_SIZE`].
+    #[serde(
+        rename = "fontSize",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub font_size: Option<f64>,
+    /// Fields of a newer version.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Largest line width of a shape in PDF points.
+pub const MAX_LINE_WIDTH: f64 = 100.0;
+
+/// Largest font size of a text box in PDF points.
+pub const MAX_FONT_SIZE: f64 = 400.0;
+
+/// Place of a note, text box or shape in `aa:geometry`, in PDF points in the coordinate
+/// system of the page (origin bottom left, without page rotation), like the quads of an
+/// anchor (data concept, 5.1 and 5.2). At most one of the known fields is set; a kind of
+/// a newer version may bring its own field in `extra`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Geometry {
+    /// A point `[x, y]`: the place of a note, the middle of its symbol, so it does not
+    /// depend on the rotation of the page.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub point: Option<[f64; 2]>,
+    /// A rectangle `[x1, y1, x2, y2]` with `x1 <= x2` and `y1 <= y2`: text box, rectangle,
+    /// ellipse.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rect: Option<[f64; 4]>,
+    /// A line `[x1, y1, x2, y2]` from its start to its end: line, arrow (head at the end).
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub line: Option<[f64; 4]>,
+    /// Fields of a newer version.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Geometry {
+    /// Geometry with only a point.
+    #[must_use]
+    pub fn point(x: f64, y: f64) -> Self {
+        Self {
+            point: Some([x, y]),
+            rect: None,
+            line: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// Geometry with only a rectangle.
+    #[must_use]
+    pub fn rect(rect: [f64; 4]) -> Self {
+        Self {
+            point: None,
+            rect: Some(rect),
+            line: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// Geometry with only a line.
+    #[must_use]
+    pub fn line(line: [f64; 4]) -> Self {
+        Self {
+            point: None,
+            rect: None,
+            line: Some(line),
+            extra: Map::new(),
+        }
+    }
+
+    /// Checks the rules the types alone do not express.
+    ///
+    /// # Errors
+    ///
+    /// The first rule that is broken.
+    pub fn validate(&self) -> Result<(), InvalidAnnotation> {
+        let set = [
+            self.point.is_some(),
+            self.rect.is_some(),
+            self.line.is_some(),
+        ]
+        .iter()
+        .filter(|set| **set)
+        .count();
+        if set > 1 {
+            return Err(invalid(
+                "aa:geometry has more than one of point, rect, line",
+            ));
+        }
+        let numbers = self
+            .point
+            .iter()
+            .flatten()
+            .chain(self.rect.iter().flatten())
+            .chain(self.line.iter().flatten());
+        for number in numbers {
+            if !number.is_finite() {
+                return Err(invalid(format!("aa:geometry number {number} not finite")));
+            }
+        }
+        if let Some([x1, y1, x2, y2]) = self.rect
+            && (x1 > x2 || y1 > y2)
+        {
+            return Err(invalid(format!(
+                "aa:geometry.rect [{x1}, {y1}, {x2}, {y2}] not ordered"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Link to the annotation in the PDF in `aa:pdf`.
@@ -457,6 +597,9 @@ impl Annotation {
         }
         self.target.validate()?;
         self.style.validate()?;
+        if let Some(geometry) = &self.geometry {
+            geometry.validate()?;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.validate()?;
         }
@@ -504,6 +647,9 @@ impl Annotation {
                     validate_tags(&parse_field::<Vec<String>>(key, value)?)?;
                 }
                 "aa:pdf" if !value.is_null() => parse_field::<PdfRef>(key, value)?.validate()?,
+                "aa:geometry" if !value.is_null() => {
+                    parse_field::<Geometry>(key, value)?.validate()?;
+                }
                 _ => {}
             }
         }
@@ -646,6 +792,20 @@ impl Style {
             && !(0.0..=1.0).contains(&opacity)
         {
             return Err(invalid(format!("opacity {opacity} not within 0 to 1")));
+        }
+        if let Some(width) = self.width
+            && !(width > 0.0 && width <= MAX_LINE_WIDTH)
+        {
+            return Err(invalid(format!(
+                "width {width} not above 0 and at most {MAX_LINE_WIDTH}"
+            )));
+        }
+        if let Some(size) = self.font_size
+            && !(size > 0.0 && size <= MAX_FONT_SIZE)
+        {
+            return Err(invalid(format!(
+                "fontSize {size} not above 0 and at most {MAX_FONT_SIZE}"
+            )));
         }
         Ok(())
     }

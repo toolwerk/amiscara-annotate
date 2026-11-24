@@ -15,6 +15,20 @@ struct CanvasTap: Equatable {
     let generation: Int
     /// Punkt in der Kachelansicht, oben links 0, für das Menü.
     let location: CGPoint
+    /// Zoom beim Klick: Bildschirmpunkte je Punkt der Seite.
+    var zoom: CGFloat = 1
+}
+
+/// Ziehen einer Notiz, eines Textfelds oder einer Form: anlegen mit einem Werkzeug,
+/// verschieben oder an einem Anfasser die Größe ändern.
+enum CanvasShapeEvent: Equatable {
+    /// Beginn an `point` der Seite `page`; `location` in der Kachelansicht, `zoom` beim Beginn.
+    case began(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat)
+    /// Weiter an `point` in Punkten der Seite, auf der das Ziehen begann.
+    case moved(point: CGPoint)
+    /// Losgelassen an `location` in der Kachelansicht.
+    case ended(location: CGPoint)
+    case cancelled
 }
 
 /// Auswahl im Text durch Ziehen (Mac) oder langes Drücken und Ziehen (iPad).
@@ -172,8 +186,8 @@ final class CanvasController {
     }
 
     /// Markierungen und Auswahl aus dem Modell.
-    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?) {
-        tiled.setMarkups(markups, selection: selection)
+    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?, selected: ShapeSelectionMark? = nil) {
+        tiled.setMarkups(markups, selection: selection, selected: selected)
     }
 
     /// Übernimmt Einstellungen aus dem Modell.

@@ -193,7 +193,8 @@ in `schema/v1/annotation.schema.json` (Abschnitt 16).
 | `body` | nein | Liste, Notiz als `TextualBody` in Markdown, höchstens 100.000 Zeichen je `value` |
 | `aa:tags` | nein | Liste ohne leere Einträge und ohne Doppelte |
 | `target` | ja | `source` (Dokument-Kennung, gleich `doc` der Logzeile) und `selector` als Liste: `FragmentSelector` mit `page=<n>` ab 1, `TextQuoteSelector` mit `exact` (nicht leer), `prefix`, `suffix` |
-| `aa:style` | ja | `kind` (5.3), `color` als `#RRGGBB`, `opacity` von 0 bis 1. Ein Feld beim Zusammenführen (6.3) |
+| `aa:style` | ja | `kind` (5.3), `color` als `#RRGGBB`, `opacity` von 0 bis 1, bei Formen `width` (Linienbreite in PDF-Punkten, über 0 bis 100), beim Textfeld `fontSize` (Schriftgröße in PDF-Punkten, über 0 bis 400). Ein Feld beim Zusammenführen (6.3) |
+| `aa:geometry` | nein | Lage von Notiz, Textfeld und Form auf der Seite des `FragmentSelector`, in PDF-Punkten wie die Vierecke eines Ankers (5.2, Ursprung unten links, ohne Seitendrehung, auf 1/100 gerundet): `point` `[x, y]` (die Stelle einer Notiz, die Mitte ihres Symbols, damit sie nicht von der Seitendrehung abhängt), `rect` `[x1, y1, x2, y2]` mit `x1 ≤ x2` und `y1 ≤ y2` oder `line` `[x1, y1, x2, y2]` von Anfang zu Ende, höchstens eins davon. Ein eigenes Feld beim Zusammenführen (6.3) |
 | `aa:pdf` | nein | `nm` (Wert für `/NM`) und `origin` (`app` oder `pdf`) |
 | `generator` | nein | Anbieter oder Agent und Modell eines angenommenen Vorschlags (W3C) |
 
@@ -202,12 +203,40 @@ Version nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
 Optionale Felder fehlen oder haben einen Wert; `null` steht nur in `patch`
 (6.2) und in `generator`, das jeden Wert annimmt. Ganze Zahlen dürfen auch als Kommazahl geschrieben sein (`1.0`), wie
 JSON Schema sie zählt; die App schreibt sie ohne.
-Geometrie von Notiz, Textfeld, Formen, Freihand und Stempel kommt als neue
-optionale Felder hinzu (#28, #29), ohne neue Formatversion.
+Die Geometrie von Freihand und Stempel kommt als neue optionale Felder hinzu (#29),
+ohne neue Formatversion.
 
 - **Quellen-Kennung** ist die Dokument-Kennung aus Abschnitt 4.
 - **Tags** stehen in `aa:tags` als Menge, nicht als einzelne Einträge im `body`. Im W3C-Export werden sie zu `TextualBody` mit `purpose: tagging`.
-- **Notizen** sind Markdown. Beim Einbetten wird daraus Klartext (`/Contents`) und Rich Text (`/RC`).
+- **Notizen** sind Markdown. Beim Einbetten wird daraus Klartext (`/Contents`) und Rich Text (`/RC`). Der Text eines Textfelds steht im `body` als `text/plain`, weil er auf der Seite so aussehen soll wie später im PDF.
+- **Lage und Aussehen getrennt:** Weil `aa:geometry` ein eigenes Feld ist, bleiben beide Änderungen erhalten, wenn ein Gerät eine Form verschiebt und ein anderes sie umfärbt. Notiz, Textfeld und Formen haben kein Zitat: Ändert ein anderes Programm die Datei so, dass sich Seiten verschieben, bleiben sie an derselben Seitennummer und Stelle.
+
+Beispiel einer Form (Rechteck, nur die Felder, die sich von 5.1 unterscheiden):
+
+```json
+{
+  "motivation": "commenting",
+  "target": {
+    "source": "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b",
+    "selector": [
+      {
+        "type": "FragmentSelector",
+        "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
+        "value": "page=3"
+      }
+    ]
+  },
+  "aa:style": {
+    "kind": "rect",
+    "color": "#FF453A",
+    "opacity": 1.0,
+    "width": 2.0
+  },
+  "aa:geometry": {
+    "rect": [100.0, 400.5, 172.0, 448.5]
+  }
+}
+```
 - **Herkunft:** Ist eine Annotation aus einem angenommenen Vorschlag entstanden, trägt sie `generator` (W3C) mit Anbieter oder Agent und Modell. Der Markdown-Export und das Einbetten kennzeichnen sie als KI-erzeugt.
 
 ### 5.2 Anker
@@ -261,10 +290,12 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | Art (`aa:style.kind`) | Motivation | Ziel | PDF-Gegenstück beim Einbetten |
 |---|---|---|---|
 | `highlight`, `underline`, `strikeout`, `squiggly` | highlighting | Text | `/Highlight`, `/Underline`, `/StrikeOut`, `/Squiggly` mit `/QuadPoints` |
-| `note` | commenting | Punkt | `/Text` |
-| `textbox` | commenting | Rechteck | `/FreeText` |
+| `note` | commenting | Punkt (`aa:geometry.point`, Mitte des Symbols), Notiz in Markdown | `/Text` |
+| `textbox` | commenting | Rechteck (`aa:geometry.rect`), Text als `text/plain`, `fontSize` | `/FreeText` |
 | `ink` | commenting | Striche (`aa:ink`: Punkte mit Druck und Zeit, Delta-kodiert, dazu eine Breite je Strich in PDF-Punkten) | `/Ink` mit `/InkList` und Erscheinungsbild |
-| `line`, `arrow`, `rect`, `ellipse`, `polygon`, `cloud` | commenting | Geometrie | `/Line`, `/Square`, `/Circle`, `/Polygon` (Wolke über `/BE`) |
+| `line`, `arrow` | commenting | Strecke (`aa:geometry.line`), Pfeilspitze am Ende, `width` | `/Line` (Pfeil mit `/LE`) |
+| `rect`, `ellipse` | commenting | Rechteck (`aa:geometry.rect`), `width` | `/Square`, `/Circle` |
+| `polygon`, `cloud` | commenting | Geometrie (folgt) | `/Polygon` (Wolke über `/BE`) |
 | `stamp`, `image` | commenting | Rechteck, Bild in `assets/` | `/Stamp` mit Erscheinungsbild |
 | `bookmark` | bookmarking | Seite | Gliederungseintrag nur auf Wunsch |
 | `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |

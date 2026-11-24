@@ -34,6 +34,8 @@ final class TiledDocumentLayer: TileJobSource {
     private(set) var markups: [Int: [MarkupItem]] = [:]
     /// Auswahl im Text, mit den Markierungen ihrer Seite gezeichnet.
     private(set) var selection: TextSelection?
+    /// Ausgewählte Form mit Rahmen und Anfassern.
+    private(set) var selectedShape: ShapeSelectionMark?
     /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
@@ -105,20 +107,29 @@ final class TiledDocumentLayer: TileJobSource {
         highlight = nil
         markups = [:]
         selection = nil
+        selectedShape = nil
     }
 
     /// Zeigt `markups` und die Auswahl `selection` über den Kacheln ihrer Seiten, ohne
     /// Animation. Sie überstehen neue Skalen und Stile und hängen an einer Seite, sobald
     /// deren Ebene entsteht.
-    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?) {
+    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?, selected: ShapeSelectionMark? = nil) {
         let grouped = Dictionary(grouping: markups, by: \.page)
-        guard grouped != self.markups || selection != self.selection else { return }
+        guard grouped != self.markups || selection != self.selection || selected != selectedShape else { return }
         var changed = Set(grouped.keys).union(self.markups.keys).filter { grouped[$0] != self.markups[$0] }
         if selection != self.selection {
             changed.formUnion([selection?.page, self.selection?.page].compactMap { $0 })
         }
+        if selected != selectedShape {
+            let page = { (mark: ShapeSelectionMark?) -> Int? in
+                guard let mark else { return nil }
+                return markups.first { $0.id == mark.id }?.page ?? self.markups.values.joined().first { $0.id == mark.id }?.page
+            }
+            changed.formUnion([page(selected), page(selectedShape)].compactMap { $0 })
+        }
         self.markups = grouped
         self.selection = selection
+        selectedShape = selected
         withoutAnimation {
             for (index, page) in pages where changed.contains(index) { drawMarkups(on: page, index: index) }
         }
@@ -126,7 +137,9 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func drawMarkups(on page: PageLayer, index: Int) {
         let rects = selection?.page == index ? selection?.rects ?? [] : []
-        page.setMarkups(MarkupLayer.layer(markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size))
+        page.setMarkups(
+            MarkupLayer.layer(
+                markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size, selected: selectedShape))
     }
 
     /// Markiert Rechtecke einer Seite über ihren Kacheln, ohne Animation; `nil` entfernt

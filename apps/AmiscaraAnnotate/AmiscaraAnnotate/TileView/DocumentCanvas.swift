@@ -35,8 +35,19 @@ struct DocumentCanvas: NSViewRepresentable {
     /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
     var markups: [MarkupItem] = []
     var selection: TextSelection? = nil
+    /// Ausgewählte Notiz, Textfeld oder Form mit Anfassern.
+    var selectedShape: ShapeSelectionMark? = nil
+    /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
+    var toolActive = false
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
+    /// Mac, wo jede Form direkt gezogen wird.
+    var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
+    /// Ziehen von Notizen, Textfeldern und Formen.
+    var onShape: (CanvasShapeEvent) -> Void = { _ in }
+    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     /// Die Ansicht hat sich bewegt (Scrollen, Zoom, Blättern).
@@ -64,9 +75,14 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onSecondaryClick = onSecondaryClick
         view.onScroll = onScroll
         view.onCopy = onCopy
+        view.claimsShapeDrag = claimsShapeDrag
+        view.onShape = onShape
+        view.onDeleteKey = onDeleteKey
+        view.toolActive = toolActive
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            highlight: highlight, markups: markups, selection: selection, navigation: navigation)
+            highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
+            navigation: navigation)
     }
 }
 
@@ -112,8 +128,20 @@ final class CanvasScrollView: NSScrollView {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
+    var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
+    var onShape: (CanvasShapeEvent) -> Void = { _ in }
+    var onDeleteKey: () -> Bool = { false }
+    /// Mit Werkzeug zeigt der Zeiger ein Fadenkreuz.
+    var toolActive = false {
+        didSet {
+            guard toolActive != oldValue else { return }
+            canvas.cursor = toolActive ? .crosshair : .arrow
+        }
+    }
     /// Seite, auf der die laufende Auswahl begann.
     private var selectionPage: Int?
+    /// Seite, auf der das laufende Ziehen einer Form begann.
+    private var shapePage: Int?
     /// Wie weit neben Text das Ziehen noch eine Auswahl beginnt, in Bildschirmpunkten.
     private static let selectionTolerance: CGFloat = 3
 
@@ -161,12 +189,13 @@ final class CanvasScrollView: NSScrollView {
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
-        markups: [MarkupItem] = [], selection: TextSelection? = nil, navigation: CanvasNavigation?
+        markups: [MarkupItem] = [], selection: TextSelection? = nil, selectedShape: ShapeSelectionMark? = nil,
+        navigation: CanvasNavigation?
     ) {
         // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
         defer {
             controller.setHighlight(highlight)
-            controller.setMarkups(markups, selection: selection)
+            controller.setMarkups(markups, selection: selection, selected: selectedShape)
         }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
@@ -229,7 +258,7 @@ final class CanvasScrollView: NSScrollView {
         guard let hit = controller.layout?.page(at: point) else { return nil }
         return CanvasTap(
             page: hit.page, point: hit.point, linkTolerance: 0, markupTolerance: 2 / max(magnification, 0.01),
-            generation: controller.viewGeneration, location: location(of: point))
+            generation: controller.viewGeneration, location: location(of: point), zoom: magnification)
     }
 
     /// Punkt in der Kachelansicht (oben links 0) zu einem Punkt des Dokuments.
@@ -240,21 +269,40 @@ final class CanvasScrollView: NSScrollView {
 
     // MARK: Auswahl
 
+    /// Ziehen mit Werkzeug, auf einer Form oder an einem Anfasser gilt den Formen, sonst
+    /// der Auswahl im Text.
     private func dragBegan(at point: CGPoint) {
         guard let hit = controller.layout?.page(at: point) else {
             selectionPage = nil
+            shapePage = nil
+            return
+        }
+        let zoom = max(magnification, 0.01)
+        let tolerance = 2 / zoom
+        if claimsShapeDrag(hit.page, hit.point, tolerance, zoom, true) {
+            shapePage = hit.page
+            onShape(.began(page: hit.page, point: hit.point, tolerance: tolerance, location: location(of: point), zoom: zoom))
             return
         }
         selectionPage = hit.page
-        onSelect(.began(page: hit.page, point: hit.point, tolerance: Self.selectionTolerance / max(magnification, 0.01)))
+        onSelect(.began(page: hit.page, point: hit.point, tolerance: Self.selectionTolerance / zoom))
     }
 
     private func dragMoved(to point: CGPoint) {
+        if let page = shapePage, let frame = controller.layout?.pageFrames[page] {
+            onShape(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+            return
+        }
         guard let page = selectionPage, let frame = controller.layout?.pageFrames[page] else { return }
         onSelect(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
     }
 
     private func dragEnded(at point: CGPoint) {
+        if shapePage != nil {
+            shapePage = nil
+            onShape(.ended(location: location(of: point)))
+            return
+        }
         guard selectionPage != nil else { return }
         selectionPage = nil
         onSelect(.ended(location: location(of: point)))
@@ -272,6 +320,10 @@ final class CanvasScrollView: NSScrollView {
             canvas.cursor = .arrow
             return
         }
+        if toolActive {
+            canvas.cursor = .crosshair
+            return
+        }
         Task { [weak self] in
             let link = await document.documentLink(page: hit.page, at: hit.point, tolerance: 0)
             var cursor: CanvasCursor = link != nil ? .link : .arrow
@@ -280,7 +332,7 @@ final class CanvasScrollView: NSScrollView {
             {
                 cursor = .text
             }
-            guard let self, query == self.hoverQuery, document === self.document else { return }
+            guard let self, query == self.hoverQuery, document === self.document, !self.toolActive else { return }
             self.canvas.cursor = cursor
         }
     }
@@ -443,11 +495,14 @@ final class CanvasScrollView: NSScrollView {
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
-        // Escape schließt Auswahl und Menü.
+        // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
+        // Form auf.
         if event.keyCode == 53 {
             onSelect(.cancelled)
             return
         }
+        // Rückschritt und Entf löschen die ausgewählte Form.
+        if event.keyCode == 51 || event.keyCode == 117, onDeleteKey() { return }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
         guard controller.isPaged, modifiers.isEmpty else { return super.keyDown(with: event) }
         switch event.specialKey {
@@ -561,12 +616,15 @@ enum CanvasCursor: Equatable {
     case arrow
     case link
     case text
+    /// Mit Werkzeug: Klick setzt, Ziehen zieht auf.
+    case crosshair
 
     var nsCursor: NSCursor {
         switch self {
         case .arrow: .arrow
         case .link: .pointingHand
         case .text: .iBeam
+        case .crosshair: .crosshair
         }
     }
 }
@@ -729,8 +787,19 @@ struct DocumentCanvas: UIViewRepresentable {
     /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
     var markups: [MarkupItem] = []
     var selection: TextSelection? = nil
+    /// Ausgewählte Notiz, Textfeld oder Form mit Anfassern.
+    var selectedShape: ShapeSelectionMark? = nil
+    /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
+    var toolActive = false
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
+    /// Mac, wo jede Form direkt gezogen wird.
+    var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
+    /// Ziehen von Notizen, Textfeldern und Formen.
+    var onShape: (CanvasShapeEvent) -> Void = { _ in }
+    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     /// Die Ansicht hat sich bewegt (Scrollen, Zoom, Blättern).
@@ -758,9 +827,14 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onSecondaryClick = onSecondaryClick
         view.onScroll = onScroll
         view.onCopy = onCopy
+        view.claimsShapeDrag = claimsShapeDrag
+        view.onShape = onShape
+        view.onDeleteKey = onDeleteKey
+        view.toolActive = toolActive
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            highlight: highlight, markups: markups, selection: selection, navigation: navigation)
+            highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
+            navigation: navigation)
     }
 }
 
@@ -792,8 +866,17 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
+    var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
+    var onShape: (CanvasShapeEvent) -> Void = { _ in }
+    var onDeleteKey: () -> Bool = { false }
+    /// Mit Werkzeug zieht ein Finger eine Annotation auf, statt zu blättern.
+    var toolActive = false
     /// Seite, auf der die laufende Auswahl begann.
     private var selectionPage: Int?
+    /// Seite, auf der das laufende Ziehen einer Form begann.
+    private var shapePage: Int?
+    private let shapeGate = ShapeGate()
+    private let pressGate = ShapeGate()
     /// Tippen und Auswahl suchen bis 6 Bildschirmpunkte daneben.
     private static let touchTolerance: CGFloat = 6
 
@@ -808,7 +891,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         delegate = self
         canvas.layer.addSublayer(controller.tiled.root)
         addSubview(canvas)
-        swipeGate.shouldBegin = { [weak self] in self?.canSwipe ?? false }
+        // Nicht mit Werkzeug und nicht, während ein Finger eine Form zieht.
+        swipeGate.shouldBegin = { [weak self] in
+            guard let self else { return false }
+            return self.canSwipe && !self.toolActive && self.shapePage == nil
+        }
         for (direction, delta) in [(UISwipeGestureRecognizer.Direction.left, 1), (.right, -1)] {
             let swipe = UISwipeGestureRecognizer(target: self, action: delta > 0 ? #selector(swipeForward) : #selector(swipeBack))
             swipe.direction = direction
@@ -826,7 +913,22 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         // Langes Drücken und Ziehen wählt Text aus, ohne Anfasser.
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
         press.minimumPressDuration = 0.3
+        // Nicht mit Werkzeug und nicht auf der ausgewählten Form: dort zieht der Finger sie.
+        pressGate.shouldBegin = { [weak self] recognizer in
+            guard let self else { return false }
+            guard !self.toolActive else { return false }
+            guard let hit = self.controller.layout?.page(at: recognizer.location(in: self.canvas)) else { return true }
+            return !self.claimsShapeDrag(hit.page, hit.point, Self.touchTolerance / self.zoomScale, self.zoomScale, false)
+        }
+        press.delegate = pressGate
         canvas.addGestureRecognizer(press)
+        // Ein Finger zieht eine Form nur mit Werkzeug oder an der ausgewählten Form und ihren
+        // Anfassern; sonst scrollt er wie immer.
+        let shapePan = UIPanGestureRecognizer(target: self, action: #selector(shapePanned))
+        shapePan.maximumNumberOfTouches = 1
+        shapeGate.shouldBegin = { [weak self] recognizer in self?.shapePanShouldBegin(recognizer) ?? false }
+        shapePan.delegate = shapeGate
+        canvas.addGestureRecognizer(shapePan)
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
@@ -846,12 +948,13 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
-        markups: [MarkupItem] = [], selection: TextSelection? = nil, navigation: CanvasNavigation?
+        markups: [MarkupItem] = [], selection: TextSelection? = nil, selectedShape: ShapeSelectionMark? = nil,
+        navigation: CanvasNavigation?
     ) {
         // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
         defer {
             controller.setHighlight(highlight)
-            controller.setMarkups(markups, selection: selection)
+            controller.setMarkups(markups, selection: selection, selected: selectedShape)
         }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
@@ -886,7 +989,58 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         onTap(
             CanvasTap(
                 page: hit.page, point: hit.point, linkTolerance: tolerance, markupTolerance: tolerance,
-                generation: controller.viewGeneration, location: visibleLocation(recognizer)))
+                generation: controller.viewGeneration, location: visibleLocation(recognizer), zoom: zoomScale))
+    }
+
+    /// Wo der Finger aufsetzte: der Punkt der Geste ohne den Weg bis zu ihrem Beginn.
+    private func startPoint(_ recognizer: UIPanGestureRecognizer) -> CGPoint {
+        let point = recognizer.location(in: canvas)
+        let moved = recognizer.translation(in: canvas)
+        return CGPoint(x: point.x - moved.x, y: point.y - moved.y)
+    }
+
+    private func shapePanShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = recognizer as? UIPanGestureRecognizer, pan.numberOfTouches <= 1,
+            let hit = controller.layout?.page(at: startPoint(pan))
+        else { return false }
+        return claimsShapeDrag(hit.page, hit.point, Self.touchTolerance / zoomScale, zoomScale, false)
+    }
+
+    /// Ein Finger, der eine Form zieht, scrollt nicht; zwei Finger scrollen immer.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, shapePage != nil || shapePanShouldBegin(panGestureRecognizer) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    @objc private func shapePanned(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard let hit = controller.layout?.page(at: startPoint(recognizer)) else { return }
+            shapePage = hit.page
+            let start = startPoint(recognizer)
+            let view = convert(start, from: canvas)
+            onShape(
+                .began(
+                    page: hit.page, point: hit.point, tolerance: Self.touchTolerance / zoomScale,
+                    location: CGPoint(x: view.x - bounds.minX, y: view.y - bounds.minY), zoom: zoomScale))
+            fallthrough
+        case .changed:
+            guard let page = shapePage, let frame = controller.layout?.pageFrames[page] else { return }
+            let point = recognizer.location(in: canvas)
+            onShape(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+        case .ended:
+            guard shapePage != nil else { return }
+            shapePage = nil
+            onShape(.ended(location: visibleLocation(recognizer)))
+        case .cancelled, .failed:
+            guard shapePage != nil else { return }
+            shapePage = nil
+            onShape(.cancelled)
+        default:
+            break
+        }
     }
 
     /// Punkt der Geste in der Kachelansicht, oben links 0.
@@ -1162,6 +1316,16 @@ private final class TapGate: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         shouldReceive()
+    }
+}
+
+/// Lässt eine Geste nur zu, wenn `shouldBegin` es erlaubt (Ziehen einer Form, langes
+/// Drücken zum Auswählen).
+private final class ShapeGate: NSObject, UIGestureRecognizerDelegate {
+    var shouldBegin: (UIGestureRecognizer) -> Bool = { _ in false }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        shouldBegin(gestureRecognizer)
     }
 }
 

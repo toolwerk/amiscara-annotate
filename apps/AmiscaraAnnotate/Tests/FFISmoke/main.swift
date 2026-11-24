@@ -528,6 +528,22 @@ do {
     _ = try library.delete(id: first.id)
     guard try library.markups(handle: handle, document: document).count == 49 else { fail("Löschen wirkt nicht") }
 
+    // Form anlegen, verschieben, lesen; Textfeld ohne Text wird abgelehnt.
+    let rect = MarkupGeometry.rect(left: 20, top: 10, right: 92, bottom: 58)
+    let shape = try library.createShape(
+        handle: handle, document: document, page: 0, kind: .rect, geometry: rect, color: "#FF453A", text: nil)
+    guard shape.markup.geometry == rect, shape.markup.lineWidth == 2 else { fail("Form \(shape.markup)") }
+    let moved = MarkupGeometry.rect(left: 30, top: 20, right: 102, bottom: 68)
+    _ = try library.setGeometry(id: shape.markup.id, document: document, geometry: moved)
+    guard try library.markups(handle: handle, document: document).first(where: { $0.id == shape.markup.id })?
+        .geometry == moved
+    else { fail("Form nicht verschoben") }
+    do {
+        _ = try library.createShape(
+            handle: handle, document: document, page: 0, kind: .textbox, geometry: rect, color: "#FF453A", text: "")
+        fail("leeres Textfeld angelegt")
+    } catch MarkupError.Failed {}
+
     let sorted = times.sorted()
     let median = (sorted[24] + sorted[25]) / 2
     let maximum = sorted.last ?? 0

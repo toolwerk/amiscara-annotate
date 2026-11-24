@@ -1047,6 +1047,51 @@ final class CoreMarkupStore: MarkupStore {
         _ = try await run { try $0.delete(id: id) }
     }
 
+    func createShape(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
+        geometry: ShapeGeometry, color: String, text: String?
+    ) async throws(MarkupFailure) -> MarkupItem {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0 else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let kind = Self.kind(type)
+        let shape = Self.core(geometry)
+        let created = try await run {
+            try $0.createShape(
+                handle: handle, document: opened, page: UInt32(clamping: page), kind: kind, geometry: shape,
+                color: color, text: text)
+        }
+        return Self.item(created.markup)
+    }
+
+    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure) {
+        guard let document = document as? CoreDocument else { throw .notMarkable }
+        let opened = document.document
+        let shape = Self.core(geometry)
+        _ = try await run { try $0.setGeometry(id: id, document: opened, geometry: shape) }
+    }
+
+    func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
+        async throws(MarkupFailure)
+    {
+        guard let document = document as? CoreDocument else { throw .notMarkable }
+        let opened = document.document
+        let shape = geometry.map(Self.core)
+        _ = try await run { try $0.setText(id: id, document: opened, text: text, geometry: shape) }
+    }
+
+    func setTextNow(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?) {
+        guard let document = document as? CoreDocument else { return }
+        do {
+            _ = try markups.setText(id: id, document: document.document, text: text, geometry: geometry.map(Self.core))
+        } catch {
+            Self.logger.error("Textfeld beim Beenden nicht geschrieben: \(String(describing: error), privacy: .public)")
+        }
+        annotator.checkDevice()
+    }
+
     func colors() async -> [MarkupColor] {
         do throws(MarkupFailure) {
             return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
@@ -1082,6 +1127,12 @@ final class CoreMarkupStore: MarkupStore {
         case .underline: .underline
         case .strikeout: .strikeout
         case .squiggly: .squiggly
+        case .note: .note
+        case .textbox: .textbox
+        case .rect: .rect
+        case .ellipse: .ellipse
+        case .line: .line
+        case .arrow: .arrow
         case .other(let name): .other(name: name)
         }
     }
@@ -1092,7 +1143,32 @@ final class CoreMarkupStore: MarkupStore {
         case .underline: .underline
         case .strikeout: .strikeout
         case .squiggly: .squiggly
+        case .note: .note
+        case .textbox: .textbox
+        case .rect: .rect
+        case .ellipse: .ellipse
+        case .line: .line
+        case .arrow: .arrow
         case .other(let name): .other(name)
+        }
+    }
+
+    private static func core(_ geometry: ShapeGeometry) -> MarkupGeometry {
+        switch geometry {
+        case .point(let point): .point(x: Float(point.x), y: Float(point.y))
+        case .rect(let rect):
+            .rect(left: Float(rect.minX), top: Float(rect.minY), right: Float(rect.maxX), bottom: Float(rect.maxY))
+        case .line(let from, let to): .line(x1: Float(from.x), y1: Float(from.y), x2: Float(to.x), y2: Float(to.y))
+        }
+    }
+
+    private static func geometry(_ core: MarkupGeometry) -> ShapeGeometry {
+        switch core {
+        case .point(let x, let y): .point(CGPoint(x: CGFloat(x), y: CGFloat(y)))
+        case .rect(let left, let top, let right, let bottom):
+            .rect(CGRect(x: CGFloat(left), y: CGFloat(top), width: CGFloat(right - left), height: CGFloat(bottom - top)))
+        case .line(let x1, let y1, let x2, let y2):
+            .line(from: CGPoint(x: CGFloat(x1), y: CGFloat(y1)), to: CGPoint(x: CGFloat(x2), y: CGFloat(y2)))
         }
     }
 
@@ -1110,6 +1186,8 @@ final class CoreMarkupStore: MarkupStore {
             chars: Int(markup.charStart)..<Int(max(markup.charStart, markup.charEnd)), quote: markup.quote,
             note: markup.note,
             otherNotes: markup.otherNotes.map { NoteVersion(version: $0.version, text: $0.text) },
-            time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own)
+            time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own,
+            geometry: markup.geometry.map(Self.geometry), lineWidth: markup.lineWidth.map { CGFloat($0) },
+            fontSize: markup.fontSize.map { CGFloat($0) })
     }
 }
