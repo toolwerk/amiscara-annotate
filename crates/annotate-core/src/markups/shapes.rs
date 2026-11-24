@@ -237,7 +237,7 @@ pub(super) fn annotation_page(annotation: &Annotation) -> Option<u32> {
         })
 }
 
-fn text_body(format: &str, text: &str) -> Body {
+pub(super) fn text_body(format: &str, text: &str) -> Body {
     Body {
         kind: Some("TextualBody".into()),
         format: Some(format.into()),
@@ -310,6 +310,7 @@ impl LibraryMarkups {
                 .or((class == Class::TextBox).then_some(TEXTBOX_FONT_SIZE)),
             ink: None,
             tool: None,
+            tags: annotation.tags.clone().unwrap_or_default(),
         })
     }
 
@@ -453,6 +454,7 @@ impl LibraryMarkups {
             font_size: annotation.style.font_size,
             ink: None,
             tool: None,
+            tags: Vec::new(),
         };
         Ok(Created {
             markup,

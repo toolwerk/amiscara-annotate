@@ -291,6 +291,7 @@ impl LibraryMarkups {
             font_size: None,
             ink: Some(strokes),
             tool: Some(style.tool.clone().unwrap_or(InkTool::Pen)),
+            tags: annotation.tags.clone().unwrap_or_default(),
         })
     }
 
@@ -417,6 +418,7 @@ impl LibraryMarkups {
             font_size: None,
             ink: Some(shown),
             tool: Some(tool),
+            tags: Vec::new(),
         };
         Ok(Created {
             markup,

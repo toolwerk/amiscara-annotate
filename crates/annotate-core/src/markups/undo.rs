@@ -2,7 +2,9 @@
 //! [`UndoStep`], and [`LibraryMarkups::apply`] writes it as a new change into the own log
 //! (`docs/app.md`, section „Werkzeugleiste, Palette und Rückgängig“). So an undo reaches
 //! the other devices like any other change, and the log keeps its format: an undo is a
-//! `del`, a `restore` or a `patch` with the values from before.
+//! `del`, a `restore`, a `patch` with the values from before, or an `add` or `remove` of
+//! one tag. The counterpart of a step is computed after writing it, because taking back
+//! an `add` names the time of the line just written.
 //!
 //! The history itself is the shell's: the core only computes the step and its counterpart.
 //! A step whose field another device has changed since is not applied
@@ -11,7 +13,7 @@
 //! last does not tell whose work it holds; `here` in [`Applied::Outdated`] only tells the
 //! shell how to word the message.
 
-use annotate_model::{ObjectId, ObjectStatus, ObjectType};
+use annotate_model::{Hlc, ObjectId, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
 
 use super::{LibraryMarkups, MarkupError, Written};
@@ -29,6 +31,11 @@ enum Action {
         fields: Map<String, Value>,
         expect: Map<String, Value>,
     },
+    /// Adds `tag` again: undoes removing it.
+    AddTag { tag: String },
+    /// Removes the additions `adds` of `tag`, provided one of them is still live: undoes
+    /// adding it.
+    RemoveTag { tag: String, adds: Vec<Hlc> },
 }
 
 /// One revert of one annotation.
@@ -113,26 +120,30 @@ impl UndoStep {
         }
     }
 
-    /// The step that takes this one back once it is written.
-    fn inverse(&self) -> Self {
+    /// A step that adds `tag` to `id` again: undoes removing it.
+    pub(super) fn add_tag(id: ObjectId, doc: ObjectId, tag: &str) -> Self {
         Self {
-            reverts: self
-                .reverts
-                .iter()
-                .rev()
-                .map(|revert| Revert {
-                    id: revert.id,
-                    doc: revert.doc,
-                    action: match &revert.action {
-                        Action::Delete => Action::Restore,
-                        Action::Restore => Action::Delete,
-                        Action::Patch { fields, expect } => Action::Patch {
-                            fields: expect.clone(),
-                            expect: fields.clone(),
-                        },
-                    },
-                })
-                .collect(),
+            reverts: vec![Revert {
+                id,
+                doc,
+                action: Action::AddTag {
+                    tag: tag.to_owned(),
+                },
+            }],
+        }
+    }
+
+    /// A step that removes the additions `adds` of `tag` from `id`: undoes adding it.
+    pub(super) fn remove_tag(id: ObjectId, doc: ObjectId, tag: &str, adds: Vec<Hlc>) -> Self {
+        Self {
+            reverts: vec![Revert {
+                id,
+                doc,
+                action: Action::RemoveTag {
+                    tag: tag.to_owned(),
+                    adds,
+                },
+            }],
         }
     }
 
@@ -150,10 +161,11 @@ fn field(fields: &Map<String, Value>, key: &str) -> Value {
 
 impl LibraryMarkups {
     /// Applies `step`: first checks every revert against the current state, then writes
-    /// them in order, a `patch` with the time of now as `modified`. If one revert no longer
-    /// fits (the annotation is not where the step expects it, a field of a `patch` holds
-    /// another value than after the change, or a deleted annotation is purged), nothing is
-    /// written and the result is [`Applied::Outdated`].
+    /// them in order, a `patch` with the time of now as `modified`, a tag without. If one
+    /// revert no longer fits (the annotation is not where the step expects it, a field of a
+    /// `patch` holds another value than after the change, a tag to remove has no addition
+    /// left the step names, or a deleted annotation is purged), nothing is written and the
+    /// result is [`Applied::Outdated`].
     ///
     /// # Errors
     ///
@@ -166,24 +178,43 @@ impl LibraryMarkups {
             }
         }
         let before = self.identity.id();
+        let mut inverse = Vec::with_capacity(step.reverts.len());
         for revert in &step.reverts {
-            match &revert.action {
+            let (id, doc) = (revert.id, revert.doc);
+            let action = match &revert.action {
                 Action::Delete => {
-                    self.store
-                        .delete(ObjectType::Annotation, revert.id, Some(revert.doc))?;
+                    self.store.delete(ObjectType::Annotation, id, Some(doc))?;
+                    Action::Restore
                 }
                 Action::Restore => {
-                    self.store
-                        .restore(ObjectType::Annotation, revert.id, Some(revert.doc))?;
+                    self.store.restore(ObjectType::Annotation, id, Some(doc))?;
+                    Action::Delete
                 }
-                Action::Patch { fields, .. } => {
-                    self.patch(revert.id, revert.doc, fields.clone(), None, None)?;
+                Action::Patch { fields, expect } => {
+                    self.patch(id, doc, fields.clone(), None, None)?;
+                    Action::Patch {
+                        fields: expect.clone(),
+                        expect: fields.clone(),
+                    }
                 }
-            }
+                Action::AddTag { tag } => {
+                    let added = self.write_add(id, doc, tag)?;
+                    Action::RemoveTag {
+                        tag: tag.clone(),
+                        adds: vec![added],
+                    }
+                }
+                Action::RemoveTag { tag, adds } => {
+                    self.write_remove(id, doc, tag, adds)?;
+                    Action::AddTag { tag: tag.clone() }
+                }
+            };
+            inverse.push(Revert { id, doc, action });
         }
+        inverse.reverse();
         Ok(Applied::Done(Written {
             device_changed: self.identity.id() != before,
-            undo: Some(step.inverse()),
+            undo: Some(UndoStep { reverts: inverse }),
         }))
     }
 
@@ -195,8 +226,12 @@ impl LibraryMarkups {
             return Ok(Some(false));
         };
         Ok(match (&revert.action, state.status()) {
-            (Action::Delete, ObjectStatus::Live)
+            (Action::Delete | Action::AddTag { .. }, ObjectStatus::Live)
             | (Action::Restore, ObjectStatus::Deleted { .. }) => None,
+            (Action::RemoveTag { tag, adds }, ObjectStatus::Live) => {
+                let live = state.tag_adds(tag);
+                (!adds.iter().any(|add| live.contains(add))).then_some(false)
+            }
             (Action::Patch { expect, .. }, ObjectStatus::Live) => {
                 let current = state.fields().unwrap_or_default();
                 let own = self.identity.id();
