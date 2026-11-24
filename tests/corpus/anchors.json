@@ -1,0 +1,110 @@
+{
+  "iso32000.pdf#10#1#the Template Specification, the Config Specification, the XDP Specification": {
+    "page": 10,
+    "chars": [
+      726,
+      803
+    ],
+    "quads": [
+      [
+        348.3,
+        595.57,
+        560.88,
+        595.57,
+        348.3,
+        585.52,
+        560.88,
+        585.52
+      ],
+      [
+        121.85,
+        585.06,
+        208.38,
+        585.06,
+        121.85,
+        575.02,
+        208.38,
+        575.02
+      ]
+    ],
+    "exact": "the Template Specification, the Config Specification, the XDP Specification",
+    "prefix": " the XFA specification includes ",
+    "suffix": ", and all other XML specificatio"
+  },
+  "iso32000.pdf#10#2#Technical": {
+    "page": 10,
+    "chars": [
+      1596,
+      1605
+    ],
+    "quads": [
+      [
+        171.85,
+        412.56,
+        209.29,
+        412.56,
+        171.85,
+        402.52,
+        209.29,
+        402.52
+      ]
+    ],
+    "exact": "Technical",
+    "prefix": "l search facility, entering the ",
+    "suffix": " Note number. Technical Note #50"
+  },
+  "columns/tracemonkey.pdf#1#1#TraceMonkey always begins executing a program in the byte-code interpreter.": {
+    "page": 1,
+    "chars": [
+      5755,
+      5830
+    ],
+    "quads": [
+      [
+        328.97,
+        184.16,
+        556.11,
+        184.16,
+        328.97,
+        176.09,
+        556.11,
+        176.09
+      ],
+      [
+        317.01,
+        174.19,
+        376.29,
+        174.19,
+        317.01,
+        166.13,
+        376.29,
+        166.13
+      ]
+    ],
+    "exact": "TraceMonkey always begins executing a program in the byte-code interpreter.",
+    "prefix": " transitions between the loops. ",
+    "suffix": " Every loop back edge is a poten"
+  },
+  "scan_cu31924028972333.pdf#10#1#but I have tried also to bear in mind": {
+    "page": 10,
+    "chars": [
+      14,
+      51
+    ],
+    "quads": [
+      [
+        37.45,
+        487.35,
+        200.94,
+        487.35,
+        37.45,
+        477.19,
+        200.94,
+        477.19
+      ]
+    ],
+    "exact": "but I have tried also to bear in mind",
+    "prefix": "Preface Adi ",
+    "suffix": " the need of relating these to t"
+  }
+}

@@ -36,3 +36,8 @@ file tricky/bug_jpx.pdf 4010d808557a72278368c05518367735ed186cbdd04974b8506275f9
 file tricky/ccitt_EndOfBlock_false.pdf f2289b94e7e3f05f9e37754c399d3f525edf9444fb32c3279959cf64b575fe62 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/ccitt_EndOfBlock_false.pdf
 file tricky/cid_cff.pdf d894d356411217414fd9040d3d038612e1f4a1598936b2385a76458dd6d64d38 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/cid_cff.pdf
 file tricky/issue18768_type3.pdf 41595618b5c49ab585fd334471206f4db4da55140f428d9951e7fc5e3707fef9 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/issue18768_type3.pdf
+
+# Zweispaltiger Fachartikel aus den pdf.js-Testdateien, gleicher fester Commit (Anker in
+# der rechten Spalte, tests/corpus/anchors.txt). Copyright 2009 ACM, Kopien für den
+# persönlichen Gebrauch und die Lehre erlaubt; nicht im Repo, nur zur Testzeit geladen.
+file columns/tracemonkey.pdf 3662ff519e485810520552bf301d8c3b2b917fd2f83303f4965d7abed367e113 https://raw.githubusercontent.com/mozilla/pdf.js/57dead10694ead8fb21b97f7812fc95311a38ea1/test/pdfs/tracemonkey.pdf
