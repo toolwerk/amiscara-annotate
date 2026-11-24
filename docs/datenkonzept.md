@@ -444,7 +444,11 @@ liest die Zeile, wendet sie nicht an und lässt sie stehen.
 Zeilen mit einer Zeit mehr als 24 Stunden in der Zukunft (bezogen auf die Uhr
 des lesenden Geräts) werden nicht angewendet, sondern in Quarantäne gelegt
 (6.5). Eine falsch gestellte Uhr kann so keine Änderungen für immer gewinnen
-lassen.
+lassen. Die Quarantäne ist hier ein Zurückstellen: Die App prüft solche Zeilen
+bei jedem Einlesen neu und wendet sie an, sobald ihre Zeit nah genug ist, damit
+alle Geräte am Ende denselben Stand haben. Findet ein Gerät beim Start seine
+eigene letzte Zeile mehr als 24 Stunden vor der Uhr, nimmt es eine neue Kennung,
+statt mit der vorgestellten Zeit weiterzuschreiben.
 
 ### 6.3 Zusammenführen
 
@@ -497,9 +501,11 @@ auf ihre Weise (Spike-Bericht `docs/spikes/icloud.md`).
 ### 6.5 Lesen fremder Logs
 
 - Die App liest neue Zeilen ab der gemerkten Position. Die Position rückt nur bis vor die erste ungültige Zeile vor.
-- Eine Zeile ohne Zeilenende oder mit falscher Prüfsumme wird beim nächsten Durchlauf erneut gelesen (der Sync-Dienst hat die Datei vielleicht noch nicht fertig übertragen). Ist sie nach 24 Stunden noch ungültig, kommt sie in **Quarantäne**: Sie wird nicht angewendet, steht im Fehlerprotokoll und in den Einstellungen unter „Sync“, und die Zeilen danach werden gelesen.
-- Wird eine Datei kürzer als die gemerkte Position (Sync-Dienst hat eine ältere Fassung geliefert), liest die App sie ganz neu. Bereits angewendete Zeilen erkennt sie an `seq`.
-- Konfliktkopien von Logdateien (`… (Konflikt).jsonl`, `….sync-conflict-….jsonl`) werden gelesen. Findet ein Gerät eine Konfliktkopie seines eigenen Logs, übernimmt es fehlende Zeilen in sein Log und löscht die Kopie.
+- Eine Zeile ohne Zeilenende oder mit falscher Prüfsumme am Ende einer Datei wird beim nächsten Durchlauf erneut gelesen (der Sync-Dienst hat die Datei vielleicht noch nicht fertig übertragen). Ist sie nach 24 Stunden noch ungültig, kommt sie in **Quarantäne**: Sie wird nicht angewendet, steht im Fehlerprotokoll und in den Einstellungen unter „Sync“, und die Zeilen danach werden gelesen. Solange gewartet wird, löscht das Gerät nichts endgültig.
+- Steht hinter einer solchen Zeile schon eine Zeile mit richtiger Prüfsumme, kommt sie sofort in Quarantäne: Sync-Dienste lassen eine Datei nicht in der Mitte halb übertragen. Geht `seq` dabei ohne Lücke weiter, ist sie der Rest eines abgebrochenen Schreibens und es fehlt nichts; sonst ist sie beschädigt. So hält ein Absturz beim Schreiben die späteren Zeilen eines Geräts nicht einen Tag lang zurück.
+- Zeilen mit richtiger Prüfsumme, die gegen das Format verstoßen, kommen sofort in Quarantäne. Zeilen einer neueren Formatversion und Zeilen aus der Zukunft (6.2) werden zurückgestellt und bei jedem Einlesen neu geprüft.
+- Wird eine Datei kürzer als die gemerkte Position (Sync-Dienst hat eine ältere Fassung geliefert), liest die App sie ganz neu. Bereits angewendete Zeilen ändern nichts, weil das Zusammenführen idempotent ist (6.3); Zeilen in Quarantäne erkennt sie wieder und wartet nicht erneut.
+- Konfliktkopien von Logdateien (`… (Konflikt).jsonl`, `….sync-conflict-….jsonl`, jede andere Datei auf `.jsonl` in einem Geräteordner) werden gelesen, auch die des eigenen Logs. Fehlende Zeilen einer Kopie des eigenen Logs ins eigene Log übernehmen und die Kopie löschen soll das Gerät erst, wenn jede Plattform Dateien löschen kann; bis dahin bleibt die Kopie liegen und wird nur gelesen, verloren geht dadurch nichts.
 
 ### 6.6 Sync-Prüfung
 
