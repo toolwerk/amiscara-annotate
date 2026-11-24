@@ -71,11 +71,19 @@ struct NotePopover: View {
         return String(localized: "Notiz · \(author) · \(time.formatted(date: .omitted, time: .shortened))")
     }
 
-    /// Die Notiz in Markdown; was sich nicht lesen lässt, als Klartext.
+    /// Die Notiz in Markdown; was sich nicht lesen lässt, als Klartext. Links bleiben als
+    /// Text stehen, öffnen aber nichts: Notizen kommen auch von anderen Geräten, und eine
+    /// Adresse öffnet die App nur nach der Rückfrage „Link öffnen?“ (Abschnitt „Links“).
     private var rendered: AttributedString {
         let text = editor.text
         guard !text.isEmpty else { return AttributedString(String(localized: "Notiz schreiben…")) }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        guard var parsed = try? AttributedString(markdown: text, options: options) else {
+            return AttributedString(text)
+        }
+        for run in parsed.runs where run.link != nil {
+            parsed[run.range].link = nil
+        }
+        return parsed
     }
 }

@@ -2,7 +2,7 @@
 
 Der Store schreibt die Änderungen dieses Geräts in die Bibliothek. Jedes Gerät hat eine eigene zufällige Kennung und hängt nur an seine eigenen Monatsdateien `Amiscara Annotate/log/<geraet>/<jjjj-mm>.jsonl` an. Eine Zeile gilt erst als geschrieben, wenn sie auf der Platte steht. So geht keine bestätigte Änderung verloren, und zwei Geräte schreiben nie in dieselbe Datei (`docs/datenkonzept.md`, Abschnitte 3, 6.1, 6.2 und 6.4). Beim ersten Öffnen einer Bibliothek legt der Store ihre Kennung `library.json` und die Erklärdatei `LIESMICH.txt` an. Den zusammengeführten Stand aller Geräte hält er als Cache in SQLite, der sich jederzeit aus den Logs neu aufbauen lässt, mit einem Papierkorb von 30 Tagen (Abschnitte 7 und 15).
 
-Die App bindet den Store mit den Markierungen an (#27). Bis dahin nutzen ihn nur die Tests.
+Die App nutzt den Store für die Markierungen (`annotate_core::markups`, Abschnitt „Markierungen“ unten, `docs/app.md`).
 
 ## Aufbau
 
@@ -28,7 +28,7 @@ Crate `annotate-store`:
 | kein JSON, `v` fehlt oder ist keine Zahl ab 1, Kennung fehlt oder ungültig | Datei wird `device.json.broken-<ms>`, neue Kennung |
 | `v` größer 1 | Fehler `NewerFormat`, die Datei bleibt unverändert |
 
-Eine Sicherung enthält `device.json` nicht. Nach dem Wiederherstellen fehlt die Datei, und das Gerät bekommt eine neue Kennung. Den Ausschluss setzt die Hülle mit `DeviceIdentity::path()`: auf Mac und iPad `isExcludedFromBackup`, sobald die App den Store anbindet (#27).
+Eine Sicherung enthält `device.json` nicht. Nach dem Wiederherstellen fehlt die Datei, und das Gerät bekommt eine neue Kennung. Den Ausschluss setzt die Hülle mit `DeviceIdentity::path()` (über `Annotator::device_file`): auf Mac und iPad `isExcludedFromBackup` nach dem Öffnen und nach jedem Schreiben, das eine neue Kennung meldet (`Written::device_changed`), weil die neue Kennung die Datei ersetzt und der Ausschluss mit der alten Datei geht. Die Logs im Bibliotheksordner bleiben in den Sicherungen: Nach dem Wiederherstellen sind sie für das Gerät fremde Logs, in die es nie schreibt.
 
 `renew(alte)` schreibt eine neue Kennung, wenn die aktuelle noch `alte` ist; sonst gibt es die aktuelle zurück, weil ein anderer Store sie schon erneuert hat. Scheitert das Schreiben, bleibt die alte. Eine Kennung gilt für alle Bibliotheken der App; die Stores aller Bibliotheken teilen sich eine `DeviceIdentity` (als `Arc`).
 
@@ -221,11 +221,24 @@ Liegen mehrere Treffer über Hash vor (etwa ein Original und eine übernommene K
 
 `del` legt ein Objekt in den Papierkorb, `restore` holt es zurück (Datenkonzept 6.3). Bei jedem Öffnen und jedem `refresh()` löscht jedes Gerät endgültig (`purge`, in sein eigenes Log), was als Annotation, Auszug oder Karteikarte seit 30 Tagen (`TRASH_DAYS`) im Papierkorb liegt: Zeit des maßgeblichen `del` höchstens jetzt minus 30 Tage. Vor jedem `purge` prüft der Store unter der Sperre, ob das Objekt noch so im Papierkorb liegt. Jedes Gerät tut das, damit die Frist nicht an dem Gerät hängt, das gelöscht hat; schreiben zwei Geräte dasselbe `purge`, gilt das frühere. Beim ersten Fehler hört der Store auf und meldet ihn in `Refreshed::purge_error`; der Rest folgt beim nächsten Durchlauf. War in diesem Durchlauf ein Log ausgelagert oder nicht lesbar, löscht der Store nichts endgültig: Darin könnte ein `restore` eines anderen Geräts stehen, und ein `purge` lässt sich nicht zurücknehmen.
 
+## Markierungen
+
+`annotate_core::markups` ist die Stelle, über die die App Markierungen an Text schreibt und liest (`docs/app.md`, Abschnitt „Markierungen“):
+
+- `Annotator::open(datenordner)` hält die `DeviceIdentity` der App, eine für alle Bibliotheken, mit `device_file()` für den Ausschluss von Sicherungen.
+- `open_library(files, cache_ordner, create, farben)` öffnet den `LibraryStore` einer Bibliothek. Fehlt `library.json` (`read_from` meldet `NotFound`), gibt es ohne `create` `None`, und nichts wird geschrieben; mit `create` legt der Store den Begleitordner an, und dieses Gerät schreibt danach einmal `put` vom Typ `library` mit `farben` (Datenkonzept, Abschnitt 3). Ein Gerät, das `library.json` schon vorfindet, schreibt keine Farben.
+- `LibraryMarkups::identify(sitzung, pfad)` liest die Fakten der Datei (`Session::document_facts`) und erkennt sie (`recognize`): ein Dokument (bekannt, verschoben, neue Fassung), unbekannt (es wird eins mit der ersten Markierung, `register`), eine Kopie oder mehrdeutig. Das Ergebnis ist ein `DocumentHandle` mit Fakten und Zustand.
+- `markups(handle, dokument)` gibt die Markierungen auf Text zurück (Motivation `highlighting` mit Zitat): der Anker der lokalen Fassung, wo er das Zitat noch trifft, sonst das Zitat auf der Seite des Ankers oder der Annotation (`resolve`), die Vierecke in Punkten der angezeigten Seite. Was nicht mehr auf seiner Seite steht, fehlt. Es schreibt nie, auch bei einer neuen Fassung nicht (Neu-Verankern mit #37).
+- `create(handle, dokument, auswahl, art, farbe)` berechnet Anker und Zitat (`mark`), meldet bei Bedarf das Dokument an und schreibt `put` der Annotation (Motivation `highlighting`, `aa:style` mit Deckkraft 0,4 beim Hervorheben sonst 1, `aa:pdf.nm` `aa-<12 Hex>`, `creator` ohne Namen) und danach `put` des Ankers. Eine Kopie und eine mehrdeutige Datei lehnt es mit `NotMarkable` ab; eine Auswahl ohne gezeichnetes Zeichen mit `EmptySelection`, bevor etwas geschrieben ist.
+- `set_style` schreibt `patch` mit `aa:style` als Ganzem (unbekannte Felder darin bleiben) und `modified`, `set_note` `patch` mit `body` (Markdown, leer als `null`) samt verworfenen Fassungen, zu denen der Store `ObjectState::base` ergänzt, `delete` `del` in den Papierkorb. `colors` liest `colors` der Vorgaben (ohne die übergebenen Farben), `set_colors` schreibt `patch` (ohne Objekt `put`). `adopt_copy` übernimmt eine Kopie (`LibraryStore::adopt_copy`), danach ist der Handle das neue Dokument. `refresh` liest neue Zeilen aller Geräte.
+
+Jedes Schreiben meldet in `Written::device_changed`, ob die Gerätekennung dabei gewechselt hat. `annotate-ffi` reicht das als `AnnotateAnnotator`, `AnnotateLibraryMarkups` und `AnnotateDocumentHandle` durch; die Version einer anderen Fassung einer Notiz geht als Text `<millis>-<counter>-<gerät>` hin und zurück (`OtherNote::key`, `parse_version`).
+
 ## Pflichten der Hülle
 
-- `LibraryFiles::append` kehrt erst zurück, wenn die Bytes auf der Platte stehen (`fsync`, auf Apple `F_FULLFSYNC`). Auf Apple-Geräten implementiert die Swift-Hülle das Trait mit `NSFileCoordinator`.
+- `LibraryFiles::append` kehrt erst zurück, wenn die Bytes auf der Platte stehen (`fsync`, auf Apple `F_FULLFSYNC`). Auf Apple-Geräten implementiert die Swift-Hülle das Trait mit `NSFileCoordinator` (`CoreLibraryFiles` mit `LibraryFileWriter`, `docs/app.md`).
 - Ein Store je Bibliothek und Prozess, alle mit derselben `DeviceIdentity`. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern über die laufende App.
-- `device.json` von Sicherungen ausschließen (`DeviceIdentity::path()`).
+- `device.json` von Sicherungen ausschließen (`DeviceIdentity::path()`), nach dem Öffnen und nach jedem Wechsel der Kennung.
 - Nach `NotDownloaded` den Store erneut öffnen bzw. das Anhängen wiederholen, sobald die Datei geladen ist.
 - Je Bibliothek einen eigenen Cache-Ordner an `LibraryStore::open` geben und `refresh()` aufrufen, wenn sich der Begleitordner ändert und beim Wechsel in den Vordergrund (Datenkonzept 6.4).
 
@@ -249,16 +262,16 @@ Liegen mehrere Treffer über Hash vor (etwa ein Original und eine übernommene K
 - Zeilen anderer Geräte mit einer Zeit weit in der Zukunft wendet der lokale Stand bis #33 an; die Uhr übernimmt sie nicht.
 - Hält das Lesen eines fremden Logs an einer ungültigen Zeile an, leert der Store den Papierkorb trotzdem; ein `restore` hinter dieser Zeile kommt dann womöglich zu spät. Das löst die Quarantäne mit #33, die das Lesen nach 24 Stunden weiterführt.
 - Abgeschlossene Reste übergeht der Store nur in den Logs der aktuellen Kennung. Nach einem Wechsel der Kennung gelten die Logs der alten als fremd: Baut sich der Cache danach neu auf, endet das Lesen dort an einem Rest, bis #33 ihn in Quarantäne nimmt. Schreibt eine Kopie des Geräts mit derselben Kennung (oben), kann eine Zeile in Übertragung als Rest gelten; sie fehlt dann bis zum nächsten Neuaufbau.
-- Eine Logdatei fordert der Store einmal je Prozess an. Lagert das System sie nach dem Laden erneut aus, holt die laufende App sie erst nach einem Neustart wieder; wie oft nachgeladen wird, klärt die Anbindung in der App (#27, M4).
+- Eine Logdatei fordert der Store einmal je Prozess an. Lagert das System sie nach dem Laden erneut aus, holt die laufende App sie erst nach einem Neustart wieder; die App liest nach jedem Einlesen der Bibliothek neu ein, wie oft sie nachlädt, klärt M4.
 - Beim Öffnen gilt jeder Fehler beim Prüfen der Tabellen als „passt nicht“: Auch ein vorübergehender Fehler von SQLite baut den Cache neu auf. Das kostet nur Zeit.
 - Auf dem iPad ausgelagerte Dateien lassen sich nicht lesen: Ein dort verschobenes Dokument gilt als fehlend, bis die Datei an ihrem neuen Ort geladen ist; die Begleitdaten bleiben. Kandidaten für ein fehlendes Dokument sind nur Dateien gleicher Größe; ein verschobenes und zugleich geändertes Dokument erkennt erst das Öffnen (PDF-ID, Fingerabdruck).
 - Eine neue Fassung meldet der Store nur; Pfad, Hash und Anker schreibt das Neu-Verankern (#37). Bis dahin meldet jedes Öffnen wieder `NewVersion`.
 - `adopt_copy` schreibt Dokument, Annotationen und Anker als einzelne Zeilen. Bricht es mittendrin ab, hat die Kopie die bis dahin kopierten Annotationen.
 - Zwei Kennungen werden nur zusammengelegt, solange beide Dokumente leben und Hash und Pfad gleich sind; eine Kette über ein Dokument im Papierkorb endet bei ihm (`root`).
-- `document_facts` liest die ganze Datei, bevor es die Größe prüft (`LibraryFiles` kennt keine Abfrage der Größe). `reconcile` liest nur Kandidaten mit der Größe eines erfassten Dokuments; die App übergibt mit #27 nur Dateien, deren Größe sie aus der Auflistung kennt.
+- `document_facts` liest die ganze Datei, bevor es die Größe prüft (`LibraryFiles` kennt keine Abfrage der Größe). `reconcile` liest nur Kandidaten mit der Größe eines erfassten Dokuments; die App ruft `reconcile` noch nicht auf, das Erkennen fehlender Dokumente kommt mit dem Bereich „Fehlende Dokumente“ (M4).
 - Eine PDF-Dokument-ID über 256 Bytes zählt als fehlend.
-- Die App nutzt das Erkennen erst mit dem Anschluss des Stores (#27); bis dahin hängt die Lesestelle am Pfad (#40).
+- Die App erkennt eine Datei beim Öffnen für die Markierungen; die Lesestelle hängt bis #40 weiter am Pfad.
 - Stellt ein Gerät nach langer Zeit offline eine Annotation aus dem Papierkorb wieder her, während ein anderes sie nach 30 Tagen endgültig löscht, gewinnt das Löschen (dauerhafter Grabstein, Datenkonzept 6.3). Das trifft nur Wiederherstellungen, die das andere Gerät erst nach Ablauf der Frist erreichen.
 - Neu aufgebaut wird der Cache nur aus den Gründen unter „Öffnen und Neuaufbau“. Ist er an einer Stelle kaputt, die SQLite erst bei einer späteren Abfrage bemerkt, scheitern Abfragen und `record` mit `StoreError::Cache`, bis der Cache-Ordner gelöscht wird; die Änderungen stehen trotzdem im Log.
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.
-- `sync_all` ist auf Apple-Geräten langsam; ob eine Markierung in 50 ms auf der Platte steht, misst #27.
+- `sync_all` ist auf Apple-Geräten langsam. Der Swift-Probelauf (`scripts/ffi-smoke.sh`) misst 50 Markierungen über `LibraryFileWriter` (je zwei Zeilen mit `F_FULLFSYNC`) und scheitert ab einem Median von 50 ms; auf dem Mac liegt er bei rund 18 ms, auf dem iPad prüft es die Prüfung von Hand.
