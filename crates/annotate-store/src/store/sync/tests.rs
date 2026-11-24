@@ -134,6 +134,42 @@ fn another_device_is_silent_from_seven_to_179_days() {
 }
 
 #[test]
+fn recent_lines_keep_an_old_entry_from_being_silent() {
+    let setup = Setup::new("sync-delivers");
+    setup.entry(1, 30, None);
+    setup.entry(2, 30, None);
+    let mut writer = Writer::new(1);
+    put(&mut writer, &*setup.files, 1, NOV - 2 * DAY);
+    let mut old = Writer::new(2);
+    put(&mut old, &*setup.files, 2, NOV - 9 * DAY);
+    let store = setup.open();
+    let status = status(&store);
+    assert!(!find(&status, 1).expect("listed").silent);
+    assert!(find(&status, 2).expect("listed").silent);
+}
+
+#[test]
+fn a_file_not_read_to_its_end_shows_no_gap() {
+    let setup = Setup::new("sync-halfway");
+    let mut writer = Writer::new(1);
+    setup.entry(1, 0, None);
+    let sep = NOV - 70 * DAY;
+    put(&mut writer, &*setup.files, 1, sep);
+    put(&mut writer, &*setup.files, 2, sep + 1);
+    writer.seq = 4;
+    put(&mut writer, &*setup.files, 3, NOV - DAY);
+    let store = setup.open();
+    assert_eq!(find(&status(&store), 1).expect("listed").gaps.len(), 1);
+    // Lines 3 and 4 arrive in September; until a pass has read them, nothing is judged.
+    writer.seq = 2;
+    put(&mut writer, &*setup.files, 4, sep + 2);
+    put(&mut writer, &*setup.files, 5, sep + 3);
+    assert!(find(&status(&store), 1).expect("listed").gaps.is_empty());
+    store.refresh().expect("refresh");
+    assert!(find(&status(&store), 1).expect("listed").gaps.is_empty());
+}
+
+#[test]
 fn a_replaced_id_is_left_out_unless_recently_active() {
     let setup = Setup::new("sync-replaced");
     setup.entry(1, 30, None);

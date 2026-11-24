@@ -72,8 +72,9 @@ pub struct DeviceStatus {
     pub waiting: usize,
     /// Changes missing between two of its month files.
     pub gaps: Vec<LogGap>,
-    /// Another device whose entry is between [`SILENT_DAYS`] and [`RETIRED_DAYS`] old and
-    /// that has not taken a new id: the app shows a hint (data concept 6.6).
+    /// Another device whose entry is between [`SILENT_DAYS`] and [`RETIRED_DAYS`] old, that
+    /// has not taken a new id and of which no line of the last [`SILENT_DAYS`] days was
+    /// read: the app shows a hint (data concept 6.6).
     pub silent: bool,
 }
 
@@ -101,7 +102,8 @@ struct Logs {
     evicted: usize,
     waiting: usize,
     latest: Option<u64>,
-    /// Month files: month, whether local and not waiting, and what is read of them.
+    /// Month files: month, whether local, read to the end and not waiting, and what is
+    /// read of them.
     months: Vec<((u64, u64), bool, Option<KnownLog>)>,
     /// Numbers of the conflict copies, first and last.
     copies: Vec<(u64, u64)>,
@@ -198,6 +200,9 @@ impl LibraryStore {
             };
             let read = known.get(&file.path).cloned();
             let local = file.state == FileState::Local;
+            // A pass may be reading the file between two blocks: its last number is not the
+            // last one of the file yet.
+            let read_through = read.as_ref().is_some_and(|known| known.offset >= file.size);
             let waiting = read.as_ref().is_some_and(|known| {
                 known
                     .waiting_since
@@ -213,7 +218,8 @@ impl LibraryStore {
                 LogKind::Month => {
                     let name = file.path.rsplit('/').next().unwrap_or_default();
                     if let Some(month) = month_key(name) {
-                        of.months.push((month, local && !waiting, read));
+                        of.months
+                            .push((month, local && read_through && !waiting, read));
                     }
                 }
                 LogKind::Copy => {
@@ -261,9 +267,15 @@ impl LibraryStore {
             if superseded && !recent && !is_this {
                 continue;
             }
+            // Lines of the last days show that it delivers, even if its entry is old (an
+            // entry that cannot be written, an app before #36).
+            let delivers = of
+                .latest
+                .is_some_and(|ms| today.saturating_sub(ms / DAY_MS) < SILENT_DAYS);
             let silent = !is_this
                 && state == EntryState::Ok
                 && !superseded
+                && !delivers
                 && inactive_days.is_some_and(|days| (SILENT_DAYS..RETIRED_DAYS).contains(&days));
             devices.push(DeviceStatus {
                 device,

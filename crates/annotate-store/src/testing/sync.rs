@@ -13,7 +13,7 @@
 //! over the older one and brings it to the others whole, as real services do with a file
 //! changed on one device only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::files::{FileEntry, FileError, FileState, LibraryFiles};
@@ -38,16 +38,16 @@ struct Transfer {
     snapshot: Vec<u8>,
     /// Bytes of a download that are on the device already.
     delivered: usize,
-    /// An upload of a file the device has written whole and not uploaded yet.
-    replace: bool,
+    /// An upload of a file the device has written whole: the version it wrote.
+    replace: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Replica {
     files: BTreeMap<String, (Vec<u8>, FileState)>,
     online: bool,
-    /// Files this device has written whole and not uploaded since.
-    pending: BTreeSet<String>,
+    /// Files this device has written whole and not uploaded since, with their version.
+    pending: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -59,8 +59,12 @@ struct World {
     transfers: Vec<Transfer>,
     /// Number of the last conflict copy.
     copies: u64,
-    /// Files some device has written whole: one writer, the newer version wins.
-    whole: BTreeSet<String>,
+    /// Files some device has written whole, with the version the cloud holds (0 before
+    /// the first upload): one writer, the newer version wins, also if an older upload
+    /// arrives later.
+    whole: BTreeMap<String, u64>,
+    /// The last version handed out for a whole file.
+    versions: u64,
 }
 
 /// Whether `start` is the start of `bytes` and shorter.
@@ -97,12 +101,16 @@ impl World {
 
     fn upload(&mut self, transfer: &Transfer) {
         let snapshot = &transfer.snapshot;
-        if self.whole.contains(&transfer.path) {
-            // Only a version the device wrote itself goes up; any other copy is older.
-            if transfer.replace {
+        if let Some(&held) = self.whole.get(&transfer.path) {
+            // Only a version the device wrote itself goes up, and only over an older one;
+            // any other copy is older.
+            if let Some(version) = transfer.replace
+                && version > held
+            {
                 self.put(transfer.path.clone(), snapshot.clone());
+                self.whole.insert(transfer.path.clone(), version);
                 let replica = &mut self.devices[transfer.device];
-                if replica.files.get(&transfer.path).map(|(bytes, _)| bytes) == Some(snapshot) {
+                if replica.pending.get(&transfer.path) == Some(&version) {
                     replica.pending.remove(&transfer.path);
                 }
             }
@@ -127,9 +135,9 @@ impl World {
     fn download(&mut self, transfer: &mut Transfer, piece: usize) -> bool {
         let device = transfer.device;
         let path = transfer.path.clone();
-        if self.whole.contains(&path) {
+        if self.whole.contains_key(&path) {
             // A whole file comes whole, unless the device has a newer one of its own.
-            if !self.devices[device].pending.contains(&path) {
+            if !self.devices[device].pending.contains_key(&path) {
                 let bytes = if transfer.kind == Kind::Revert {
                     transfer.snapshot.clone()
                 } else {
@@ -201,7 +209,9 @@ impl World {
     }
 
     fn start(&mut self, device: usize, path: &str, kind: Kind, snapshot: Vec<u8>) {
-        let replace = kind == Kind::Upload && self.devices[device].pending.contains(path);
+        let replace = (kind == Kind::Upload)
+            .then(|| self.devices[device].pending.get(path).copied())
+            .flatten();
         self.transfers.push(Transfer {
             device,
             path: path.to_owned(),
@@ -214,7 +224,7 @@ impl World {
 
     /// Whether `path` on `device` is a whole file that holds nothing new for the cloud.
     fn stale(&self, device: usize, path: &str) -> bool {
-        self.whole.contains(path) && !self.devices[device].pending.contains(path)
+        self.whole.contains_key(path) && !self.devices[device].pending.contains_key(path)
     }
 
     /// Asks for the download of an evicted file.
@@ -255,7 +265,7 @@ impl SyncWorld {
                 Replica {
                     files: BTreeMap::new(),
                     online: true,
-                    pending: BTreeSet::new(),
+                    pending: BTreeMap::new(),
                 };
                 devices
             ],
@@ -353,14 +363,19 @@ impl SyncWorld {
         }
     }
 
-    /// Evicts a file of `device` that is the same as in the cloud, the `pick`-th of them.
+    /// Evicts a file of `device` that is the same as in the cloud, the `pick`-th of them. A
+    /// whole file the device wrote and has not uploaded stays, even with the same bytes:
+    /// a service evicts no file with a change of its own.
     pub(crate) fn evict(&self, device: usize, pick: usize) {
         let mut world = self.lock();
-        let candidates: Vec<String> = world.devices[device]
+        let replica = &world.devices[device];
+        let candidates: Vec<String> = replica
             .files
             .iter()
             .filter(|(path, (bytes, state))| {
-                *state == FileState::Local && world.cloud.get(*path) == Some(bytes)
+                *state == FileState::Local
+                    && world.cloud.get(*path) == Some(bytes)
+                    && !replica.pending.contains_key(*path)
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -417,8 +432,8 @@ impl SyncWorld {
                     let cloud = world.cloud.get(&path).cloned();
                     if state != FileState::Local {
                         world.request(device, &path);
-                    } else if world.whole.contains(&path) {
-                        if world.devices[device].pending.contains(&path) {
+                    } else if world.whole.contains_key(&path) {
+                        if world.devices[device].pending.contains_key(&path) {
                             world.start(device, &path, Kind::Upload, bytes);
                         } else if let Some(cloud) = cloud
                             && cloud != bytes
@@ -554,12 +569,14 @@ impl LibraryFiles for DeviceFiles {
     /// A new version of the device, the newer one wins in the cloud.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let mut world = self.world.lock();
-        world.whole.insert(path.to_owned());
+        world.whole.entry(path.to_owned()).or_insert(0);
+        world.versions += 1;
+        let version = world.versions;
         let replica = &mut world.devices[self.device];
         replica
             .files
             .insert(path.to_owned(), (data.to_vec(), FileState::Local));
-        replica.pending.insert(path.to_owned());
+        replica.pending.insert(path.to_owned(), version);
         Ok(())
     }
 
