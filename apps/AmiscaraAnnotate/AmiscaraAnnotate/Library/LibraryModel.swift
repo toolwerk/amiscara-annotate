@@ -168,7 +168,7 @@ final class LibraryModel: MarkupLibraries {
     /// Bibliotheken, deren Store sich nicht öffnen ließ, weil eine Datei noch in iCloud lag,
     /// mit der Zahl der Versuche in Folge: Das Nachsehen danach zeichnet immer neu, damit
     /// offene Dokumente es erneut versuchen, und wartet jedes Mal länger.
-    @ObservationIgnored private var openRetries: [String: Int] = [:]
+    @ObservationIgnored private(set) var openRetries: [String: Int] = [:]
     /// Bibliotheken mit laufendem Abgleich der Markierungen; je Bibliothek läuft höchstens einer.
     @ObservationIgnored private var markupRefreshing: Set<String> = []
     /// Was während eines laufenden Abgleichs gemeldet wurde; genau ein Abgleich holt es nach.
@@ -899,25 +899,28 @@ final class LibraryModel: MarkupLibraries {
         markupOpening[id] = (task, root)
         let result = await task.value
         if markupOpening[id]?.task == task { markupOpening[id] = nil }
+        // Nur wer geöffnet hat, zählt den Fehlschlag, nicht jeder, der darauf wartete.
+        if case .failure(.notDownloaded) = result { retryOpening(id) }
         keep(result, for: id, root: root)
         if let store = markupStores[id] { return store }
         return try result.get()
+    }
+
+    /// Lag `library.json` oder das eigene Log nicht auf dem Gerät, ist ihr Laden angestoßen.
+    /// Das Nachsehen hebt dann die Revision, und offene Dokumente versuchen es erneut, auch
+    /// wenn das System die Ankunft nicht meldet (#35). Die Wartezeit verdoppelt sich bis 30 s,
+    /// damit eine Datei, die offline nicht kommt, nicht alle 2 s jedes offene Dokument neu
+    /// laden lässt.
+    private func retryOpening(_ id: String) {
+        let tries = openRetries[id, default: 0]
+        openRetries[id] = tries + 1
+        scheduleFollowUp(id, after: min(followUp * (1 << min(tries, 5)), .seconds(30)))
     }
 
     /// Merkt einen geöffneten Store, solange es die Bibliothek gibt; ein umgezogener Ordner
     /// nimmt ihn mit. Ist die Bibliothek inzwischen entfernt, wartet er unter seinem Ordner
     /// (`root`), damit derselbe Ordner keinen zweiten bekommt.
     private func keep(_ result: Result<(any MarkupStore)?, MarkupFailure>, for id: String, root: URL) {
-        // Lag `library.json` oder das eigene Log nicht auf dem Gerät, ist ihr Laden angestoßen.
-        // Das Nachsehen hebt dann die Revision, und offene Dokumente versuchen es erneut, auch
-        // wenn das System die Ankunft nicht meldet (#35).
-        // Die Wartezeit verdoppelt sich bis 30 s, damit eine Datei, die offline nicht kommt,
-        // nicht alle 2 s jedes offene Dokument neu laden lässt.
-        if case .failure(.notDownloaded) = result {
-            let tries = openRetries[id, default: 0]
-            openRetries[id] = tries + 1
-            scheduleFollowUp(id, after: min(followUp * (1 << min(tries, 5)), .seconds(30)))
-        }
         guard case .success(let store?) = result else { return }
         guard let url = entry(id)?.url else {
             let path = Self.canonicalPath(root)

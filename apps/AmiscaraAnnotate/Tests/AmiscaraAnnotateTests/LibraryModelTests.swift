@@ -732,12 +732,16 @@ final class LibraryModelTests: XCTestCase {
             tick: nil, followUp: .milliseconds(50))
         let id = try await addedLibrary(model)
         let revision = model.markupRevision
+        // Zwei Dokumente warten auf dasselbe Öffnen: Es zählt als ein Fehlschlag.
+        let other = Task { try await model.markupStore(library: id, create: false) }
         do {
             _ = try await model.markupStore(library: id, create: false)
             XCTFail("Store trotz ausgelagerter Datei")
         } catch {
             XCTAssertEqual(error, .notDownloaded)
         }
+        _ = try? await other.value
+        XCTAssertEqual(model.openRetries[id], 1)
         await eventually("nachgesehen") { model.markupRevision == revision + 1 }
 
         // Scheitert es erneut und öffnet ein anderes Dokument den Store, bevor nachgesehen
