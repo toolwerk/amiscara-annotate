@@ -39,6 +39,7 @@ use crate::library::{FileError, LibraryFiles};
 use crate::session::{Document, Session};
 
 mod bookmarks;
+mod import;
 mod ink;
 mod list;
 mod shapes;
@@ -46,6 +47,7 @@ mod tags;
 mod undo;
 
 pub use bookmarks::{Bookmark, CreatedBookmark};
+pub use import::{PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
 pub use list::{

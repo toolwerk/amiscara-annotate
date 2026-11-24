@@ -1829,3 +1829,356 @@ fn bookmarks_are_set_renamed_listed_and_deleted() -> TestResult {
     assert!(!seen[0].own);
     Ok(())
 }
+
+/// `annots.pdf` of the engine tests (see the README there): 15 annotations, 10 of them
+/// with a counterpart in the app.
+fn annots_pdf() -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../annotate-engine/tests/fixtures/annots.pdf"),
+    )?)
+}
+
+/// A page of 300 x 200 pt with "Hallo Welt" and the annotation dictionaries `annots`, with
+/// `/AmiscaraDocID` `embedded` in the info dictionary if given.
+fn pdf_with_annots(annots: &[&str], embedded: Option<&str>) -> Vec<u8> {
+    let content = "BT /F1 20 Tf 20 150 Td (Hallo Welt) Tj ET";
+    let refs: Vec<String> = (0..annots.len())
+        .map(|i| format!("{} 0 R", 6 + i))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> /Annots [{}] >>",
+            refs.join(" ")
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    objects.extend(annots.iter().map(|annot| (*annot).to_owned()));
+    if let Some(embedded) = embedded {
+        objects.push(format!("<< /AmiscaraDocID ({embedded}) >>"));
+    }
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).into_bytes());
+    }
+    let info = embedded.map_or_else(String::new, |_| format!(" /Info {} 0 R", objects.len()));
+    let xref = pdf.len();
+    let size = objects.len() + 1;
+    pdf.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").into_bytes());
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").into_bytes());
+    }
+    pdf.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n")
+            .into_bytes(),
+    );
+    pdf
+}
+
+fn doc_of(handle: &DocumentHandle) -> Result<ObjectId, Box<dyn Error>> {
+    match handle.status() {
+        DocumentStatus::Document(doc) => Ok(doc),
+        other => Err(format!("no document: {other:?}").into()),
+    }
+}
+
+fn counts(import: &PdfImport) -> (u32, u32, u32, u32) {
+    (import.added, import.known, import.skipped, import.hidden)
+}
+
+#[test]
+fn annotations_of_the_pdf_are_taken_over_once() -> TestResult {
+    let fixture = Fixture::new()?;
+    let bytes = annots_pdf()?;
+    fs::write(fixture.root.join("Notizen.pdf"), &bytes)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Unknown);
+    let document = fixture.document("Notizen.pdf")?;
+
+    let first = markups.import_pdf(&handle, &document)?;
+    // Pop-up, stamp, hidden text box, link and the highlight without text stay out.
+    assert_eq!(counts(&first), (10, 0, 5, 10));
+    let doc = doc_of(&handle)?;
+
+    let shown = markups.markups(&handle, &document)?;
+    let of =
+        |kind: StyleKind| -> Vec<&Markup> { shown.iter().filter(|m| m.kind == kind).collect() };
+    assert_eq!(shown.len(), 10);
+    let highlight = of(StyleKind::Highlight)[0];
+    assert_eq!(highlight.quote, "Hallo");
+    assert_eq!(highlight.color, "#FF0000");
+    assert_eq!(highlight.opacity, 0.5);
+    assert_eq!(highlight.note.as_deref(), Some("Wichtig"));
+    assert_eq!(highlight.author.as_deref(), Some("Anna"));
+    assert_eq!(highlight.time, "2024-01-02T02:04:05Z");
+    assert!(highlight.own);
+
+    let note = of(StyleKind::Note)[0];
+    assert_eq!(note.note.as_deref(), Some("Eine Notiz"));
+    assert_eq!(note.color, "#0000FF");
+    assert_eq!(
+        note.geometry,
+        Some(ShapeGeometry::Point { x: 210.0, y: 40.0 })
+    );
+
+    let textbox = of(StyleKind::Textbox)[0];
+    assert_eq!(textbox.note.as_deref(), Some("Kasten"));
+    assert_eq!(
+        (textbox.color.as_str(), textbox.font_size),
+        ("#0000FF", Some(14.0))
+    );
+    assert_eq!(
+        textbox.geometry,
+        Some(ShapeGeometry::Rect {
+            left: 100.0,
+            top: 30.0,
+            right: 190.0,
+            bottom: 60.0
+        })
+    );
+
+    // Two rectangles with the same /NM: both, the line in the middle of /Rect.
+    let rects = of(StyleKind::Rect);
+    assert_eq!(rects.len(), 2);
+    assert_eq!(
+        (
+            rects[0].geometry,
+            rects[0].line_width,
+            rects[0].color.as_str()
+        ),
+        (
+            Some(ShapeGeometry::Rect {
+                left: 21.5,
+                top: 141.5,
+                right: 78.5,
+                bottom: 178.5
+            }),
+            Some(3.0),
+            "#00FF00"
+        )
+    );
+    assert_eq!(
+        (rects[1].line_width, rects[1].color.as_str()),
+        (Some(4.0), "#0000FF")
+    );
+    assert_eq!(of(StyleKind::Ellipse).len(), 1);
+    let line = of(StyleKind::Line)[0];
+    assert_eq!(
+        (line.geometry, line.line_width),
+        (
+            Some(ShapeGeometry::Line {
+                x1: 200.0,
+                y1: 180.0,
+                x2: 280.0,
+                y2: 120.0
+            }),
+            Some(PDF_LINE_WIDTH)
+        )
+    );
+
+    // Ink, the polygon closed and the polyline, each as one stroke of a pen.
+    let mut ink: Vec<(usize, f32)> = of(StyleKind::Ink)
+        .iter()
+        .map(|m| {
+            let strokes = m.ink.as_deref().unwrap_or_default();
+            (strokes[0].points.len(), strokes[0].width)
+        })
+        .collect();
+    ink.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert_eq!(ink, [(3, 1.0), (3, 2.0), (4, 1.0)]);
+    let pen = of(StyleKind::Ink)
+        .into_iter()
+        .find(|m| m.ink.as_deref().is_some_and(|s| s[0].width == 2.0))
+        .ok_or("no ink")?;
+    let points: Vec<(f32, f32)> = pen.ink.as_deref().unwrap_or_default()[0]
+        .points
+        .iter()
+        .map(|p| (p.x, p.y))
+        .collect();
+    assert_eq!(points, [(30.0, 100.0), (40.0, 90.0), (50.0, 100.0)]);
+    assert_eq!(pen.tool, Some(InkTool::Pen));
+
+    // Origin and key in the PDF; the two rectangles have computed keys.
+    let mut names = Vec::new();
+    for state in markups.store.annotations(doc)? {
+        let annotation = state.annotation().ok_or("no annotation")?;
+        let pdf = annotation.pdf.ok_or("no aa:pdf")?;
+        assert_eq!(pdf.origin, PdfOrigin::Pdf);
+        assert_eq!(annotation.id, ObjectId::of_pdf_annotation(doc, &pdf.nm));
+        names.push(pdf.nm);
+    }
+    assert!(names.contains(&"hl-1".to_owned()));
+    assert_eq!(names.iter().filter(|nm| nm.starts_with("pdf-")).count(), 9);
+
+    // The file stays as it was; a second reading brings nothing new.
+    assert_eq!(fs::read(fixture.root.join("Notizen.pdf"))?, bytes);
+    let again = markups.import_pdf(&handle, &document)?;
+    assert_eq!(counts(&again), (0, 10, 5, 10));
+    let reopened = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &reopened)?),
+        (0, 10, 5, 10)
+    );
+    assert_eq!(markups.markups(&handle, &reopened)?.len(), 10);
+    assert_eq!(fs::read(fixture.root.join("Notizen.pdf"))?, bytes);
+    Ok(())
+}
+
+#[test]
+fn deleted_annotations_of_the_pdf_do_not_come_back() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("Notizen.pdf"), annots_pdf()?)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    markups.import_pdf(&handle, &document)?;
+    let doc = doc_of(&handle)?;
+    let shown = markups.markups(&handle, &document)?;
+    let id_of = |kind: StyleKind| {
+        shown
+            .iter()
+            .find(|m| m.kind == kind)
+            .map(|m| m.id)
+            .ok_or("missing kind")
+    };
+    markups.delete(id_of(StyleKind::Highlight)?)?;
+    let note = id_of(StyleKind::Note)?;
+    markups.delete(note)?;
+    markups
+        .store
+        .purge(ObjectType::Annotation, note, Some(doc))?;
+
+    let reopened = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &reopened)?),
+        (0, 10, 5, 10)
+    );
+    assert_eq!(markups.markups(&handle, &reopened)?.len(), 8);
+
+    // Another device finds the same objects.
+    let other = fixture.device("b")?;
+    let second = library(fixture.open(&other, "b-cache", false)?)?;
+    let theirs = second.identify(&fixture.session, "Notizen.pdf")?;
+    assert_eq!(theirs.status(), DocumentStatus::Document(doc));
+    let opened = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&second.import_pdf(&theirs, &opened)?),
+        (0, 10, 5, 10)
+    );
+    assert_eq!(second.markups(&theirs, &opened)?.len(), 8);
+    Ok(())
+}
+
+#[test]
+fn a_copy_reads_no_annotations_of_the_pdf() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("Notizen.pdf"), annots_pdf()?)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    markups.import_pdf(&handle, &fixture.document("Notizen.pdf")?)?;
+    fs::copy(
+        fixture.root.join("Notizen.pdf"),
+        fixture.root.join("Kopie.pdf"),
+    )?;
+    let copy = markups.identify(&fixture.session, "Kopie.pdf")?;
+    assert!(matches!(copy.status(), DocumentStatus::Copy { .. }));
+    let before = fixture.sizes();
+    let import = markups.import_pdf(&copy, &fixture.document("Kopie.pdf")?)?;
+    assert_eq!(import, PdfImport::default());
+    assert_eq!(fixture.sizes(), before, "nothing written");
+    Ok(())
+}
+
+#[test]
+fn a_file_without_anything_to_take_over_stays_unknown() -> TestResult {
+    let fixture = Fixture::new()?;
+    let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [20 20 80 60] >>";
+    let empty_note = "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] >>";
+    fs::write(
+        fixture.root.join("Stempel.pdf"),
+        pdf_with_annots(&[stamp, empty_note], None),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let before = fixture.sizes();
+    let handle = markups.identify(&fixture.session, "Stempel.pdf")?;
+    let import = markups.import_pdf(&handle, &fixture.document("Stempel.pdf")?)?;
+    assert_eq!(counts(&import), (0, 0, 2, 0));
+    assert_eq!(handle.status(), DocumentStatus::Unknown);
+    assert_eq!(fixture.sizes(), before, "nothing written");
+    Ok(())
+}
+
+#[test]
+fn own_annotations_written_into_the_file_stay_out() -> TestResult {
+    let fixture = Fixture::new()?;
+    let foreign = "<< /Type /Annot /Subtype /Square /NM (aa-0123456789ab) /Rect [20 20 80 60] >>";
+    fs::write(
+        fixture.root.join("Notizen.pdf"),
+        pdf_with_annots(&[foreign], None),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    // From another library: taken over like any other.
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &fixture.document("Notizen.pdf")?)?),
+        (1, 0, 0, 1)
+    );
+    let doc = doc_of(&handle)?;
+    // The file of this document with an annotation the app wrote into it.
+    let own = "<< /Type /Annot /Subtype /Square /NM (aa-ba9876543210) /Rect [100 20 160 60] >>";
+    fs::write(
+        fixture.root.join("Notizen.pdf"),
+        pdf_with_annots(&[foreign, own], Some(&doc.to_string())),
+    )?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
+    let document = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &document)?),
+        (0, 2, 0, 2)
+    );
+    // An annotation of the app found by its key, not by the embedded id.
+    let created = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        ShapeGeometry::Rect {
+            left: 10.0,
+            top: 10.0,
+            right: 50.0,
+            bottom: 50.0,
+        },
+        "#30D158",
+        None,
+        None,
+    )?;
+    let nm = pdf_nm(created.markup.id);
+    let written = format!("<< /Type /Annot /Subtype /Square /NM ({nm}) /Rect [10 150 50 190] >>");
+    fs::write(
+        fixture.root.join("Notizen.pdf"),
+        pdf_with_annots(&[foreign, own, &written], Some(&doc.to_string())),
+    )?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &document)?),
+        (0, 3, 0, 3)
+    );
+    assert_eq!(markups.markups(&handle, &document)?.len(), 2);
+    Ok(())
+}

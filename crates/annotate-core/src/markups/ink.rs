@@ -136,7 +136,7 @@ fn tip(size: f32) -> f64 {
 
 /// `stroke` as stored on a page with `frame`: kept on the page, in 1/100 PDF point, with
 /// the tilt if `tilt`.
-fn encode(stroke: &InkStroke, frame: &PageFrame, tilt: bool) -> StoredStroke {
+pub(super) fn encode(stroke: &InkStroke, frame: &PageFrame, tilt: bool) -> StoredStroke {
     let (width, height) = display_size(frame).unwrap_or((f32::MAX, f32::MAX));
     let keep = |value: f32, max: f32| {
         if value.is_nan() {
