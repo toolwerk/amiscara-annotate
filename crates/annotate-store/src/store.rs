@@ -91,6 +91,12 @@ impl LibraryStore {
         Ok(store)
     }
 
+    /// Whether opening this store created `library.json` ([`LogStore::created_library`]).
+    #[must_use]
+    pub fn created_library(&self) -> bool {
+        self.log.created_library()
+    }
+
     /// The device id this store writes under.
     ///
     /// # Errors

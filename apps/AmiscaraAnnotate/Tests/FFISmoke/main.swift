@@ -197,6 +197,15 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         writes[path, default: 0] += 1
     }
 
+    func createNew(path: String, data: Data) throws -> Bool {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        guard contents[path] == nil else { return false }
+        contents[path] = data
+        writes[path, default: 0] += 1
+        return true
+    }
+
     func startDownload(path: String) throws {
         guardLock.lock()
         defer { guardLock.unlock() }
@@ -490,6 +499,14 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    func createNew(path: String, data: Data) throws -> Bool {
+        do throws(LibraryWriteError) {
+            return try LibraryFileWriter.createNew(url: url(path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
     func startDownload(path: String) throws {}
 }
 
@@ -514,6 +531,13 @@ do {
     }
     guard let library = try annotator.openLibrary(files: files, cacheDir: cache, create: true, colors: colors)
     else { fail("Bibliothek nicht angelegt") }
+    // Exklusiv angelegt (#157): genau eine Zeile in library.json, auch nach erneutem Öffnen.
+    _ = try annotator.openLibrary(files: files, cacheDir: cache + "-2", create: true, colors: colors)
+    let kennung = try String(
+        contentsOf: root.appendingPathComponent("Amiscara Annotate/library.json"), encoding: .utf8)
+    guard kennung.split(separator: "\n").count == 1, kennung.hasSuffix("\n") else {
+        fail("library.json: \(kennung)")
+    }
     guard try library.colors() == colors else { fail("Farben \(try library.colors())") }
     let handle = try library.identify(session: session, path: "Skript.pdf")
     guard handle.status() == .unknown else { fail("Zustand \(handle.status())") }

@@ -485,6 +485,18 @@ impl LibraryFiles for DeviceFiles {
         Ok(())
     }
 
+    /// Looks only at the copy of the device: what lies in the cloud and has not come down
+    /// yet does not count, as with a real sync service.
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        let mut world = self.world.lock();
+        let files = &mut world.devices[self.device].files;
+        if files.contains_key(path) {
+            return Ok(false);
+        }
+        files.insert(path.to_owned(), (data.to_vec(), FileState::Local));
+        Ok(true)
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         self.world.lock().request(self.device, path);
         Ok(())

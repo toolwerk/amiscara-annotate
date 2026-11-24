@@ -206,6 +206,63 @@ fn only_the_creating_device_writes_the_colors() -> TestResult {
 }
 
 #[test]
+fn the_colors_follow_the_library_json_the_sync_service_kept() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    assert_eq!(first.colors()?, defaults());
+
+    // Another device created the library on its own before the two synced.
+    let elsewhere = fixture.dir.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere)?;
+    let b = fixture.device("b")?;
+    let mut other = defaults();
+    other[0].meaning = Some("Anders".into());
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&elsewhere));
+    let second = library(b.open_library(files, &fixture.dir.0.join("b-cache"), true, &other)?)?;
+    drop(second);
+    let foreign = read_library_id(&FsFiles::new(&elsewhere))?.ok_or("no id")?;
+
+    // The sync service keeps the library.json of the other device, the own one becomes a
+    // conflict copy, and the logs of the other device arrive.
+    let companion = fixture.root.join("Amiscara Annotate");
+    fs::rename(
+        companion.join("library.json"),
+        companion.join("library (Konflikt).json"),
+    )?;
+    fs::copy(
+        elsewhere.join("Amiscara Annotate/library.json"),
+        companion.join("library.json"),
+    )?;
+    let log = format!("log/{}", b.device());
+    fs::create_dir_all(companion.join(&log))?;
+    for entry in fs::read_dir(elsewhere.join("Amiscara Annotate").join(&log))? {
+        let entry = entry?;
+        fs::copy(entry.path(), companion.join(&log).join(entry.file_name()))?;
+    }
+    first.refresh()?;
+
+    // The running app follows the kept library.json at once, for reading and writing.
+    assert_eq!(first.colors()?, other);
+    let mut changed = other.clone();
+    changed[2].meaning = Some("Prüfung".into());
+    first.set_colors(&changed)?;
+    assert_eq!(first.colors()?, changed);
+    let settings: Vec<String> = fixture
+        .logs_of(a.device())
+        .lines()
+        .filter(|line| line.contains("\"t\":\"library\""))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(settings.len(), 2, "{settings:?}");
+    assert!(
+        settings[1].contains(&format!("urn:uuid:{foreign}")),
+        "{settings:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn create_change_and_delete_a_markup() -> TestResult {
     let fixture = Fixture::new()?;
     let device = fixture.device("a")?;

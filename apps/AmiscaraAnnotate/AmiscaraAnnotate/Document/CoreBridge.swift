@@ -651,6 +651,17 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    /// Legt eine Datei nur an, wenn dort noch nichts liegt (nur für die Markierungen,
+    /// `writes`): so bekommt eine Bibliothek genau eine `library.json` (#157).
+    func createNew(path: String, data: Data) throws -> Bool {
+        guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        do throws(LibraryWriteError) {
+            return try LibraryFileWriter.createNew(url: url(of: path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
     /// Stößt das Laden einer ausgelagerten Datei aus iCloud an (nur für die Markierungen);
     /// der Index lädt nichts.
     func startDownload(path: String) throws {

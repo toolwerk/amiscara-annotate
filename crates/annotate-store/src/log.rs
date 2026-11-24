@@ -369,13 +369,16 @@ pub struct LogStore {
     identity: Arc<DeviceIdentity>,
     clock: Arc<dyn WallClock>,
     state: Mutex<State>,
+    /// Whether opening created `library.json` ([`Self::created_library`]).
+    created_library: bool,
 }
 
 impl LogStore {
     /// Opens the own logs in the library behind `files`.
     ///
     /// Creates `library.json` and `LIESMICH.txt` if the library has no `library.json` yet
-    /// and writes the device entry if it is missing, then reads the newest own log file to
+    /// ([`create_library_files`]: exclusively, a store that loses takes over the id that is
+    /// there) and writes the device entry if it is missing, then reads the newest own log file to
     /// continue `seq` and the clock. A file that stops in the middle of a line gets a line
     /// end. Valid lines with a gap, a doubled number or the time of another device mean
     /// that another device writes under this id: the store takes a new id at once. So it
@@ -393,7 +396,7 @@ impl LogStore {
     ) -> Result<Self, StoreError> {
         let now = clock.now_ms();
         let device = identity.id();
-        create_library_files(&*files)?;
+        let created_library = create_library_files(&*files)?;
         write_device_entry(&*files, device, now)?;
         let state = match scan_own(&*files, device, now)? {
             // The own lines lie more than 24 hours ahead: the clock was set ahead when they
@@ -433,7 +436,16 @@ impl LogStore {
             identity,
             clock,
             state: Mutex::new(state),
+            created_library,
         })
+    }
+
+    /// Whether opening this store created `library.json`, so the library is new and this
+    /// device gave it its id. `false` if the file was there, evicted or not, or another
+    /// creator was faster (#157).
+    #[must_use]
+    pub fn created_library(&self) -> bool {
+        self.created_library
     }
 
     /// The device id this store writes under.

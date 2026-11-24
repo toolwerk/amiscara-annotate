@@ -131,14 +131,26 @@ fn the_device_entry_is_written_once() {
 #[test]
 fn opening_creates_the_library_files_once() {
     let setup = Setup::new("library");
-    setup.open();
+    assert!(setup.open().created_library());
     let library = setup.files.content(crate::LIBRARY_FILE);
     assert!(library.starts_with("{\"v\":1,\"id\":\""), "{library}");
     assert!(setup.files.exists(crate::README_FILE));
-    let appends = setup.files.with(|fake| fake.appends);
-    setup.open();
-    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+    let writes = setup.files.with(|fake| (fake.appends, fake.creates));
+    assert!(!setup.open().created_library());
+    assert_eq!(
+        setup.files.with(|fake| (fake.appends, fake.creates)),
+        writes
+    );
     assert_eq!(setup.files.content(crate::LIBRARY_FILE), library);
+}
+
+#[test]
+fn a_store_on_a_library_of_another_device_has_not_created_it() {
+    let setup = Setup::new("library-foreign");
+    let foreign = "{\"v\":1,\"id\":\"01937b00-0000-7000-8000-00000000000a\"}\n";
+    setup.files.put(crate::LIBRARY_FILE, foreign.as_bytes());
+    assert!(!setup.open().created_library());
+    assert_eq!(setup.files.content(crate::LIBRARY_FILE), foreign);
 }
 
 #[test]

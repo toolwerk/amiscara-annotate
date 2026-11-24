@@ -211,8 +211,9 @@ impl Annotator {
     ///
     /// Without `library.json` the library has no companion data yet: then `None` unless
     /// `create` is set, and nothing is written. With `create` the store creates the
-    /// companion folder, and this device writes `colors` as the settings of the library
-    /// once (data concept, section 3); a device that finds `library.json` writes none.
+    /// companion folder, and the device whose store created `library.json` writes
+    /// `colors` as the settings of the library once (data concept, section 3); a device
+    /// that finds `library.json`, or loses the creation to another one, writes none (#157).
     ///
     /// # Errors
     ///
@@ -240,20 +241,17 @@ impl Annotator {
             Arc::clone(&self.clock),
             cache_dir,
         )?;
-        let library = read_library_id(&*files)
-            .ok()
-            .flatten()
-            .and_then(|id| format!("urn:uuid:{id}").parse::<ObjectId>().ok());
+        let library = library_object(&*files);
         let markups = LibraryMarkups {
             store,
             files,
             identity: Arc::clone(&self.identity),
             clock: Arc::clone(&self.clock),
-            library,
+            opened_library: library,
             defaults: colors.to_vec(),
             registering: Mutex::new(()),
         };
-        if !existed
+        if markups.store.created_library()
             && let Some(id) = library
             && markups.store.object(&ObjectType::Library, id)?.is_none()
         {
@@ -409,13 +407,23 @@ pub struct LibraryMarkups {
     files: Arc<dyn LibraryFiles>,
     identity: Arc<DeviceIdentity>,
     clock: Arc<dyn WallClock>,
-    /// Id of the settings object, from `library.json`.
-    library: Option<ObjectId>,
+    /// Id of the settings object, from `library.json` as it was at opening; see
+    /// [`Self::library_id`].
+    opened_library: Option<ObjectId>,
     /// Colors when the library has none stored.
     defaults: Vec<ColorMeaning>,
     /// Held while a file becomes a document, so two handles of the same file (two halves
     /// of a window) register it once.
     registering: Mutex<()>,
+}
+
+/// Id of the settings object of the library: the id in `library.json` as a URN. `None` if
+/// the file cannot be read or holds no id.
+fn library_object(files: &dyn LibraryFiles) -> Option<ObjectId> {
+    read_library_id(files)
+        .ok()
+        .flatten()
+        .and_then(|id| format!("urn:uuid:{id}").parse::<ObjectId>().ok())
 }
 
 fn new_id() -> ObjectId {
@@ -973,6 +981,14 @@ impl LibraryMarkups {
         })
     }
 
+    /// Id of the settings object, read from `library.json` anew on every call: if two
+    /// devices created the library before they synced, the sync service keeps one
+    /// `library.json`, and a running app follows it at once (#157). The id from opening if
+    /// the file cannot be read now (evicted, half, gone).
+    fn library_id(&self) -> Option<ObjectId> {
+        library_object(&*self.files).or(self.opened_library)
+    }
+
     /// The colors of the library with their meanings; the colors passed at opening if the
     /// library has none stored.
     ///
@@ -980,7 +996,7 @@ impl LibraryMarkups {
     ///
     /// [`MarkupError::Store`] if the local state fails.
     pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
-        let Some(id) = self.library else {
+        let Some(id) = self.library_id() else {
             return Ok(self.defaults.clone());
         };
         let stored = self
@@ -1001,7 +1017,7 @@ impl LibraryMarkups {
     /// [`MarkupError::NoLibraryId`] without a readable `library.json`,
     /// [`MarkupError::Store`] if writing fails.
     pub fn set_colors(&self, colors: &[ColorMeaning]) -> Result<Written, MarkupError> {
-        let id = self.library.ok_or(MarkupError::NoLibraryId)?;
+        let id = self.library_id().ok_or(MarkupError::NoLibraryId)?;
         let before = self.identity.id();
         if let Some(state) = self.store.object(&ObjectType::Library, id)? {
             // Fields of a newer version in a color stay with that color, also when the

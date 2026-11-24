@@ -89,6 +89,8 @@ pub(crate) struct FakeState {
     pub(crate) downloads: Vec<String>,
     /// Number of `append` calls, failed ones included.
     pub(crate) appends: usize,
+    /// Number of `create_new` calls that created a file, failed ones included.
+    pub(crate) creates: usize,
     /// Number of `list` calls: the store lists only the folder of the logs (#35).
     pub(crate) lists: usize,
 }
@@ -224,6 +226,27 @@ impl LibraryFiles for FakeFiles {
             match fault {
                 Some(fault) => Err(fault.error),
                 None => Ok(()),
+            }
+        })
+    }
+
+    /// A file in any state counts as there. Otherwise it is created like a new file in
+    /// `append`, faults included.
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.with(|fake| {
+            if fake.files.contains_key(path) {
+                return Ok(false);
+            }
+            fake.creates += 1;
+            let fault = fake.faults.pop_front();
+            let keep = fault
+                .as_ref()
+                .map_or(data.len(), |f| f.keep.min(data.len()));
+            fake.files
+                .insert(path.to_owned(), (data[..keep].to_vec(), FileState::Local));
+            match fault {
+                Some(fault) => Err(fault.error),
+                None => Ok(true),
             }
         })
     }

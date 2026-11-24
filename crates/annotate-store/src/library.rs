@@ -66,25 +66,36 @@ pub fn read_library_id(files: &dyn LibraryFiles) -> Result<Option<String>, FileE
 /// Creates `LIESMICH.txt` and `library.json` with a new id (UUIDv7), unless `library.json`
 /// is there, evicted or not. Then nothing is written, whatever it holds.
 ///
-/// `LIESMICH.txt` comes first, so `library.json` marks a library that is complete. A
-/// creation that broke off between the two only adds `library.json` on the next call.
-/// `library.json` is one line, `{"v":1,"id":"<uuid>"}`; should a second device append its
-/// own in the moment between checking and writing, the first line stays the valid one.
+/// Both files are created with [`LibraryFiles::create_new`], never appended to (#157). Of
+/// two creators on one device, or a `library.json` of another device that arrives between
+/// the check and the write, exactly one file wins: `library.json` keeps one line and one
+/// id, and the creator that lost takes over the id that is there. `LIESMICH.txt` comes
+/// first, so `library.json` of a single creator marks a library that is complete; of two
+/// creators at once, the one that lost `LIESMICH.txt` may create `library.json` while the
+/// other still writes it. A creation that broke off
+/// between the two only adds `library.json` on the next call. `library.json` is one line,
+/// `{"v":1,"id":"<uuid>"}`; only the first line counts, should a file ever hold more.
+///
+/// Across devices no sync service creates exclusively: two devices that create the library
+/// before the service has brought the other one's file both write one. Then the
+/// `library.json` the service keeps is valid, the other one stays as a conflict copy that
+/// is never read (`docs/store.md`, section "Grenzen").
+///
+/// Returns whether this call created `library.json`.
 ///
 /// # Errors
 ///
 /// The error of the file access; reading `library.json` failed or writing did.
-pub fn create_library_files(files: &dyn LibraryFiles) -> Result<(), FileError> {
+pub fn create_library_files(files: &dyn LibraryFiles) -> Result<bool, FileError> {
     if exists(files, LIBRARY_FILE)? {
-        return Ok(());
+        return Ok(false);
     }
-    if !exists(files, README_FILE)? {
-        files.append(README_FILE, README.as_bytes())?;
-    }
+    // Another creator may have written the explanation already: that is no error.
+    files.create_new(README_FILE, README.as_bytes())?;
     let id = Uuid::now_v7();
     let mut json = serde_json::json!({ "v": LIBRARY_FORMAT, "id": id.to_string() }).to_string();
     json.push('\n');
-    files.append(LIBRARY_FILE, json.as_bytes())
+    files.create_new(LIBRARY_FILE, json.as_bytes())
 }
 
 #[cfg(test)]
@@ -95,8 +106,9 @@ mod tests {
     use crate::files::FileState;
     use crate::testing::FakeFiles;
 
-    fn appends(files: &FakeFiles) -> usize {
-        files.with(|fake| fake.appends)
+    /// Files written: `create_new` calls that created a file, and appends.
+    fn writes(files: &FakeFiles) -> usize {
+        files.with(|fake| fake.creates + fake.appends)
     }
 
     /// Id of the `library.json` in `files`, checked against the format.
@@ -116,14 +128,15 @@ mod tests {
     #[test]
     fn a_new_library_gets_both_files_once() {
         let files = FakeFiles::default();
-        create_library_files(&files).expect("create");
+        assert_eq!(create_library_files(&files), Ok(true));
         let id = library_id(&files);
         assert_eq!(files.content(README_FILE), README);
         assert!(!README.contains('\u{2014}'));
-        assert_eq!(appends(&files), 2);
+        // Both files are created, never appended to.
+        assert_eq!(files.with(|fake| (fake.creates, fake.appends)), (2, 0));
 
-        create_library_files(&files).expect("again");
-        assert_eq!(appends(&files), 2);
+        assert_eq!(create_library_files(&files), Ok(false));
+        assert_eq!(writes(&files), 2);
         assert_eq!(library_id(&files), id);
     }
 
@@ -137,11 +150,11 @@ mod tests {
         ] {
             let files = FakeFiles::default();
             files.put(LIBRARY_FILE, content.as_bytes());
-            create_library_files(&files).expect("create");
+            assert_eq!(create_library_files(&files), Ok(false));
             assert_eq!(files.content(LIBRARY_FILE), content);
             // The explanation belongs to the creation, which happened elsewhere.
             assert!(!files.exists(README_FILE));
-            assert_eq!(appends(&files), 0);
+            assert_eq!(writes(&files), 0);
         }
     }
 
@@ -150,8 +163,8 @@ mod tests {
         let files = FakeFiles::default();
         files.put(LIBRARY_FILE, b"{}\n");
         files.set_state(LIBRARY_FILE, FileState::NotDownloaded);
-        create_library_files(&files).expect("create");
-        assert_eq!(appends(&files), 0);
+        assert_eq!(create_library_files(&files), Ok(false));
+        assert_eq!(writes(&files), 0);
         assert!(files.with(|fake| fake.downloads.is_empty()));
     }
 
@@ -161,16 +174,16 @@ mod tests {
         // one's files: each writes its own, the service keeps one as `library.json`.
         let ipad = FakeFiles::default();
         let mac = FakeFiles::default();
-        create_library_files(&ipad).expect("ipad");
-        create_library_files(&mac).expect("mac");
+        assert_eq!(create_library_files(&ipad), Ok(true));
+        assert_eq!(create_library_files(&mac), Ok(true));
         let kept = ipad.content(LIBRARY_FILE);
         assert_ne!(library_id(&ipad), library_id(&mac));
 
         // The Mac gets the file of the iPad and opens the library again.
         mac.put(LIBRARY_FILE, kept.as_bytes());
-        let before = appends(&mac);
-        create_library_files(&mac).expect("mac again");
-        assert_eq!(appends(&mac), before);
+        let before = writes(&mac);
+        assert_eq!(create_library_files(&mac), Ok(false));
+        assert_eq!(writes(&mac), before);
         assert_eq!(mac.content(LIBRARY_FILE), kept);
     }
 
@@ -198,33 +211,90 @@ mod tests {
             self.inner.append(path, data)
         }
 
+        fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+            self.inner.create_new(path, data)
+        }
+
         fn start_download(&self, path: &str) -> Result<(), FileError> {
             self.inner.start_download(path)
         }
     }
 
     #[test]
-    fn a_library_json_arriving_between_check_and_write_keeps_its_first_line() {
+    fn a_library_json_arriving_between_check_and_write_is_taken_over() {
         let foreign = "{\"v\":1,\"id\":\"01937b00-0000-7000-8000-00000000000a\"}\n";
         let files = ArrivesLate {
             inner: FakeFiles::default(),
             foreign,
         };
-        create_library_files(&files).expect("create");
-        let content = files.inner.content(LIBRARY_FILE);
-        // The store appends, it never truncates: the line of the other device stays first.
-        assert!(content.starts_with(foreign), "{content}");
-        assert_eq!(content.lines().count(), 2);
+        assert_eq!(create_library_files(&files), Ok(false));
+        // The line of the other device stays the only one, its id is the id of the library.
+        assert_eq!(files.inner.content(LIBRARY_FILE), foreign);
+        assert_eq!(
+            read_library_id(&files),
+            Ok(Some("01937b00-0000-7000-8000-00000000000a".to_owned()))
+        );
+        assert_eq!(files.inner.with(|fake| fake.appends), 0);
+    }
+
+    #[test]
+    fn two_creators_at_once_get_one_id() {
+        use std::sync::Barrier;
+
+        use crate::fs::FsFiles;
+        use crate::testing::Folder;
+
+        for round in 0..100 {
+            let folder = Folder::new(&format!("library-race-{round}"));
+            let files = FsFiles::new(folder.path());
+            let start = Barrier::new(2);
+            // Each creator: whether it created `library.json`, and the id it reads then. The
+            // one that lost may read before the other has written its line (the file is
+            // created empty first), then it sees no id yet, never another one.
+            let runs: Vec<(bool, Option<String>)> = std::thread::scope(|scope| {
+                let runs: Vec<_> = (0..2)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            let created = create_library_files(&files).expect("create");
+                            (created, read_library_id(&files).expect("id"))
+                        })
+                    })
+                    .collect();
+                runs.into_iter()
+                    .map(|run| run.join().expect("thread"))
+                    .collect()
+            });
+            assert_eq!(
+                runs.iter().filter(|(created, _)| *created).count(),
+                1,
+                "round {round}: {runs:?}"
+            );
+            let content =
+                String::from_utf8(files.read_from(LIBRARY_FILE, 0).expect("read")).expect("utf-8");
+            assert_eq!(content.lines().count(), 1, "round {round}: {content}");
+            assert_eq!(
+                files.read_from(README_FILE, 0).expect("readme"),
+                README.as_bytes()
+            );
+            let id = read_library_id(&files).expect("id");
+            assert!(id.is_some());
+            assert!(
+                runs.iter()
+                    .all(|(created, read)| *read == id || (!created && read.is_none())),
+                "round {round}: {runs:?}"
+            );
+        }
     }
 
     #[test]
     fn a_creation_that_broke_off_adds_only_library_json() {
         let files = FakeFiles::default();
         files.put(README_FILE, b"alt");
-        create_library_files(&files).expect("create");
+        assert_eq!(create_library_files(&files), Ok(true));
         assert_eq!(files.content(README_FILE), "alt");
         library_id(&files);
-        assert_eq!(appends(&files), 1);
+        assert_eq!(writes(&files), 1);
     }
 
     #[test]
@@ -279,6 +349,6 @@ mod tests {
             create_library_files(&files),
             Err(FileError::Io("gesperrt".into()))
         );
-        assert_eq!(appends(&files), 0);
+        assert_eq!(writes(&files), 0);
     }
 }
