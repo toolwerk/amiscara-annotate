@@ -1,8 +1,9 @@
 //! Random test of reading the logs of other devices (#33): logs of up to three devices,
 //! changed the way sync services and crashes change them (cut off, a byte flipped, a line
-//! end put in, a line doubled, bytes taken out, a conflict copy), read in passes with the
-//! clock going on by up to 72 hours. Reading must never panic or fail, positions stay
-//! behind a line end, and a state built again at the end equals the one read in passes.
+//! end put in, a line doubled, bytes taken out, a conflict copy, the end held back and
+//! brought in pieces between the passes), read in passes with the clock going on by up to
+//! 72 hours. Reading must never panic or fail, positions stay behind a line end, and a
+//! state built again at the end equals the one read in passes.
 //!
 //! 256 cases per run; `PROPTEST_CASES` sets more.
 
@@ -35,12 +36,45 @@ struct Step {
 
 #[derive(Debug, Clone)]
 enum Mutation {
-    Cut { file: usize, at: usize },
-    Flip { file: usize, at: usize, bit: u8 },
-    LineEnd { file: usize, at: usize },
-    Double { file: usize, line: usize },
-    TakeOut { file: usize, at: usize, len: usize },
-    Copy { file: usize },
+    Cut {
+        file: usize,
+        at: usize,
+    },
+    Flip {
+        file: usize,
+        at: usize,
+        bit: u8,
+    },
+    LineEnd {
+        file: usize,
+        at: usize,
+    },
+    Double {
+        file: usize,
+        line: usize,
+    },
+    TakeOut {
+        file: usize,
+        at: usize,
+        len: usize,
+    },
+    Copy {
+        file: usize,
+    },
+    /// The end of the file from `at` comes only later, in pieces ([`Pass::bring`]).
+    Hold {
+        file: usize,
+        at: usize,
+    },
+}
+
+/// One pass over the logs.
+#[derive(Debug, Clone)]
+struct Pass {
+    /// Milliseconds the clock goes on before it.
+    later: u64,
+    /// Bytes of each held back end that arrive before it.
+    bring: usize,
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -73,14 +107,22 @@ fn mutations() -> impl Strategy<Value = Vec<Mutation>> {
             }),
             (file.clone(), at.clone()).prop_map(|(file, at)| Mutation::LineEnd { file, at }),
             (file.clone(), 0..24_usize).prop_map(|(file, line)| Mutation::Double { file, line }),
-            (file.clone(), at, 1..64_usize).prop_map(|(file, at, len)| Mutation::TakeOut {
+            (file.clone(), at.clone(), 1..64_usize).prop_map(|(file, at, len)| Mutation::TakeOut {
                 file,
                 at,
                 len
             }),
-            file.prop_map(|file| Mutation::Copy { file }),
+            file.clone().prop_map(|file| Mutation::Copy { file }),
+            (file, at).prop_map(|(file, at)| Mutation::Hold { file, at }),
         ],
         0..4,
+    )
+}
+
+fn passes() -> impl Strategy<Value = Vec<Pass>> {
+    vec(
+        (0..=24 * HOUR, 0..200_usize).prop_map(|(later, bring)| Pass { later, bring }),
+        1..4,
     )
 }
 
@@ -104,8 +146,9 @@ fn change_of(step: &Step) -> Change {
     }
 }
 
-/// The logs of the steps, changed by the mutations.
-fn library(steps: &[Step], mutations: &[Mutation]) -> FakeFiles {
+/// The logs of the steps, changed by the mutations, and the ends held back.
+fn library(steps: &[Step], mutations: &[Mutation]) -> (FakeFiles, Vec<(String, Vec<u8>)>) {
+    let mut held = Vec::new();
     let files = FakeFiles::default();
     let mut writers: Vec<Writer> = (1..=3).map(Writer::new).collect();
     for step in steps {
@@ -119,6 +162,17 @@ fn library(steps: &[Step], mutations: &[Mutation]) -> FakeFiles {
     for mutation in mutations {
         let paths = files.paths(LOG_FOLDER);
         let pick = |file: usize| paths[file % paths.len()].clone();
+        if let Mutation::Hold { file, at } = mutation {
+            let path = pick(*file);
+            let tail = files.with(|fake| {
+                fake.files.get_mut(&path).map(|(bytes, _)| {
+                    let at = at % (bytes.len() + 1);
+                    bytes.split_off(at)
+                })
+            });
+            held.push((path, tail.unwrap_or_default()));
+            continue;
+        }
         files.with(|fake| {
             let content = |path: &str| fake.files.get(path).map(|file| file.0.clone());
             let (path, bytes) = match mutation {
@@ -167,12 +221,13 @@ fn library(steps: &[Step], mutations: &[Mutation]) -> FakeFiles {
                     let copy = path.replace(".jsonl", " (Konflikt).jsonl");
                     (copy, bytes)
                 }
+                Mutation::Hold { .. } => return,
             };
             fake.files
                 .insert(path, (bytes, crate::files::FileState::Local));
         });
     }
-    files
+    (files, held)
 }
 
 /// Every stored position lies at the start of the file or right behind a line end.
@@ -201,14 +256,18 @@ fn check_positions(state: &LocalState, files: &FakeFiles) {
     }
 }
 
-fn run(steps: &[Step], mutations: &[Mutation], own: Option<u8>, passes: &[u64]) {
-    let files = library(steps, mutations);
+fn run(steps: &[Step], mutations: &[Mutation], own: Option<u8>, passes: &[Pass]) {
+    let (files, mut held) = library(steps, mutations);
     let own = own.map(device);
     let folder = Folder::new("state-fuzz");
     let mut state = LocalState::open(folder.path(), Some(LIB)).expect("open");
     let mut now = NOV;
     for pass in passes {
-        now += pass;
+        now += pass.later;
+        for (path, rest) in &mut held {
+            let piece: Vec<u8> = rest.drain(..pass.bring.min(rest.len())).collect();
+            files.add(path, &piece);
+        }
         let refreshed = state.refresh(&files, own, now).expect("refresh");
         assert!(refreshed.unreadable.is_empty());
         check_positions(&state, &files);
@@ -226,7 +285,7 @@ proptest! {
         steps in steps(),
         mutations in mutations(),
         own in proptest::option::of(1..=3_u8),
-        passes in vec(0..=24 * HOUR, 1..4),
+        passes in passes(),
     ) {
         run(&steps, &mutations, own, &passes);
     }

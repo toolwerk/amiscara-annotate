@@ -265,6 +265,9 @@ enum Verdict {
         entry: Option<(QuarantineReason, Option<String>)>,
         seq: Option<u64>,
     },
+    /// Pass over it into quarantine as damaged: it waited 24 hours at the end of its log.
+    /// The wait goes on to what follows, so a piece behind it does not wait again.
+    Expired,
     /// The log ends here for this pass: the line may still be in transfer.
     Wait,
 }
@@ -324,6 +327,8 @@ struct Applied {
     /// The line follows the format and the merge takes it (even if it changes nothing),
     /// so its time counts for the clock.
     accepted: bool,
+    /// The line passes `LogLine::validate`.
+    valid: bool,
     /// The state of the object after the line; `None` if it has no state (not stored yet,
     /// or an anchor deleted for good with its annotation).
     state: Option<ObjectState>,
@@ -594,7 +599,13 @@ fn retry_quarantine(conn: &Connection, pass: &mut Refresh) -> Result<(), StoreEr
             continue;
         }
         let applied = apply_line(conn, &line)?;
-        conn.prepare_cached("DELETE FROM quarantine WHERE key = ?1")
+        // A line against the format stays listed, as `format`.
+        let sql = if applied.valid {
+            "DELETE FROM quarantine WHERE key = ?1"
+        } else {
+            "UPDATE quarantine SET reason = 'format', line = NULL WHERE key = ?1"
+        };
+        conn.prepare_cached(sql)
             .and_then(|mut stmt| stmt.execute([&key]))
             .map_err(cache)?;
         pass.count(&line, &applied);
@@ -762,6 +773,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         return Ok(Applied {
             changed: false,
             accepted: valid,
+            valid,
             state: None,
         });
     }
@@ -769,6 +781,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         return Ok(Applied {
             changed: false,
             accepted: false,
+            valid,
             state: before,
         });
     }
@@ -783,6 +796,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         return Ok(Applied {
             changed: true,
             accepted: true,
+            valid,
             state: None,
         });
     }
@@ -807,6 +821,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         return Ok(Applied {
             changed: false,
             accepted: applied.is_ok(),
+            valid,
             state: before,
         });
     }
@@ -843,6 +858,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
     Ok(Applied {
         changed: true,
         accepted: true,
+        valid,
         state: Some(state),
     })
 }
@@ -898,15 +914,23 @@ fn read_lines(
     while *budget > 0 {
         let rest = &chunk.bytes[chunk.pos..];
         let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
-            if !rest.is_empty() && !chunk.own {
+            if rest.is_empty() {
+                // What reading waited for is gone (an older version of the file ends
+                // here): a line arriving later waits from its own start.
+                if chunk.waiting_since.take().is_some() {
+                    forget_waiting(conn, &chunk.path, chunk.offset())?;
+                }
+            } else if !chunk.own {
                 wait_for_tail(conn, pass, chunk)?;
             }
             return Ok(true);
         };
         let verdict = judge(conn, pass, chunk, end)?;
         let line_start = chunk.offset();
+        let waited = chunk.waiting_since.take();
         let (entry, line) = match verdict {
             Verdict::Wait => {
+                chunk.waiting_since = waited.or(Some(pass.now));
                 pass.wait(&chunk.path);
                 return Ok(true);
             }
@@ -917,8 +941,12 @@ fn read_lines(
                 }
                 (entry, None)
             }
+            Verdict::Expired => {
+                chunk.waiting_since = waited;
+                (Some((QuarantineReason::Damaged, None)), None)
+            }
         };
-        if chunk.waiting_since.take().is_some() {
+        if waited.is_some() {
             forget_waiting(conn, &chunk.path, line_start)?;
         }
         if let Some((reason, text)) = entry {
@@ -946,6 +974,20 @@ fn read_lines(
             let applied = apply_line(conn, &line)?;
             chunk.seq = Some(line.seq);
             pass.count(&line, &applied);
+            if !applied.valid
+                && !chunk.own
+                && put_in_quarantine(
+                    conn,
+                    &line_key(&chunk.bytes[chunk.pos - end - 1..chunk.pos - 1]),
+                    &chunk.path,
+                    line_start,
+                    QuarantineReason::Format,
+                    pass.now,
+                    None,
+                )?
+            {
+                pass.result.quarantined += 1;
+            }
         }
     }
     Ok(false)
@@ -956,7 +998,7 @@ fn read_lines(
 fn judge(
     conn: &Connection,
     pass: &Refresh,
-    chunk: &mut Chunk,
+    chunk: &Chunk,
     end: usize,
 ) -> Result<Verdict, StoreError> {
     let raw = &chunk.bytes[chunk.pos..chunk.pos + end];
@@ -975,7 +1017,9 @@ fn judge(
         return Ok(Verdict::Pass { entry, seq });
     }
     let pass_over = |entry| Ok(Verdict::Pass { entry, seq: None });
-    if chunk.own || quarantined(conn, &line_key(raw))? {
+    // The line reading waited for is judged again, even if its piece is in quarantine:
+    // completed, it may be the rest of a crash.
+    if chunk.own || (chunk.waiting_since.is_none() && quarantined(conn, &line_key(raw))?) {
         return pass_over(None);
     }
     let text = || String::from_utf8_lossy(raw).into_owned();
@@ -989,25 +1033,20 @@ fn judge(
         _ => {}
     }
     // No text or a wrong checksum. A sync service does not leave a line half transferred
-    // in the middle of a file: with a whole line behind it, the line is broken for good.
-    if let Some(next) = next_checked(&chunk.bytes[chunk.pos + end + 1..]) {
+    // in the middle of a file: only the last line with a line end may still be in
+    // transfer, any line before it is broken for good.
+    let after = &chunk.bytes[chunk.pos + end + 1..];
+    if after.contains(&b'\n') {
         let follows = chunk.seq.and_then(|seq| seq.checked_add(1));
-        let reason = if next.is_some() && next == follows {
-            QuarantineReason::Rest
-        } else {
-            QuarantineReason::Damaged
+        let reason = match next_checked(after) {
+            Some(Some(next)) if Some(next) == follows => QuarantineReason::Rest,
+            _ => QuarantineReason::Damaged,
         };
         return pass_over(Some((reason, None)));
     }
     match chunk.waiting_since {
-        Some(since) if pass.now >= since.saturating_add(MAX_AHEAD_MS) => {
-            pass_over(Some((QuarantineReason::Damaged, None)))
-        }
-        Some(_) => Ok(Verdict::Wait),
-        None => {
-            chunk.waiting_since = Some(pass.now);
-            Ok(Verdict::Wait)
-        }
+        Some(since) if pass.now >= since.saturating_add(MAX_AHEAD_MS) => Ok(Verdict::Expired),
+        _ => Ok(Verdict::Wait),
     }
 }
 

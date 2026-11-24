@@ -599,6 +599,120 @@ fn a_piece_without_a_line_end_goes_into_quarantine_and_out_again_when_complete()
 }
 
 #[test]
+fn a_crash_piece_in_quarantine_becomes_a_rest_once_the_device_writes_on() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    // The iPad crashed in the middle of a line and stays away for two days.
+    let line = ipad.line(put(b), NOV + 1).encode();
+    files.add(&path, &line.as_bytes()[..30]);
+    let folder = Folder::new("state-crash-rest");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV).expect("refresh");
+    state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Damaged)]
+    );
+
+    // Back again, it closes the piece and writes the line again with the same number.
+    files.add(&path, b"\n");
+    ipad.seq -= 1;
+    ipad.write(&files, put(b), NOV + 2 * DAY);
+    let refreshed = state.refresh(&files, None, NOV + 2 * DAY).expect("back");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (1, 1));
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Rest)]
+    );
+    assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+}
+
+#[test]
+fn only_the_last_line_waits() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let mut starts = Vec::new();
+    for n in 0..3 {
+        starts.push(file_len(&files, &path));
+        let line = broken(&mut ipad, del(a), NOV + 1 + n);
+        files.add(&path, format!("{line}\n").as_bytes());
+    }
+    // And a piece without a line end behind them.
+    let piece = file_len(&files, &path);
+    files.add(&path, b"{\"v\":1,\"seq\":5");
+
+    let folder = Folder::new("state-last-waits");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    // The first two lines have a line behind them; the third is the last one.
+    assert_eq!(refreshed.quarantined, 2);
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    assert_eq!(positions(&state), [(path.clone(), starts[2])]);
+
+    // After a day the last line and the piece behind it go into quarantine together.
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(refreshed.quarantined, 2);
+    assert_eq!(
+        quarantine_of(&state),
+        [
+            (path.clone(), starts[0], QuarantineReason::Damaged),
+            (path.clone(), starts[1], QuarantineReason::Damaged),
+            (path.clone(), starts[2], QuarantineReason::Damaged),
+            (path.clone(), piece, QuarantineReason::Damaged),
+        ]
+    );
+    assert_eq!(positions(&state), [(path.clone(), piece)]);
+}
+
+#[test]
+fn waiting_starts_again_when_the_piece_is_gone() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let whole = files.content(&path);
+    files.add(&path, b"{\"v\":1,\"seq\":2");
+    let folder = Folder::new("state-wait-gone");
+    let mut state = open(&folder);
+    assert_eq!(
+        state
+            .refresh(&files, None, NOV)
+            .expect("refresh")
+            .waiting
+            .len(),
+        1
+    );
+
+    // The sync service brings the older version that ends before the piece.
+    files.put(&path, whole.as_bytes());
+    assert!(
+        state
+            .refresh(&files, None, NOV + HOUR)
+            .expect("older")
+            .waiting
+            .is_empty()
+    );
+
+    // Days later a new line is in transfer at the same place: it waits a day of its own.
+    let line = ipad.line(put(b), NOV + 3 * DAY).encode();
+    files.add(&path, &line.as_bytes()[..30]);
+    let refreshed = state
+        .refresh(&files, None, NOV + 3 * DAY)
+        .expect("new piece");
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    assert_eq!(refreshed.quarantined, 0);
+}
+
+#[test]
 fn lines_against_the_format_go_into_quarantine() {
     let files = FakeFiles::default();
     let mut ipad = Writer::new(1);
@@ -823,6 +937,18 @@ fn a_line_against_the_format_is_read_but_not_applied() {
     assert!(refreshed.latest.is_empty());
     assert!(rows(&state).is_empty());
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+    // It is listed in the quarantine, once.
+    assert_eq!(refreshed.quarantined, 1);
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), 0, QuarantineReason::Format)]
+    );
+    set_position(&state.conn, &path, LogPosition::default()).expect("from the start");
+    assert_eq!(
+        state.refresh(&files, None, NOV).expect("again").quarantined,
+        0
+    );
+    assert_eq!(quarantine_of(&state).len(), 1);
 }
 
 #[test]
