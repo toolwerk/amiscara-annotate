@@ -456,8 +456,8 @@ impl LogStore {
     ///
     /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing.
     /// [`StoreError::NotDownloaded`] if the own file has been evicted. [`StoreError::File`]
-    /// after a failed write: the line may still have landed, the next append finds out and
-    /// counts it.
+    /// after a failed write: the line may still have landed, the next append (or the
+    /// check on reading, [`Self::verify`]) finds out and counts it.
     pub fn append(&self, change: Change) -> Result<Appended, StoreError> {
         let mut state = self.lock()?;
         let now = self.clock.now_ms();
@@ -591,10 +591,11 @@ impl LogStore {
         let now = self.clock.now_ms();
         // First find out what a failed append left, as the next append would: a restart
         // before it would forget the try, and with it a cut file behind it. While the
-        // file cannot be read, the try stays and the check of the file waits.
+        // file cannot be read, the try stays and the check of the file waits; any other
+        // error (a new id that could not be taken) is passed on.
         match self.settle(&mut state, now) {
             Ok(()) => {}
-            Err(StoreError::NotDownloaded(_) | StoreError::File(_)) => {}
+            Err(StoreError::NotDownloaded(_) | StoreError::File(_)) if state.pending.is_some() => {}
             Err(err) => return Err(err),
         }
         if state.device != device {

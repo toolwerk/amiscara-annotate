@@ -919,3 +919,24 @@ fn a_failed_append_before_a_cut_file_is_settled_in_the_check() {
     assert_eq!(store.device().expect("device"), renewed);
     assert_eq!(store.append(change()).expect("next").line.seq, 1);
 }
+
+#[test]
+fn a_failed_append_with_an_evicted_file_waits_in_the_check() {
+    let setup = Setup::new("verify-pending-evicted");
+    let store = setup.open();
+    let device = setup.device();
+    store.append(change()).expect("one");
+    setup
+        .files
+        .fail_next(usize::MAX, FileError::Io("fsync".into()));
+    assert!(store.append(change()).is_err());
+    let path = setup.log("2026-11");
+    setup.files.set_state(&path, FileState::NotDownloaded);
+    // The local state has read the line that landed; the try cannot be settled yet and
+    // counts with its number.
+    assert_eq!(store.verify(device, Some(2)), Ok(false));
+    assert_eq!(store.device().expect("device"), device);
+    setup.files.set_state(&path, FileState::Local);
+    assert_eq!(store.append(change()).expect("next").line.seq, 3);
+    assert_eq!(seqs(&setup.files, &path), [1, 2, 3]);
+}
