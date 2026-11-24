@@ -9,7 +9,7 @@ use annotate_model::Hlc;
 use annotate_store::FsFiles;
 
 use super::*;
-use crate::testing::{pdfium_library, text_pdf_with};
+use crate::testing::{pdfium_library, text_pdf_turned, text_pdf_with};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -827,5 +827,52 @@ fn moving_and_recoloring_on_two_devices_keeps_both() -> TestResult {
             (StyleKind::Ellipse, "#0A84FF")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_shape_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Gedreht.pdf"),
+        text_pdf_turned(&["Ein Wort hier"], Some(&[0xb2, 0x08]), None, 90),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Gedreht.pdf")?;
+    let document = fixture.document("Gedreht.pdf")?;
+    // Turned by 90 degrees the page of 600 x 200 points shows 200 wide and 600 high.
+    let size = document.page_size(0)?;
+    assert_eq!((size.width, size.height), (200.0, 600.0));
+    let drawn = ShapeGeometry::Rect {
+        left: 20.0,
+        top: 30.0,
+        right: 92.0,
+        bottom: 78.0,
+    };
+    let created = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        drawn,
+        "#FF453A",
+        None,
+    )?;
+    assert_eq!(created.markup.geometry, Some(drawn));
+    // In PDF space without the turn: x from the displayed y, y from the displayed x.
+    assert!(
+        fixture
+            .logs_of(device.device())
+            .contains(r#""aa:geometry":{"rect":[30.0,20.0,78.0,92.0]}"#),
+        "{}",
+        fixture.logs_of(device.device())
+    );
+    drop(markups);
+    let again = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = again.identify(&fixture.session, "Gedreht.pdf")?;
+    let shown = again.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].geometry, Some(drawn));
     Ok(())
 }

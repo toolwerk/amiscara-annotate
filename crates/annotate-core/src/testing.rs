@@ -165,7 +165,22 @@ pub(crate) fn text_pdf(pages: &[&str]) -> Vec<u8> {
 /// [`text_pdf`] with a document id (`/ID`, first part `id` as bytes, second part fixed)
 /// and a text under `/AmiscaraDocID` in an info dictionary.
 pub(crate) fn text_pdf_with(pages: &[&str], id: Option<&[u8]>, embedded: Option<&str>) -> Vec<u8> {
+    text_pdf_turned(pages, id, embedded, 0)
+}
+
+/// [`text_pdf_with`] with every page turned clockwise by `rotation` degrees (`/Rotate`).
+pub(crate) fn text_pdf_turned(
+    pages: &[&str],
+    id: Option<&[u8]>,
+    embedded: Option<&str>,
+    rotation: u16,
+) -> Vec<u8> {
     let count = pages.len();
+    let rotate = if rotation == 0 {
+        String::new()
+    } else {
+        format!(" /Rotate {rotation}")
+    };
     // Objects: 1 catalog, 2 pages, 3 font, then per page the page and its content.
     let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
     let mut objects: Vec<Vec<u8>> = vec![
@@ -181,7 +196,7 @@ pub(crate) fn text_pdf_with(pages: &[&str], id: Option<&[u8]>, embedded: Option<
     for (i, text) in pages.iter().enumerate() {
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] \
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200]{rotate} \
                  /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
                 5 + 2 * i
             )

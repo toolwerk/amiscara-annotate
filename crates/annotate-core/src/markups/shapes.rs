@@ -32,7 +32,7 @@ pub const TEXTBOX_FONT_SIZE: f64 = 12.0;
 /// y growing downwards).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ShapeGeometry {
-    /// Place of a note.
+    /// Place of a note: the middle of its symbol.
     Point { x: f32, y: f32 },
     /// Text box, rectangle, ellipse: `left <= right`, `top <= bottom`.
     Rect {

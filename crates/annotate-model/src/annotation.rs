@@ -440,7 +440,8 @@ pub const MAX_FONT_SIZE: f64 = 400.0;
 /// a newer version may bring its own field in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Geometry {
-    /// A point `[x, y]`: the place of a note.
+    /// A point `[x, y]`: the place of a note, the middle of its symbol, so it does not
+    /// depend on the rotation of the page.
     #[serde(
         default,
         deserialize_with = "not_null",
