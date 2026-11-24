@@ -664,4 +664,43 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(Set(thumbnails.images.keys), [0, 1, 2])
         XCTAssertEqual(layer.renderedTiles, Set(layout.wantedTiles(visible: visible, renderScale: 1).map(\.key)))
     }
+
+    /// Während eines Strichs der Freihand beginnt kein Auftrag, eine fertige Kachel wartet
+    /// bis zum Ende der Pause; ein `resume()` ohne Pause bewirkt nichts.
+    func testPausedQueueStartsNothingAndHoldsFinishedTiles() async {
+        let renderer = FakeRenderer(pages: 10)
+        let queue = TileRenderQueue()
+        let layer = TiledDocumentLayer(queue: queue)
+        layer.setDocument(renderer)
+        queue.resume()
+        XCTAssertFalse(queue.isPaused)
+
+        // Ein Auftrag läuft, dann kommt die Pause: er rendert zu Ende, sein Ergebnis wartet.
+        await renderer.hold()
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 1 }
+        queue.pause()
+        queue.pause()
+        await renderer.release()
+        try? await Task.sleep(for: .milliseconds(30))
+        let paused = await renderer.calls.count
+        XCTAssertEqual(paused, 1)
+        XCTAssertTrue(layer.cachedPreviews.isEmpty, "das Ergebnis wartet bis zum Ende der Pause")
+        XCTAssertTrue(queue.isRunning)
+
+        // Neue Wünsche während der Pause starten nichts; erst die letzte Pause endet.
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 808))
+        queue.resume()
+        try? await Task.sleep(for: .milliseconds(30))
+        let stillPaused = await renderer.calls.count
+        XCTAssertEqual(stillPaused, 1)
+        XCTAssertTrue(queue.isPaused)
+
+        queue.resume()
+        XCTAssertFalse(queue.isPaused)
+        await waitUntilIdle(layer)
+        XCTAssertFalse(layer.cachedPreviews.isEmpty)
+        let calls = await renderer.calls.count
+        XCTAssertGreaterThan(calls, 1)
+    }
 }

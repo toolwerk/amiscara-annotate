@@ -39,6 +39,10 @@ struct DocumentCanvas: NSViewRepresentable {
     var selectedShape: ShapeSelectionMark? = nil
     /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
     var toolActive = false
+    /// Stiftart und Farbe, solange die Freihand das Werkzeug ist (docs/app.md, Abschnitt „Freihand“).
+    var inkStyle: MarkupModel.InkStyle? = nil
+    /// Ein Strich der Freihand ist fertig: Seite und Strich in Punkten der Seite.
+    var onInk: (Int, InkStroke) -> Void = { _, _ in }
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -79,6 +83,8 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onShape = onShape
         view.onDeleteKey = onDeleteKey
         view.toolActive = toolActive
+        view.onInk = onInk
+        view.inkStyle = inkStyle
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -135,9 +141,25 @@ final class CanvasScrollView: NSScrollView {
     var toolActive = false {
         didSet {
             guard toolActive != oldValue else { return }
-            canvas.cursor = toolActive ? .crosshair : .arrow
+            canvas.cursor = drawsCrosshair ? .crosshair : .arrow
         }
     }
+    /// Mit der Freihand zeichnet ein Ziehen einen Strich; der Zeiger zeigt ein Fadenkreuz.
+    var inkStyle: MarkupModel.InkStyle? {
+        didSet {
+            guard inkStyle != oldValue else { return }
+            canvas.cursor = drawsCrosshair ? .crosshair : .arrow
+        }
+    }
+    var onInk: (Int, InkStroke) -> Void = { _, _ in }
+    private var drawsCrosshair: Bool { toolActive || inkStyle != nil }
+    /// Der laufende Strich der Freihand: Seite, Stil, Punkte, Beginn; dazu, ob sein Bild
+    /// neu entstehen muss, und der Takt des Bildschirms, der es höchstens einmal je Bild malt.
+    private var ink: (page: Int, style: MarkupModel.InkStyle, points: [InkPoint], start: TimeInterval)?
+    private var inkDirty = false
+    private var inkLink: CADisplayLink?
+    /// Zählt die Striche; nur der jüngste nimmt das Bild des laufenden Strichs wieder weg.
+    private var inkSerial = 0
     /// Seite, auf der die laufende Auswahl begann.
     private var selectionPage: Int?
     /// Seite, auf der das laufende Ziehen einer Form begann.
@@ -179,6 +201,10 @@ final class CanvasScrollView: NSScrollView {
         canvas.onDragMoved = { [weak self] point in self?.dragMoved(to: point) }
         canvas.onDragEnded = { [weak self] point in self?.dragEnded(at: point) }
         canvas.onSecondaryClick = { [weak self] point in self?.secondaryClicked(at: point) ?? false }
+        canvas.inkActive = { [weak self] in self?.inkStyle != nil }
+        canvas.onInkBegan = { [weak self] point, time in self?.inkBegan(at: point, time: time) }
+        canvas.onInkMoved = { [weak self] point, time in self?.inkMoved(to: point, time: time) }
+        canvas.onInkEnded = { [weak self] point, time in self?.inkEnded(at: point, time: time) }
     }
 
     @available(*, unavailable)
@@ -312,6 +338,79 @@ final class CanvasScrollView: NSScrollView {
         onCopy()
     }
 
+    // MARK: Freihand
+
+    /// Punkt des Dokuments als Punkt der Seite `page`, auf der Seite gehalten.
+    private func pagePoint(_ point: CGPoint, page: Int) -> CGPoint? {
+        guard let frame = controller.layout?.pageFrames[page] else { return nil }
+        return CGPoint(
+            x: min(max(point.x - frame.minX, 0), frame.width), y: min(max(point.y - frame.minY, 0), frame.height))
+    }
+
+    /// Maus oder Trackpad setzt mit der Freihand auf: ein Strich beginnt, die Kacheln
+    /// pausieren bis zum Loslassen. Maus und Trackpad haben keinen Druck: volle Breite.
+    private func inkBegan(at point: CGPoint, time: TimeInterval) {
+        guard let style = inkStyle, let hit = controller.layout?.page(at: point) else { return }
+        inkSerial += 1
+        ink = (hit.page, style, [InkPoint(location: hit.point, pressure: 1, time: 0)], time)
+        controller.tiled.pauseRendering()
+        inkLink?.invalidate()
+        let link = canvas.displayLink(target: self, selector: #selector(inkFrame))
+        link.add(to: .main, forMode: .common)
+        inkLink = link
+        renderLiveInk()
+    }
+
+    private func inkMoved(to point: CGPoint, time: TimeInterval) {
+        guard var current = ink, let location = pagePoint(point, page: current.page) else { return }
+        current.points.append(InkPoint(location: location, pressure: 1, time: max(0, (time - current.start) * 1000)))
+        ink = current
+        inkDirty = true
+    }
+
+    @objc private func inkFrame() {
+        if inkDirty { renderLiveInk() }
+    }
+
+    /// Malt den laufenden Strich so, wie er gespeichert aussehen wird, in der Auflösung des
+    /// Bildschirms.
+    private func renderLiveInk() {
+        inkDirty = false
+        guard let ink else { return }
+        let stroke = InkStroke(points: ink.points, width: ink.style.tool.width, height: ink.style.tool.width)
+        let image = InkCodec.image(
+            of: [stroke], tool: ink.style.tool, color: ink.style.color, scale: displayScale * max(magnification, 0.01))
+        controller.tiled.setLiveInk(image, page: ink.page)
+    }
+
+    /// Losgelassen: der Strich geht an das Modell; sein Bild bleibt stehen, bis die Ebene
+    /// der Markierungen ihn zeigt.
+    private func inkEnded(at point: CGPoint, time: TimeInterval) {
+        inkMoved(to: point, time: time)
+        inkLink?.invalidate()
+        inkLink = nil
+        guard let current = ink else { return }
+        ink = nil
+        renderLiveInk(current)
+        controller.tiled.resumeRendering()
+        let serial = inkSerial
+        let page = current.page
+        controller.tiled.awaitInk(page: page) { [weak self] in
+            guard let self, self.inkSerial == serial, self.ink == nil else { return }
+            self.controller.tiled.setLiveInk(nil, page: page)
+        }
+        let stroke = InkStroke(
+            points: InkCodec.thinned(current.points), width: current.style.tool.width,
+            height: current.style.tool.width)
+        onInk(page, stroke)
+    }
+
+    private func renderLiveInk(_ current: (page: Int, style: MarkupModel.InkStyle, points: [InkPoint], start: TimeInterval)) {
+        ink = current
+        renderLiveInk()
+        ink = nil
+    }
+
     /// Hand über einem Link, I-Balken über Text, sonst Pfeil, nach der jüngsten Abfrage.
     private func hovered(at point: CGPoint) {
         hoverQuery += 1
@@ -320,7 +419,7 @@ final class CanvasScrollView: NSScrollView {
             canvas.cursor = .arrow
             return
         }
-        if toolActive {
+        if drawsCrosshair {
             canvas.cursor = .crosshair
             return
         }
@@ -332,7 +431,7 @@ final class CanvasScrollView: NSScrollView {
             {
                 cursor = .text
             }
-            guard let self, query == self.hoverQuery, document === self.document, !self.toolActive else { return }
+            guard let self, query == self.hoverQuery, document === self.document, !self.drawsCrosshair else { return }
             self.canvas.cursor = cursor
         }
     }
@@ -646,6 +745,14 @@ final class CanvasDocumentView: NSView {
     var onDragEnded: (CGPoint) -> Void = { _ in }
     /// Rechtsklick, Punkt im Dokument; false, wenn er nichts bewirkt.
     var onSecondaryClick: (CGPoint) -> Bool = { _ in false }
+    /// Ob die Freihand das Werkzeug ist: dann zeichnet die Maus, Punkte im Dokument mit der
+    /// Zeit des Ereignisses.
+    var inkActive: () -> Bool = { false }
+    var onInkBegan: (CGPoint, TimeInterval) -> Void = { _, _ in }
+    var onInkMoved: (CGPoint, TimeInterval) -> Void = { _, _ in }
+    var onInkEnded: (CGPoint, TimeInterval) -> Void = { _, _ in }
+    /// Ob gerade ein Strich der Freihand läuft.
+    private var inking = false
     /// Zeiger über der Seite: Hand über einem Link, I-Balken über Text, sonst Pfeil.
     var cursor: CanvasCursor = .arrow {
         didSet {
@@ -710,6 +817,13 @@ final class CanvasDocumentView: NSView {
     override func mouseDown(with event: NSEvent) {
         let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
         dragging = false
+        if plain, inkActive() {
+            if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
+            inking = true
+            mouseDownPoint = nil
+            onInkBegan(convert(event.locationInWindow, from: nil), event.timestamp)
+            return
+        }
         mouseDownPoint = event.clickCount == 1 && plain ? convert(event.locationInWindow, from: nil) : nil
         if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
         // Ein einfacher Klick bleibt hier, damit kein Responder darüber das Loslassen
@@ -720,6 +834,11 @@ final class CanvasDocumentView: NSView {
 
     /// Ziehen ab einem einfachen Klick wählt Text aus, sobald es die Schwelle überschreitet.
     override func mouseDragged(with event: NSEvent) {
+        if inking {
+            autoscroll(with: event)
+            onInkMoved(convert(event.locationInWindow, from: nil), event.timestamp)
+            return
+        }
         guard let start = mouseDownPoint else { return super.mouseDragged(with: event) }
         let point = convert(event.locationInWindow, from: nil)
         if !dragging {
@@ -738,6 +857,11 @@ final class CanvasDocumentView: NSView {
 
     /// Ein einfacher Klick ohne Ziehen folgt dem Link an der Stelle.
     override func mouseUp(with event: NSEvent) {
+        if inking {
+            inking = false
+            onInkEnded(convert(event.locationInWindow, from: nil), event.timestamp)
+            return
+        }
         super.mouseUp(with: event)
         if dragging {
             dragging = false
@@ -791,6 +915,10 @@ struct DocumentCanvas: UIViewRepresentable {
     var selectedShape: ShapeSelectionMark? = nil
     /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
     var toolActive = false
+    /// Stiftart und Farbe, solange die Freihand das Werkzeug ist (docs/app.md, Abschnitt „Freihand“).
+    var inkStyle: MarkupModel.InkStyle? = nil
+    /// Ein Strich der Freihand ist fertig: Seite und Strich in Punkten der Seite.
+    var onInk: (Int, InkStroke) -> Void = { _, _ in }
     /// Auswahl im Text durch Ziehen.
     var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
     /// Ob ein Ziehen an Seite, Punkt, Toleranz und Zoom den Formen gilt; `anyShape` auf dem
@@ -831,6 +959,8 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onShape = onShape
         view.onDeleteKey = onDeleteKey
         view.toolActive = toolActive
+        view.onInk = onInk
+        view.inkStyle = inkStyle
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
@@ -871,6 +1001,32 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onDeleteKey: () -> Bool = { false }
     /// Mit Werkzeug zieht ein Finger eine Annotation auf, statt zu blättern.
     var toolActive = false
+    /// Mit der Freihand zeichnet der Stift auf je einer Fläche von PencilKit je Seite; die
+    /// übrigen Gesten nehmen dann nur den Finger.
+    var inkStyle: MarkupModel.InkStyle? {
+        didSet {
+            guard inkStyle != oldValue else { return }
+            inkCapture.style = inkStyle
+            let types = inkStyle == nil ? nil : [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            for recognizer in fingerGestures {
+                let id = ObjectIdentifier(recognizer)
+                if originalTouchTypes[id] == nil { originalTouchTypes[id] = recognizer.allowedTouchTypes }
+                recognizer.allowedTouchTypes = types ?? originalTouchTypes[id] ?? recognizer.allowedTouchTypes
+            }
+            setNeedsLayout()
+        }
+    }
+    var onInk: (Int, InkStroke) -> Void = { _, _ in } {
+        didSet { inkCapture.onInk = { [weak self] page, stroke in self?.onInk(page, stroke) } }
+    }
+    private lazy var inkCapture = InkCapture(tiled: controller.tiled, host: canvas)
+    /// Gesten, die mit der Freihand nur den Finger nehmen, und ihre Arten von Berührung davor.
+    private var fingerGestures: [UIGestureRecognizer] {
+        var recognizers = (gestureRecognizers ?? []) + (canvas.gestureRecognizers ?? [])
+        if let pinch = pinchGestureRecognizer { recognizers.append(pinch) }
+        return recognizers
+    }
+    private var originalTouchTypes: [ObjectIdentifier: [NSNumber]] = [:]
     /// Seite, auf der die laufende Auswahl begann.
     private var selectionPage: Int?
     /// Seite, auf der das laufende Ziehen einer Form begann.
@@ -1267,6 +1423,11 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         controller.viewportChanged(
             displayScale: traitCollection.displayScale, zoom: zoomScale,
             visible: convert(bounds, to: canvas), liveZoom: liveZoom)
+        if inkCapture.isActive {
+            inkCapture.update(
+                layout: layout, visible: convert(bounds, to: canvas), zoom: zoomScale,
+                displayScale: traitCollection.displayScale, liveZoom: liveZoom)
+        }
     }
 
     // MARK: Blättern

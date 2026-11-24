@@ -1,4 +1,4 @@
-// Menü an einer Auswahl, Markierung, Notiz, einem Textfeld oder einer Form, Hinweis für
+// Menü an einer Auswahl, Markierung, Notiz, einem Textfeld, einer Form oder Freihand, Hinweis für
 // Kopien und mehrdeutige Dateien, das Fenster der Notiz und das Feld zum Tippen eines
 // Textfelds, als Überlagerung der Kachelansicht (docs/app.md, Abschnitte „Markierungen“
 // und „Notizen, Textfelder und Formen“).
@@ -101,7 +101,8 @@ private struct NoticeStyle: ViewModifier {
     }
 }
 
-/// Farben, Arten, Notiz, Kopieren und (an einer Markierung) Löschen.
+/// Farben, Arten (an der Freihand Stiftarten), Notiz, Kopieren und (an einer Markierung)
+/// Löschen.
 struct MarkupMenu: View {
     let model: MarkupModel
     /// Farbe, deren Bedeutung gerade geändert wird.
@@ -114,6 +115,15 @@ struct MarkupMenu: View {
                 HStack(spacing: 6) {
                     ForEach(model.colors) { color in colorButton(color) }
                 }
+                if current?.type == .ink {
+                    // Stift, Marker und Füller wechseln untereinander.
+                    Divider().frame(height: 22)
+                    HStack(spacing: 2) {
+                        ForEach(InkTool.choices, id: \.self) { tool in inkToolButton(tool) }
+                    }
+                    Divider().frame(height: 22)
+                    Button("Notiz") { Task { await model.openNote() } }
+                } else {
                 switch current?.type.shapeClass {
                 case .area, .stroke:
                     // Rechteck und Ellipse, Linie und Pfeil wechseln untereinander.
@@ -136,12 +146,13 @@ struct MarkupMenu: View {
                     Divider().frame(height: 22)
                     Button("Notiz") { Task { await model.openNote() } }
                 }
+                }
             } else {
                 Text(hint)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if current?.type.isShape != true {
+            if current?.type.isShape != true, current?.type != .ink {
                 Button("Kopieren") { Task { await model.copy() } }
             }
             if model.menuMarkup != nil {
@@ -218,6 +229,30 @@ struct MarkupMenu: View {
         .accessibilityLabel(title)
     }
 
+    private func inkToolButton(_ tool: InkTool) -> some View {
+        let chosen = current?.inkTool == tool
+        let (title, symbol) = Self.label(of: tool)
+        return Button {
+            Task { await model.choose(inkTool: tool) }
+        } label: {
+            Image(systemName: symbol)
+                .frame(width: 26, height: 22)
+                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    /// Name und Symbol einer Stiftart, für Menü und Werkzeugleiste.
+    static func label(of tool: InkTool) -> (String, String) {
+        switch tool {
+        case .pen: (String(localized: "Stift"), "pencil.tip")
+        case .marker: (String(localized: "Marker"), "highlighter")
+        case .fountainPen: (String(localized: "Füller"), "signature")
+        case .other(let name): (name, "scribble")
+        }
+    }
+
     /// Name und Symbol einer Art, für Menü und Werkzeugleiste.
     static func label(of type: MarkupType) -> (String, String) {
         switch type {
@@ -230,6 +265,7 @@ struct MarkupMenu: View {
         case .ellipse: (String(localized: "Ellipse"), "circle")
         case .line: (String(localized: "Linie"), "line.diagonal")
         case .arrow: (String(localized: "Pfeil"), "arrow.up.right")
+        case .ink: (String(localized: "Freihand"), "scribble")
         case .squiggly, .other: ("", "")
         }
     }

@@ -1092,6 +1092,37 @@ final class CoreMarkupStore: MarkupStore {
         annotator.checkDevice()
     }
 
+    func createInk(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
+        strokes: [InkStroke]
+    ) async throws(MarkupFailure) -> MarkupItem {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0 else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let core = Self.core(tool)
+        let lines = strokes.map(Self.core)
+        let created = try await run {
+            try $0.createInk(
+                handle: handle, document: opened, page: UInt32(clamping: page), tool: core, color: color, strokes: lines)
+        }
+        return Self.item(created.markup)
+    }
+
+    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure) {
+        guard let document = document as? CoreDocument else { throw .notMarkable }
+        let opened = document.document
+        let dx = Float(delta.width)
+        let dy = Float(delta.height)
+        _ = try await run { try $0.moveInk(id: id, document: opened, dx: dx, dy: dy) }
+    }
+
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) {
+        let core = Self.core(tool)
+        _ = try await run { try $0.setInkTool(id: id, tool: core) }
+    }
+
     func colors() async -> [MarkupColor] {
         do throws(MarkupFailure) {
             return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
@@ -1133,8 +1164,47 @@ final class CoreMarkupStore: MarkupStore {
         case .ellipse: .ellipse
         case .line: .line
         case .arrow: .arrow
+        case .ink: .ink
         case .other(let name): .other(name: name)
         }
+    }
+
+    private static func core(_ tool: InkTool) -> MarkupInkTool {
+        switch tool {
+        case .pen: .pen
+        case .marker: .marker
+        case .fountainPen: .fountain
+        case .other(let name): .other(name: name)
+        }
+    }
+
+    private static func tool(_ core: MarkupInkTool) -> InkTool {
+        switch core {
+        case .pen: .pen
+        case .marker: .marker
+        case .fountain: .fountainPen
+        case .other(let name): .other(name)
+        }
+    }
+
+    private static func core(_ stroke: InkStroke) -> MarkupInkStroke {
+        MarkupInkStroke(
+            points: stroke.points.map {
+                MarkupInkPoint(
+                    x: Float($0.location.x), y: Float($0.location.y), pressure: Float($0.pressure), timeMs: $0.time,
+                    azimuth: Float($0.azimuth), altitude: Float($0.altitude))
+            },
+            width: Float(stroke.width), height: Float(stroke.height))
+    }
+
+    private static func stroke(_ core: MarkupInkStroke) -> InkStroke {
+        InkStroke(
+            points: core.points.map {
+                InkPoint(
+                    location: CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), pressure: CGFloat($0.pressure),
+                    time: $0.timeMs, azimuth: CGFloat($0.azimuth), altitude: CGFloat($0.altitude))
+            },
+            width: CGFloat(core.width), height: CGFloat(core.height))
     }
 
     private static func type(_ kind: MarkupKind) -> MarkupType {
@@ -1149,6 +1219,7 @@ final class CoreMarkupStore: MarkupStore {
         case .ellipse: .ellipse
         case .line: .line
         case .arrow: .arrow
+        case .ink: .ink
         case .other(let name): .other(name)
         }
     }
@@ -1188,6 +1259,7 @@ final class CoreMarkupStore: MarkupStore {
             otherNotes: markup.otherNotes.map { NoteVersion(version: $0.version, text: $0.text) },
             time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own,
             geometry: markup.geometry.map(Self.geometry), lineWidth: markup.lineWidth.map { CGFloat($0) },
-            fontSize: markup.fontSize.map { CGFloat($0) })
+            fontSize: markup.fontSize.map { CGFloat($0) }, ink: markup.ink?.map(Self.stroke),
+            inkTool: markup.inkTool.map(Self.tool))
     }
 }

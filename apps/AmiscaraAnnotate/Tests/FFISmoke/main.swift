@@ -546,13 +546,13 @@ do {
 
     // Freihand anlegen, lesen, verschieben, Stiftart wechseln.
     let points = (0..<5).map { index in
-        InkPoint(
+        MarkupInkPoint(
             x: 40 + Float(index) * 2, y: 30, pressure: 0.5, timeMs: Double(index) * 8,
             azimuth: 0.4, altitude: 1.1)
     }
     let ink = try library.createInk(
         handle: handle, document: document, page: 0, tool: .fountain, color: "#0A84FF",
-        strokes: [InkStroke(points: points, width: 3, height: 3)])
+        strokes: [MarkupInkStroke(points: points, width: 3, height: 3)])
     guard ink.markup.kind == .ink, ink.markup.inkTool == .fountain,
           ink.markup.ink?.first?.points.count == 5
     else { fail("Freihand \(ink.markup)") }

@@ -1,0 +1,279 @@
+import CoreGraphics
+import PencilKit
+import QuartzCore
+import XCTest
+
+/// Synthetische Striche, wie PencilKit sie aufnimmt: wechselnde Größe der Spitze, Kraft und
+/// Neigung. Der Azimut dreht die Spitze des Markers; wie stark, hängt an ihrer Form, die
+/// Probe nimmt die quadratische, bei der er am meisten wirkt.
+private enum Sample {
+    static func pkStroke(_ tool: InkTool, color: String = "#1C1C1E") -> PKStroke {
+        let base = tool.width
+        let points = (0..<48).map { index -> PKStrokePoint in
+            let t = CGFloat(index)
+            let size = base * (0.5 + 0.5 * abs(sin(t / 7)))
+            return PKStrokePoint(
+                location: CGPoint(x: 20 + t * 3.7, y: 60 + 25 * sin(t / 6)), timeOffset: Double(index) * 0.008,
+                size: CGSize(width: size, height: size), opacity: 1,
+                force: 0.3 + t / 20, azimuth: 0.2 + t / 30, altitude: 0.5 + t / 100)
+        }
+        let path = PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 0))
+        return PKStroke(ink: PKInk(InkCodec.inkType(tool), color: InkCodec.inkColor(color)), path: path)
+    }
+
+    /// Wie der Kern den Strich speichert: Lage auf 1/100, Druck auf 1/1000 und Zeit auf ganze
+    /// Millisekunden, Neigung auf 1/1000 rad nur mit `tilt`, Breite und Höhe auf 1/100, die
+    /// Höhe nur, wo sie abweicht (docs/datenkonzept.md 5.3).
+    static func stored(_ stroke: InkStroke, tilt: Bool) -> InkStroke {
+        func round(_ value: CGFloat, _ step: CGFloat) -> CGFloat { (value / step).rounded() * step }
+        let width = round(stroke.width, 0.01)
+        let height = abs(stroke.height - stroke.width) > 0.01 ? round(stroke.height, 0.01) : width
+        return InkStroke(
+            points: stroke.points.map { point in
+                InkPoint(
+                    location: CGPoint(x: round(point.location.x, 0.01), y: round(point.location.y, 0.01)),
+                    pressure: round(point.pressure, 0.001), time: point.time.rounded(),
+                    azimuth: tilt ? round(point.azimuth, 0.001) : 0, altitude: tilt ? round(point.altitude, 0.001) : .pi / 2)
+            }, width: width, height: height)
+    }
+
+    /// Pixel des Bilds von `drawing` im Rahmen 0, 0, 220 x 140 bei Skala 2.
+    static func pixels(_ drawing: PKDrawing) -> [UInt8] {
+        let rect = CGRect(x: 0, y: 0, width: 220, height: 140)
+        let image = drawing.image(from: rect, scale: 2)
+        var proposed = rect
+        guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { return [] }
+        let width = 440
+        let height = 280
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return data
+    }
+
+    /// Anteil der Pixel mit Tinte, deren Kanäle um mehr als 48 abweichen.
+    static func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        var inked = 0
+        var differ = 0
+        for index in stride(from: 0, to: min(a.count, b.count), by: 4) {
+            guard a[index + 3] > 0 || b[index + 3] > 0 else { continue }
+            inked += 1
+            let largest = (0..<4).map { abs(Int(a[index + $0]) - Int(b[index + $0])) }.max() ?? 0
+            if largest > 48 { differ += 1 }
+        }
+        return inked == 0 ? 0 : Double(differ) / Double(inked)
+    }
+}
+
+final class InkCodecTests: XCTestCase {
+    /// Hin- und Rückweg über das gespeicherte Format sieht gleich aus: höchstens 1 % der
+    /// Pixel mit Tinte weichen ab, bei jeder Stiftart mit wechselnder Kraft, Größe und Neigung.
+    /// Ohne Neigung sieht nur der Stift gleich aus: Marker und Füller speichern sie deshalb.
+    func testStoredStrokesLookTheSameAndOnlyThePenNeedsNoTilt() {
+        for tool in InkTool.choices {
+            let original = Sample.pkStroke(tool)
+            let encoded = InkCodec.stroke(from: original)
+            XCTAssertEqual(encoded.points.count, 48)
+            XCTAssertEqual(encoded.points.map(\.pressure).max(), 1)
+            let before = Sample.pixels(PKDrawing(strokes: [original]))
+            let stored = Sample.stored(encoded, tilt: true)
+            let after = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(stored, tool: tool, color: "#1C1C1E")]))
+            XCTAssertLessThanOrEqual(Sample.difference(before, after), 0.01, "\(tool) mit Neigung")
+
+            let flat = Sample.stored(encoded, tilt: false)
+            let withoutTilt = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(flat, tool: tool, color: "#1C1C1E")]))
+            let difference = Sample.difference(before, withoutTilt)
+            if tool.storesTilt {
+                XCTAssertGreaterThan(difference, 0.01, "\(tool) braucht die Neigung")
+            } else {
+                XCTAssertLessThanOrEqual(difference, 0.01, "\(tool) braucht keine Neigung")
+            }
+        }
+    }
+
+    /// Kraft und Zeit ändern das Bild nicht; der Druck trägt die Breite je Punkt.
+    func testForceAndTimeDoNotChangeTheImage() {
+        let stroke = InkStroke(
+            points: (0..<20).map {
+                InkPoint(location: CGPoint(x: 20 + CGFloat($0) * 8, y: 70), pressure: 0.3 + CGFloat($0) / 30, time: Double($0) * 8)
+            }, width: 3, height: 3)
+        var later = stroke
+        for index in later.points.indices { later.points[index].time *= 5 }
+        let a = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(stroke, tool: .pen, color: "#000000")]))
+        let b = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(later, tool: .pen, color: "#000000")]))
+        XCTAssertEqual(Sample.difference(a, b), 0)
+        var thinner = stroke
+        for index in thinner.points.indices { thinner.points[index].pressure /= 2 }
+        let c = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(thinner, tool: .pen, color: "#000000")]))
+        XCTAssertGreaterThan(Sample.difference(a, c), 0.1)
+    }
+
+    /// Über 10.000 Punkte fällt jeder zweite innere weg; Anfang und Ende bleiben.
+    func testLongStrokesAreThinnedOut() {
+        let points = (0..<25_001).map { InkPoint(location: CGPoint(x: CGFloat($0), y: 0), pressure: 1, time: Double($0)) }
+        let thinned = InkCodec.thinned(points)
+        XCTAssertLessThanOrEqual(thinned.count, InkCodec.maximumPoints)
+        XCTAssertGreaterThan(thinned.count, InkCodec.maximumPoints / 2)
+        XCTAssertEqual(thinned.first, points.first)
+        XCTAssertEqual(thinned.last, points.last)
+        XCTAssertEqual(InkCodec.thinned(Array(points.prefix(100))).count, 100)
+    }
+
+    /// Das Bild hat die Pixel seines Rahmens und entsteht auch außerhalb des Main Actors.
+    func testImageHasItsFrameAndRendersOffTheMainActor() async throws {
+        let stroke = InkCodec.stroke(from: Sample.pkStroke(.pen))
+        let rendered = await Task.detached { InkCodec.image(of: [stroke], tool: .pen, color: "#0A84FF", scale: 3) }.value
+        let image = try XCTUnwrap(rendered)
+        XCTAssertEqual(image.frame, image.frame.integral)
+        XCTAssertTrue(image.frame.contains(stroke.pathBounds))
+        XCTAssertEqual(CGFloat(image.image.width), image.frame.width * 3, accuracy: 1)
+        XCTAssertEqual(image.scale, 3)
+        // Ein sehr großes Bild wird weicher statt größer.
+        let wide = InkStroke(
+            points: [InkPoint(location: .zero, pressure: 1, time: 0), InkPoint(location: CGPoint(x: 2000, y: 2000), pressure: 1, time: 8)],
+            width: 3, height: 3)
+        let large = try XCTUnwrap(InkCodec.image(of: [wide], tool: .pen, color: "#000000", scale: 8))
+        XCTAssertLessThanOrEqual(CGFloat(large.image.width * large.image.height), InkCodec.maximumPixels * 1.01)
+        XCTAssertNil(InkCodec.image(of: [], tool: .pen, color: "#000000", scale: 2))
+    }
+}
+
+@MainActor
+final class InkLayerTests: XCTestCase {
+    private func ink(
+        _ id: String, page: Int = 3, tool: InkTool = .pen, from start: CGPoint = CGPoint(x: 100, y: 100)
+    ) -> MarkupItem {
+        let stroke = InkStroke(
+            points: (0..<4).map {
+                InkPoint(location: CGPoint(x: start.x + CGFloat($0) * 10, y: start.y), pressure: 1, time: Double($0) * 8)
+            }, width: 2, height: 2)
+        return MarkupItem(
+            id: id, type: .ink, color: "#1C1C1E", opacity: tool.opacity, page: page, corners: [], chars: 0..<0,
+            quote: "", note: nil, time: nil, author: nil, own: true, ink: [stroke], inkTool: tool)
+    }
+
+    /// Treffer am Strich, ausgewählt auch im umgebenden Rechteck.
+    func testHitsOfInk() {
+        let item = ink("x")
+        XCTAssertTrue(item.contains(CGPoint(x: 115, y: 101)))
+        XCTAssertFalse(item.contains(CGPoint(x: 115, y: 102.5)))
+        XCTAssertTrue(item.contains(CGPoint(x: 115, y: 102.5), tolerance: 2))
+        XCTAssertEqual(item.inkBounds, CGRect(x: 99, y: 99, width: 32, height: 2))
+        XCTAssertEqual(item.end, CGPoint(x: 131, y: 99))
+    }
+
+    /// Mit Bild zeigt die Ebene es in seinem Rahmen, ohne den Weg; ausgewählt mit Rahmen,
+    /// ohne Anfasser.
+    func testLayerShowsTheImageOrThePathAndASelectionWithoutHandles() throws {
+        let item = ink("x")
+        let size = CGSize(width: 612, height: 792)
+        let path = try XCTUnwrap(MarkupLayer.layer(markups: [item], selection: [], size: size))
+        let shape = try XCTUnwrap(path.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(shape.path?.boundingBoxOfPath, CGRect(x: 100, y: 100, width: 30, height: 0))
+        XCTAssertEqual(shape.lineWidth, 2)
+
+        let image = try XCTUnwrap(InkCodec.image(of: item.ink ?? [], tool: .pen, color: item.color, scale: 2))
+        let shown = try XCTUnwrap(
+            MarkupLayer.layer(
+                markups: [item], selection: [], size: size, selected: ShapeSelectionMark(id: "x", handleSize: 4),
+                inkImage: { _ in image }))
+        let layers = shown.sublayers ?? []
+        XCTAssertEqual(layers.count, 2, "Bild und Rahmen, keine Anfasser")
+        XCTAssertFalse(layers[0] is CAShapeLayer)
+        XCTAssertEqual(layers[0].frame, image.frame)
+        XCTAssertEqual(layers[0].contentsScale, 2)
+        XCTAssertEqual((layers[1] as? CAShapeLayer)?.lineDashPattern?.isEmpty, false)
+    }
+
+    /// Ein Bild entsteht im Hintergrund und meldet seine Seite; gleicher Inhalt wird nicht neu
+    /// gerendert, auch nicht unter neuer Kennung, anderer schon; Bilder gezeigter Seiten bleiben.
+    func testCacheRendersInTheBackgroundOnceAndTrims() async {
+        let counter = Counter()
+        let cache = InkImageCache { content, scale in
+            counter.add()
+            return InkCodec.image(of: content.strokes, tool: content.tool, color: content.color, scale: scale)
+        }
+        var ready: [Int] = []
+        cache.onReady = { ready.append($0) }
+        let item = ink("x", page: 5)
+        XCTAssertNil(cache.image(for: item, scale: 2))
+        await eventually(!ready.isEmpty)
+        XCTAssertEqual(ready, [5])
+        XCTAssertNotNil(cache.image(for: item, scale: 2))
+        XCTAssertEqual(counter.value, 1)
+
+        // Neue Kennung, gleicher Inhalt: aus dem Speicher.
+        var renamed = item
+        renamed = MarkupItem(
+            id: "y", type: .ink, color: item.color, opacity: 1, page: 5, corners: [], chars: 0..<0, quote: "",
+            note: nil, time: nil, author: nil, own: true, ink: item.ink, inkTool: .pen)
+        XCTAssertNotNil(cache.image(for: renamed, scale: 2))
+        XCTAssertEqual(counter.value, 1)
+
+        // Anderer Inhalt sofort; andere Skala zeigt bis dahin das alte Bild.
+        var moved = item
+        moved.ink = item.ink?.map { $0.moved(by: CGSize(width: 5, height: 0)) }
+        let now = cache.image(for: moved, scale: 2, now: true)
+        XCTAssertEqual(now?.frame.minX, 104)
+        XCTAssertEqual(counter.value, 2)
+        XCTAssertEqual(cache.image(for: moved, scale: 4)?.scale, 2)
+        await eventually(cache.image(for: moved, scale: 4)?.scale == 4)
+
+        cache.trim(keeping: ["x", "y"])
+        XCTAssertEqual(cache.cachedIDs, ["x", "y"], "unter der Grenze bleibt alles")
+    }
+
+    /// Ein neuer Strich steht sofort als Bild in der Ebene; der laufende Strich verschwindet,
+    /// sobald die Markierungen seiner Seite sich ändern.
+    func testNewInkIsDrawnAtOnceAndTheLiveStrokeWaitsForIt() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer()
+        layer.setDocument(renderer)
+        let visible = CGRect(x: 0, y: 16 + 3 * 808, width: 644, height: 400)
+        let layout = TileLayout(
+            pageSizes: renderer.pageSizes,
+            spreads: TileLayout.spreads(pageCount: renderer.pageSizes.count, mode: .continuous, coverAlone: true))
+        layer.update(layout: layout, displayScale: 2, zoom: 1, visible: visible)
+        let live = InkCodec.image(of: ink("x").ink ?? [], tool: .pen, color: "#1C1C1E", scale: 2)
+        layer.setLiveInk(live, page: 3)
+        XCTAssertTrue(layer.showsLiveInk(page: 3))
+        var done = false
+        layer.awaitInk(page: 3) { done = true }
+        layer.setMarkups([], selection: nil)
+        XCTAssertFalse(done, "nichts geändert")
+        layer.setMarkups([ink("x")], selection: nil)
+        XCTAssertTrue(done)
+        XCTAssertTrue(layer.inkImages.cachedIDs.contains("x"), "sofort gerendert")
+        let images = (layer.markupLayer(page: 3)?.sublayers ?? []).filter { !($0 is CAShapeLayer) }
+        XCTAssertEqual(images.count, 1)
+        layer.setLiveInk(nil, page: 3)
+        XCTAssertFalse(layer.showsLiveInk(page: 3))
+        layer.setDocument(FakeRenderer(pages: 2))
+        XCTAssertTrue(layer.inkImages.cachedIDs.isEmpty)
+    }
+
+    private func eventually(_ condition: @autoclosure () -> Bool, file: StaticString = #filePath, line: UInt = #line)
+        async
+    {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTFail("Bedingung nicht erfüllt", file: file, line: line)
+    }
+}
+
+/// Zählt Aufrufe aus mehreren Threads.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func add() { lock.withLock { count += 1 } }
+
+    var value: Int { lock.withLock { count } }
+}

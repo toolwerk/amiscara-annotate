@@ -112,7 +112,7 @@ targets:
     # Dateibeobachter, das Modell der Bibliothek, die Suche darin und die Titelseiten
     # (Regal, Katalog, Index und Rendern als Attrappen), dazu Markierungen, Auswahl und
     # Notiz mit einem Store als Attrappe, das Anhängen an Dateien der Bibliothek und der
-    # Ausschluss von Sicherungen.
+    # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -144,6 +144,8 @@ targets:
       - path: AmiscaraAnnotate/Document/MarkupTypes.swift
       - path: AmiscaraAnnotate/Document/MarkupModel.swift
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
+      - path: AmiscaraAnnotate/TileView/InkImageCache.swift
+      - path: AmiscaraAnnotate/Document/InkCodec.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

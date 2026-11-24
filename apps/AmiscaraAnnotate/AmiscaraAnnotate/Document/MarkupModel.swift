@@ -1,7 +1,8 @@
 // Markierungen einer Hälfte: was die offene Datei für die Bibliothek ist, ihre
 // Markierungen, die Auswahl im Text, das Menü und die Notiz (docs/app.md, Abschnitt
 // „Markierungen“), dazu Werkzeug, Notizen, Textfelder und Formen (Abschnitt „Notizen,
-// Textfelder und Formen“). Ohne die Typen des Kerns, die Tests geben eine Attrappe des Stores.
+// Textfelder und Formen“) und die Freihand (Abschnitt „Freihand“). Ohne die Typen des
+// Kerns, die Tests geben eine Attrappe des Stores.
 import CoreGraphics
 import Foundation
 import Observation
@@ -73,14 +74,28 @@ final class MarkupModel {
         case textbox
         /// Rechteck, Ellipse, Linie oder Pfeil.
         case shape(MarkupType)
+        /// Freihand mit Stift, Marker oder Füller; bleibt nach jedem Strich aktiv.
+        case ink(InkTool)
 
         var type: MarkupType {
             switch self {
             case .note: .note
             case .textbox: .textbox
             case .shape(let type): type
+            case .ink: .ink
             }
         }
+
+        /// Die Stiftart der Freihand; nil für jedes andere Werkzeug.
+        var inkTool: InkTool? {
+            if case .ink(let tool) = self { tool } else { nil }
+        }
+    }
+
+    /// Wie die Ansicht den nächsten Strich der Freihand zeichnet.
+    struct InkStyle: Equatable {
+        let tool: InkTool
+        let color: String
     }
 
     /// Das offene Textfeld: ein Feld zum Tippen über seiner Stelle auf der Seite.
@@ -109,6 +124,8 @@ final class MarkupModel {
             case create(MarkupType)
             case move(id: String, original: ShapeGeometry)
             case resize(id: String, handle: Int, original: ShapeGeometry)
+            /// Freihand verschieben: ihre Striche vor dem Ziehen und deren Mittellinien.
+            case moveInk(id: String, original: [InkStroke], bounds: CGRect)
         }
         let kind: Kind
         let page: Int
@@ -117,6 +134,8 @@ final class MarkupModel {
         let zoom: CGFloat
         var geometry: ShapeGeometry
         var current: CGPoint
+        /// Weg der Freihand beim Verschieben.
+        var delta: CGSize = .zero
     }
 
     private(set) var availability: Availability = .none
@@ -218,6 +237,10 @@ final class MarkupModel {
     @ObservationIgnored private var textDirty = false
     /// Ob gerade eine Form entsteht; ein zweiter Klick legt keine zweite an.
     @ObservationIgnored private var creatingShape = false
+    /// Schreiben der Striche der Freihand, einer nach dem anderen: so meldet nur der erste
+    /// Strich eine neue Datei als Dokument an.
+    @ObservationIgnored private var inkWrites: Task<Void, Never>?
+    @ObservationIgnored private var nextInk = 0
 
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
     /// `copyText` legt Text in die Zwischenablage.
@@ -458,10 +481,20 @@ final class MarkupModel {
     }
 
     /// Ob ein Klick an `point` der Seite `page` vor einem Link den Markierungen gilt: mit
-    /// Werkzeug und auf einer Notiz, einem Textfeld oder einer Form.
+    /// Werkzeug (außer der Freihand, die selbst zeichnet) und auf einer Notiz, einem
+    /// Textfeld, einer Form oder der Freihand.
     func claimsTap(page: Int, point: CGPoint, tolerance: CGFloat) -> Bool {
-        tool != nil || shapeHit(page: page, point: point, tolerance: tolerance) != nil
+        (tool != nil && tool?.inkTool == nil) || shapeHit(page: page, point: point, tolerance: tolerance) != nil
     }
+
+    /// Stiftart und Farbe für die Ansicht, solange die Freihand das Werkzeug ist.
+    var inkStyle: InkStyle? {
+        guard canMark, let ink = tool?.inkTool else { return nil }
+        return InkStyle(tool: ink, color: lastColor)
+    }
+
+    /// Ob ein Werkzeug außer der Freihand aktiv ist: dann zieht ein Finger eine Annotation auf.
+    var placingTool: Bool { tool != nil && tool?.inkTool == nil }
 
     /// Klick oder Tippen ohne Link an `point` der Seite `page`: mit Werkzeug entsteht dort
     /// eine Annotation in Standardgröße; sonst schließt eine offene Auswahl, ein offenes Menü
@@ -469,7 +502,7 @@ final class MarkupModel {
     /// Text. true, wenn der Klick etwas bewirkt hat.
     @discardableResult
     func tapped(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat = 1) -> Bool {
-        if let tool {
+        if let tool, tool.inkTool == nil {
             Task { await place(tool: tool, page: page, at: point, location: location, zoom: zoom) }
             return true
         }
@@ -506,17 +539,17 @@ final class MarkupModel {
             return false
         }
         selection = nil
-        selectedShape = hit.geometry != nil ? hit.id : nil
+        selectedShape = hit.geometry != nil || hit.ink != nil ? hit.id : nil
         menuTap = (page, point, location, zoom)
         menu = Menu(target: .markup(hit.id), location: location)
         return true
     }
 
-    /// Die oberste Notiz, das oberste Textfeld oder die oberste Form an `point`; die
-    /// ausgewählte zählt auch innen.
+    /// Die oberste Notiz, das oberste Textfeld, die oberste Form oder Freihand an `point`;
+    /// die ausgewählte zählt auch innen.
     private func shapeHit(page: Int, point: CGPoint, tolerance: CGFloat) -> MarkupItem? {
         markups.last {
-            $0.page == page && $0.geometry != nil
+            $0.page == page && ($0.geometry != nil || $0.ink != nil)
                 && $0.contains(point, tolerance: tolerance, selected: $0.id == selectedShape)
         }
     }
@@ -695,7 +728,8 @@ final class MarkupModel {
     }
 
     private static func top(of item: MarkupItem) -> CGFloat {
-        item.geometry?.bounds().minY ?? item.corners.first?.topLeft.y ?? 0
+        if let ink = item.ink { return ink.reduce(CGRect.null) { $0.union($1.pathBounds) }.minY }
+        return item.geometry?.bounds().minY ?? item.corners.first?.topLeft.y ?? 0
     }
 
     private func restyle(_ id: String, type: MarkupType?, color: String?) async {
@@ -711,7 +745,7 @@ final class MarkupModel {
             guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
             markups[index].type = type
             markups[index].color = color
-            markups[index].opacity = type.opacity
+            markups[index].opacity = type == .ink ? (markups[index].inkTool ?? .pen).opacity : type.opacity
             markups[index].time = Date()
         } catch {
             message = error.message
@@ -926,6 +960,10 @@ final class MarkupModel {
                 items.append(draftItem(id: "draft-drag", page: drag.page, type: type, geometry: drag.geometry))
             case .move(let id, _), .resize(let id, _, _):
                 if let index = items.firstIndex(where: { $0.id == id }) { items[index].geometry = drag.geometry }
+            case .moveInk(let id, let original, _):
+                if let index = items.firstIndex(where: { $0.id == id }) {
+                    items[index].ink = original.map { $0.moved(by: drag.delta) }
+                }
             }
         }
         if let note, let place = note.place, createdNotes[note.markup] == nil {
@@ -955,6 +993,9 @@ final class MarkupModel {
     /// an der ausgewählten Form und ihren Anfassern, mit `anyShape` (Mac) an jeder.
     func claimsDrag(page: Int, point: CGPoint, tolerance: CGFloat, zoom: CGFloat, anyShape: Bool) -> Bool {
         guard canMark else { return false }
+        // Mit der Freihand zeichnet der Stift (iPad) oder die Ansicht selbst (Mac); ein
+        // Finger scrollt weiter.
+        if tool?.inkTool != nil { return false }
         if tool != nil { return true }
         if handleHit(page: page, point: point, tolerance: tolerance, zoom: zoom) != nil { return true }
         guard let hit = shapeHit(page: page, point: point, tolerance: tolerance) else { return false }
@@ -999,9 +1040,17 @@ final class MarkupModel {
                 location: location, zoom: zoom, geometry: geometry, current: point)
             return
         }
-        guard let hit = shapeHit(page: page, point: point, tolerance: tolerance), let geometry = hit.geometry else {
+        guard let hit = shapeHit(page: page, point: point, tolerance: tolerance) else { return }
+        if let ink = hit.ink {
+            clearSelection()
+            selectedShape = hit.id
+            let bounds = ink.reduce(CGRect.null) { $0.union($1.pathBounds) }
+            shapeDrag = ShapeDrag(
+                kind: .moveInk(id: hit.id, original: ink, bounds: bounds), page: page, start: point,
+                location: location, zoom: zoom, geometry: .point(point), current: point)
             return
         }
+        guard let geometry = hit.geometry else { return }
         clearSelection()
         selectedShape = hit.id
         shapeDrag = ShapeDrag(
@@ -1035,6 +1084,11 @@ final class MarkupModel {
             drag.geometry = original.moved(by: CGSize(width: dx, height: dy))
         case .resize(_, let handle, let original):
             drag.geometry = original.dragging(handle: handle, to: point)
+        case .moveInk(_, _, let bounds):
+            // Wie im Kern: die Punkte bleiben auf der Seite.
+            let dx = min(max(point.x - drag.start.x, -bounds.minX), size.width - bounds.maxX)
+            let dy = min(max(point.y - drag.start.y, -bounds.minY), size.height - bounds.maxY)
+            drag.delta = CGSize(width: dx, height: dy)
         }
         shapeDrag = drag
     }
@@ -1054,6 +1108,9 @@ final class MarkupModel {
         case .move(let id, let original), .resize(let id, _, let original):
             guard distance >= 1, drag.geometry != original else { return }
             await move(id, to: drag.geometry, from: original)
+        case .moveInk(let id, let original, _):
+            guard distance >= 1, drag.delta != .zero else { return }
+            await moveInk(id, by: drag.delta, from: original)
         }
     }
 
@@ -1178,6 +1235,90 @@ final class MarkupModel {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].geometry = original }
+            message = error.message
+        }
+    }
+
+    // MARK: Freihand
+
+    /// Ein Strich mit dem Freihand-Werkzeug auf der Seite `page` (Punkte der Seite): er steht
+    /// sofort da und wird geschrieben, jeder Strich als eigene Annotation; scheitert das
+    /// Schreiben, verschwindet er mit einer Meldung. Das Werkzeug bleibt aktiv.
+    func addInk(page: Int, stroke: InkStroke) {
+        guard let style = inkStyle, document != nil, !stroke.points.isEmpty else { return }
+        menu = nil
+        selectedShape = nil
+        nextInk += 1
+        let draft = MarkupItem(
+            id: "draft-ink-\(nextInk)", type: .ink, color: style.color, opacity: style.tool.opacity, page: page,
+            corners: [], chars: 0..<0, quote: "", note: nil, time: nil, author: nil, own: true, ink: [stroke],
+            inkTool: style.tool)
+        insert(draft)
+        localChanges += 1
+        let previous = inkWrites
+        let generation = generation
+        inkWrites = Task { [weak self] in
+            await previous?.value
+            await self?.writeInk(draft, generation: generation)
+        }
+    }
+
+    private func writeInk(_ draft: MarkupItem, generation: Int) async {
+        defer { localChanges += 1 }
+        guard generation == self.generation, let document, let tool = draft.inkTool, let strokes = draft.ink else {
+            return
+        }
+        do throws(MarkupFailure) {
+            guard let target = try await writableTarget() else {
+                markups.removeAll { $0.id == draft.id }
+                return
+            }
+            let item = try await target.store.createInk(
+                in: target.ref, document: document, page: draft.page, tool: tool, color: draft.color, strokes: strokes)
+            guard generation == self.generation else { return }
+            // Der Strich bleibt, wo er ist; nur die Kennung und die Werte des Kerns kommen dazu.
+            if let index = markups.firstIndex(where: { $0.id == draft.id }) {
+                markups[index] = item
+            } else {
+                insert(item)
+            }
+            if selectedShape == draft.id { selectedShape = item.id }
+        } catch {
+            guard generation == self.generation else { return }
+            markups.removeAll { $0.id == draft.id }
+            if selectedShape == draft.id { selectedShape = nil }
+            message = error.message
+        }
+    }
+
+    /// Stiftart im Menü einer Freihand gewählt.
+    func choose(inkTool: InkTool) async {
+        guard let store, let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
+        let id = item.id
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.setInkTool(id, tool: inkTool)
+            localChanges += 1
+            guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
+            markups[index].inkTool = inkTool
+            markups[index].opacity = inkTool.opacity
+            markups[index].time = Date()
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// Schreibt den Weg nach dem Verschieben einer Freihand; scheitert es, gilt die alte Lage.
+    private func moveInk(_ id: String, by delta: CGSize, from original: [InkStroke]) async {
+        guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
+        markups[index].ink = original.map { $0.moved(by: delta) }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.moveInk(id, document: document, by: delta)
+            localChanges += 1
+            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
+        } catch {
+            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original }
             message = error.message
         }
     }

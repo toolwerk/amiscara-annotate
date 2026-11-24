@@ -4,7 +4,7 @@
 import CoreGraphics
 import Foundation
 
-/// Art einer Markierung an Text, einer Notiz, eines Textfelds oder einer Form.
+/// Art einer Markierung an Text, einer Notiz, eines Textfelds, einer Form oder der Freihand.
 enum MarkupType: Equatable, Hashable, Sendable {
     case highlight
     case underline
@@ -20,6 +20,8 @@ enum MarkupType: Equatable, Hashable, Sendable {
     case line
     /// Linie mit offener Spitze am Ende.
     case arrow
+    /// Freihand: ein Strich mit Stift, Marker oder Füller.
+    case ink
     /// Eine Art einer neueren Version, gezeichnet wie Hervorheben.
     case other(String)
 
@@ -39,7 +41,7 @@ enum MarkupType: Equatable, Hashable, Sendable {
         case .textbox: .textbox
         case .rect, .ellipse: .area
         case .line, .arrow: .stroke
-        case .highlight, .underline, .strikeout, .squiggly, .other: nil
+        case .highlight, .underline, .strikeout, .squiggly, .ink, .other: nil
         }
     }
 
@@ -53,6 +55,75 @@ enum MarkupType: Equatable, Hashable, Sendable {
         case .stroke: [.line, .arrow]
         case .point, .textbox, nil: []
         }
+    }
+}
+
+/// Stiftart der Freihand (`aa:style.tool`, docs/datenkonzept.md 5.3).
+enum InkTool: Equatable, Hashable, Sendable {
+    /// Stift: runde Spitze.
+    case pen
+    /// Marker: breite, flache Spitze, durchscheinend.
+    case marker
+    /// Füller: Breite nach Richtung und Neigung.
+    case fountainPen
+    /// Eine Stiftart einer neueren Version, gezeichnet wie der Stift.
+    case other(String)
+
+    /// Die Stiftarten zur Wahl in Werkzeugleiste und Menü.
+    static let choices: [InkTool] = [.pen, .marker, .fountainPen]
+
+    /// Breite der Spitze in Punkten der Seite, mit der die Maus und PencilKit zeichnen.
+    var width: CGFloat {
+        switch self {
+        case .pen, .other: 2
+        case .marker: 12
+        case .fountainPen: 3
+        }
+    }
+
+    /// Deckkraft, mit der die Stiftart geschrieben wird (wie im Kern); PencilKit zeichnet
+    /// den Marker selbst durchscheinend.
+    var opacity: Double { self == .marker ? 0.4 : 1 }
+
+    /// Ob der Kern die Neigung speichert (wie `stores_tilt` im Kern).
+    var storesTilt: Bool { self == .marker || self == .fountainPen }
+}
+
+/// Ein Punkt eines Strichs in Punkten der angezeigten Seite, oben links 0.
+struct InkPoint: Equatable, Sendable {
+    var location: CGPoint
+    /// Anteil der Breite des Strichs an diesem Punkt, 0 bis 1 (docs/datenkonzept.md 5.3).
+    var pressure: CGFloat
+    /// Millisekunden seit Beginn des Strichs.
+    var time: Double
+    /// Richtung des Stifts in der Ebene der Seite, 0 bis 2π von der x-Achse zur y-Achse.
+    var azimuth: CGFloat = 0
+    /// Winkel des Stifts zur Seite, 0 (flach) bis π/2 (senkrecht).
+    var altitude: CGFloat = .pi / 2
+}
+
+/// Ein Strich der Freihand: Punkte und Größe der Spitze in Punkten der Seite.
+struct InkStroke: Equatable, Sendable {
+    var points: [InkPoint]
+    var width: CGFloat
+    var height: CGFloat
+
+    /// Um `delta` verschoben.
+    func moved(by delta: CGSize) -> InkStroke {
+        var moved = self
+        for index in moved.points.indices {
+            moved.points[index].location.x += delta.width
+            moved.points[index].location.y += delta.height
+        }
+        return moved
+    }
+
+    /// Umgebendes Rechteck der Mittellinie, ohne die Breite.
+    var pathBounds: CGRect {
+        let xs = points.map(\.location.x)
+        let ys = points.map(\.location.y)
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return .null }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 }
 
@@ -217,10 +288,40 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     var lineWidth: CGFloat? = nil
     /// Schriftgröße eines Textfelds in PDF-Punkten.
     var fontSize: CGFloat? = nil
+    /// Striche der Freihand; nil für jede andere Markierung.
+    var ink: [InkStroke]? = nil
+    /// Stiftart der Freihand.
+    var inkTool: InkTool? = nil
+
+    /// Umgebendes Rechteck der Freihand samt Breite der Spitze; nil für jede andere Markierung.
+    var inkBounds: CGRect? {
+        guard let ink else { return nil }
+        let rect = ink.reduce(CGRect.null) { rect, stroke in
+            let half = max(stroke.width, stroke.height) / 2
+            return rect.union(stroke.pathBounds.insetBy(dx: -half, dy: -half))
+        }
+        return rect.isNull ? nil : rect
+    }
 
     /// Ob `point` (Punkte der Seite) auf der Markierung liegt, bis `tolerance` daneben:
-    /// Notizsymbol und Textfeld ganz, Formen am Strich, ausgewählt (`selected`) auch innen.
+    /// Notizsymbol und Textfeld ganz, Formen und Freihand am Strich, ausgewählt (`selected`)
+    /// auch innen.
     func contains(_ point: CGPoint, tolerance: CGFloat = 0, selected: Bool = false) -> Bool {
+        if let ink {
+            if selected, let bounds = inkBounds, bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point) {
+                return true
+            }
+            return ink.contains { stroke in
+                let reach = max(stroke.width, stroke.height, 1) / 2 + tolerance
+                if stroke.points.count == 1, let only = stroke.points.first {
+                    return hypot(only.location.x - point.x, only.location.y - point.y) <= reach
+                }
+                let path = CGMutablePath()
+                path.addLines(between: stroke.points.map(\.location))
+                return path.copy(strokingWithWidth: reach * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+                    .contains(point)
+            }
+        }
         guard let geometry else { return corners.contains { $0.contains(point, tolerance: tolerance) } }
         switch type {
         case .note, .textbox:
@@ -234,8 +335,10 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Wo das Notizsymbol steht: oben rechts am letzten Viereck, an einer Form oben rechts.
+    /// Wo das Notizsymbol steht: oben rechts am letzten Viereck, an einer Form und an der
+    /// Freihand oben rechts.
     var end: CGPoint? {
+        if let bounds = inkBounds { return CGPoint(x: bounds.maxX, y: bounds.minY) }
         guard let geometry else { return corners.last?.topRight }
         let bounds = geometry.bounds()
         return CGPoint(x: bounds.maxX, y: bounds.minY)
@@ -375,6 +478,15 @@ protocol MarkupStore: AnyObject, Sendable {
         async throws(MarkupFailure)
     /// Wie `setText` im Thread des Aufrufers, beim Beenden der App; ein Fehler steht im Log.
     func setTextNow(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
+    /// Legt einen Strich der Freihand auf der Seite `page` an (docs/app.md, Abschnitt „Freihand“).
+    func createInk(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
+        strokes: [InkStroke]
+    ) async throws(MarkupFailure) -> MarkupItem
+    /// Verschiebt die Freihand `id` um `delta` Punkte der Seite; der Kern hält sie auf der Seite.
+    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure)
+    /// Zeichnet die Freihand `id` mit einer anderen Stiftart.
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure)
     func delete(_ id: String) async throws(MarkupFailure)
     /// Farben der Bibliothek mit Bedeutung.
     func colors() async -> [MarkupColor]

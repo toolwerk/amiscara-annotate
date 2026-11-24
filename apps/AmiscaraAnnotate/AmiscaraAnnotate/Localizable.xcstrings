@@ -648,6 +648,24 @@
     },
     "Text bearbeiten" : {
 
+    },
+    "Stift" : {
+
+    },
+    "Marker" : {
+
+    },
+    "Füller" : {
+
+    },
+    "Freihand" : {
+
+    },
+    "Freihand beenden" : {
+
+    },
+    "Freihand: Stift, Marker, Füller" : {
+
     }
   },
   "version" : "1.0"

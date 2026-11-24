@@ -212,6 +212,59 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func setTextNow(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?) {
         _ = try? record("textNow \(id) \(text)")
     }
+    /// Mit `holdInk` wartet das Anlegen eines Strichs, bis `releaseInk` kommt.
+    private var inkHeld = false
+    private var inkWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdInk() { lock.withLock { inkHeld = true } }
+
+    var inkWaitingCount: Int { lock.withLock { inkWaiting.count } }
+
+    func releaseInk() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            inkHeld = false
+            defer { inkWaiting = [] }
+            return inkWaiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    func createInk(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, tool: InkTool, color: String,
+        strokes: [InkStroke]
+    ) async throws(MarkupFailure) -> MarkupItem {
+        if lock.withLock({ inkHeld }) {
+            await withCheckedContinuation { continuation in lock.withLock { inkWaiting.append(continuation) } }
+        }
+        let first = strokes.first?.points.first?.location ?? .zero
+        try record("ink \(page) \(tool) \(color) \(strokes.count) \(Int(first.x.rounded())),\(Int(first.y.rounded()))")
+        let item = lock.withLock { () -> MarkupItem in
+            next += 1
+            let item = MarkupItem(
+                id: "i\(next)", type: .ink, color: color, opacity: tool.opacity, page: page, corners: [], chars: 0..<0,
+                quote: "", note: nil, time: Date(), author: nil, own: true, ink: strokes, inkTool: tool)
+            items.append(item)
+            return item
+        }
+        (ref as? FakeMarkupDocument)?.state = .document
+        return item
+    }
+
+    func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure) {
+        try record("moveInk \(id) \(Int(delta.width.rounded())),\(Int(delta.height.rounded()))")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].ink = items[index].ink?.map { $0.moved(by: delta) }
+        }
+    }
+
+    func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) {
+        try record("inkTool \(id) \(tool)")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].inkTool = tool
+        }
+    }
 
     func colors() async -> [MarkupColor] { lock.withLock { stored } }
 
@@ -1007,5 +1060,118 @@ final class MarkupModelTests: XCTestCase {
         await eventually(libraries.store.calls.contains { $0.hasPrefix("text \(first) Alles drin") })
         XCTAssertEqual(model.textBox?.markup, nil, "das neue Feld ist noch ein Entwurf")
     }
-}
 
+    // MARK: Freihand
+
+    /// Ein Strich von `from` nach rechts, `count` Punkte im Abstand 10.
+    private func stroke(from start: CGPoint, count: Int = 4) -> InkStroke {
+        InkStroke(
+            points: (0..<count).map {
+                InkPoint(
+                    location: CGPoint(x: start.x + CGFloat($0) * 10, y: start.y), pressure: 1, time: Double($0) * 8)
+            }, width: 2, height: 2)
+    }
+
+    /// Jeder Strich steht sofort da, wird als eigene Annotation geschrieben (der erste legt
+    /// den Begleitordner an und meldet die Datei an), und das Werkzeug bleibt aktiv.
+    func testEveryStrokeIsShownAtOnceWrittenAloneAndTheToolStays() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .ink(.pen)
+        XCTAssertEqual(model.inkStyle, MarkupModel.InkStyle(tool: .pen, color: MarkupColor.defaults[0].hex))
+        XCTAssertFalse(model.placingTool)
+        // Mit der Freihand gilt ein Ziehen nicht den Formen und ein Klick keinem Werkzeug.
+        XCTAssertFalse(model.claimsDrag(page: 1, point: CGPoint(x: 10, y: 10), tolerance: 2, zoom: 1, anyShape: true))
+        XCTAssertFalse(model.claimsTap(page: 1, point: CGPoint(x: 10, y: 10), tolerance: 2))
+
+        libraries.store.holdInk()
+        model.addInk(page: 1, stroke: stroke(from: CGPoint(x: 100, y: 200)))
+        model.addInk(page: 1, stroke: stroke(from: CGPoint(x: 100, y: 100)))
+        XCTAssertEqual(model.markups.count, 2, "beide Striche stehen sofort da")
+        XCTAssertEqual(model.markups.map(\.ink?.first?.points.first?.location.y), [100, 200])
+        XCTAssertTrue(model.markups.allSatisfy { $0.id.hasPrefix("draft-ink-") })
+        await eventually(libraries.store.inkWaitingCount == 1)
+        libraries.store.releaseInk()
+        await eventually(model.markups.allSatisfy { $0.id.hasPrefix("i") })
+        // Nacheinander geschrieben: die Datei wird nur einmal erkannt.
+        XCTAssertEqual(
+            libraries.store.calls,
+            ["identify Statistik/Skript.pdf", "ink 1 pen #FFD60A 1 100,200", "ink 1 pen #FFD60A 1 100,100"])
+        XCTAssertEqual(libraries.opened, [false, true])
+        XCTAssertEqual(model.tool, .ink(.pen), "das Werkzeug bleibt aktiv")
+        XCTAssertEqual(model.markups.map(\.ink?.first?.points.first?.location.y), [100, 200])
+
+        // Escape legt das Werkzeug ab.
+        model.cancelShapes()
+        XCTAssertNil(model.tool)
+        XCTAssertNil(model.inkStyle)
+        model.addInk(page: 1, stroke: stroke(from: CGPoint(x: 0, y: 0)))
+        XCTAssertEqual(model.markups.count, 2, "ohne Werkzeug kein Strich")
+    }
+
+    /// Scheitert das Schreiben, verschwindet der Strich wieder, mit Meldung.
+    func testFailedStrokeIsTakenBack() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .ink(.marker)
+        libraries.store.failure = .failed("voll")
+        model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 50, y: 50)))
+        XCTAssertEqual(model.markups.count, 1)
+        XCTAssertEqual(model.markups.first?.opacity, 0.4)
+        await eventually(model.markups.isEmpty)
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(model.tool, .ink(.marker))
+    }
+
+    /// Ein Strich wird wie eine Form ausgewählt, gezogen (auf der Seite gehalten, ein
+    /// Schreiben beim Loslassen), umgefärbt, in der Stiftart gewechselt und gelöscht.
+    func testStrokeIsSelectedMovedRestyledAndDeleted() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let ink = MarkupItem(
+            id: "x1", type: .ink, color: "#1C1C1E", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",
+            note: nil, time: nil, author: nil, own: true, ink: [stroke(from: CGPoint(x: 100, y: 100))], inkTool: .pen)
+        libraries.store.add(ink)
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 1), url: file)
+        await eventually(model.markups.count == 1)
+
+        // Auf dem Strich, nicht daneben.
+        XCTAssertTrue(model.claimsDrag(page: 0, point: CGPoint(x: 115, y: 101), tolerance: 2, zoom: 1, anyShape: true))
+        XCTAssertFalse(model.claimsDrag(page: 0, point: CGPoint(x: 115, y: 110), tolerance: 2, zoom: 1, anyShape: true))
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 115, y: 101), tolerance: 2, location: .zero, zoom: 1)
+        XCTAssertEqual(model.selectedShape, "x1")
+        // Nach links über den Rand: der Strich endet am Rand der Seite.
+        model.moveShapeDrag(to: CGPoint(x: -500, y: 121))
+        XCTAssertEqual(model.displayed.first?.ink?.first?.points.first?.location, CGPoint(x: 0, y: 120))
+        XCTAssertEqual(model.markups.first?.ink?.first?.points.first?.location, CGPoint(x: 100, y: 100))
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("moveInk") }, ["moveInk x1 -100,20"])
+        XCTAssertEqual(model.markups.first?.ink?.first?.points.first?.location, CGPoint(x: 0, y: 120))
+
+        // Menü: Farben, Stiftarten, Löschen.
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 10, y: 120), tolerance: 2, location: .zero))
+        XCTAssertEqual(model.selectionMark(zoom: 1)?.id, "x1")
+        await model.choose(color: MarkupColor.defaults[3])
+        XCTAssertEqual(model.markups.first?.color, MarkupColor.defaults[3].hex)
+        XCTAssertEqual(model.markups.first?.opacity, 1)
+        await model.choose(inkTool: .marker)
+        XCTAssertEqual(model.markups.first?.inkTool, .marker)
+        XCTAssertEqual(model.markups.first?.opacity, 0.4)
+        await model.choose(color: MarkupColor.defaults[1])
+        XCTAssertEqual(model.markups.first?.opacity, 0.4, "der Marker bleibt durchscheinend")
+        XCTAssertTrue(model.deleteSelectedShape())
+        await eventually(model.markups.isEmpty)
+        XCTAssertEqual(
+            libraries.store.calls.filter { !$0.hasPrefix("identify") },
+            [
+                "moveInk x1 -100,20", "style x1 ink #FF453A", "inkTool x1 marker", "style x1 ink #30D158",
+                "delete x1",
+            ])
+    }
+}
