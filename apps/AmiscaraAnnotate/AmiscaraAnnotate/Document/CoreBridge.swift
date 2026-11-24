@@ -4,6 +4,7 @@
 // Typen aus Library/LibraryTypes.swift und Document/MarkupTypes.swift.
 import CoreGraphics
 import Foundation
+import Synchronization
 import os
 #if os(macOS)
 import AppKit
@@ -876,6 +877,8 @@ final class CoreAnnotator: Sendable {
     private let annotator: AnnotateAnnotator
     /// Ordner der lokalen Zwischenstände, je Bibliothek ein Unterordner.
     let stateFolder: URL
+    /// Kennung, deren `device.json` zuletzt ausgeschlossen wurde.
+    private let excluded = Mutex("")
 
     private init(data: URL, state: URL) throws(MarkupFailure) {
         do {
@@ -885,7 +888,7 @@ final class CoreAnnotator: Sendable {
             throw MarkupFailure(error)
         }
         stateFolder = state
-        excludeDevice()
+        checkDevice()
         do {
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
             try BackupExclusion.exclude(state)
@@ -895,10 +898,16 @@ final class CoreAnnotator: Sendable {
         }
     }
 
-    /// Schließt `device.json` von Sicherungen aus; eine neue Kennung ersetzt die Datei.
-    func excludeDevice() {
+    /// Schließt `device.json` von Sicherungen aus, wenn die Kennung neu ist: Eine neue
+    /// Kennung ersetzt die Datei, und der Ausschluss geht mit der alten. Gewechselt wird
+    /// sie beim Schreiben, aber auch beim Öffnen und Einlesen einer Bibliothek, deshalb
+    /// nach jedem Aufruf des Kerns.
+    func checkDevice() {
+        let id = annotator.deviceId()
+        guard excluded.withLock({ $0 }) != id else { return }
         do {
             try BackupExclusion.exclude(URL(fileURLWithPath: annotator.deviceFile()))
+            excluded.withLock { $0 = id }
         } catch {
             CoreMarkupStore.logger.error(
                 "Gerätekennung nicht von Sicherungen ausgeschlossen: \(String(describing: error), privacy: .public)")
@@ -911,6 +920,7 @@ final class CoreAnnotator: Sendable {
         let files = CoreLibraryFiles(root: root, writes: true)
         let cache = stateFolder.appending(path: id, directoryHint: .isDirectory)
         let colors = MarkupColor.defaults.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
+        defer { checkDevice() }
         do {
             guard
                 let markups = try annotator.openLibrary(
@@ -960,13 +970,15 @@ final class CoreMarkupStore: MarkupStore {
         files.setRoot(root)
     }
 
-    /// Führt `body` außerhalb des Main Actors aus; meldet der Kern eine neue Gerätekennung,
-    /// wird sie von Sicherungen ausgeschlossen.
+    /// Führt `body` außerhalb des Main Actors aus; hat die Gerätekennung dabei gewechselt,
+    /// wird die neue von Sicherungen ausgeschlossen.
     private func run<T: Sendable>(_ body: @escaping @Sendable (AnnotateLibraryMarkups) throws -> T)
         async throws(MarkupFailure) -> T
     {
         let markups = markups
+        let annotator = annotator
         let result = await Task.detached(priority: .userInitiated) { () -> Result<T, MarkupFailure> in
+            defer { annotator.checkDevice() }
             do {
                 return .success(try body(markups))
             } catch {
@@ -974,10 +986,6 @@ final class CoreMarkupStore: MarkupStore {
             }
         }.value
         return try result.get()
-    }
-
-    private func written(_ deviceChanged: Bool) {
-        if deviceChanged { annotator.excludeDevice() }
     }
 
     func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef {
@@ -1014,21 +1022,29 @@ final class CoreMarkupStore: MarkupStore {
                 start: UInt32(clamping: range.lowerBound), end: UInt32(clamping: range.upperBound), kind: kind,
                 color: color)
         }
-        written(created.deviceChanged)
         return Self.item(created.markup)
     }
 
     func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) {
         let kind = Self.kind(type)
-        written(try await run { try $0.setStyle(id: id, kind: kind, color: color) })
+        _ = try await run { try $0.setStyle(id: id, kind: kind, color: color) }
     }
 
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
-        written(try await run { try $0.setNote(id: id, text: text, dropped: dropping) })
+        _ = try await run { try $0.setNote(id: id, text: text, dropped: dropping) }
+    }
+
+    func setNoteNow(_ id: String, text: String?) {
+        do {
+            _ = try markups.setNote(id: id, text: text, dropped: [])
+        } catch {
+            Self.logger.error("Notiz beim Beenden nicht geschrieben: \(String(describing: error), privacy: .public)")
+        }
+        annotator.checkDevice()
     }
 
     func delete(_ id: String) async throws(MarkupFailure) {
-        written(try await run { try $0.delete(id: id) })
+        _ = try await run { try $0.delete(id: id) }
     }
 
     func colors() async -> [MarkupColor] {
@@ -1042,13 +1058,13 @@ final class CoreMarkupStore: MarkupStore {
 
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
         let meanings = colors.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
-        written(try await run { try $0.setColors(colors: meanings) })
+        _ = try await run { try $0.setColors(colors: meanings) }
     }
 
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure) {
         guard let ref = ref as? CoreMarkupDocument else { throw .notMarkable }
         let handle = ref.handle
-        written(try await run { try $0.adoptCopy(handle: handle) })
+        _ = try await run { try $0.adoptCopy(handle: handle) }
     }
 
     /// Liest neue Zeilen aller Geräte; ein Fehler steht nur im Log.

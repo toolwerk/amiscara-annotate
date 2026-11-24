@@ -551,12 +551,13 @@ final class DocumentModel {
         scheduleSave()
     }
 
-    /// Speichert die Lesestelle sofort, etwa wenn die App in den Hintergrund geht; mit
-    /// `wait` steht sie danach in der Datei (beim Beenden der App).
+    /// Speichert die Lesestelle und eine getippte Notiz sofort, etwa wenn die App in den
+    /// Hintergrund geht; mit `wait` stehen sie danach in der Datei (beim Beenden der App).
     func flush(wait: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
         save(wait: wait)
+        markups.flushNote(wait: wait)
     }
 
     private func scheduleSave() {

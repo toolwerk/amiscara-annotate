@@ -33,6 +33,9 @@ struct NotePopover: View {
                     .frame(minHeight: 90, maxHeight: 200)
                     .focused($focused)
                     .onAppear { focused = true }
+                Button("Fertig") { model.setNoteEditing(false) }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Text(rendered)
                     .font(.body)

@@ -218,6 +218,9 @@ protocol MarkupStore: AnyObject, Sendable {
     func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure)
     /// Setzt die Notiz (leer entfernt sie) und verwirft die anderen Fassungen `dropping`.
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure)
+    /// Wie `setNote`, aber im Thread des Aufrufers und erst zurück, wenn die Notiz im Log
+    /// steht: beim Beenden der App, wenn nichts mehr warten kann. Ein Fehler steht im Log.
+    func setNoteNow(_ id: String, text: String?)
     func delete(_ id: String) async throws(MarkupFailure)
     /// Farben der Bibliothek mit Bedeutung.
     func colors() async -> [MarkupColor]

@@ -123,6 +123,14 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
     }
 
+    func setNoteNow(_ id: String, text: String?) {
+        _ = try? record("noteNow \(id) \(text ?? "-")")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].note = text
+        }
+    }
+
     func delete(_ id: String) async throws(MarkupFailure) {
         try record("delete \(id)")
         lock.withLock { items.removeAll { $0.id == id } }
@@ -467,4 +475,92 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(turned.bounds, CGRect(x: 10, y: 10, width: 12, height: 40))
         XCTAssertEqual(turned.height, 12)
     }
+
+    /// Ein zweiter Klick, während die erste Markierung noch entsteht, legt keine zweite an.
+    func testDoubleClickCreatesOneMarkup() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        async let first: () = model.choose(color: MarkupColor.defaults[0])
+        async let second: () = model.choose(color: MarkupColor.defaults[0])
+        _ = await (first, second)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("create") }.count, 1)
+        XCTAssertEqual(model.markups.count, 1)
+    }
+
+    /// Eine Datei, die noch kein Dokument war, wird beim nächsten Einlesen neu erkannt: ihre
+    /// Markierungen aus einer anderen Hälfte oder von einem anderen Gerät erscheinen.
+    func testUnknownFileIsIdentifiedAgainOnReload() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 1)
+
+        libraries.store.state = .document
+        libraries.store.add(
+            MarkupItem(
+                id: "fremd", type: .highlight, color: "#FFD60A", opacity: 0.4, page: 0,
+                corners: [], chars: 0..<4, quote: "Wort", note: nil, time: nil, author: nil, own: false))
+        model.reload()
+        await eventually(model.markups.count == 1)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 2)
+        // Ein Dokument wird nicht noch einmal erkannt.
+        model.reload()
+        await eventually(!libraries.store.calls.isEmpty)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 2)
+    }
+
+    /// Loslassen, während das Ziehen noch auf den Kern wartet: das Menü kommt danach mit der
+    /// ganzen Auswahl.
+    func testEndWaitsForTheLastMove() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        let move = Task { await model.moveSelection(to: CGPoint(x: 132, y: 402)) }
+        await Task.yield()
+        model.endSelection(at: CGPoint(x: 10, y: 20))
+        await move.value
+        XCTAssertEqual(model.selection?.range, 2..<6)
+        XCTAssertEqual(model.menu?.target, .selection)
+    }
+
+    /// Beim Beenden kommt eine getippte Notiz sofort ins Log, ohne auf die Pause zu warten.
+    func testNoteIsFlushedWhenTheAppQuits() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        model.editNote("Kurz vor dem Beenden")
+        model.flushNote(wait: true)
+        XCTAssertEqual(libraries.store.calls.last, "noteNow \(id) Kurz vor dem Beenden")
+        XCTAssertEqual(model.markups.first?.note, "Kurz vor dem Beenden")
+        // „Fertig“ schreibt und zeigt die Notiz in Markdown.
+        model.editNote("Fertig getippt")
+        model.setNoteEditing(false)
+        XCTAssertEqual(model.note?.editing, false)
+        await eventually(libraries.store.calls.last == "note \(id) Fertig getippt []")
+    }
+
+    /// Eine Bedeutung hat höchstens 100 Unicode-Zeichen, gezählt wie im Kern.
+    func testMeaningIsCutLikeTheCore() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        // Jede Flagge sind zwei Unicode-Zeichen, aber ein Graphem.
+        await model.setMeaning(String(repeating: "🇩🇪", count: 60), for: MarkupColor.defaults[0])
+        XCTAssertEqual(model.colors[0].meaning?.unicodeScalars.count, 100)
+    }
 }
+

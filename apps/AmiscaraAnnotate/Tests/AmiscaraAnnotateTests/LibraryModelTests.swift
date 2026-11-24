@@ -389,6 +389,50 @@ final class LibraryModelTests: XCTestCase {
         await eventually("Index freigegeben") { index.removed }
     }
 
+    /// Die Markierungen einer Bibliothek öffnen nie zweimal zugleich: Ohne Begleitordner gibt
+    /// es nil, mit `create` danach einen Store, der bleibt; jedes Einlesen hebt die Revision;
+    /// derselbe Ordner nach Entfernen und erneutem Hinzufügen nimmt denselben Store.
+    func testMarkupStoreOpensOncePerLibrary() async throws {
+        try put("a.pdf")
+        let opener = MarkupOpener()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { [weak self] url, onChange in
+                let watcher = FakeWatcher(url: url, onChange: onChange)
+                self?.watchers.append(watcher)
+                return watcher
+            },
+            downloads: downloads,
+            openMarkups: { _, _, create in opener.open(create: create) })
+        let id = try await addedLibrary(model)
+        let place = model.markupPlace(of: root.appendingPathComponent("a.pdf"))
+        XCTAssertEqual(place?.library, id)
+        XCTAssertEqual(place?.path, "a.pdf")
+        XCTAssertNil(model.markupPlace(of: URL(fileURLWithPath: "/anderswo/a.pdf")))
+
+        async let first = model.markupStore(library: id, create: false)
+        async let second = model.markupStore(library: id, create: true)
+        let (without, with) = try await (first, second)
+        XCTAssertNil(without)
+        let store = try XCTUnwrap(with)
+        XCTAssertEqual(opener.calls, [false, true], "nacheinander, nie zugleich")
+        XCTAssertEqual(opener.maxRunning, 1)
+        let again = try await model.markupStore(library: id, create: false)
+        XCTAssertTrue(again === store)
+        XCTAssertEqual(opener.calls.count, 2)
+
+        let revision = model.markupRevision
+        model.refresh(id)
+        await eventually("Revision nach dem Einlesen") { model.markupRevision > revision }
+
+        model.removeLibrary(id)
+        let readded = try await addedLibrary(model)
+        XCTAssertNotEqual(readded, id)
+        let reused = try await model.markupStore(library: readded, create: false)
+        XCTAssertTrue(reused === store, "derselbe Ordner, derselbe Store")
+        XCTAssertEqual(opener.calls.count, 2)
+    }
+
     /// Solange eine Bibliothek eingelesen wird oder Dateien aus iCloud kommen, sucht die
     /// Suche weiter.
     func testLoadingWhileScanningAndDownloading() async throws {
@@ -515,5 +559,32 @@ final class LibraryModelTests: XCTestCase {
         let model = LibraryModel(shelf: .failure(.newerFormat), catalog: SimpleCatalog(), defaults: defaults)
         XCTAssertEqual(model.shelfError, ShelfFailure.newerFormat.message)
         XCTAssertFalse(model.hasLibraries)
+    }
+}
+
+/// Öffnet Stores der Markierungen langsam und zählt mit, wie viele zugleich laufen.
+final class MarkupOpener: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [Bool] = []
+    private var running = 0
+    private var most = 0
+    private var exists = false
+
+    var calls: [Bool] { lock.withLock { log } }
+    var maxRunning: Int { lock.withLock { most } }
+
+    func open(create: Bool) -> (any MarkupStore)? {
+        lock.withLock {
+            log.append(create)
+            running += 1
+            most = max(most, running)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        return lock.withLock {
+            running -= 1
+            guard exists || create else { return nil }
+            exists = true
+            return FakeMarkupStore()
+        }
     }
 }

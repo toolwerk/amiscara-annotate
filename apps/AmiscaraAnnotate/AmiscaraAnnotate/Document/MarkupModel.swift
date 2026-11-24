@@ -91,6 +91,13 @@ final class MarkupModel {
     @ObservationIgnored private var beginning = false
     @ObservationIgnored private var pendingMove: CGPoint?
     @ObservationIgnored private var pendingEnd: CGPoint?
+    /// Laufende Abfragen des Ziehens; das Ende wartet auf sie.
+    @ObservationIgnored private var movesInFlight = 0
+    /// Ob gerade eine Markierung entsteht; ein zweiter Klick legt keine zweite an.
+    @ObservationIgnored private var creating = false
+    /// Letztes Schreiben einer Notiz; das nächste wartet darauf, damit nie ein älterer Text
+    /// zuletzt ankommt.
+    @ObservationIgnored private var noteWrites: Task<Void, Never>?
     @ObservationIgnored private var noteTask: Task<Void, Never>?
     /// Ob gerade geladen wird; ein Einlesen der Bibliothek währenddessen lädt danach neu.
     @ObservationIgnored private var loading = false
@@ -189,10 +196,13 @@ final class MarkupModel {
                 store = opened
             }
             guard let store else { return }
-            if ref == nil {
+            // Noch kein Dokument: vielleicht hat es inzwischen eine andere Hälfte oder ein
+            // anderes Gerät angemeldet.
+            if ref == nil || ref?.state == .unknown {
                 let identified = try await store.identify(path: place.path)
                 guard generation == self.generation else { return }
-                ref = identified
+                // Eine Markierung dazwischen hat den neueren Handle.
+                if ref == nil || ref?.state == .unknown { ref = identified }
             }
             guard let ref else { return }
             let shown = try await store.markups(of: ref, in: document)
@@ -238,12 +248,14 @@ final class MarkupModel {
         guard query == beginQuery, generation == self.generation else { return }
         beginning = false
         selection = position.map { TextSelection(page: page, anchor: $0, focus: $0) }
-        let move = pendingMove
-        let end = pendingEnd
-        pendingMove = nil
-        pendingEnd = nil
-        if let move { await moveSelection(to: move) }
-        if let end { endSelection(at: end) }
+        // Ein Ziehen in der Zeit holt die Abfrage nach, ihr Ende dann auch das Loslassen.
+        if let move = pendingMove {
+            pendingMove = nil
+            await moveSelection(to: move)
+        } else if let end = pendingEnd {
+            pendingEnd = nil
+            endSelection(at: end)
+        }
     }
 
     /// Das Ziehen ist an `point` der Seite der Auswahl (Punkte der Seite, auch außerhalb
@@ -256,6 +268,14 @@ final class MarkupModel {
         guard let text = document as? TextSelecting, let document, let current = selection else { return }
         moveQuery += 1
         let query = moveQuery
+        movesInFlight += 1
+        defer {
+            movesInFlight -= 1
+            if movesInFlight == 0, !beginning, let end = pendingEnd {
+                pendingEnd = nil
+                endSelection(at: end)
+            }
+        }
         let generation = generation
         let size =
             document.pageSizes.indices.contains(current.page) ? document.pageSizes[current.page] : .zero
@@ -276,7 +296,7 @@ final class MarkupModel {
     /// Das Ziehen endet an `location` (Punkte der Kachelansicht): mit Text in der Auswahl
     /// kommt das Menü.
     func endSelection(at location: CGPoint) {
-        if beginning {
+        if beginning || movesInFlight > 0 {
             pendingEnd = location
             return
         }
@@ -293,6 +313,7 @@ final class MarkupModel {
         beginQuery += 1
         moveQuery += 1
         beginning = false
+        movesInFlight = 0
         pendingMove = nil
         pendingEnd = nil
         selection = nil
@@ -407,9 +428,11 @@ final class MarkupModel {
 
     /// Schreibt die Auswahl als Markierung und misst die Zeit bis zum Eintrag im Log.
     private func create(type: MarkupType, color: String) async -> MarkupItem? {
-        guard let selection, !selection.isEmpty, let document, let place, let libraries, canMark else {
+        guard let selection, !selection.isEmpty, let document, let place, let libraries, canMark, !creating else {
             return nil
         }
+        creating = true
+        defer { creating = false }
         let generation = generation
         do throws(MarkupFailure) {
             if store == nil {
@@ -418,7 +441,8 @@ final class MarkupModel {
             }
             guard let store, generation == self.generation else { return nil }
             if ref == nil {
-                ref = try await store.identify(path: place.path)
+                let identified = try await store.identify(path: place.path)
+                if ref == nil { ref = identified }
             }
             guard let ref, generation == self.generation else { return nil }
             guard ref.state == .document || ref.state == .unknown else {
@@ -480,9 +504,22 @@ final class MarkupModel {
         }
     }
 
-    /// Wechselt zwischen Tippen und Anzeigen.
+    /// Wechselt zwischen Tippen und Anzeigen; „Fertig“ schreibt dabei gleich.
     func setNoteEditing(_ editing: Bool) {
+        if !editing { saveNoteNow() }
         note?.editing = editing
+    }
+
+    /// Die App geht in den Hintergrund oder wird beendet: was getippt, aber noch nicht
+    /// geschrieben ist, kommt ins Log; mit `wait` (beim Beenden) im Thread des Aufrufers.
+    func flushNote(wait: Bool) {
+        guard noteTask != nil else { return }
+        guard wait, let note, let store else { return saveNoteNow() }
+        noteTask?.cancel()
+        noteTask = nil
+        let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.text
+        store.setNoteNow(note.markup, text: text)
+        if let index = markups.firstIndex(where: { $0.id == note.markup }) { markups[index].note = text }
     }
 
     /// Schließt die Notiz und schreibt, was noch nicht geschrieben ist.
@@ -518,7 +555,18 @@ final class MarkupModel {
         Task { await self.saveNote(pending, store: store) }
     }
 
+    /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben.
     private func saveNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = []) async {
+        let previous = noteWrites
+        let write = Task { [weak self] in
+            await previous?.value
+            await self?.writeNote(note, store: store, dropping: dropping)
+        }
+        noteWrites = write
+        await write.value
+    }
+
+    private func writeNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String]) async {
         guard let note, let store else { return }
         let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.text
         let shown = markups.first { $0.id == note.markup }
@@ -547,7 +595,9 @@ final class MarkupModel {
         let trimmed = meaning.trimmingCharacters(in: .whitespacesAndNewlines)
         var changed = colors
         guard let index = changed.firstIndex(where: { $0.id == color.id }) else { return }
-        changed[index].meaning = trimmed.isEmpty ? nil : String(trimmed.prefix(100))
+        // Höchstens 100 Unicode-Zeichen, gezählt wie im Kern.
+        changed[index].meaning =
+            trimmed.isEmpty ? nil : String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(100)))
         do throws(MarkupFailure) {
             try await store.setColors(changed)
             colors = changed

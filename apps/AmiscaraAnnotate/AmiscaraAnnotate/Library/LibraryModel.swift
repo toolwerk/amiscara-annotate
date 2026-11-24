@@ -143,6 +143,9 @@ final class LibraryModel: MarkupLibraries {
         @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)?
     /// Markierungen je Bibliothek, eine je Bibliothek und Prozess (docs/store.md).
     @ObservationIgnored private var markupStores: [String: any MarkupStore] = [:]
+    /// Stores entfernter Bibliotheken nach ihrem Ordner: Offene Dokumente halten sie noch,
+    /// und kommt derselbe Ordner wieder dazu, gilt derselbe Store statt eines zweiten.
+    @ObservationIgnored private var retiredStores: [String: any MarkupStore] = [:]
     /// Laufendes Öffnen je Bibliothek; ein zweites wartet darauf.
     @ObservationIgnored private var markupOpening:
         [String: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>] = [:]
@@ -578,8 +581,10 @@ final class LibraryModel: MarkupLibraries {
             message = error.message
             return
         }
+        if let store = markupStores.removeValue(forKey: id), let url = entry(id)?.url {
+            retiredStores[Self.canonicalPath(url)] = store
+        }
         releaseAccess(id)
-        markupStores[id] = nil
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
             Task.detached(priority: .utility) { index.remove() }
@@ -719,16 +724,23 @@ final class LibraryModel: MarkupLibraries {
     /// Aufruf darauf. Ein gescheitertes Öffnen (etwa eine noch nicht geladene Datei) bleibt
     /// nicht gemerkt, der nächste Aufruf versucht es erneut.
     func markupStore(library id: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
-        if let store = markupStores[id] { return store }
-        if let running = markupOpening[id] {
+        // Läuft schon ein Öffnen, wartet dieser Aufruf darauf; wer zuerst weiterläuft, räumt
+        // es ab, damit keiner auf ein fertiges wartet und keine zwei zugleich laufen.
+        while let running = markupOpening[id] {
             let result = await running.value
+            if markupOpening[id] == running { markupOpening[id] = nil }
+            keep(result, for: id)
             if let store = markupStores[id] { return store }
-            if case .success(let store?) = result { return store }
             if !create { return try result.get() }
-            if markupOpening[id] != nil { return try await markupStore(library: id, create: create) }
         }
+        if let store = markupStores[id] { return store }
         guard let root = entry(id)?.url else {
             throw .failed(String(localized: "Die Bibliothek ist nicht erreichbar."))
+        }
+        if let store = retiredStores.removeValue(forKey: Self.canonicalPath(root)) {
+            store.setRoot(root)
+            markupStores[id] = store
+            return store
         }
         let open = openMarkups
         let task = Task.detached(priority: .userInitiated) { () -> Result<(any MarkupStore)?, MarkupFailure> in
@@ -740,13 +752,18 @@ final class LibraryModel: MarkupLibraries {
         }
         markupOpening[id] = task
         let result = await task.value
-        markupOpening[id] = nil
-        if case .success(let store?) = result, entry(id) != nil {
-            markupStores[id] = store
-            // Inzwischen umgezogen: der Store folgt.
-            if let url = entry(id)?.url, url != root { store.setRoot(url) }
-        }
+        if markupOpening[id] == task { markupOpening[id] = nil }
+        keep(result, for: id)
+        if let store = markupStores[id] { return store }
         return try result.get()
+    }
+
+    /// Merkt einen geöffneten Store, solange es die Bibliothek gibt; ein umgezogener Ordner
+    /// nimmt ihn mit.
+    private func keep(_ result: Result<(any MarkupStore)?, MarkupFailure>, for id: String) {
+        guard case .success(let store?) = result, markupStores[id] == nil, let url = entry(id)?.url else { return }
+        markupStores[id] = store
+        store.setRoot(url)
     }
 
     /// Pfad ohne Symlinks (`/var` wird `/private/var`), damit derselbe Ordner beim
