@@ -493,3 +493,339 @@ fn unknown_fields_of_colors_and_notes_stay() -> TestResult {
     assert_eq!(markups.markups(&handle, &document)?[0].note, None);
     Ok(())
 }
+
+const RECT: ShapeGeometry = ShapeGeometry::Rect {
+    left: 100.0,
+    top: 120.0,
+    right: 172.0,
+    bottom: 168.0,
+};
+
+/// The test page is 600 points wide and 200 high.
+const LINE: ShapeGeometry = ShapeGeometry::Line {
+    x1: 72.0,
+    y1: 185.0,
+    x2: 144.0,
+    y2: 185.0,
+};
+
+#[test]
+fn notes_text_boxes_and_shapes_are_created_changed_and_deleted() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let point = ShapeGeometry::Point { x: 50.0, y: 60.0 };
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        point,
+        "#FFD60A",
+        Some("Hier **nachrechnen**."),
+    )?;
+    let box_geometry = ShapeGeometry::Rect {
+        left: 72.0,
+        top: 140.0,
+        right: 252.0,
+        bottom: 176.0,
+    };
+    let textbox = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Textbox,
+        box_geometry,
+        "#0A84FF",
+        Some("Klausur"),
+    )?;
+    let mut shapes = Vec::new();
+    for (kind, geometry) in [
+        (StyleKind::Rect, RECT),
+        (StyleKind::Ellipse, RECT),
+        (StyleKind::Line, LINE),
+        (StyleKind::Arrow, LINE),
+    ] {
+        shapes.push(markups.create_shape(&handle, &document, 0, kind, geometry, "#FF453A", None)?);
+    }
+    assert!(matches!(handle.status(), DocumentStatus::Document(_)));
+    let log = fixture.logs_of(device.device());
+    assert!(!log.contains("\"t\":\"anchor\""), "no anchor for shapes");
+    assert!(log.contains(r#""format":"text/plain","purpose":"commenting","value":"Klausur""#));
+    assert!(log.contains(r##""kind":"rect","color":"#FF453A","opacity":1.0,"width":2.0"##));
+    assert!(log.contains(r##""kind":"textbox","color":"#0A84FF","opacity":1.0,"fontSize":12.0"##));
+
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 6);
+    // Ordered by the upper edge: note, rectangle and ellipse, text box, line and arrow.
+    let kinds: Vec<StyleKind> = shown.iter().map(|markup| markup.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            StyleKind::Note,
+            StyleKind::Rect,
+            StyleKind::Ellipse,
+            StyleKind::Textbox,
+            StyleKind::Line,
+            StyleKind::Arrow
+        ]
+    );
+    assert_eq!(shown[0], note.markup);
+    assert_eq!(shown[0].note.as_deref(), Some("Hier **nachrechnen**."));
+    assert_eq!(shown[3], textbox.markup);
+    assert_eq!(shown[3].font_size, Some(12.0));
+    assert_eq!((shown[1].line_width, shown[1].opacity), (Some(2.0), 1.0));
+    assert!(shown[1].quads.is_empty() && shown[1].quote.is_empty());
+    assert_eq!(shown[1].geometry, Some(RECT));
+    assert_eq!(shown[4].geometry, Some(LINE));
+
+    // Move, resize, change kind, color and text.
+    let rect = shapes[0].markup.id;
+    let moved = ShapeGeometry::Rect {
+        left: 110.0,
+        top: 130.0,
+        right: 200.0,
+        bottom: 190.0,
+    };
+    markups.set_geometry(rect, &document, moved)?;
+    markups.set_style(rect, StyleKind::Ellipse, "#30D158")?;
+    let arrow = shapes[3].markup.id;
+    markups.set_style(arrow, StyleKind::Line, "#30D158")?;
+    let grown = ShapeGeometry::Rect {
+        left: 72.0,
+        top: 140.0,
+        right: 252.0,
+        bottom: 190.0,
+    };
+    markups.set_text(
+        textbox.markup.id,
+        &document,
+        "Klausur: Kapitel 3",
+        Some(grown),
+    )?;
+    markups.set_note(note.markup.id, Some("Nachrechnen"), &[])?;
+
+    // A new start of the app finds everything again.
+    drop(markups);
+    let again = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = again.identify(&fixture.session, "Skript.pdf")?;
+    let reopened = again.markups(&handle, &document)?;
+    let find = |id: ObjectId| {
+        reopened
+            .iter()
+            .find(|markup| markup.id == id)
+            .cloned()
+            .ok_or("markup missing")
+    };
+    let rect_after = find(rect)?;
+    assert_eq!(rect_after.geometry, Some(moved));
+    assert_eq!(
+        (
+            rect_after.kind,
+            rect_after.color.as_str(),
+            rect_after.line_width
+        ),
+        (StyleKind::Ellipse, "#30D158", Some(2.0))
+    );
+    assert_eq!(find(arrow)?.kind, StyleKind::Line);
+    let text_after = find(textbox.markup.id)?;
+    assert_eq!(text_after.note.as_deref(), Some("Klausur: Kapitel 3"));
+    assert_eq!(text_after.geometry, Some(grown));
+    assert_eq!(find(note.markup.id)?.note.as_deref(), Some("Nachrechnen"));
+    let (annotation, _) = again.annotation(textbox.markup.id)?;
+    let format = annotation.body.ok_or("no body")?[0].format.clone();
+    assert_eq!(format.as_deref(), Some("text/plain"));
+
+    // Delete: gone, also after the next start.
+    again.delete(rect)?;
+    again.delete(note.markup.id)?;
+    assert_eq!(again.markups(&handle, &document)?.len(), 4);
+    assert_eq!(
+        again.set_geometry(rect, &document, moved),
+        Err(MarkupError::UnknownMarkup)
+    );
+    let later = library(fixture.open(&fixture.device("a")?, "a-cache-later", false)?)?;
+    let handle = later.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(later.markups(&handle, &document)?.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let invalid =
+        |result: Result<Created, MarkupError>| matches!(result, Err(MarkupError::Invalid(_)));
+    let point = ShapeGeometry::Point { x: 10.0, y: 10.0 };
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        point,
+        "#FFD60A",
+        None
+    )));
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Textbox,
+        RECT,
+        "#FFD60A",
+        Some(" \n")
+    )));
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        LINE,
+        "#FFD60A",
+        None
+    )));
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Highlight,
+        RECT,
+        "#FFD60A",
+        None
+    )));
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Ink,
+        RECT,
+        "#FFD60A",
+        None
+    )));
+    assert!(invalid(markups.create_shape(
+        &handle,
+        &document,
+        7,
+        StyleKind::Rect,
+        RECT,
+        "#FFD60A",
+        None
+    )));
+    assert_eq!(handle.status(), DocumentStatus::Unknown, "nothing written");
+
+    let rect = markups
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+        )?
+        .markup
+        .id;
+    // A rectangle stays a rectangle or ellipse, a markup on text stays on text.
+    assert!(matches!(
+        markups.set_style(rect, StyleKind::Line, "#FF453A"),
+        Err(MarkupError::Invalid(_))
+    ));
+    let word = markups
+        .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
+        .markup
+        .id;
+    assert!(matches!(
+        markups.set_style(word, StyleKind::Rect, "#FFD60A"),
+        Err(MarkupError::Invalid(_))
+    ));
+    markups.set_style(word, StyleKind::Strikeout, "#FFD60A")?;
+    assert!(matches!(
+        markups.set_geometry(rect, &document, LINE),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        markups.set_geometry(word, &document, RECT),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        markups.set_text(rect, &document, "Text", None),
+        Err(MarkupError::Invalid(_))
+    ));
+    // A shape off the page is kept on it.
+    let size = document.page_size(0)?;
+    markups.set_geometry(
+        rect,
+        &document,
+        ShapeGeometry::Rect {
+            left: -50.0,
+            top: -50.0,
+            right: size.width + 50.0,
+            bottom: 20.0,
+        },
+    )?;
+    let shown = markups.markups(&handle, &document)?;
+    let placed = shown
+        .iter()
+        .find(|markup| markup.id == rect)
+        .and_then(|markup| markup.geometry)
+        .ok_or("rect missing")?;
+    let ShapeGeometry::Rect {
+        left, top, right, ..
+    } = placed
+    else {
+        return Err("no rect".into());
+    };
+    assert_eq!((left, top), (0.0, 0.0));
+    assert!((right - size.width).abs() < 0.01);
+    Ok(())
+}
+
+#[test]
+fn moving_and_recoloring_on_two_devices_keeps_both() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = first
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+        )?
+        .markup
+        .id;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let other = second.identify(&fixture.session, "Skript.pdf")?;
+    let moved = ShapeGeometry::Rect {
+        left: 20.0,
+        top: 30.0,
+        right: 92.0,
+        bottom: 78.0,
+    };
+    // Neither device has read the change of the other.
+    second.set_geometry(id, &document, moved)?;
+    first.set_style(id, StyleKind::Ellipse, "#0A84FF")?;
+    first.refresh()?;
+    second.refresh()?;
+    for (markups, handle) in [(&first, &handle), (&second, &other)] {
+        let shown = markups.markups(handle, &document)?;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].geometry, Some(moved));
+        assert_eq!(
+            (shown[0].kind.clone(), shown[0].color.as_str()),
+            (StyleKind::Ellipse, "#0A84FF")
+        );
+    }
+    Ok(())
+}
