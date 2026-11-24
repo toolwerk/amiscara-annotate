@@ -1,0 +1,107 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R] >>
+endobj
+4 0 obj
+<<  /Length 41 >>
+stream
+BT /F1 20 Tf 20 150 Td (Hallo Welt) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Highlight /NM (hl-1) /Rect [19 146 66 166] /QuadPoints [19 166 66 166 19 146 66 146] /C [1 0 0] /CA 0.5 /Contents (Wichtig) /T (Anna) /M (D:20240102030405+01'00') /Popup 7 0 R /AP << /N 21 0 R >> >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Popup /Rect [70 120 170 170] /Parent 6 0 R >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Text /Rect [200 150 220 170] /C [0 0 1] /Contents (Eine Notiz) >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Square /NM (sq) /Rect [20 20 80 60] /C [0 1 0] /Border [0 0 3] >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Square /NM (sq) /Rect [100 20 160 60] /AP << /N 22 0 R >> >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Circle /Rect [20 65 60 95] /C [1 0 1] >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /Ink /Rect [28 98 52 112] /InkList [[30 100 40 110 50 100]] /C [0 0 0] /Border [0 0 2] >>
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Line /Rect [198 18 282 82] /L [200 20 280 80] /C [1 0 0] >>
+endobj
+14 0 obj
+<< /Type /Annot /Subtype /Polygon /Rect [198 98 242 132] /Vertices [200 100 240 100 220 130] /C [0 0 1] >>
+endobj
+15 0 obj
+<< /Type /Annot /Subtype /PolyLine /Rect [238 98 282 122] /Vertices [240 100 260 120 280 100] /C [0 1 0] >>
+endobj
+16 0 obj
+<< /Type /Annot /Subtype /FreeText /Rect [100 140 190 170] /DA (0 0 1 rg /Helv 14 Tf) /Contents (Kasten) >>
+endobj
+17 0 obj
+<< /Type /Annot /Subtype /Stamp /Rect [240 150 290 190] /Name /Approved >>
+endobj
+18 0 obj
+<< /Type /Annot /Subtype /FreeText /F 2 /Rect [100 100 190 130] /DA (/Helv 10 Tf 0 g) /Contents (Versteckt) >>
+endobj
+19 0 obj
+<< /Type /Annot /Subtype /Link /Rect [20 145 120 170] /A << /S /URI /URI (https://example.org) >> >>
+endobj
+20 0 obj
+<< /Type /Annot /Subtype /Highlight /Rect [200 175 220 190] /QuadPoints [200 190 220 190 200 175 220 175] /C [1 1 0] >>
+endobj
+21 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 47 20]  /Length 23 >>
+stream
+1 0 0 rg 0 0 47 20 re f
+endstream
+endobj
+22 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 60 40]  /Length 36 >>
+stream
+0 0 1 RG 0 0 1 rg 4 w 2 2 56 36 re B
+endstream
+endobj
+xref
+0 23
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000358 00000 n 
+0000000450 00000 n 
+0000000520 00000 n 
+0000000760 00000 n 
+0000000847 00000 n 
+0000000954 00000 n 
+0000001061 00000 n 
+0000001164 00000 n 
+0000001247 00000 n 
+0000001378 00000 n 
+0000001480 00000 n 
+0000001603 00000 n 
+0000001727 00000 n 
+0000001851 00000 n 
+0000001942 00000 n 
+0000002069 00000 n 
+0000002186 00000 n 
+0000002322 00000 n 
+0000002445 00000 n 
+trailer
+<< /Size 23 /Root 1 0 R >>
+startxref
+2581
+%%EOF

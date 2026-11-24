@@ -7,6 +7,7 @@
 #   outline <datei> <n>                Einträge der Gliederung (Lesezeichen des PDFs)
 #   outline-entry <datei> <seite> <t>  Eintrag mit Titel <t> springt auf die Seite (ab 0)
 #   render <datei> <seite> <scale>     Bildvergleich mit tests/corpus/reference/<name>_p<seite>.png
+#   annots <datei> <seite> <Art>=<n>,… Annotationen der Seite je Art (/Subtype, sonst Other), - für keine
 # generated/* entsteht nur auf macOS (scripts/fetch-corpus.sh), ohne Bildvergleich.
 
 # Seitenzahl und erste Seite
@@ -130,3 +131,24 @@ render iso32000.pdf 10 1
 render iso32000.pdf 747 1
 render scan_cu31924028972333.pdf 10 1
 render usgs_sf_north.pdf 0 0.5
+
+# Annotationen des PDFs (Einlesen, #32)
+annots annots/annotation-button-widget.pdf 0 Widget=9
+annots annots/annotation-caret-ink.pdf 0 Caret=1,Ink=1,Popup=2
+annots annots/annotation-choice-widget.pdf 0 Widget=5
+annots annots/annotation-fileattachment.pdf 0 FileAttachment=1
+annots annots/annotation-freetext.pdf 0 FreeText=2
+annots annots/annotation-highlight.pdf 0 Highlight=1,Popup=1
+annots annots/annotation-ink-without-appearance.pdf 0 Ink=6
+annots annots/annotation-line.pdf 0 Line=1,Popup=1
+annots annots/annotation-link-text-popup.pdf 0 Link=1,Popup=1,Text=1
+annots annots/annotation-polyline-polygon.pdf 0 PolyLine=1,Polygon=1,Popup=2
+annots annots/annotation-square-circle.pdf 0 Circle=1,Popup=2,Square=1
+annots annots/annotation-squiggly.pdf 0 Popup=1,Squiggly=1
+annots annots/annotation-stamp.pdf 0 Popup=1,Stamp=1
+annots annots/annotation-strikeout.pdf 0 Popup=1,StrikeOut=1
+annots annots/annotation-text-widget.pdf 0 Widget=7
+annots annots/annotation-underline.pdf 0 Popup=1,Underline=1
+annots generated/annots_many.pdf 0 Circle=1,FreeText=1,Highlight=1,Ink=1,Line=1,Link=3,Popup=1,Square=1,Stamp=1,StrikeOut=1,Text=1,Underline=1
+annots generated/annots_many.pdf 1 Link=8
+annots generated/annots_many.pdf 2 Link=3

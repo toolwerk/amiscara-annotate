@@ -1,6 +1,6 @@
 //! [`PdfEngine`] with PDFium through `pdfium-render`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -16,7 +16,7 @@ use crate::PdfEngine;
 use crate::error::EngineError;
 use crate::types::{
     DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink, PageSize, PageText,
-    Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    PdfAnnotation, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 
 /// Largest tile edge in pixels.
@@ -55,6 +55,9 @@ pub struct PdfiumEngine {
     pdfium: &'static Pdfium,
     documents: HashMap<DocumentId, PdfDocument<'static>>,
     next_id: u64,
+    /// Annotations the app hid ([`PdfEngine::hide_annotations`]) by document and page:
+    /// their positions in `/Annots`. Only those PDFium showed before.
+    hidden: HashMap<(DocumentId, u32), BTreeSet<u32>>,
 }
 
 impl PdfiumEngine {
@@ -86,6 +89,7 @@ impl PdfiumEngine {
             pdfium,
             documents: HashMap::new(),
             next_id: 1,
+            hidden: HashMap::new(),
         })
     }
 
@@ -220,10 +224,44 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn close(&mut self, document: DocumentId) -> Result<(), EngineError> {
+        self.hidden.retain(|(doc, _), _| *doc != document);
         self.documents
             .remove(&document)
             .map(drop)
             .ok_or(EngineError::UnknownDocument)
+    }
+
+    fn page_annotations(
+        &self,
+        document: DocumentId,
+        page: u32,
+    ) -> Result<Vec<PdfAnnotation>, EngineError> {
+        let mut list = crate::raw::annotations(&self.page(document, page)?);
+        if let Some(hidden) = self.hidden.get(&(document, page)) {
+            // Hidden by the app, not by the PDF.
+            for annotation in &mut list {
+                if hidden.contains(&annotation.index) {
+                    annotation.hidden = false;
+                }
+            }
+        }
+        Ok(list)
+    }
+
+    fn hide_annotations(
+        &mut self,
+        document: DocumentId,
+        page: u32,
+        indexes: &[u32],
+    ) -> Result<(), EngineError> {
+        let hidden = crate::raw::hide(&self.page(document, page)?, indexes);
+        if !hidden.is_empty() {
+            self.hidden
+                .entry((document, page))
+                .or_default()
+                .extend(hidden);
+        }
+        Ok(())
     }
 
     fn file_id(&self, document: DocumentId) -> Result<Option<Vec<u8>>, EngineError> {
@@ -1759,6 +1797,143 @@ mod tests {
         let bytes = sample_pdf(&engine)?;
         assert_ne!(engine.open_bytes(bytes, None)?, id);
         Ok(())
+    }
+
+    #[test]
+    fn reads_the_annotations_of_a_page() -> TestResult {
+        use crate::types::AnnotationSubtype as S;
+        let mut engine = engine()?;
+        let id = engine.open_bytes(std::fs::read(fixture("annots.pdf"))?, None)?;
+        let list = engine.page_annotations(id, 0)?;
+        let kinds: Vec<S> = list.iter().map(|a| a.subtype).collect();
+        assert_eq!(
+            kinds,
+            [
+                S::Highlight,
+                S::Popup,
+                S::Text,
+                S::Square,
+                S::Square,
+                S::Circle,
+                S::Ink,
+                S::Line,
+                S::Polygon,
+                S::PolyLine,
+                S::FreeText,
+                S::Stamp,
+                S::FreeText,
+                S::Link,
+                S::Highlight,
+            ]
+        );
+        assert!(list.iter().enumerate().all(|(i, a)| a.index as usize == i));
+
+        let highlight = &list[0];
+        assert_eq!(highlight.nm.as_deref(), Some("hl-1"));
+        assert_eq!(highlight.contents.as_deref(), Some("Wichtig"));
+        assert_eq!(highlight.author.as_deref(), Some("Anna"));
+        assert_eq!(
+            highlight.modified.as_deref(),
+            Some("D:20240102030405+01'00'")
+        );
+        assert_eq!(highlight.rect, Some([19.0, 146.0, 66.0, 166.0]));
+        assert_eq!(
+            highlight.quads,
+            [[19.0, 166.0, 66.0, 166.0, 19.0, 146.0, 66.0, 146.0]]
+        );
+        assert_eq!(highlight.color, Some([1.0, 0.0, 0.0]));
+        assert_eq!(highlight.opacity, Some(0.5));
+        assert!(!highlight.hidden);
+
+        let note = &list[2];
+        assert_eq!(note.nm, None);
+        assert_eq!(note.contents.as_deref(), Some("Eine Notiz"));
+        assert_eq!(note.color, Some([0.0, 0.0, 1.0]));
+        assert_eq!(note.rect, Some([200.0, 150.0, 220.0, 170.0]));
+
+        assert_eq!(list[3].nm.as_deref(), Some("sq"));
+        assert_eq!(list[3].width, Some(3.0));
+        assert_eq!(list[3].color, Some([0.0, 1.0, 0.0]));
+        // Only an appearance: its stroke color and line width.
+        assert_eq!(list[4].nm.as_deref(), Some("sq"));
+        assert_eq!(list[4].color, Some([0.0, 0.0, 1.0]));
+        assert_eq!(list[4].width, Some(4.0));
+
+        assert_eq!(
+            list[6].strokes,
+            [vec![[30.0, 100.0], [40.0, 110.0], [50.0, 100.0]]]
+        );
+        assert_eq!(list[6].width, Some(2.0));
+        assert_eq!(list[7].line, Some([200.0, 20.0, 280.0, 80.0]));
+        assert_eq!(
+            list[8].vertices,
+            [[200.0, 100.0], [240.0, 100.0], [220.0, 130.0]]
+        );
+        assert_eq!(list[9].vertices.len(), 3);
+
+        let textbox = &list[10];
+        assert_eq!(textbox.contents.as_deref(), Some("Kasten"));
+        assert_eq!(textbox.font_size, Some(14.0));
+        assert_eq!(textbox.font_color, Some([0.0, 0.0, 1.0]));
+        assert!(list[12].hidden);
+        assert_eq!(list[12].font_size, Some(10.0));
+        assert_eq!(list[12].font_color, Some([0.0, 0.0, 0.0]));
+        assert!(list.iter().filter(|a| a.hidden).count() == 1);
+        assert_eq!(
+            engine.page_annotations(id, 1),
+            Err(EngineError::PageOutOfRange)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_annotations_stay_hidden_in_memory() -> TestResult {
+        let mut engine = engine()?;
+        let bytes = std::fs::read(fixture("annots.pdf"))?;
+        let id = engine.open_bytes(bytes.clone(), None)?;
+        // The middle of the filled blue square (index 4), displayed at (130, 160).
+        let blue = |engine: &PdfiumEngine| -> Result<bool, Box<dyn Error>> {
+            let tile = full_page(engine, id, 0, 1.0)?;
+            let p = pixel(&tile, 130, 160);
+            Ok(p[2] > 200 && p[0] < 60 && p[1] < 60)
+        };
+        assert!(blue(&engine)?);
+        engine.hide_annotations(id, 0, &[4, 12, 99])?;
+        // Every call loads the page anew: it stays hidden.
+        assert!(!blue(&engine)?);
+        assert!(!blue(&engine)?);
+        let list = engine.page_annotations(id, 0)?;
+        // Hidden by the app counts as shown by the PDF; the hidden text box stays hidden.
+        assert!(!list[4].hidden);
+        assert!(list[12].hidden);
+        // Another document of the same bytes shows it: nothing was written.
+        let other = engine.open_bytes(bytes, None)?;
+        let tile = full_page(&engine, other, 0, 1.0)?;
+        assert!(pixel(&tile, 130, 160)[2] > 200);
+        engine.close(id)?;
+        assert!(engine.hidden.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_gives_the_first_colors_and_width() {
+        use crate::raw::{Drawn, appearance};
+        assert_eq!(
+            appearance("q 1 0 0 rg 0 0 1 RG 2.5 w 0 0 10 10 re B Q 0 1 0 rg"),
+            Drawn {
+                fill: Some([1.0, 0.0, 0.0]),
+                stroke: Some([0.0, 0.0, 1.0]),
+                width: Some(2.5),
+                font_size: None,
+            }
+        );
+        // Strings, names, arrays and comments are no operands.
+        let drawn = appearance("% 1 0 0 rg\n/GS0 gs [3 1] 0 d (0 1 0 rg) Tj 0.5 g 1 0 0 0 K");
+        assert_eq!(drawn.fill, Some([0.5, 0.5, 0.5]));
+        assert_eq!(drawn.stroke, Some([0.0, 1.0, 1.0]));
+        let da = appearance("/Helv 0 Tf 0 0 1 rg");
+        assert_eq!((da.font_size, da.fill), (Some(0.0), Some([0.0, 0.0, 1.0])));
+        assert_eq!(appearance("BI /W 1 ID 1 0 0 rg EI"), Drawn::default());
     }
 
     #[test]
