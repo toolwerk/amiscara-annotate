@@ -174,7 +174,7 @@ fn a_half_evicted_or_other_entry_is_written_again() {
     assert_eq!(replaces(&setup), before);
     assert_eq!(
         setup.files.with(|fake| fake.downloads.clone()),
-        [path.clone()]
+        std::slice::from_ref(&path)
     );
     setup.files.set_state(&path, FileState::Local);
     store.touch().expect("touch");
