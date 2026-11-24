@@ -70,7 +70,9 @@ pub fn read_library_id(files: &dyn LibraryFiles) -> Result<Option<String>, FileE
 /// two creators on one device, or a `library.json` of another device that arrives between
 /// the check and the write, exactly one file wins: `library.json` keeps one line and one
 /// id, and the creator that lost takes over the id that is there. `LIESMICH.txt` comes
-/// first, so `library.json` marks a library that is complete. A creation that broke off
+/// first, so `library.json` of a single creator marks a library that is complete; of two
+/// creators at once, the one that lost `LIESMICH.txt` may create `library.json` while the
+/// other still writes it. A creation that broke off
 /// between the two only adds `library.json` on the next call. `library.json` is one line,
 /// `{"v":1,"id":"<uuid>"}`; only the first line counts, should a file ever hold more.
 ///
@@ -246,7 +248,9 @@ mod tests {
             let folder = Folder::new(&format!("library-race-{round}"));
             let files = FsFiles::new(folder.path());
             let start = Barrier::new(2);
-            // Each creator: whether it created `library.json`, and the id it reads then.
+            // Each creator: whether it created `library.json`, and the id it reads then. The
+            // one that lost may read before the other has written its line (the file is
+            // created empty first), then it sees no id yet, never another one.
             let runs: Vec<(bool, Option<String>)> = std::thread::scope(|scope| {
                 let runs: Vec<_> = (0..2)
                     .map(|_| {
@@ -276,7 +280,8 @@ mod tests {
             let id = read_library_id(&files).expect("id");
             assert!(id.is_some());
             assert!(
-                runs.iter().all(|(_, read)| *read == id),
+                runs.iter()
+                    .all(|(created, read)| *read == id || (!created && read.is_none())),
                 "round {round}: {runs:?}"
             );
         }
