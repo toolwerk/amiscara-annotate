@@ -177,6 +177,10 @@ impl LibraryFiles for Reversed<'_> {
         self.0.create_new(path, data)
     }
 
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.0.replace(path, data)
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         self.0.start_download(path)
     }
@@ -465,6 +469,73 @@ fn a_broken_line_before_a_gap_is_damaged_and_reading_goes_on() {
     let entry = &state.quarantine().expect("quarantine")[0];
     assert_eq!(entry.since, NOV);
     assert_eq!(state.refresh(&files, None, NOV).expect("again").lines, 0);
+}
+
+#[test]
+fn new_quarantine_lists_what_this_pass_put_there() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let before = file_len(&files, &path);
+    let line = broken(&mut ipad, del(a), NOV + 1);
+    files.add(&path, format!("{line}\n").as_bytes());
+    ipad.write(&files, del(a), NOV + 2);
+
+    let folder = Folder::new("state-new-quarantine");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!(
+        refreshed.new_quarantine,
+        [QuarantineEntry {
+            path: path.clone(),
+            offset: u64::try_from(before).expect("offset"),
+            reason: QuarantineReason::Damaged,
+            since: NOV,
+        }]
+    );
+    // Known lines are not new again.
+    let again = state.refresh(&files, None, NOV + 1).expect("again");
+    assert!(again.new_quarantine.is_empty());
+}
+
+#[test]
+fn positions_know_the_first_number_and_the_latest_time() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.seq = 6;
+    ipad.write(&files, put(annotation(1)), NOV + 5);
+    ipad.write(&files, put(annotation(2)), NOV + 3);
+    let folder = Folder::new("state-first-latest");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV + 10).expect("refresh");
+    let known = state.log_positions().expect("positions");
+    assert_eq!(known.len(), 1);
+    assert_eq!(
+        (known[0].first_seq, known[0].last_seq, known[0].latest),
+        (Some(7), Some(8), Some(NOV + 5))
+    );
+    // Reading on keeps the first number and moves the time.
+    ipad.write(&files, put(annotation(3)), NOV + 9);
+    state.refresh(&files, None, NOV + 10).expect("refresh");
+    let known = state.log_positions().expect("positions");
+    assert_eq!(
+        (known[0].first_seq, known[0].last_seq, known[0].latest),
+        (Some(7), Some(9), Some(NOV + 9))
+    );
+    // A shorter version with other lines is read from the start, the values with it.
+    let mut other = Writer::new(1);
+    other.seq = 2;
+    files.put(&path, b"");
+    other.write(&files, put(annotation(4)), NOV + 1);
+    state.refresh(&files, None, NOV + 10).expect("refresh");
+    let known = state.log_positions().expect("positions");
+    assert_eq!(
+        (known[0].first_seq, known[0].last_seq, known[0].latest),
+        (Some(3), Some(3), Some(NOV + 1))
+    );
 }
 
 #[test]

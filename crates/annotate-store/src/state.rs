@@ -36,7 +36,7 @@ pub const STATE_FILE: &str = "state.sqlite";
 
 /// Version of the tables and of the JSON in `state`. A cache with another version is
 /// built again.
-pub const STATE_SCHEMA: i64 = 3;
+pub const STATE_SCHEMA: i64 = 4;
 
 /// Lines applied in one transaction, together with the positions.
 const BLOCK_LINES: usize = 500;
@@ -52,7 +52,9 @@ CREATE TABLE logs (
     offset INTEGER NOT NULL,
     seq INTEGER,
     seq_end INTEGER,
-    waiting_since INTEGER
+    waiting_since INTEGER,
+    first_seq INTEGER,
+    latest INTEGER
 );
 CREATE TABLE quarantine (
     key TEXT PRIMARY KEY,
@@ -136,6 +138,11 @@ pub struct Refreshed {
     pub waiting: Vec<String>,
     /// Lines that went into quarantine in this pass ([`LocalState::quarantine`]).
     pub quarantined: usize,
+    /// Those lines, in the order they went into quarantine, for the error log (#36).
+    pub new_quarantine: Vec<QuarantineEntry>,
+    /// Why the device entry could not be written, if it could not
+    /// ([`crate::LibraryStore::refresh`], #36). The next pass tries again.
+    pub entry_error: Option<StoreError>,
     /// Objects deleted for good because they lay in the trash for 30 days
     /// ([`crate::LibraryStore::refresh`]).
     pub purged: usize,
@@ -180,7 +187,10 @@ pub enum QuarantineReason {
 }
 
 impl QuarantineReason {
-    const fn as_str(self) -> &'static str {
+    /// The reason as the local state stores it: `rest`, `damaged`, `format`, `newer` or
+    /// `future`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rest => "rest",
             Self::Damaged => "damaged",
@@ -216,7 +226,7 @@ pub struct QuarantineEntry {
 
 /// What the local state knows about one log.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct LogPosition {
+pub(crate) struct LogPosition {
     /// Read up to here, always right behind a line end (or 0).
     offset: u64,
     /// `seq` of the last valid line before `offset`, `None` if unknown.
@@ -226,6 +236,27 @@ struct LogPosition {
     seq_end: Option<u64>,
     /// Since when reading waits at `offset` for a line that may still be in transfer.
     waiting_since: Option<u64>,
+    /// `seq` of the first valid line of the file, read from its start (#36).
+    first_seq: Option<u64>,
+    /// Largest time (`hlc.millis`) of the lines applied from the file.
+    latest: Option<u64>,
+}
+
+/// What the local state has read of one log ([`LocalState::log_positions`], #36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownLog {
+    /// The log, relative to the root of the library.
+    pub path: String,
+    /// Read up to here, always right behind a line end (or 0).
+    pub offset: u64,
+    /// `seq` of the first valid line of the file, `None` if none is read yet.
+    pub first_seq: Option<u64>,
+    /// `seq` of the last valid line read, `None` if unknown.
+    pub last_seq: Option<u64>,
+    /// Largest time (`hlc.millis`) of the lines applied from the file.
+    pub latest: Option<u64>,
+    /// Since when reading waits for a line that may still be in transfer.
+    pub waiting_since: Option<u64>,
 }
 
 /// Bytes of a log not applied yet, from `start` in the file.
@@ -244,6 +275,10 @@ struct Chunk {
     seq_end: Option<u64>,
     /// Since when reading waits at `pos`.
     waiting_since: Option<u64>,
+    /// `seq` of the first valid line of the file.
+    first_seq: Option<u64>,
+    /// Largest time of the lines applied from the file.
+    latest: Option<u64>,
 }
 
 impl Chunk {
@@ -258,7 +293,14 @@ impl Chunk {
             seq: self.seq,
             seq_end: self.seq_end,
             waiting_since: self.waiting_since,
+            first_seq: self.first_seq,
+            latest: self.latest,
         }
+    }
+
+    /// Notes the number of a valid line.
+    fn saw(&mut self, seq: u64) {
+        self.first_seq.get_or_insert(seq);
     }
 }
 
@@ -322,6 +364,17 @@ impl Refresh {
         if !self.result.waiting.iter().any(|known| known == path) {
             self.result.waiting.push(path.to_owned());
         }
+    }
+
+    /// Counts a line that went into quarantine in this pass.
+    fn quarantined(&mut self, path: &str, offset: u64, reason: QuarantineReason) {
+        self.result.quarantined += 1;
+        self.result.new_quarantine.push(QuarantineEntry {
+            path: path.to_owned(),
+            offset,
+            reason,
+            since: self.now,
+        });
     }
 }
 
@@ -413,7 +466,7 @@ fn connect(path: &Path, library: &str) -> rusqlite::Result<Option<Connection>> {
         )
         .optional()?;
         conn.query_row(
-            "SELECT path, offset, seq, seq_end, waiting_since FROM logs LIMIT 1",
+            "SELECT path, offset, seq, seq_end, waiting_since, first_seq, latest FROM logs LIMIT 1",
             [],
             |_| Ok(()),
         )
@@ -464,36 +517,61 @@ fn parse_id(text: &str) -> Result<ObjectId, StoreError> {
 }
 
 /// What is stored about a log, all empty if nothing is.
+type PositionRow = (
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+const POSITION_COLUMNS: &str = "offset, seq, seq_end, waiting_since, first_seq, latest";
+
+fn position_row(row: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<PositionRow> {
+    Ok((
+        row.get(from)?,
+        row.get(from + 1)?,
+        row.get(from + 2)?,
+        row.get(from + 3)?,
+        row.get(from + 4)?,
+        row.get(from + 5)?,
+    ))
+}
+
+fn position_of(row: PositionRow) -> LogPosition {
+    let number = |value: i64| u64::try_from(value).ok();
+    let (offset, seq, seq_end, waiting, first_seq, latest) = row;
+    LogPosition {
+        offset: number(offset).unwrap_or(0),
+        seq: seq.and_then(number),
+        seq_end: seq_end.and_then(number),
+        waiting_since: waiting.and_then(number),
+        first_seq: first_seq.and_then(number),
+        latest: latest.and_then(number),
+    }
+}
+
 fn position(conn: &Connection, path: &str) -> Result<LogPosition, StoreError> {
-    type Row = (i64, Option<i64>, Option<i64>, Option<i64>);
-    let row: Option<Row> = conn
-        .prepare_cached("SELECT offset, seq, seq_end, waiting_since FROM logs WHERE path = ?1")
+    let row: Option<PositionRow> = conn
+        .prepare_cached(&format!(
+            "SELECT {POSITION_COLUMNS} FROM logs WHERE path = ?1"
+        ))
         .and_then(|mut stmt| {
-            stmt.query_row([path], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .optional()
+            stmt.query_row([path], |row| position_row(row, 0))
+                .optional()
         })
         .map_err(cache)?;
-    let number = |value: i64| u64::try_from(value).ok();
-    Ok(
-        row.map_or_else(LogPosition::default, |(offset, seq, seq_end, waiting)| {
-            LogPosition {
-                offset: number(offset).unwrap_or(0),
-                seq: seq.and_then(number),
-                seq_end: seq_end.and_then(number),
-                waiting_since: waiting.and_then(number),
-            }
-        }),
-    )
+    Ok(row.map_or_else(LogPosition::default, position_of))
 }
 
 fn set_position(conn: &Connection, path: &str, position: LogPosition) -> Result<(), StoreError> {
     conn.prepare_cached(
-        "INSERT INTO logs (path, offset, seq, seq_end, waiting_since)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO logs (path, offset, seq, seq_end, waiting_since, first_seq, latest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (path) DO UPDATE SET offset = excluded.offset, seq = excluded.seq,
-             seq_end = excluded.seq_end, waiting_since = excluded.waiting_since",
+             seq_end = excluded.seq_end, waiting_since = excluded.waiting_since,
+             first_seq = excluded.first_seq, latest = excluded.latest",
     )
     .and_then(|mut stmt| {
         stmt.execute(params![
@@ -501,7 +579,9 @@ fn set_position(conn: &Connection, path: &str, position: LogPosition) -> Result<
             millis(position.offset),
             position.seq.map(millis),
             position.seq_end.map(millis),
-            position.waiting_since.map(millis)
+            position.waiting_since.map(millis),
+            position.first_seq.map(millis),
+            position.latest.map(millis)
         ])
     })
     .map_err(cache)?;
@@ -667,6 +747,11 @@ fn retry_quarantine(conn: &Connection, pass: &mut Refresh) -> Result<(), StoreEr
         conn.prepare_cached(sql)
             .and_then(|mut stmt| stmt.execute([&key]))
             .map_err(cache)?;
+        conn.prepare_cached(
+            "UPDATE logs SET latest = max(coalesce(latest, 0), ?2) WHERE path = ?1",
+        )
+        .and_then(|mut stmt| stmt.execute(params![path, millis(line.hlc.millis)]))
+        .map_err(cache)?;
         pass.count(&line, &applied);
     }
     Ok(())
@@ -942,6 +1027,10 @@ fn read_chunk(
             seq: stored.seq.filter(|_| kept),
             seq_end: stored.seq_end.filter(|_| kept),
             waiting_since: stored.waiting_since.filter(|_| kept),
+            // Read from the start again, the first number and the latest time are found
+            // again as well.
+            first_seq: stored.first_seq.filter(|_| kept && start > 0),
+            latest: stored.latest.filter(|_| kept && start > 0),
         }
     };
     let whole = |files: &dyn LibraryFiles| -> Result<Option<Chunk>, FileError> {
@@ -996,8 +1085,9 @@ fn read_lines(
             }
             Verdict::Apply(line) => (None, Some(line)),
             Verdict::Pass { entry, seq } => {
-                if seq.is_some() {
-                    chunk.seq = seq;
+                if let Some(seq) = seq {
+                    chunk.saw(seq);
+                    chunk.seq = Some(seq);
                     chunk.seq_end = Some(line_start + end as u64 + 1);
                 }
                 (entry, None)
@@ -1019,7 +1109,7 @@ fn read_lines(
                 pass.now,
                 text.as_deref(),
             )? {
-                pass.result.quarantined += 1;
+                pass.quarantined(&chunk.path, line_start, reason);
             }
             if matches!(reason, QuarantineReason::Format | QuarantineReason::Newer) {
                 // The number of such a line is not read: a broken line behind it counts
@@ -1035,8 +1125,10 @@ fn read_lines(
                 mark_rests(conn, chunk, &line, line_start)?;
             }
             let applied = apply_line(conn, &line)?;
+            chunk.saw(line.seq);
             chunk.seq = Some(line.seq);
             chunk.seq_end = Some(chunk.offset());
+            chunk.latest = chunk.latest.max(Some(line.hlc.millis));
             pass.count(&line, &applied);
             if !applied.valid
                 && !chunk.own
@@ -1050,7 +1142,7 @@ fn read_lines(
                     None,
                 )?
             {
-                pass.result.quarantined += 1;
+                pass.quarantined(&chunk.path, line_start, QuarantineReason::Format);
             }
         }
     }
@@ -1144,7 +1236,7 @@ fn wait_for_tail(
         pass.now,
         None,
     )? {
-        pass.result.quarantined += 1;
+        pass.quarantined(&chunk.path, chunk.offset(), QuarantineReason::Damaged);
     }
     Ok(())
 }
@@ -1354,9 +1446,15 @@ impl LocalState {
         let tx = self.conn.transaction().map_err(cache)?;
         let applied = apply_line(&tx, &appended.line)?;
         let len = appended.line.encode().len() as u64 + 1;
+        let stored = position(&tx, &appended.path)?;
         if let Some(start) = appended.end.checked_sub(len)
-            && position(&tx, &appended.path)?.offset == start
+            && stored.offset == start
         {
+            let first_seq = if start == 0 {
+                Some(appended.line.seq)
+            } else {
+                stored.first_seq
+            };
             set_position(
                 &tx,
                 &appended.path,
@@ -1365,11 +1463,46 @@ impl LocalState {
                     seq: Some(appended.line.seq),
                     seq_end: Some(appended.end),
                     waiting_since: None,
+                    first_seq,
+                    latest: stored.latest.max(Some(appended.line.hlc.millis)),
                 },
             )?;
         }
         tx.commit().map_err(cache)?;
         Ok(applied.state)
+    }
+
+    /// What this state has read of each log it knows, sorted by path (#36): how far, the
+    /// first and last number, the latest time and whether reading waits.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn log_positions(&self) -> Result<Vec<KnownLog>, StoreError> {
+        let rows: Vec<(String, PositionRow)> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT path, {POSITION_COLUMNS} FROM logs ORDER BY path"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, position_row(row, 1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(cache)?;
+        Ok(rows
+            .into_iter()
+            .map(|(path, row)| {
+                let position = position_of(row);
+                KnownLog {
+                    path,
+                    offset: position.offset,
+                    first_seq: position.first_seq,
+                    last_seq: position.seq,
+                    latest: position.latest,
+                    waiting_since: position.waiting_since,
+                }
+            })
+            .collect())
     }
 
     /// The lines in quarantine, latest first: not applied, reading goes on behind them
