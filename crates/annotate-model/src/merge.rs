@@ -16,6 +16,11 @@
 //!   seen (`data.adds`), so the same tag set at the same time on another
 //!   device stays. `aa:tags` in a `put` or `patch` sets the set as a whole: elements
 //!   with an earlier time drop out.
+//! - The known versions of a document (`versions`) are a set in the same way, with the
+//!   SHA-256 of a version as element.
+//! - `alias` of a document keeps the smallest document id any line named, whatever its
+//!   time: a later `put`, a `patch` with `null` or a larger id do not change it, so every
+//!   device ends with the same id that counts (data concept, section 4).
 //! - `del` and `restore` are one register: the later time decides. A `patch` after
 //!   `del` changes the fields in the trash.
 //! - `purge` leaves a lasting tombstone with the earliest `purge` time; the contents
@@ -38,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::annotation::Annotation;
+use crate::document::{ALIAS, VERSIONS};
 use crate::hlc::Hlc;
 use crate::id::{DeviceId, ObjectId};
 use crate::line::{LogLine, ObjectType, Op, set_element};
@@ -220,11 +226,13 @@ pub struct ObjectState {
     id: ObjectId,
     /// Document; the smallest id if lines differ.
     doc: Option<ObjectId>,
+    /// For a document: the smallest id `alias` ever named.
+    alias: Option<ObjectId>,
     /// Time of the latest `put`.
     put: Option<Hlc>,
-    /// Fields except the tags of an annotation.
+    /// Fields except the set ([`Self::set_key`]) and `alias` of a document.
     fields: BTreeMap<String, Register>,
-    /// Tags of an annotation.
+    /// Tags of an annotation, versions of a document.
     tags: Tags,
     /// Latest `del` or `restore`.
     trash: Option<Trash>,
@@ -249,6 +257,7 @@ impl ObjectState {
             t,
             id,
             doc: None,
+            alias: None,
             put: None,
             fields: BTreeMap::new(),
             tags: Tags {
@@ -283,7 +292,7 @@ impl ObjectState {
     }
 
     /// Applies one line. Lines of an unknown operation or type, and `add` and `remove`
-    /// on other types than annotations, are not applied (`Ok(false)`) and stay in the
+    /// on other types than annotations and documents, are not applied (`Ok(false)`) and stay in the
     /// log.
     ///
     /// Returns whether the state changed.
@@ -321,6 +330,7 @@ impl ObjectState {
         self.check(&other.t, other.id)?;
         let mut next = self.clone();
         next.doc = min_some(next.doc, other.doc);
+        next.alias = min_some(next.alias, other.alias);
         next.put = next.put.max(other.put);
         for (key, register) in &other.fields {
             next.merge_field(key, register.clone());
@@ -353,8 +363,9 @@ impl ObjectState {
         }
     }
 
-    /// The fields that are set, ordered by name; for an annotation with `aa:tags` as a
-    /// list ordered by the time each tag was first added, missing for no tags. Also for
+    /// The fields that are set, ordered by name; for an annotation with `aa:tags` and for a
+    /// document with `versions` as a list ordered by the time each element was first
+    /// added, missing for none; for a document with `alias` if a line named one. Also for
     /// an object in the trash. `None` after `purge`.
     #[must_use]
     pub fn fields(&self) -> Option<Map<String, Value>> {
@@ -372,8 +383,13 @@ impl ObjectState {
             })
             .collect();
         let tags = self.tags();
-        if !tags.is_empty() {
-            sorted.insert(TAGS, Value::from(tags));
+        if let Some(key) = self.set_key()
+            && !tags.is_empty()
+        {
+            sorted.insert(key, Value::from(tags));
+        }
+        if let Some(alias) = self.alias {
+            sorted.insert(ALIAS, Value::from(alias.to_string()));
         }
         Some(
             sorted
@@ -383,10 +399,18 @@ impl ObjectState {
         )
     }
 
-    /// Tags of an annotation, ordered by the time each was first added.
+    /// Tags of an annotation or known versions of a document, ordered by the time each
+    /// was first added.
     #[must_use]
     pub fn tags(&self) -> Vec<String> {
         self.tags.list()
+    }
+
+    /// For a document: the smallest id `alias` named, whatever its time; `None` if no line
+    /// named one or after `purge`.
+    #[must_use]
+    pub const fn alias(&self) -> Option<ObjectId> {
+        self.alias
     }
 
     /// The annotation from the fields; `None` if the object is no annotation, has no
@@ -453,13 +477,24 @@ impl ObjectState {
     fn merges(&self, op: &Op) -> bool {
         match (op, &self.t) {
             (Op::Other(_), _) | (_, ObjectType::Other(_)) => false,
-            (Op::Add | Op::Remove, t) => *t == ObjectType::Annotation,
+            (Op::Add | Op::Remove, t) => {
+                matches!(t, ObjectType::Annotation | ObjectType::Document)
+            }
             _ => true,
         }
     }
 
     fn is_annotation(&self) -> bool {
         self.t == ObjectType::Annotation
+    }
+
+    /// Field that is a set (OR-Set): `aa:tags` of an annotation, `versions` of a document.
+    fn set_key(&self) -> Option<&'static str> {
+        match self.t {
+            ObjectType::Annotation => Some(TAGS),
+            ObjectType::Document => Some(VERSIONS),
+            _ => None,
+        }
     }
 
     /// Takes over the effect of a line, without normalizing.
@@ -478,8 +513,14 @@ impl ObjectState {
                 if is_put {
                     self.put = self.put.max(Some(hlc));
                 }
+                let set = self.set_key();
+                let document = self.t == ObjectType::Document;
                 for (key, value) in data {
-                    if self.is_annotation() && key == TAGS {
+                    if set == Some(key.as_str()) {
+                        continue;
+                    }
+                    if document && key == ALIAS {
+                        self.alias = min_some(self.alias, alias_of(self.id, value)?);
                         continue;
                     }
                     self.merge_field(
@@ -490,14 +531,16 @@ impl ObjectState {
                         },
                     );
                 }
-                if self.is_annotation() {
-                    if is_put || data.contains_key(TAGS) {
-                        self.tags.set_whole(hlc, tag_list(data.get(TAGS))?);
-                    }
-                    if let Some(body) = data.get(BODY) {
-                        self.merge_version(hlc, present(Some(body)));
-                        self.replaced.extend(line.base.iter().flatten().copied());
-                    }
+                if let Some(key) = set
+                    && (is_put || data.contains_key(key))
+                {
+                    self.tags.set_whole(hlc, tag_list(key, data.get(key))?);
+                }
+                if self.is_annotation()
+                    && let Some(body) = data.get(BODY)
+                {
+                    self.merge_version(hlc, present(Some(body)));
+                    self.replaced.extend(line.base.iter().flatten().copied());
                 }
             }
             Op::Del | Op::Restore => {
@@ -593,18 +636,34 @@ fn min_some<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
     }
 }
 
-/// `aa:tags` of a `put` or `patch`: missing or `null` is no tags, otherwise a list of
-/// texts that are not empty.
-fn tag_list(value: Option<&Value>) -> Result<Vec<String>, MergeError> {
+/// The set field `key` (`aa:tags`, `versions`) of a `put` or `patch`: missing or `null` is
+/// no element, otherwise a list of texts that are not empty.
+fn tag_list(key: &str, value: Option<&Value>) -> Result<Vec<String>, MergeError> {
     match value {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| match item {
                 Value::String(tag) if !tag.is_empty() => Ok(tag.clone()),
-                _ => Err(invalid("aa:tags holds an empty tag or no text")),
+                _ => Err(invalid(format!("{key} holds an empty element or no text"))),
             })
             .collect(),
-        Some(_) => Err(invalid("aa:tags is no list")),
+        Some(_) => Err(invalid(format!("{key} is no list"))),
+    }
+}
+
+/// `alias` of a document `id`: `null` names none, otherwise a smaller document id.
+fn alias_of(id: ObjectId, value: &Value) -> Result<Option<ObjectId>, MergeError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let alias = value
+        .as_str()
+        .and_then(|text| text.parse::<ObjectId>().ok())
+        .ok_or_else(|| invalid("alias is no document id"))?;
+    if alias < id {
+        Ok(Some(alias))
+    } else {
+        Err(invalid("alias is not smaller than the document id"))
     }
 }

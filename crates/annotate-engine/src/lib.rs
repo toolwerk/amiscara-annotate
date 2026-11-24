@@ -1,18 +1,21 @@
 //! PDF engine abstraction for Amiscara Annotate.
 //!
-//! [`PdfEngine`] wraps rendering, image boxes, outline, links, page text and search behind a trait so the core stays
+//! [`PdfEngine`] wraps rendering, image boxes, outline, links, page text, search and the ids
+//! of a document (`/ID`, info dictionary) behind a trait so the core stays
 //! engine-neutral. The trait exchanges only plain data ([`types`]): no pointers, tiles as
 //! bytes. That keeps it usable across a process boundary, for example when rendering moves
 //! into a separate service later.
 //!
 //! [`PdfiumEngine`] implements it with PDFium through `pdfium-render`. This crate is the only
-//! one that knows PDFium.
+//! one that knows PDFium, and its module `raw` the only place of the workspace with unsafe
+//! code: two calls `pdfium-render` does not wrap (reasons there).
 //!
 //! [`RenderWorker`] runs all calls to an engine on one thread, ordered by [`Priority`], with
 //! cancellation, page tiles and an in-memory tile cache (see [`worker`]).
 
 mod error;
 mod pdfium;
+mod raw;
 pub mod types;
 pub mod worker;
 
@@ -85,6 +88,22 @@ pub trait PdfEngine: Send {
         query: &str,
         options: SearchOptions,
     ) -> Result<Vec<SearchHit>, EngineError>;
+
+    /// The first part of the document id (`/ID` in the trailer) as bytes, `None` if the
+    /// PDF has none. Most programs keep it when they change a file (data concept, 4).
+    /// An engine that cannot read it answers `None`.
+    fn file_id(&self, document: DocumentId) -> Result<Option<Vec<u8>>, EngineError> {
+        let _ = document;
+        Ok(None)
+    }
+
+    /// The text under `key` in the info dictionary of the PDF, `None` if it is missing or
+    /// empty. The app reads its embedded id from `/AmiscaraDocID` (data concept, 4). An
+    /// engine that cannot read it answers `None`.
+    fn info_text(&self, document: DocumentId, key: &str) -> Result<Option<String>, EngineError> {
+        let _ = (document, key);
+        Ok(None)
+    }
 
     /// Matches of `query` on all pages, page by page.
     fn search_document(

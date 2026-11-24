@@ -8,6 +8,12 @@
 //!
 //! The JSON of [`ObjectState`] in the column `state` is a format of the cache. Every change
 //! to it and every new column raises [`STATE_SCHEMA`], so the cache is built again.
+//!
+//! Live documents also stand in the table `documents` with their known versions in
+//! `doc_versions`, so that recognizing a file (#25) needs no pass over all objects. A
+//! document that points to a smaller id (`alias`) forms a group with it; queries of a
+//! document ask the whole group ([`LocalState::root`], [`LocalState::group`]); the id that
+//! counts is its smallest live document ([`LocalState::canonical`]).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
@@ -17,7 +23,9 @@ use std::sync::{LazyLock, Mutex};
 
 use annotate_model::{DeviceId, Hlc, LogLine, ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use serde_json::Value;
 
+use crate::documents::normalize_path;
 use crate::files::{FileError, FileState, LibraryFiles};
 use crate::log::{Appended, StoreError, log_device};
 
@@ -26,7 +34,7 @@ pub const STATE_FILE: &str = "state.sqlite";
 
 /// Version of the tables and of the JSON in `state`. A cache with another version is
 /// built again.
-pub const STATE_SCHEMA: i64 = 1;
+pub const STATE_SCHEMA: i64 = 2;
 
 /// Lines applied in one transaction, together with the positions.
 const BLOCK_LINES: usize = 500;
@@ -53,7 +61,34 @@ CREATE INDEX objects_doc ON objects (doc, t);
 CREATE INDEX objects_trash ON objects (status, deleted_ms);
 CREATE INDEX objects_parent ON objects (parent);
 CREATE INDEX objects_pdf ON objects (doc, pdf_nm);
+CREATE TABLE documents (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    path_nfc TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    pdfid TEXT,
+    fingerprint TEXT,
+    alias TEXT
+);
+CREATE INDEX documents_path ON documents (path_nfc);
+CREATE INDEX documents_sha ON documents (sha256);
+CREATE INDEX documents_pdfid ON documents (pdfid);
+CREATE INDEX documents_fingerprint ON documents (fingerprint);
+CREATE INDEX documents_alias ON documents (alias);
+CREATE TABLE doc_versions (
+    doc TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (doc, sha256)
+);
+CREATE INDEX doc_versions_sha ON doc_versions (sha256);
 ";
+
+/// The documents of the group of `?1`: `?1` itself and every document that points to it
+/// with `alias`, also through others. Put before a query that asks `doc IN grp`.
+const GROUP: &str = "WITH RECURSIVE grp(id) AS (
+    SELECT ?1 UNION SELECT d.id FROM documents d JOIN grp ON d.alias = grp.id
+)";
 
 const LIVE: &str = "live";
 const INCOMPLETE: &str = "incomplete";
@@ -84,6 +119,12 @@ pub struct Refreshed {
     /// Why deleting for good stopped, if it did. The objects left over follow with the
     /// next pass.
     pub purge_error: Option<StoreError>,
+    /// Documents pointed to a smaller id because they name the same file at the same path
+    /// (`alias`, [`crate::LibraryStore::refresh`]).
+    pub joined: usize,
+    /// Why pointing documents to each other stopped, if it did. The rest follows with the
+    /// next pass.
+    pub join_error: Option<StoreError>,
 }
 
 /// An object in the trash.
@@ -223,6 +264,17 @@ fn connect(path: &Path, library: &str) -> rusqlite::Result<Option<Connection>> {
         .optional()?;
         conn.query_row("SELECT path, offset FROM logs LIMIT 1", [], |_| Ok(()))
             .optional()?;
+        conn.query_row(
+            "SELECT id, path, path_nfc, sha256, size, pdfid, fingerprint, alias
+             FROM documents LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?;
+        conn.query_row("SELECT doc, sha256 FROM doc_versions LIMIT 1", [], |_| {
+            Ok(())
+        })
+        .optional()?;
         let stored: Option<String> = conn
             .query_row("SELECT value FROM meta WHERE key = 'library'", [], |row| {
                 row.get(0)
@@ -295,6 +347,84 @@ fn pdf_nm(state: &ObjectState) -> Option<String> {
     }
     let fields = state.fields()?;
     fields.get("aa:pdf")?.get("nm")?.as_str().map(str::to_owned)
+}
+
+/// One live document as the table `documents` holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentRow {
+    pub id: ObjectId,
+    /// Path as the line wrote it.
+    pub path: String,
+    /// The path in normalization form C, as paths are compared.
+    pub path_nfc: String,
+    pub sha256: String,
+    pub size: u64,
+    pub pdfid: Option<String>,
+    pub fingerprint: Option<String>,
+    /// The smaller id this one points to, if any.
+    pub alias: Option<ObjectId>,
+    /// Known versions, SHA-256.
+    pub versions: Vec<String>,
+}
+
+impl DocumentRow {
+    /// Whether `sha256` is the current or a known version of this document.
+    #[must_use]
+    pub fn knows(&self, sha256: &str) -> bool {
+        self.sha256 == sha256 || self.versions.iter().any(|version| version == sha256)
+    }
+}
+
+/// Puts a document into the table `documents` while it is live, else takes it out.
+fn sync_document(conn: &Connection, id: &str, state: &ObjectState) -> Result<(), StoreError> {
+    conn.prepare_cached("DELETE FROM documents WHERE id = ?1")
+        .and_then(|mut stmt| stmt.execute([id]))
+        .map_err(cache)?;
+    conn.prepare_cached("DELETE FROM doc_versions WHERE doc = ?1")
+        .and_then(|mut stmt| stmt.execute([id]))
+        .map_err(cache)?;
+    if state.status() != ObjectStatus::Live {
+        return Ok(());
+    }
+    let Some(fields) = state.fields() else {
+        return Ok(());
+    };
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);
+    let (Some(path), Some(sha256), Some(size)) = (
+        text("path"),
+        text("sha256"),
+        fields.get("size").and_then(Value::as_f64),
+    ) else {
+        return Ok(());
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the line was checked: a whole number up to 2^53 - 1"
+    )]
+    let size = size as i64;
+    conn.prepare_cached(
+        "INSERT INTO documents (id, path, path_nfc, sha256, size, pdfid, fingerprint, alias)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .and_then(|mut stmt| {
+        stmt.execute(params![
+            id,
+            path,
+            normalize_path(&path),
+            sha256,
+            size,
+            text("pdfid"),
+            text("fingerprint"),
+            state.alias().map(|alias| alias.to_string()),
+        ])
+    })
+    .map_err(cache)?;
+    for version in state.tags() {
+        conn.prepare_cached("INSERT OR IGNORE INTO doc_versions (doc, sha256) VALUES (?1, ?2)")
+            .and_then(|mut stmt| stmt.execute([id, version.as_str()]))
+            .map_err(cache)?;
+    }
+    Ok(())
 }
 
 /// Stores one object as a row.
@@ -420,6 +550,9 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
         pdf_nm(&state),
         Some(json),
     )?;
+    if line.t == ObjectType::Document {
+        sync_document(conn, &id, &state)?;
+    }
     if line.t == ObjectType::Annotation && text == PURGED && status.as_deref() != Some(PURGED) {
         conn.prepare_cached(
             "UPDATE objects SET doc = NULL, status = 'purged', deleted_ms = NULL,
@@ -736,58 +869,267 @@ impl LocalState {
         texts.iter().map(|text| parse_state(text)).collect()
     }
 
-    /// The annotations of a document that are not in the trash, ordered by id.
+    /// The annotations of a document and of the documents of its group that are not in
+    /// the trash, ordered by id.
     ///
     /// # Errors
     ///
     /// [`StoreError::Cache`].
     pub fn annotations(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        let root = self.root(doc)?;
         self.states(
-            "SELECT state FROM objects WHERE doc = ?1 AND t = 'annotation' AND status = 'live'
-             ORDER BY id",
-            &[&doc.to_string()],
+            &format!(
+                "{GROUP} SELECT state FROM objects
+                 WHERE doc IN grp AND t = 'annotation' AND status = 'live'
+                 ORDER BY id"
+            ),
+            &[&root.to_string()],
         )
     }
 
-    /// The anchors of a document whose annotation is not in the trash, ordered by id.
+    /// The anchors of a document and of the documents of its group whose annotation is not
+    /// in the trash, ordered by id.
     ///
     /// # Errors
     ///
     /// [`StoreError::Cache`].
     pub fn anchors(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        let root = self.root(doc)?;
         self.states(
-            "SELECT a.state FROM objects a
-             JOIN objects p ON p.t = 'annotation' AND p.id = a.parent AND p.status = 'live'
-             WHERE a.doc = ?1 AND a.t = 'anchor' AND a.status = 'live'
-             ORDER BY a.id",
-            &[&doc.to_string()],
+            &format!(
+                "{GROUP} SELECT a.state FROM objects a
+                 JOIN objects p ON p.t = 'annotation' AND p.id = a.parent AND p.status = 'live'
+                 WHERE a.doc IN grp AND a.t = 'anchor' AND a.status = 'live'
+                 ORDER BY a.id"
+            ),
+            &[&root.to_string()],
         )
     }
 
-    /// Annotations of a document with this `aa:pdf.nm`, in the trash included, ordered by
-    /// id.
+    /// Annotations of a document and of the documents of its group with this
+    /// `aa:pdf.nm`, in the trash included, ordered by id.
     ///
     /// # Errors
     ///
     /// [`StoreError::Cache`].
     pub fn find_by_pdf_nm(&self, doc: ObjectId, nm: &str) -> Result<Vec<ObjectState>, StoreError> {
+        let root = self.root(doc)?;
         self.states(
-            "SELECT state FROM objects
-             WHERE doc = ?1 AND pdf_nm = ?2 AND t = 'annotation'
-                 AND status IN ('live', 'deleted')
-             ORDER BY id",
-            &[&doc.to_string(), &nm],
+            &format!(
+                "{GROUP} SELECT state FROM objects
+                 WHERE doc IN grp AND pdf_nm = ?2 AND t = 'annotation'
+                     AND status IN ('live', 'deleted')
+                 ORDER BY id"
+            ),
+            &[&root.to_string(), &nm],
         )
     }
 
-    /// Annotations, excerpts and cards in the trash, of one document or of all, latest
-    /// deletion first.
+    /// Annotations, excerpts and cards in the trash, of one document with its group or of
+    /// all, latest deletion first.
     ///
     /// # Errors
     ///
     /// [`StoreError::Cache`].
     pub fn trash(&self, doc: Option<ObjectId>) -> Result<Vec<TrashEntry>, StoreError> {
-        self.trash_where(doc, None)
+        let root = doc.map(|doc| self.root(doc)).transpose()?;
+        self.trash_where(root, None)
+    }
+
+    /// The document id that counts for `doc`: the root of its group ([`Self::root`]) if it
+    /// is a live document, else the smallest live document of the group (the root went to
+    /// the trash), else `doc` itself.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn canonical(&self, doc: ObjectId) -> Result<ObjectId, StoreError> {
+        let root = self.root(doc)?;
+        if self.document(root)?.is_some() {
+            return Ok(root);
+        }
+        // Every member of the group but the root has a row in `documents`, so it is live.
+        Ok(self
+            .group(root)?
+            .into_iter()
+            .find(|id| *id != root)
+            .unwrap_or(doc))
+    }
+
+    /// The root of the group of `doc`: following `alias` as long as the table `documents`
+    /// names one, also to a document that is no longer live. `doc` itself if it points
+    /// nowhere or is no live document. Groups and the joining of two ids (`alias`) go by
+    /// the root, so every device ends with the same groups.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn root(&self, doc: ObjectId) -> Result<ObjectId, StoreError> {
+        let mut current = doc;
+        // Every step goes to a smaller id, so the chain ends; the set guards a broken cache.
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            let alias: Option<Option<String>> = self
+                .conn
+                .prepare_cached("SELECT alias FROM documents WHERE id = ?1")
+                .and_then(|mut stmt| {
+                    stmt.query_row([current.to_string()], |row| row.get(0))
+                        .optional()
+                })
+                .map_err(cache)?;
+            match alias.flatten() {
+                Some(next) => current = parse_id(&next)?,
+                None => break,
+            }
+        }
+        Ok(current)
+    }
+
+    /// The documents of the group with the root `root` ([`Self::root`]): `root` and every
+    /// live document that points to it, also through others, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn group(&self, root: ObjectId) -> Result<Vec<ObjectId>, StoreError> {
+        let ids: Vec<String> = self
+            .conn
+            .prepare_cached(&format!("{GROUP} SELECT id FROM grp ORDER BY id"))
+            .and_then(|mut stmt| {
+                stmt.query_map([root.to_string()], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .map_err(cache)?;
+        ids.iter().map(|id| parse_id(id)).collect()
+    }
+
+    /// A live document, `None` if it is none.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn document(&self, doc: ObjectId) -> Result<Option<DocumentRow>, StoreError> {
+        Ok(self
+            .document_rows("WHERE id = ?1", &[&doc.to_string()])?
+            .into_iter()
+            .next())
+    }
+
+    /// All live documents, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn documents(&self) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows("", &[])
+    }
+
+    /// Live documents that name the same file at the same path: per hash and path (in
+    /// normalization form C) with more than one document, their ids ordered by id.
+    pub(crate) fn same_files(&self) -> Result<Vec<Vec<ObjectId>>, StoreError> {
+        let lists: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT group_concat(id, ' ') FROM (SELECT id, sha256, path_nfc FROM documents
+                 ORDER BY id) GROUP BY sha256, path_nfc HAVING count(*) > 1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .map_err(cache)?;
+        lists
+            .iter()
+            .map(|list| list.split(' ').map(parse_id).collect())
+            .collect()
+    }
+
+    /// Live documents at this path, compared in normalization form C.
+    pub(crate) fn documents_at(&self, path: &str) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows("WHERE path_nfc = ?1", &[&normalize_path(path)])
+    }
+
+    /// Live documents whose current or known version has this SHA-256.
+    pub(crate) fn documents_with_hash(&self, sha256: &str) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows(
+            "WHERE sha256 = ?1 OR id IN (SELECT doc FROM doc_versions WHERE sha256 = ?1)",
+            &[&sha256],
+        )
+    }
+
+    /// Live documents with this PDF id.
+    pub(crate) fn documents_with_pdfid(&self, pdfid: &str) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows("WHERE pdfid = ?1", &[&pdfid])
+    }
+
+    /// Live documents with this text fingerprint.
+    pub(crate) fn documents_with_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Vec<DocumentRow>, StoreError> {
+        self.document_rows("WHERE fingerprint = ?1", &[&fingerprint])
+    }
+
+    fn document_rows(
+        &self,
+        filter: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<DocumentRow>, StoreError> {
+        type Row = (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<Row> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT id, path, path_nfc, sha256, size, pdfid, fingerprint, alias
+                 FROM documents {filter} ORDER BY id"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map(args, |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<Row>>>()
+            })
+            .map_err(cache)?;
+        let mut documents = Vec::with_capacity(rows.len());
+        for (id, path, path_nfc, sha256, size, pdfid, fingerprint, alias) in rows {
+            let versions: Vec<String> = self
+                .conn
+                .prepare_cached("SELECT sha256 FROM doc_versions WHERE doc = ?1 ORDER BY sha256")
+                .and_then(|mut stmt| {
+                    stmt.query_map([&id], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()
+                })
+                .map_err(cache)?;
+            documents.push(DocumentRow {
+                id: parse_id(&id)?,
+                path,
+                path_nfc,
+                sha256,
+                size: u64::try_from(size).unwrap_or(0),
+                pdfid,
+                fingerprint,
+                alias: alias.as_deref().map(parse_id).transpose()?,
+                versions,
+            });
+        }
+        Ok(documents)
     }
 
     /// Annotations, excerpts and cards in the trash since `cutoff_ms` or earlier.
@@ -802,11 +1144,11 @@ impl LocalState {
     ) -> Result<Vec<TrashEntry>, StoreError> {
         let rows: Vec<(String, String, Option<String>, String)> = self
             .conn
-            .prepare_cached(
-                "SELECT t, id, doc, state FROM objects
+            .prepare_cached(&format!(
+                "{GROUP} SELECT t, id, doc, state FROM objects
                  WHERE status = 'deleted' AND t IN ('annotation', 'excerpt', 'card')
-                     AND (?1 IS NULL OR doc = ?1) AND (?2 IS NULL OR deleted_ms <= ?2)",
-            )
+                     AND (?1 IS NULL OR doc IN grp) AND (?2 IS NULL OR deleted_ms <= ?2)"
+            ))
             .and_then(|mut stmt| {
                 stmt.query_map(
                     params![doc.map(|doc| doc.to_string()), cutoff_ms.map(millis)],

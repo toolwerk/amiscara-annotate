@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use annotate_model::{
-    Annotation, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType, Op, PdfOrigin,
-    StyleKind,
+    Annotation, Document, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType, Op,
+    PdfOrigin, StyleKind,
 };
 use jsonschema::{Registry, Resource, Validator};
 use serde_json::Value;
@@ -41,7 +41,7 @@ fn schemas() -> Schemas {
     let dir = crate_dir().join("../../schema/v1");
     let mut builder = Registry::new();
     let mut loaded = Vec::new();
-    for name in ["logline", "annotation", "anchor"] {
+    for name in ["logline", "annotation", "anchor", "document"] {
         let schema = read_json(&dir.join(format!("{name}.schema.json")));
         let id = format!("{BASE}{name}.schema.json");
         assert_eq!(schema["$id"], Value::from(id.clone()), "$id of {name}");
@@ -158,6 +158,28 @@ fn unknown_fields_operations_and_types_are_kept() {
 }
 
 #[test]
+fn a_document_is_read_and_written_back_in_its_order() {
+    let lines = lines_of(&fixtures().join("valid/document.jsonl"));
+    let put = read_line(&lines[0]).expect("put");
+    let data = put.data.clone().expect("data");
+    let document: Document = serde_json::from_value(Value::Object(data.clone())).expect("document");
+    document.validate(put.id).expect("valid");
+    assert_eq!(document.pages, 24);
+    assert_eq!(document.versions, std::slice::from_ref(&document.sha256));
+    assert_eq!(
+        serde_json::to_string(&document).expect("text"),
+        serde_json::to_string(&data).expect("text")
+    );
+    let alias = read_line(&lines[2]).expect("alias");
+    assert!(
+        alias.data.expect("data")["alias"]
+            .as_str()
+            .and_then(|text| text.parse::<annotate_model::ObjectId>().ok())
+            .is_some_and(|smaller| smaller < alias.id)
+    );
+}
+
+#[test]
 fn base_names_the_replaced_versions_and_is_written_after_hlc() {
     let lines = lines_of(&fixtures().join("valid/patch-body-base.jsonl"));
     let dismiss = read_line(&lines[1]).expect("dismiss");
@@ -205,6 +227,7 @@ fn kind(error: &LineError) -> Error {
 
 const INVALID: &[(&str, Error, Schema)] = &[
     ("add-value-empty", Error::Invalid, Schema::Rejects),
+    ("add-document-not-sha", Error::Invalid, Schema::Rejects),
     ("add-without-data", Error::Invalid, Schema::Rejects),
     ("anchor-without-doc", Error::Invalid, Schema::Rejects),
     ("base-not-hlc", Error::Invalid, Schema::Rejects),
@@ -225,6 +248,7 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("newer-version", Error::NewerVersion(2), Schema::Rejects),
     ("not-json", Error::Json, Schema::NotApplicable),
     ("patch-annotation-id", Error::Invalid, Schema::Rejects),
+    ("patch-document-path-null", Error::Invalid, Schema::Rejects),
     (
         "patch-annotation-other-doc",
         Error::Invalid,
@@ -278,6 +302,29 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ),
     (
         "put-annotation-without-target",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    ("put-document-alias-larger", Error::Invalid, Schema::Accepts),
+    (
+        "put-document-fingerprint-null",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    ("put-document-path-parent", Error::Invalid, Schema::Rejects),
+    ("put-document-pdfid-odd", Error::Invalid, Schema::Rejects),
+    (
+        "put-document-sha-upper-case",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-document-versions-twice",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-document-without-pages",
         Error::Invalid,
         Schema::Rejects,
     ),

@@ -1,5 +1,6 @@
 //! Property tests of the merge (data concept 6.3): random changes of up to four
-//! simulated devices, applied in any order, twice or with gaps, give the same state.
+//! simulated devices, applied in any order, twice or with gaps, give the same state. The
+//! first scenario changes an annotation, the second a document (`alias`, `versions`).
 //!
 //! 256 cases per property; `PROPTEST_CASES` sets another number. A failing case is
 //! shrunk to the smallest list of lines that still fails.
@@ -241,7 +242,199 @@ fn in_groups() -> impl Strategy<Value = (Vec<LogLine>, Vec<usize>)> {
     })
 }
 
+/// Document ids from small to large; the document is the largest, so every other one is
+/// a valid `alias`.
+const DOCUMENTS: [&str; 4] = [
+    "urn:uuid:01937c1d-0000-7000-8000-000000000001",
+    "urn:uuid:01937c1d-0000-7000-8000-000000000002",
+    "urn:uuid:01937c1d-0000-7000-8000-000000000003",
+    "urn:uuid:01937c1d-0000-7000-8000-000000000009",
+];
+const PATHS: [&str; 3] = ["a.pdf", "b/a.pdf", "c.pdf"];
+const SHAS: [&str; 3] = [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+];
+
+/// One change of a document before it gets its time.
+#[derive(Debug, Clone)]
+enum DocumentChange {
+    Put {
+        path: usize,
+        versions: Vec<usize>,
+        alias: Option<usize>,
+    },
+    Path(usize),
+    Alias(Option<usize>),
+    Versions(Option<Vec<usize>>),
+    Add(usize),
+    Remove(usize, Vec<usize>),
+    Del,
+    Restore,
+    Purge,
+}
+
+fn document_change() -> impl Strategy<Value = DocumentChange> {
+    let alias = || proptest::option::of(0..DOCUMENTS.len() - 1);
+    prop_oneof![
+        4 => (0..PATHS.len(), vec(0..SHAS.len(), 0..3), alias())
+            .prop_map(|(path, versions, alias)| DocumentChange::Put { path, versions, alias }),
+        3 => (0..PATHS.len()).prop_map(DocumentChange::Path),
+        6 => alias().prop_map(DocumentChange::Alias),
+        2 => proptest::option::of(vec(0..SHAS.len(), 0..3)).prop_map(DocumentChange::Versions),
+        5 => (0..SHAS.len()).prop_map(DocumentChange::Add),
+        5 => (0..SHAS.len(), vec(0..REFS, 0..3)).prop_map(|(sha, adds)| DocumentChange::Remove(sha, adds)),
+        2 => Just(DocumentChange::Del),
+        2 => Just(DocumentChange::Restore),
+        1 => Just(DocumentChange::Purge),
+    ]
+}
+
+fn sha_list(versions: &[usize]) -> Value {
+    let mut list: Vec<&str> = versions.iter().map(|&sha| SHAS[sha]).collect();
+    list.sort_unstable();
+    list.dedup();
+    json!(list)
+}
+
+/// Whether a document change adds the version `sha`.
+fn adds_version(change: &DocumentChange, sha: usize) -> bool {
+    match change {
+        DocumentChange::Add(added) => *added == sha,
+        DocumentChange::Put { versions, .. } | DocumentChange::Versions(Some(versions)) => {
+            versions.contains(&sha)
+        }
+        _ => false,
+    }
+}
+
+/// Lines of one document from up to four devices, timed like [`scenario`].
+fn document_scenario() -> impl Strategy<Value = Vec<LogLine>> {
+    vec((document_change(), 0..6_u64, 0..4_u8), 1..12).prop_map(|changes| {
+        let times: Vec<Hlc> = changes
+            .iter()
+            .enumerate()
+            .map(|(index, (_, millis, dev))| Hlc {
+                millis: *millis,
+                counter: u32::try_from(index).expect("index"),
+                device: device(*dev),
+            })
+            .collect();
+        let added = |reference: &usize, sha: usize| {
+            let fitting: Vec<usize> = (0..changes.len())
+                .filter(|&index| adds_version(&changes[index].0, sha))
+                .collect();
+            if *reference < FITTING && !fitting.is_empty() {
+                times[fitting[reference % fitting.len()]]
+            } else {
+                times[reference % times.len()]
+            }
+        };
+        let document = DOCUMENTS[DOCUMENTS.len() - 1];
+        changes
+            .iter()
+            .zip(&times)
+            .map(|((change, _, _), &hlc)| {
+                let (op, data) = match change {
+                    DocumentChange::Put { path, versions, alias } => {
+                        let mut data = json!({ "path": PATHS[*path], "sha256": SHAS[0], "size": 10, "pages": 1 });
+                        if !versions.is_empty() {
+                            data["versions"] = sha_list(versions);
+                        }
+                        if let Some(alias) = alias {
+                            data["alias"] = Value::from(DOCUMENTS[*alias]);
+                        }
+                        (Op::Put, Some(data))
+                    }
+                    DocumentChange::Path(path) => (Op::Patch, Some(json!({ "path": PATHS[*path] }))),
+                    DocumentChange::Alias(alias) => (
+                        Op::Patch,
+                        Some(json!({ "alias": alias.map(|alias| DOCUMENTS[alias]) })),
+                    ),
+                    DocumentChange::Versions(versions) => (
+                        Op::Patch,
+                        Some(json!({ "versions": versions.as_ref().map(|list| sha_list(list)) })),
+                    ),
+                    DocumentChange::Add(sha) => (Op::Add, Some(json!({ "value": SHAS[*sha] }))),
+                    DocumentChange::Remove(sha, adds) => {
+                        let adds: Vec<Hlc> = adds.iter().map(|r| added(r, *sha)).collect();
+                        (Op::Remove, Some(json!({ "value": SHAS[*sha], "adds": adds })))
+                    }
+                    DocumentChange::Del => (Op::Del, None),
+                    DocumentChange::Restore => (Op::Restore, None),
+                    DocumentChange::Purge => (Op::Purge, None),
+                };
+                let line = LogLine {
+                    v: 1,
+                    seq: 1,
+                    op,
+                    t: ObjectType::Document,
+                    id: id(document),
+                    doc: None,
+                    hlc,
+                    base: None,
+                    data: data.map(|data| match data {
+                        Value::Object(map) => map,
+                        _ => Map::new(),
+                    }),
+                    extra: Map::new(),
+                };
+                line.validate().expect("valid document line");
+                line
+            })
+            .collect()
+    })
+}
+
+fn document_state<'a>(lines: impl IntoIterator<Item = &'a LogLine>) -> ObjectState {
+    let mut state = ObjectState::new(ObjectType::Document, id(DOCUMENTS[DOCUMENTS.len() - 1]));
+    for line in lines {
+        state.apply(line).expect("apply");
+    }
+    state
+}
+
+/// Document lines, the same lines in another order with some twice, and a group per line.
+fn document_cases() -> impl Strategy<Value = (Vec<LogLine>, Vec<LogLine>, Vec<usize>)> {
+    document_scenario()
+        .prop_flat_map(|lines| {
+            let len = lines.len();
+            (Just(lines), vec(0..len, 0..4), vec(0..3_usize, len))
+        })
+        .prop_flat_map(|(lines, twice, groups)| {
+            let mut order = lines.clone();
+            order.extend(twice.iter().map(|&index| lines[index].clone()));
+            (Just(lines), Just(order).prop_shuffle(), Just(groups))
+        })
+}
+
 proptest! {
+    #[test]
+    fn documents_merge_like_annotations((lines, order, groups) in document_cases()) {
+        let all = document_state(&lines);
+        prop_assert_eq!(&document_state(&order), &all);
+        // The alias is the smallest a line named, as long as the document is not purged.
+        let named = lines.iter().filter_map(|line| line.data.as_ref()?.get("alias")?.as_str().map(id)).min();
+        if all.fields().is_some() {
+            prop_assert_eq!(all.alias(), named);
+        }
+        let group = |n: usize| document_state(lines.iter().zip(&groups).filter(|(_, g)| **g == n).map(|(line, _)| line));
+        let (a, b, c) = (group(0), group(1), group(2));
+        prop_assert_eq!(joined(&a, &b), joined(&b, &a));
+        prop_assert_eq!(joined(&joined(&a, &b), &c), joined(&a, &joined(&b, &c)));
+        prop_assert_eq!(joined(&a, &a), a.clone());
+        prop_assert_eq!(joined(&joined(&a, &b), &c), all.clone());
+        for line in &lines {
+            let mut applied = a.clone();
+            applied.apply(line).expect("apply");
+            prop_assert_eq!(applied, joined(&a, &document_state([line])));
+        }
+        let text = serde_json::to_string(&all).expect("write");
+        let back: ObjectState = serde_json::from_str(&text).expect("read");
+        prop_assert_eq!(back, all);
+    }
+
     #[test]
     fn any_order_and_lines_read_twice_give_the_same_state((lines, order) in reordered()) {
         prop_assert_eq!(state(&order), state(&lines));

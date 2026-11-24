@@ -12,13 +12,20 @@ gefüllt (wie `sample_pdf` in `crates/annotate-core/src/session.rs`).
 | `aes256.pdf` | AES-256 (R6) | `geheim` | `besitzer` |
 | `rc4-128.pdf` | RC4 128 Bit (R3) | `Schlüssel` | `besitzer` |
 | `owner-only.pdf` | AES-128 (R4), nur Rechte eingeschränkt | leer | `besitzer` |
+| `ids.pdf` | keiner | - | - |
+
+`ids.pdf` hat zusätzlich eine PDF-Dokument-ID (`/ID [<a1b2c3d400e5f6> <0f0e0d0c0b0a0908>]`,
+mit einem Null-Byte im ersten Teil) und ein Info-Wörterbuch mit `/AmiscaraDocID
+(urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b)` und `/Title` als UTF-16 („Über“).
+`plain.pdf` hat beides nicht.
 
 `rc4-128.pdf` prüft mit dem Umlaut, dass PDFium das Passwort selbst zwischen UTF-8
 und Latin-1 umwandelt.
 
 ## Neu erzeugen
 
-`plain.pdf` ist von Hand geschrieben (Inhaltsstrom `0 0 0 rg 0 0 100 100 re f`).
+`plain.pdf` ist von Hand geschrieben (Inhaltsstrom `0 0 0 rg 0 0 100 100 re f`),
+`ids.pdf` ebenso, mit dem Info-Wörterbuch als Objekt 5 und `/Info` und `/ID` im Trailer.
 Die geschützten Dateien entstehen daraus mit qpdf 12:
 
 ```sh

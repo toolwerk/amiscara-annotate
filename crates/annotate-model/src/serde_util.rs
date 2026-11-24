@@ -70,6 +70,11 @@ pub(crate) fn whole_up_to<'de, D: Deserializer<'de>>(
     Ok(value)
 }
 
+/// `u64` up to `2^53 - 1` as [`WholeNumber`].
+pub(crate) fn whole_u64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    whole_up_to(deserializer, MAX_SAFE_INTEGER)
+}
+
 /// `u32` as [`WholeNumber`].
 pub(crate) fn whole_u32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let value = whole_up_to(deserializer, u64::from(u32::MAX))?;

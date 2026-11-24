@@ -352,6 +352,15 @@ enum Job {
         options: SearchOptions,
         slot: Arc<Slot<Vec<SearchHit>>>,
     },
+    FileId {
+        doc: WorkerDocument,
+        slot: Arc<Slot<Option<Vec<u8>>>>,
+    },
+    InfoText {
+        doc: WorkerDocument,
+        key: String,
+        slot: Arc<Slot<Option<String>>>,
+    },
 }
 
 impl Job {
@@ -364,6 +373,8 @@ impl Job {
             Self::RenderTile { slot, .. } => slot.as_ref(),
             Self::PageText { slot, .. } => slot.as_ref(),
             Self::SearchPage { slot, .. } | Self::SearchDocument { slot, .. } => slot.as_ref(),
+            Self::FileId { slot, .. } => slot.as_ref(),
+            Self::InfoText { slot, .. } => slot.as_ref(),
         }
     }
 
@@ -378,6 +389,8 @@ impl Job {
             Self::SearchPage { slot, .. } | Self::SearchDocument { slot, .. } => {
                 Arc::clone(slot) as Arc<dyn Control>
             }
+            Self::FileId { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::InfoText { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
         }
     }
 
@@ -389,7 +402,9 @@ impl Job {
             | Self::PageSize { doc, .. }
             | Self::PageText { doc, .. }
             | Self::SearchPage { doc, .. }
-            | Self::SearchDocument { doc, .. } => Some(*doc),
+            | Self::SearchDocument { doc, .. }
+            | Self::FileId { doc, .. }
+            | Self::InfoText { doc, .. } => Some(*doc),
             Self::RenderTile { key, .. } => Some(key.doc),
         }
     }
@@ -678,6 +693,22 @@ impl RenderWorker {
         })
     }
 
+    /// The first part of `/ID` of a document, see [`PdfEngine::file_id`].
+    pub fn file_id(&self, doc: WorkerDocument, priority: Priority) -> Ticket<Option<Vec<u8>>> {
+        self.submit(priority.rank(), |slot| Job::FileId { doc, slot })
+    }
+
+    /// A text of the info dictionary of a document, see [`PdfEngine::info_text`].
+    pub fn info_text(
+        &self,
+        doc: WorkerDocument,
+        key: impl Into<String>,
+        priority: Priority,
+    ) -> Ticket<Option<String>> {
+        let key = key.into();
+        self.submit(priority.rank(), |slot| Job::InfoText { doc, key, slot })
+    }
+
     /// Current fill of the tile cache.
     pub fn cache_usage(&self) -> CacheUsage {
         self.shared.cache().usage()
@@ -789,6 +820,15 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
             } => {
                 let result = lookup(&docs, doc)
                     .and_then(|id| guarded(|| engine.search_document(id, &query, options)));
+                slot.complete(result);
+            }
+            Job::FileId { doc, slot } => {
+                let result = lookup(&docs, doc).and_then(|id| guarded(|| engine.file_id(id)));
+                slot.complete(result);
+            }
+            Job::InfoText { doc, key, slot } => {
+                let result =
+                    lookup(&docs, doc).and_then(|id| guarded(|| engine.info_text(id, &key)));
                 slot.complete(result);
             }
         }

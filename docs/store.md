@@ -12,10 +12,11 @@ Crate `annotate-store`:
 - **`fs`:** `FsFiles`, das Trait direkt auf dem Dateisystem, für Windows, Linux und die Tests. `append` schreibt und ruft `sync_all` (auf Apple `F_FULLFSYNC`), bei einer neuen Datei unter Unix zusätzlich für ihren Ordner und für den Ordner über jedem dafür neu angelegten Ordner. Pfade außerhalb der Bibliothek (`..`, absolut) weist es ab.
 - **`clock`:** `WallClock` mit `SystemClock`, dazu `month_of` (`jjjj-mm`) und `date_of` (`jjjj-mm-tt`) in UTC, ohne weitere Abhängigkeit.
 - **`device`:** `DeviceIdentity`, die Kennung des Geräts.
+- **`documents`:** `DocumentFacts`, `Recognition` und `MissingDocument` für das Erkennen von Dokumenten, dazu `sha256_hex`, `text_fingerprint` und `normalize_path` (`sha2` und `unicode-normalization`, beide MIT/Apache-2.0).
 - **`library`:** `create_library_files` und `read_library_id`, Kennung und Erklärdatei der Bibliothek, mit `LIBRARY_FILE`, `README_FILE` und `LIBRARY_FORMAT`.
 - **`log`:** `LogStore`, die eigenen Logs in einer Bibliothek.
 - **`state`:** `LocalState`, der lokale Stand in SQLite (`rusqlite` mit fest eingebauter SQLite, Feature `bundled`, weil iPad und Android dem Kern keine verlässliche SQLite des Systems bieten; die App wird dadurch etwa 1,5 MB größer).
-- **`store`:** `LibraryStore`, die Stelle, über die die App schreibt und abfragt: eigene Logs und lokaler Stand hinter einer Sperre.
+- **`store`:** `LibraryStore`, die Stelle, über die die App schreibt und abfragt: eigene Logs und lokaler Stand hinter einer Sperre; in `store/recognize.rs` das Erkennen von Dokumenten (Abschnitt „Dokumente“).
 
 ## Gerätekennung
 
@@ -111,8 +112,12 @@ Scheitert das Lesen oder das Zeilenende, bleibt der Versuch gemerkt, und das nä
 | `meta` | `library`: Kennung der Bibliothek aus `library.json`, leer, wenn sie fehlt |
 | `logs` | `path`, `offset`: gelesene Position je Logdatei, immer direkt hinter einem Zeilenende |
 | `objects` | je Objekt (`t`, `id`): `doc`, `status` (`live`, `incomplete`, `deleted`, `purged`), `deleted_ms` (Zeit des maßgeblichen `del`), `parent` (Annotation eines Ankers aus `data.annotation` seines `put`), `pdf_nm` (`aa:pdf.nm` einer Annotation) und `state`, das JSON von `ObjectState` |
+| `documents` | je lebendem Dokument (`id`): `path` wie geschrieben, `path_nfc` in Unicode-Normalform C, `sha256`, `size`, `pdfid`, `fingerprint` und `alias` (Abschnitt „Dokumente“) |
+| `doc_versions` | bekannte Fassungen je Dokument (`doc`, `sha256`) |
 
-`PRAGMA user_version` trägt `STATE_SCHEMA` (1). Das JSON von `ObjectState` ist ein Format des Caches: Jede Änderung daran und jede neue Spalte (etwa mit #25 und #33) erhöht `STATE_SCHEMA`, und jedes Gerät baut den Cache beim nächsten Start neu.
+`documents` und `doc_versions` pflegt der Store mit jeder angewendeten Zeile vom Typ `document`: Ein lebendes Dokument steht darin, eines im Papierkorb, ein unvollständiges und ein endgültig gelöschtes nicht.
+
+`PRAGMA user_version` trägt `STATE_SCHEMA` (2, seit #25). Das JSON von `ObjectState` ist ein Format des Caches: Jede Änderung daran und jede neue Spalte (etwa mit #33) erhöht `STATE_SCHEMA`, und jedes Gerät baut den Cache beim nächsten Start neu.
 
 ### Öffnen und Neuaufbau
 
@@ -157,6 +162,12 @@ Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohn
 | `anchors(doc)` | Anker des Dokuments, deren Annotation nicht im Papierkorb liegt |
 | `trash(doc)` | Annotationen, Auszüge und Karteikarten im Papierkorb, eines Dokuments oder aller, zuletzt gelöschte zuerst (`TrashEntry` mit Typ, Kennung, Dokument und Zeit des `del`) |
 | `find_by_pdf_nm(doc, nm)` | Annotationen des Dokuments mit diesem `aa:pdf.nm`, auch im Papierkorb, für das Einlesen von PDF-Annotationen (#32) |
+| `root(doc)` | die Wurzel der Gruppe: `alias` folgen, solange `documents` eine nennt, auch zu einem Dokument, das nicht mehr lebt |
+| `canonical(doc)` | die Kennung, die zählt: die Wurzel, wenn sie lebt, sonst das kleinste lebende Dokument der Gruppe |
+| `group(root)` | die Kennungen der Gruppe: `root` und jedes lebende Dokument, das (auch über andere) auf sie verweist |
+| `document(doc)`, `documents()` | lebende Dokumente als `DocumentRow` samt bekannten Fassungen |
+
+`annotations`, `anchors`, `trash(Some(doc))` und `find_by_pdf_nm` fragen die ganze Gruppe des Dokuments ab (`root`, dann `group`): Nach dem Zusammenlegen zweier Kennungen sieht jede alle Annotationen.
 
 ## Bibliothek öffnen und schreiben
 
@@ -174,11 +185,37 @@ Eine endgültig gelöschte Annotation nimmt ihre Anker per fester Regel mit, ohn
 
 `delete`, `restore` und `purge` sind Kurzformen ohne Inhalt.
 
-`refresh()` liest blockweise mit diesem Gerät als eigenem (die Sperre ist zwischen zwei Blöcken frei, damit Änderungen dazwischen geschrieben werden können), übergibt dann die späteste Zeit jedes anderen Geräts an die Uhr (`LogStore::observe`, nur Zeiten bis 24 Stunden nach der Wanduhr) und leert zuletzt den Papierkorb.
+`refresh()` liest blockweise mit diesem Gerät als eigenem (die Sperre ist zwischen zwei Blöcken frei, damit Änderungen dazwischen geschrieben werden können), übergibt dann die späteste Zeit jedes anderen Geräts an die Uhr (`LogStore::observe`, nur Zeiten bis 24 Stunden nach der Wanduhr), legt doppelte Kennungen zusammen (Abschnitt „Dokumente“) und leert zuletzt den Papierkorb; beides nur, wenn kein Log ausgelagert oder unlesbar war.
 
 ### Notizfassungen
 
 Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, die der Aufrufer übergibt, und die aus `ObjectState::base` im lokalen Stand, absteigend nach Zeit, jede einmal. `base` ist dann immer gesetzt, bei einer unbekannten Annotation als leere Liste. So bringt eine Änderung nie eine Fassung mit gleichem Text als „Andere Fassung“ zurück (Datenkonzept 6.3). Um eine andere Fassung zu verwerfen, nennt der Aufrufer sie zusätzlich. `base` an einer anderen Zeile, auch an einem `patch` ohne `body`, lehnt der Store mit `StoreError::Line` ab, ohne zu schreiben. Lässt sich der Stand für `base` nicht lesen, schreibt der Store nichts, statt eine unvollständige `base` zu schreiben.
+
+## Dokumente
+
+Begleitdaten hängen an der Dokument-Kennung (Datenkonzept, Abschnitt 4). Ein Dokument steht als `put` vom Typ `document` im Log: `path`, `sha256`, `size`, `pages`, optional `pdfid` (erster Teil von `/ID` als Hex-Ziffern klein) und `fingerprint`, `versions` (bekannte Fassungen, eine Menge wie die Tags einer Annotation, mit `add` und `remove` geändert) und optional `alias`. `annotate_model::Document` liest und prüft den Inhalt, das Schema steht in `schema/v1/document.schema.json`.
+
+Was eine Datei über sich sagt, liest der Kern (`annotate_core::document_facts`, über den Render-Worker des Index mit niedrigstem Vorrang) als `DocumentFacts`: Pfad, SHA-256 (`sha256_hex`), Größe, Seitenzahl, `/ID`, Text-Fingerabdruck (`text_fingerprint`: je Seite der ersten drei in Unicode-Normalform C die ersten 2000 Zeichen ohne Leerraum, Steuerzeichen und U+FFFD, mit U+001E getrennt, SHA-256; unter 500 Zeichen keiner) und die eingebettete Kennung aus `/AmiscaraDocID` (nur als `urn:uuid:`). Pfade vergleicht der Store immer in Normalform C (`normalize_path`), damit kein Gerät einen Pfad nur wegen anderer Umlaut-Schreibweise neu schreibt.
+
+`recognize(facts, listing)` sucht in der Reihenfolge des Datenkonzepts; `listing` ist die aktuelle Auflistung der Bibliothek und sagt, ob ein Dokument noch an seinem Pfad liegt. Jeder Treffer nennt die Kennung, die zählt (`canonical`).
+
+| Suche | Ergebnis |
+|---|---|
+| eingebettete Kennung oder Hash (auch eine bekannte Fassung) mit einem Dokument an diesem Pfad | `Known` (über die eingebettete Kennung mit unbekanntem Hash `NewVersion`) |
+| derselbe Treffer, das Dokument liegt an keinem seiner Pfade mehr | `Moved { doc, from, new_version }`: der Store schreibt `patch` mit `path` (bei einer bekannten Fassung, die nicht die aktuelle ist, auch `sha256` und `size`) an jedes lebende Dokument der Gruppe, damit kein alter Pfad der Gruppe stehen bleibt |
+| derselbe Treffer, das Dokument liegt noch an einem anderen Pfad | `Copy { original }`, nichts wird geschrieben |
+| PDF-Dokument-ID mit genau einem Dokument, sonst der Fingerabdruck unter diesen | `NewVersion { doc }` am Pfad des Dokuments oder ohne das Dokument an seinem Pfad, sonst `Copy`; nichts wird geschrieben, das Neu-Verankern folgt mit #37 |
+| PDF-Dokument-ID oder Fingerabdruck bei mehreren Dokumenten, ohne dass der Fingerabdruck entscheidet | `Ambiguous { candidates }`, die App fragt |
+| nur der Pfad eines Dokuments (ein anderes Programm hat die Datei ohne Text und mit neuer `/ID` neu geschrieben) | `NewVersion { doc }`, nichts wird geschrieben; so bekommt die Datei keine zweite Kennung am selben Pfad |
+| nichts | `Unknown` |
+
+Liegen mehrere Treffer über Hash vor (etwa ein Original und eine übernommene Kopie), gilt der als verschoben, dessen Pfade alle fehlen; sonst ist die Datei eine Kopie. Trägt eine Datei die eingebettete Kennung eines anderen Dokuments, entscheidet zuerst ein Dokument eigener Kennung an diesem Pfad (eine übernommene Kopie, eine zweite Erfassung): Die Datei ist dieses, auch geändert (`Known` oder `NewVersion`), auch wenn das eingebettete Dokument nicht mehr da ist, außer nur das eingebettete Dokument kennt den Hash (dann hat seine Datei die andere ersetzt); sonst nähme die Kopie dessen Pfad an und verschmölze beim nächsten Einlesen mit ihm. Fehlt das eingebettete Dokument an all seinen Pfaden, ist es hierher verschoben. Liegt es noch woanders und fehlt ein Dokument eigener Kennung mit diesem Hash an all seinen Pfaden, ist dieses hierher verschoben (`Moved`); sonst ist die Datei eine Kopie des eingebetteten Dokuments.
+
+`register(facts)` legt eine Datei als Dokument an, sobald sie die ersten Begleitdaten bekommt: Kennung ist die eingebettete, wenn kein Objekt der Bibliothek sie hat, sonst eine neue UUIDv7; `versions` beginnt mit dem Hash. `adopt_copy(original, facts)` übernimmt eine Kopie als eigenes Dokument: neue Kennung, jede Annotation der Gruppe des Originals außerhalb des Papierkorbs mit neuer Kennung und `target.source` auf die Kopie, ihre Anker nur in derselben Fassung (`Anchor::id_for` mit der neuen Annotation). „Als Kopie ignorieren“ speichert nichts.
+
+`missing(listing)` nennt je Gruppe, deren Pfade alle in der Auflistung fehlen, die Kennung, den letzten Pfad und die Kandidaten: PDFs außerhalb des Begleitordners, die auf dem Gerät liegen, dieselbe Größe haben und noch keinem Dokument gehören. Eine ausgelagerte Datei an ihrem Pfad gilt als vorhanden. `annotate_core::reconcile(store, session, files)` liest die Fakten der Kandidaten, lässt `recognize` den Umzug schreiben und meldet danach jedes Dokument als `Present` oder `Missing`; die Begleitdaten eines fehlenden bleiben.
+
+**Doppelte Kennungen:** Nach dem Einlesen sucht `refresh()` lebende Dokumente mit gleichem `sha256` und gleichem `path_nfc` in verschiedenen Gruppen und schreibt an die größere Wurzel (lebt sie nicht, an ihr Mitglied mit diesem Pfad) `patch` mit `alias` auf die kleinste Wurzel, bis keine solchen Paare mehr bleiben. Im Zusammenführen gewinnt bei `alias` immer die kleinste je genannte Kennung, unabhängig von der Zeit (`ObjectState::alias`), deshalb kommen alle Geräte zum selben Ergebnis, auch wenn mehrere dieselbe Änderung schreiben. Nur gleicher Hash und gleicher Pfad legen zusammen, damit eine übernommene Kopie nicht mit dem Original verschmilzt. `Refreshed::joined` zählt die Änderungen, `Refreshed::join_error` trägt den Fehler, an dem das Zusammenlegen aufhörte; der Rest folgt beim nächsten Durchlauf. Wie das endgültige Löschen wartet es, solange in diesem Durchlauf ein Log ausgelagert oder nicht lesbar ist: Darin könnte ein neuer Pfad stehen, und ein `alias` lässt sich nicht zurücknehmen. Liegt die Wurzel einer Gruppe im Papierkorb, zählt ihr kleinstes lebendes Dokument (`canonical`).
 
 ## Papierkorb
 
@@ -199,12 +236,13 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 - `src/device.rs`: neue, stabile, kaputte und neuere Datei, Datenordner ohne `device.json`, gescheitertes Erneuern.
 - `src/state/tests.rs`: zwei Geräte mit `put`, Notizfassungen, Tags, `del`, `restore`, Ankern und `purge` samt später berechnetem Anker, ein Anker mit eigenem `purge` in beiden Reihenfolgen; gelöschter Cache wird gleich wieder aufgebaut, auch mit umgekehrter Reihenfolge der Dateien; Neuaufbau bei anderer Bibliothek, fehlender Kennung, anderer Version, fehlender Tabelle und Müll; halbe und ungültige Zeile, abgeschlossener Rest im eigenen Log, nicht lesbares Log, Zeile gegen das Format (zählt nicht für die Uhr), kürzere, ausgelagerte (einmal angefordert, auch nach erneutem Öffnen) und verschwundene Datei, `record` mit Lücke, Blöcke samt verschobener Position, Anker folgen ihrer Annotation, Papierkorb nach Zeit und Dokument, schreibgeschützter Cache-Ordner (Unix, nicht als root).
 - `src/store/tests.rs`: Schreiben und Abfragen, `base` aus dem lokalen Stand (auch Verwerfen einer anderen Fassung), abgelehntes `base`, Papierkorb nach 30 Tagen minus 1 ms und nach 30 Tagen samt Ankern und für fremde Löschungen, Wiederherstellen davor, Leeren beim Öffnen, scheiternder Cache (die Änderung gilt, der Stand kommt aus dem Stand davor, der nächste Start baut neu), Uhr übernimmt fremde Zeiten (eine Zeile zwei Tage voraus nicht), ausgelagerte `library.json`; 200 Änderungen über `FsFiles`, Median von `record` unter 10 ms (Wert wird ausgegeben).
+- `src/store/recognize/tests.rs`: jeder Fall des Datenkonzepts 4: bekannt (auch in anderer Unicode-Schreibweise, ohne zu schreiben), umbenannt und verschoben mit erhaltenen Annotationen (auch nach erneutem Öffnen), Kopie und Konfliktkopie (ignorieren schreibt nichts), Kopie übernehmen (Annotationen außerhalb des Papierkorbs und Anker derselben Fassung, danach Umzug des Originals), neue Fassung über PDF-ID und Fingerabdruck (auch verschoben, nichts geschrieben) und als Kopie neben dem Original, selbst erzeugte Fassung bekannt, gemeinsame PDF-ID fragt nach außer der Fingerabdruck entscheidet, eingebettete Kennung (übernommen, umgezogen mit neuer Fassung, unbekannte), Fehlt mit Kandidaten (ausgelagerte Datei am Pfad gilt als vorhanden), zwei Geräte erfassen offline dieselbe Datei und landen in einer Gruppe, Zusammenlegen wartet bei ausgelagertem Log, Umzug erreicht jedes Dokument der Gruppe, Wurzel im Papierkorb, eigene Datei mit fremder eingebetteter Kennung (umbenannt, geändert, ohne Original), nur der Pfad passt, Dokument im Papierkorb. `src/documents.rs`: SHA-256, Normalform C, Fingerabdruck mit 499 und 500 Zeichen, ohne Leerraum, nur erste drei Seiten und 2000 Zeichen, Seitengrenze, Umlaute.
 - `tests/crash.rs`: Ein Kindprozess schreibt über `FsFiles` und meldet jede bestätigte Zeile; nach mindestens 200 wird er hart beendet, dreimal hintereinander. Jede gemeldete Zeile muss gültig im Log stehen, `seq` lückenlos, und der nächste Store schreibt unter derselben Kennung mit der folgenden Nummer.
 
 ## Grenzen
 
 - Schreibt eine Kopie des Geräts mit derselben Kennung in einem Monat, in dem das Gerät selbst nichts geschrieben hat, sieht das Gerät beim nächsten Monatswechsel nur seine letzte und die neue Datei und vergibt dieselben Nummern ein zweites Mal. Die Kopie erkennt das, sobald sie weiterschreibt (fremde Bytes in ihrer neuen Monatsdatei), und wechselt die Kennung, wie im Abschnitt „Gerätekennung“ für ein zurückgekehrtes Gerät beschrieben.
-- Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Für `LIESMICH.txt` gilt dasselbe Zeitfenster: Der Text kann dann doppelt dastehen, oder der Sync-Dienst legt eine Konfliktkopie an. Gelesen wird die Kennung für den lokalen Stand (`read_library_id`, immer die erste Zeile); das Erkennen einer fremden Bibliothek folgt mit #25.
+- Legen zwei Geräte dieselbe Bibliothek an, bevor der Sync-Dienst die Dateien des anderen gebracht hat, schreibt jedes seine eigene `library.json`. Der Dienst behält eine und legt die andere als Konfliktkopie ab oder ersetzt sie; der Store schreibt keine vorhandene `library.json` neu. Kommt die Datei des anderen Geräts genau zwischen Prüfen und Schreiben an, hängt das Gerät seine Zeile an; maßgeblich ist immer die erste Zeile. Für `LIESMICH.txt` gilt dasselbe Zeitfenster: Der Text kann dann doppelt dastehen, oder der Sync-Dienst legt eine Konfliktkopie an. Gelesen wird die Kennung für den lokalen Stand (`read_library_id`, immer die erste Zeile); das exklusive Anlegen der Kennung folgt mit #157, das Erkennen einer fremden oder geteilten Bibliothek mit #93.
 - Bricht das Schreiben von `library.json` mitten in der Zeile ab, bleibt sie halb stehen, weil der Store sie nie neu schreibt. Eine halbe `LIESMICH.txt` bleibt ebenso stehen; das nächste Öffnen ergänzt nur `library.json`.
 - Bricht schon das Anlegen des Geräteeintrags ab, bleibt er halb stehen, weil der Store ihn nur anlegt, wenn er fehlt. Das Neuschreiben mit der Sync-Prüfung (#36) behebt das.
 - Eine halbe Zeile bleibt im Log stehen, weil Logs nur wachsen. Der lokale Stand anderer Geräte liest bis vor sie; Quarantäne nach 24 Stunden, Zeilen aus der Zukunft und Konfliktkopien folgen mit #33. Bis dahin hält eine dauerhaft ungültige Zeile das Lesen ihrer Datei an dieser Stelle an.
@@ -213,6 +251,13 @@ Ein `patch` einer Annotation, der `body` setzt, nennt in `base` die Fassungen, d
 - Abgeschlossene Reste übergeht der Store nur in den Logs der aktuellen Kennung. Nach einem Wechsel der Kennung gelten die Logs der alten als fremd: Baut sich der Cache danach neu auf, endet das Lesen dort an einem Rest, bis #33 ihn in Quarantäne nimmt. Schreibt eine Kopie des Geräts mit derselben Kennung (oben), kann eine Zeile in Übertragung als Rest gelten; sie fehlt dann bis zum nächsten Neuaufbau.
 - Eine Logdatei fordert der Store einmal je Prozess an. Lagert das System sie nach dem Laden erneut aus, holt die laufende App sie erst nach einem Neustart wieder; wie oft nachgeladen wird, klärt die Anbindung in der App (#27, M4).
 - Beim Öffnen gilt jeder Fehler beim Prüfen der Tabellen als „passt nicht“: Auch ein vorübergehender Fehler von SQLite baut den Cache neu auf. Das kostet nur Zeit.
+- Auf dem iPad ausgelagerte Dateien lassen sich nicht lesen: Ein dort verschobenes Dokument gilt als fehlend, bis die Datei an ihrem neuen Ort geladen ist; die Begleitdaten bleiben. Kandidaten für ein fehlendes Dokument sind nur Dateien gleicher Größe; ein verschobenes und zugleich geändertes Dokument erkennt erst das Öffnen (PDF-ID, Fingerabdruck).
+- Eine neue Fassung meldet der Store nur; Pfad, Hash und Anker schreibt das Neu-Verankern (#37). Bis dahin meldet jedes Öffnen wieder `NewVersion`.
+- `adopt_copy` schreibt Dokument, Annotationen und Anker als einzelne Zeilen. Bricht es mittendrin ab, hat die Kopie die bis dahin kopierten Annotationen.
+- Zwei Kennungen werden nur zusammengelegt, solange beide Dokumente leben und Hash und Pfad gleich sind; eine Kette über ein Dokument im Papierkorb endet bei ihm (`root`).
+- `document_facts` liest die ganze Datei, bevor es die Größe prüft (`LibraryFiles` kennt keine Abfrage der Größe). `reconcile` liest nur Kandidaten mit der Größe eines erfassten Dokuments; die App übergibt mit #27 nur Dateien, deren Größe sie aus der Auflistung kennt.
+- Eine PDF-Dokument-ID über 256 Bytes zählt als fehlend.
+- Die App nutzt das Erkennen erst mit dem Anschluss des Stores (#27); bis dahin hängt die Lesestelle am Pfad (#40).
 - Stellt ein Gerät nach langer Zeit offline eine Annotation aus dem Papierkorb wieder her, während ein anderes sie nach 30 Tagen endgültig löscht, gewinnt das Löschen (dauerhafter Grabstein, Datenkonzept 6.3). Das trifft nur Wiederherstellungen, die das andere Gerät erst nach Ablauf der Frist erreichen.
 - Neu aufgebaut wird der Cache nur aus den Gründen unter „Öffnen und Neuaufbau“. Ist er an einer Stelle kaputt, die SQLite erst bei einer späteren Abfrage bemerkt, scheitern Abfragen und `record` mit `StoreError::Cache`, bis der Cache-Ordner gelöscht wird; die Änderungen stehen trotzdem im Log.
 - Einzeldokumente (`single/` im Datenordner) und das Übernehmen eigener Konfliktkopien gehören nicht zu diesem Schritt.

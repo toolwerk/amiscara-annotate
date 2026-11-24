@@ -9,6 +9,7 @@
 
 pub mod clock;
 pub mod device;
+pub mod documents;
 pub mod files;
 pub mod fs;
 pub mod library;
@@ -20,6 +21,10 @@ mod testing;
 
 pub use clock::{SystemClock, WallClock, date_of, month_of};
 pub use device::{DEVICE_FILE, DeviceError, DeviceIdentity};
+pub use documents::{
+    DocumentFacts, FINGERPRINT_MIN_CHARS, FINGERPRINT_PAGE_CHARS, FINGERPRINT_PAGES,
+    MissingDocument, Recognition, normalize_path, sha256_hex, text_fingerprint,
+};
 pub use files::{
     DATA_FOLDER, DEVICES_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, LibraryFiles,
 };
@@ -28,5 +33,5 @@ pub use library::{
     LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_id,
 };
 pub use log::{Appended, Change, LogStore, StoreError, device_entry_path, log_path};
-pub use state::{LocalState, Refreshed, STATE_FILE, STATE_SCHEMA, TrashEntry};
+pub use state::{DocumentRow, LocalState, Refreshed, STATE_FILE, STATE_SCHEMA, TrashEntry};
 pub use store::{LibraryStore, TRASH_DAYS, Written};

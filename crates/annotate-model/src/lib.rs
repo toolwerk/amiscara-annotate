@@ -1,7 +1,7 @@
 //! Data model of Amiscara Annotate: annotations, anchors and the open sidecar format.
 //!
 //! Platform-neutral, free of I/O, engine dependencies and system time. The format is
-//! described in `docs/datenkonzept.md` (sections 5 and 6) and as JSON Schema in
+//! described in `docs/datenkonzept.md` (sections 4, 5 and 6) and as JSON Schema in
 //! `schema/v1/`. The reader here checks lines itself; the schema documents the format,
 //! and the tests in `tests/format.rs` show that both accept and reject the same lines.
 //! [`merge`] merges the lines of all devices into the state of each object (data
@@ -9,6 +9,7 @@
 
 pub mod anchor;
 pub mod annotation;
+pub mod document;
 pub mod hlc;
 pub mod id;
 pub mod line;
@@ -20,6 +21,7 @@ pub use annotation::{
     Annotation, Body, Creator, FragmentSelector, InvalidAnnotation, Motivation, PdfOrigin, PdfRef,
     Selector, Style, StyleKind, Target, TextQuoteSelector,
 };
+pub use document::{Document, EMBEDDED_ID_KEY, InvalidDocument, MAX_PDF_ID_BYTES, is_sha256};
 pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
 pub use id::{DeviceId, IdError, ObjectId};
 pub use line::{LineError, LogLine, ObjectType, Op};

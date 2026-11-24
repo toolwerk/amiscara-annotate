@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://staude.net/ns/amiscara-annotate/v1/logline.schema.json",
   "title": "Amiscara Annotate log line, format version 1",
-  "description": "One line of log/<device>/<yyyy-mm>.jsonl (docs/datenkonzept.md, 6.2). Only the reader checks length (at most 1048576 bytes), the checksum (CRC-32 over the text of the line without ,\"crc\":\"...\", always the last field), that data.id equals id and data.target.source equals doc, the anchor id and that its chars do not start after their end. Unknown fields, operations and types are allowed and kept.",
+  "description": "One line of log/<device>/<yyyy-mm>.jsonl (docs/datenkonzept.md, 6.2). Only the reader checks length (at most 1048576 bytes), the checksum (CRC-32 over the text of the line without ,\"crc\":\"...\", always the last field), that data.id equals id and data.target.source equals doc, the anchor id, that its chars do not start after their end and that the alias of a document is smaller than its id. Unknown fields, operations and types are allowed and kept.",
   "type": "object",
   "required": ["v", "seq", "op", "t", "id", "hlc", "crc"],
   "properties": {
@@ -91,6 +91,26 @@
             "then": { "properties": { "data": { "$ref": "annotation.schema.json#/$defs/patch" } } }
           },
           {
+            "if": { "properties": { "op": { "const": "put" }, "t": { "const": "document" } } },
+            "then": { "properties": { "data": { "$ref": "document.schema.json" } } }
+          },
+          {
+            "if": { "properties": { "op": { "const": "patch" }, "t": { "const": "document" } } },
+            "then": { "properties": { "data": { "$ref": "document.schema.json#/$defs/patch" } } }
+          },
+          {
+            "if": { "properties": { "op": { "enum": ["add", "remove"] }, "t": { "const": "document" } } },
+            "then": {
+              "properties": {
+                "data": {
+                  "description": "One known version of the document as its SHA-256.",
+                  "required": ["value"],
+                  "properties": { "value": { "$ref": "document.schema.json#/$defs/sha256" } }
+                }
+              }
+            }
+          },
+          {
             "if": { "properties": { "op": { "enum": ["add", "remove"] }, "t": { "const": "annotation" } } },
             "then": {
               "properties": {
@@ -103,7 +123,7 @@
             }
           },
           {
-            "if": { "properties": { "op": { "const": "remove" }, "t": { "const": "annotation" } } },
+            "if": { "properties": { "op": { "const": "remove" }, "t": { "enum": ["annotation", "document"] } } },
             "then": {
               "properties": {
                 "data": {
