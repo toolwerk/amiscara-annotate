@@ -756,6 +756,12 @@ final class CoreSearchIndex: LibrarySearchIndex, @unchecked Sendable {
     }
 }
 
+/// Ordner einer Bibliothek aus dem Kern, damit die Hülle keinen Namen selbst festlegt.
+enum CoreLibraryLayout {
+    /// Begleitordner relativ zur Wurzel, endet auf `/` (Datenkonzept, Abschnitt 3).
+    static let dataFolder = libraryDataFolder()
+}
+
 extension LibraryModel {
     /// Die Bibliotheken der App, ein Modell für alle Fenster.
     static let shared: LibraryModel = {
@@ -771,6 +777,7 @@ extension LibraryModel {
         }
         return LibraryModel(
             shelf: shelf, catalog: CoreCatalog(),
+            watch: { FolderWatcher(url: $0, companionFolder: CoreLibraryLayout.dataFolder, onChange: $1) },
             openMarkups: { id, root, create throws(MarkupFailure) in
                 switch CoreAnnotator.shared {
                 case .success(let annotator): try annotator.openLibrary(id: id, root: root, create: create)
@@ -1322,12 +1329,15 @@ final class CoreMarkupStore: MarkupStore {
         return Int(result.hidden)
     }
 
-    /// Liest neue Zeilen aller Geräte; ein Fehler steht nur im Log.
-    func refresh() async {
+    /// Liest neue Zeilen aller Geräte; nil bei einem Fehler, der nur im Log steht.
+    func refresh() async -> MarkupRefreshResult? {
         do throws(MarkupFailure) {
-            _ = try await run { try $0.refresh() }
+            let refreshed = try await run { try $0.refresh() }
+            return MarkupRefreshResult(
+                changed: Int(clamping: refreshed.changed), evicted: Int(clamping: refreshed.evicted))
         } catch {
             Self.logger.notice("Markierungen nicht neu eingelesen: \(String(describing: error), privacy: .public)")
+            return nil
         }
     }
 

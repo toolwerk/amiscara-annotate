@@ -712,10 +712,19 @@ protocol MarkupStore: AnyObject, Sendable {
     /// `palette` ordnet die Farben.
     func filterList(_ entries: [AnnotationEntry], filter: AnnotationFilter, palette: [String])
         -> AnnotationListResult
-    /// Liest neue Zeilen aller Geräte ein; ein Fehler steht nur im Log.
-    func refresh() async
+    /// Liest neue Zeilen aller Geräte ein; nil bei einem Fehler, der nur im Log steht.
+    func refresh() async -> MarkupRefreshResult?
     /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).
     func setRoot(_ root: URL)
+}
+
+/// Was ein Abgleich der Markierungen gefunden hat (#35).
+struct MarkupRefreshResult: Equatable, Sendable {
+    /// Zeilen, die etwas geändert haben; nur dann zeichnen offene Dokumente neu.
+    var changed: Int
+    /// Logs, die noch nicht auf dem Gerät liegen; ihr Laden ist angestoßen, die App sieht
+    /// kurz danach noch einmal nach.
+    var evicted: Int
 }
 
 /// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.

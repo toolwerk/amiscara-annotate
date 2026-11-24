@@ -57,6 +57,22 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var identified: MarkupDocumentState = .unknown
     private var failing: MarkupFailure?
     private var outdating = false
+    private var refreshResults: [MarkupRefreshResult?] = []
+    private var refreshes = 0
+    private var refreshPause: Duration = .zero
+
+    /// Wie oft `refresh` lief.
+    var refreshCount: Int { lock.withLock { refreshes } }
+
+    /// Die nächsten Ergebnisse von `refresh`, danach nichts Neues.
+    func queueRefresh(_ results: MarkupRefreshResult?...) {
+        lock.withLock { refreshResults.append(contentsOf: results) }
+    }
+
+    /// So lange dauert jedes `refresh`.
+    func pauseRefresh(_ pause: Duration) {
+        lock.withLock { refreshPause = pause }
+    }
 
     /// Die Aufrufe, die etwas lesen oder schreiben, in ihrer Reihenfolge.
     var calls: [String] { lock.withLock { log } }
@@ -393,7 +409,15 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
     }
 
-    func refresh() async {}
+    func refresh() async -> MarkupRefreshResult? {
+        let (result, pause) = lock.withLock {
+            refreshes += 1
+            let result = refreshResults.isEmpty ? MarkupRefreshResult(changed: 0, evicted: 0) : refreshResults.removeFirst()
+            return (result, refreshPause)
+        }
+        if pause > .zero { try? await Task.sleep(for: pause) }
+        return result
+    }
 
     func setRoot(_ root: URL) {}
 
