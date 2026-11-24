@@ -24,12 +24,17 @@ use std::path::Path;
 pub use error::EngineError;
 pub use pdfium::PdfiumEngine;
 pub use types::{
-    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageLink, PageSize, PageText, Rect,
-    SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink, PageSize, PageText,
+    Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 pub use worker::{
     JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
 };
+
+/// Version of PDFium the workspace is built and tested with: the release tag of the
+/// binaries in `vendor/pdfium.lock`. An anchor names it in `engine` (data concept, 5.2).
+/// Change both together; a test compares them.
+pub const PDFIUM_VERSION: &str = "chromium/8165";
 
 /// A PDF engine: opens documents and answers page size, tiles, text and search.
 ///
@@ -117,5 +122,22 @@ pub trait PdfEngine: Send {
             hits.extend(self.search_page(document, page, query, options)?);
         }
         Ok(hits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdfium_version_matches_the_lock_file() -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium.lock");
+        let lock = std::fs::read_to_string(&path)?;
+        let tag = lock
+            .lines()
+            .find_map(|line| line.strip_prefix("tag "))
+            .ok_or("no line `tag` in vendor/pdfium.lock")?;
+        assert_eq!(PDFIUM_VERSION, tag.trim());
+        Ok(())
     }
 }

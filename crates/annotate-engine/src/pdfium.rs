@@ -15,8 +15,8 @@ use pdfium_render::prelude::{
 use crate::PdfEngine;
 use crate::error::EngineError;
 use crate::types::{
-    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageLink, PageSize, PageText, Rect,
-    SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink, PageSize, PageText,
+    Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 
 /// Largest tile edge in pixels.
@@ -170,7 +170,7 @@ impl PdfiumEngine {
                         width: target.width().value,
                         height: target.height().value,
                     };
-                    (PageFrame::of(&target), size)
+                    (frame_of(&target), size)
                 })
             })
             .as_ref();
@@ -182,7 +182,7 @@ impl PdfiumEngine {
             DestinationView::Rect(rect) => {
                 // Top left of the displayed rectangle: on a turned page another corner of
                 // the PDF rectangle.
-                let shown = frame.to_display(&rect);
+                let shown = frame.rect_to_display(&rect);
                 let on_page = |v: f32, max: f32| v.is_finite().then(|| v.clamp(0.0, max));
                 (
                     on_page(shown.left, size.width),
@@ -314,12 +314,12 @@ impl PdfEngine for PdfiumEngine {
 
     fn image_rects(&self, document: DocumentId, page: u32) -> Result<Vec<Rect>, EngineError> {
         let page = self.page(document, page)?;
-        let frame = PageFrame::of(&page);
+        let frame = frame_of(&page);
         let size = PageSize {
             width: page.width().value,
             height: page.height().value,
         };
-        let display = |r: &PdfRect| clip_to_page(frame.to_display(r), size);
+        let display = |r: &PdfRect| clip_to_page(frame.rect_to_display(r), size);
         let mut boxes = Vec::new();
         for object in page.objects().iter() {
             if boxes.len() >= MAX_IMAGE_BOXES {
@@ -333,7 +333,7 @@ impl PdfEngine for PdfiumEngine {
     fn page_links(&self, document: DocumentId, page: u32) -> Result<Vec<PageLink>, EngineError> {
         let pages = self.page_count(document)?;
         let page = self.page(document, page)?;
-        let frame = PageFrame::of(&page);
+        let frame = frame_of(&page);
         let size = PageSize {
             width: page.width().value,
             height: page.height().value,
@@ -344,7 +344,7 @@ impl PdfEngine for PdfiumEngine {
             let Some(rect) = link
                 .rect()
                 .ok()
-                .and_then(|r| clip_to_page(frame.to_display(&r), size))
+                .and_then(|r| clip_to_page(frame.rect_to_display(&r), size))
             else {
                 continue;
             };
@@ -385,9 +385,7 @@ impl PdfEngine for PdfiumEngine {
                 let top = y.and_then(|y| {
                     frames
                         .entry(page)
-                        .or_insert_with(|| {
-                            self.page(document, page).ok().map(|p| PageFrame::of(&p))
-                        })
+                        .or_insert_with(|| self.page(document, page).ok().map(|p| frame_of(&p)))
                         .as_ref()?
                         .top(y)
                 });
@@ -404,7 +402,7 @@ impl PdfEngine for PdfiumEngine {
 
     fn page_text(&self, document: DocumentId, page: u32) -> Result<PageText, EngineError> {
         let page = self.page(document, page)?;
-        let frame = PageFrame::of(&page);
+        let frame = frame_of(&page);
         let text = page.text().map_err(engine_error)?;
         let chars = text
             .chars()
@@ -414,7 +412,7 @@ impl PdfEngine for PdfiumEngine {
                 let bounds = if generated {
                     None
                 } else {
-                    c.loose_bounds().ok().map(|r| frame.to_display(&r))
+                    c.loose_bounds().ok().map(|r| frame.rect_to_display(&r))
                 };
                 TextChar {
                     ch: c.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER),
@@ -423,7 +421,7 @@ impl PdfEngine for PdfiumEngine {
                 }
             })
             .collect();
-        Ok(PageText { chars })
+        Ok(PageText { chars, frame })
     }
 
     fn search_page(
@@ -440,7 +438,7 @@ impl PdfEngine for PdfiumEngine {
         }
         let page_index = page;
         let page = self.page(document, page)?;
-        let frame = PageFrame::of(&page);
+        let frame = frame_of(&page);
         let text = page.text().map_err(engine_error)?;
         let search = text
             .search(
@@ -468,7 +466,7 @@ impl PdfEngine for PdfiumEngine {
                 page: page_index,
                 char_start,
                 char_count,
-                rects: boxes.iter().map(|r| frame.to_display(r)).collect(),
+                rects: boxes.iter().map(|r| frame.rect_to_display(r)).collect(),
             });
         }
         Ok(hits)
@@ -717,56 +715,47 @@ fn hit_chars(boxes: &[PdfRect], chars: &[PageChar]) -> Option<(u32, u32)> {
     ))
 }
 
-/// Maps PDF page space (unrotated user space) to display space.
-struct PageFrame {
-    /// Origin of the visible box (crop box clipped to the media box, inherited values included).
-    x0: f32,
-    y0: f32,
-    /// Crop box size, unrotated.
-    width: f32,
-    height: f32,
-    rotation: PdfPageRenderRotation,
+/// The frame of a page: visible box and rotation, read from PDFium.
+fn frame_of(page: &PdfPage) -> PageFrame {
+    // `bounding()` is FPDF_GetPageBoundingBox: the crop box clipped to the media box,
+    // including boxes inherited from the page tree, unrotated. `crop()` and `media()` read
+    // only the page dictionary itself.
+    let boundaries = page.boundaries();
+    let rect = boundaries
+        .bounding()
+        .or_else(|_| boundaries.media())
+        .map(|b| b.bounds)
+        .unwrap_or_else(|_| {
+            let (w, h) = (page.width().value, page.height().value);
+            match page.rotation() {
+                Ok(PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270) => {
+                    PdfRect::new_from_values(0.0, 0.0, w, h)
+                }
+                _ => PdfRect::new_from_values(0.0, 0.0, h, w),
+            }
+        });
+    PageFrame {
+        origin_x: rect.left().value,
+        origin_y: rect.bottom().value,
+        width: rect.right().value - rect.left().value,
+        height: rect.top().value - rect.bottom().value,
+        rotation: match page.rotation() {
+            Ok(PdfPageRenderRotation::Degrees90) => 90,
+            Ok(PdfPageRenderRotation::Degrees180) => 180,
+            Ok(PdfPageRenderRotation::Degrees270) => 270,
+            _ => 0,
+        },
+    }
 }
 
-impl PageFrame {
-    fn of(page: &PdfPage) -> Self {
-        // `bounding()` is FPDF_GetPageBoundingBox: the crop box clipped to the media box,
-        // including boxes inherited from the page tree, unrotated. `crop()` and `media()` read
-        // only the page dictionary itself.
-        let boundaries = page.boundaries();
-        let rect = boundaries
-            .bounding()
-            .or_else(|_| boundaries.media())
-            .map(|b| b.bounds)
-            .unwrap_or_else(|_| {
-                let (w, h) = (page.width().value, page.height().value);
-                match page.rotation() {
-                    Ok(PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270) => {
-                        PdfRect::new_from_values(0.0, 0.0, w, h)
-                    }
-                    _ => PdfRect::new_from_values(0.0, 0.0, h, w),
-                }
-            });
-        Self {
-            x0: rect.left().value,
-            y0: rect.bottom().value,
-            width: rect.right().value - rect.left().value,
-            height: rect.top().value - rect.bottom().value,
-            rotation: page.rotation().unwrap_or(PdfPageRenderRotation::None),
-        }
-    }
+/// What the engine needs of a [`PageFrame`] beyond mapping points.
+trait FrameExt {
+    fn anchor(&self, x: Option<f32>, y: Option<f32>, size: PageSize) -> (Option<f32>, Option<f32>);
+    fn top(&self, y: f32) -> Option<f32>;
+    fn rect_to_display(&self, r: &PdfRect) -> Rect;
+}
 
-    fn point(&self, x: f32, y: f32) -> (f32, f32) {
-        let (u, v) = (x - self.x0, y - self.y0);
-        let (w, h) = (self.width, self.height);
-        match self.rotation {
-            PdfPageRenderRotation::None => (u, h - v),
-            PdfPageRenderRotation::Degrees90 => (v, u),
-            PdfPageRenderRotation::Degrees180 => (w - u, v),
-            PdfPageRenderRotation::Degrees270 => (h - v, w - u),
-        }
-    }
-
+impl FrameExt for PageFrame {
     /// Displayed point for the coordinates `x` and `y` of a destination in PDF page space,
     /// each axis on the page. Only the displayed axes a coordinate is given for are set:
     /// upright and upside down `x` gives `left` and `y` gives `top`, turned by 90 or 270
@@ -774,11 +763,11 @@ impl PageFrame {
     fn anchor(&self, x: Option<f32>, y: Option<f32>, size: PageSize) -> (Option<f32>, Option<f32>) {
         let (x, y) = (x.filter(|v| v.is_finite()), y.filter(|v| v.is_finite()));
         // A missing coordinate is the left or top edge of the box; its axis is not set.
-        let (left, top) = self.point(x.unwrap_or(self.x0), y.unwrap_or(self.y0 + self.height));
-        let turned = matches!(
-            self.rotation,
-            PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270
+        let (left, top) = self.to_display(
+            x.unwrap_or(self.origin_x),
+            y.unwrap_or(self.origin_y + self.height),
         );
+        let turned = matches!(self.rotation, 90 | 270);
         let (for_left, for_top) = if turned { (y, x) } else { (x, y) };
         (
             for_left.map(|_| left.clamp(0.0, size.width)),
@@ -789,20 +778,16 @@ impl PageFrame {
     /// The displayed y of `y` in PDF page space, clamped to the page; `None` on a page turned
     /// by 90 or 270 degrees, where a PDF y is a displayed x and names no top edge.
     fn top(&self, y: f32) -> Option<f32> {
-        if !y.is_finite() {
+        if !y.is_finite() || matches!(self.rotation, 90 | 270) {
             return None;
         }
-        let height = match self.rotation {
-            PdfPageRenderRotation::None | PdfPageRenderRotation::Degrees180 => self.height,
-            PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270 => return None,
-        };
-        let (_, top) = self.point(self.x0, y);
-        Some(top.clamp(0.0, height.max(0.0)))
+        let (_, top) = self.to_display(self.origin_x, y);
+        Some(top.clamp(0.0, self.height.max(0.0)))
     }
 
-    fn to_display(&self, r: &PdfRect) -> Rect {
-        let (ax, ay) = self.point(r.left().value, r.bottom().value);
-        let (bx, by) = self.point(r.right().value, r.top().value);
+    fn rect_to_display(&self, r: &PdfRect) -> Rect {
+        let (ax, ay) = self.to_display(r.left().value, r.bottom().value);
+        let (bx, by) = self.to_display(r.right().value, r.top().value);
         Rect {
             left: ax.min(bx),
             top: ay.min(by),
@@ -1565,6 +1550,19 @@ mod tests {
             assert_close(b.top, top);
             assert_close(b.right, right);
             assert_close(b.bottom, bottom);
+            // The frame of the page text turns the box back into the same PDF box on
+            // every page.
+            let frame = engine.page_text(id, page)?.frame;
+            assert_eq!(frame.rotation, [0, 90, 180, 270][page as usize]);
+            let (ax, ay) = frame.to_pdf(b.left, b.top);
+            let (bx, by) = frame.to_pdf(b.right, b.bottom);
+            let (ux, uy) = (upright.left, h - upright.bottom);
+            assert_close(ax.min(bx), ux);
+            assert_close(ay.min(by), uy);
+            assert!(
+                (ax.min(bx) - 72.0).abs() < 2.0,
+                "H starts near x 72: {ax} {bx}"
+            );
         }
         Ok(())
     }
@@ -1593,6 +1591,15 @@ mod tests {
             assert_close(size.width, w);
             assert_close(size.height, h);
             assert_first_char_drawn(&engine, id, 0, 'H')?;
+            // The frame starts at the visible box, and the H maps back to x 172 in PDF
+            // page space whatever the rotation.
+            let text = engine.page_text(id, 0)?;
+            assert_close(text.frame.origin_x, 100.0);
+            assert_close(text.frame.origin_y, 100.0);
+            let h_box = text.chars[0].bounds.ok_or("H has no box")?;
+            let (ax, _) = text.frame.to_pdf(h_box.left, h_box.top);
+            let (bx, _) = text.frame.to_pdf(h_box.right, h_box.bottom);
+            assert!((ax.min(bx) - 172.0).abs() < 2.0, "{ax} {bx}");
             if !page.contains("Rotate") {
                 // Unrotated: 72 pt from the left edge of the visible box.
                 let h_box = engine.page_text(id, 0)?.chars[0]
