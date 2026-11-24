@@ -1745,4 +1745,4 @@ impl LocalState {
 #[cfg(test)]
 mod fuzz;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

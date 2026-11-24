@@ -347,4 +347,6 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 
 mod recognize;
 #[cfg(test)]
+mod simulation;
+#[cfg(test)]
 mod tests;
