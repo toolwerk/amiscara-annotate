@@ -4,7 +4,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Milliseconds in one day.
-const DAY_MS: u64 = 86_400_000;
+pub const DAY_MS: u64 = 86_400_000;
 
 /// Source of the current time, so tests can set it.
 pub trait WallClock: Send + Sync {
@@ -71,6 +71,36 @@ pub fn date_of(ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The day of a date `yyyy-mm-dd` as [`date_of`] writes it, counted in days since
+/// 1970-01-01; `None` for any other text or a day that does not exist. The day of `ms` is
+/// `ms / DAY_MS`, so two dates are compared in whole days (#36).
+#[must_use]
+pub fn days_of(date: &str) -> Option<u64> {
+    let mut parts = date.splitn(3, '-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    let digits = |text: &str, len: usize| {
+        text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !digits(year, 4) || !digits(month, 2) || !digits(day, 2) {
+        return None;
+    }
+    let (year, month, day): (u64, u64, u64) =
+        (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days counted from 0000-03-01, as in `civil`.
+    let year_of_march = if month <= 2 { year - 1 } else { year };
+    let era = year_of_march / 400;
+    let year_of_era = year_of_march - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
+    // A day past the end of its month (2026-02-30) would name another day.
+    (civil(days) == (year, month, day)).then_some(days)
+}
+
 /// The time of `ms` in UTC as `yyyy-mm-ddThh:mm:ssZ`, whole seconds, as annotations carry
 /// it in `created` and `modified` (data concept, 5.1).
 #[must_use]
@@ -103,6 +133,38 @@ mod tests {
         assert_eq!(date_of(951_868_800_000), "2000-03-01");
         assert_eq!(date_of(4_107_456_000_000), "2100-02-28");
         assert_eq!(date_of(4_107_542_400_000), "2100-03-01");
+    }
+
+    #[test]
+    fn days_of_dates() {
+        assert_eq!(days_of("1970-01-01"), Some(0));
+        assert_eq!(
+            days_of(&date_of(1_795_183_625_000)),
+            Some(1_795_183_625_000 / DAY_MS)
+        );
+        assert_eq!(days_of("2000-02-29"), Some(951_782_400_000 / DAY_MS));
+        assert_eq!(days_of("2100-03-01"), Some(4_107_542_400_000 / DAY_MS));
+        for wrong in [
+            "",
+            "2026-11",
+            "2026-11-1",
+            "2026-1-01",
+            "02026-11-01",
+            "2026-13-01",
+            "2026-00-01",
+            "2026-02-30",
+            "2100-02-29",
+            "1969-12-31",
+            "2026-11-01T00",
+            "2026/11/01",
+            "x026-11-01",
+        ] {
+            assert_eq!(days_of(wrong), None, "{wrong}");
+        }
+        // Every day from 1970 to 2400 is read back as it is written.
+        for days in (0..157_000).step_by(7) {
+            assert_eq!(days_of(&date_of(days * DAY_MS)), Some(days));
+        }
     }
 
     #[test]

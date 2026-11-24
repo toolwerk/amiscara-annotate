@@ -108,24 +108,173 @@ fn other_device() -> DeviceId {
         .expect("device")
 }
 
+/// The entry the store writes on the day of `ms`, with `replaces` if given.
+fn entry_text(ms: u64, replaces: Option<DeviceId>) -> String {
+    let replaces = replaces.map_or_else(String::new, |old| format!(",\"replaces\":\"{old}\""));
+    format!(
+        "{{\"v\":1,\"platform\":\"{}\",\"format\":1,\"active\":\"{}\"{replaces}}}\n",
+        std::env::consts::OS,
+        crate::clock::date_of(ms)
+    )
+}
+
+fn replaces(setup: &Setup) -> usize {
+    setup.files.with(|fake| fake.replaces)
+}
+
 #[test]
-fn the_device_entry_is_written_once() {
+fn the_device_entry_is_written_once_a_day() {
     let setup = Setup::new("entry");
-    setup.open();
+    let store = setup.open();
     let path = device_entry_path(setup.device());
-    let expected = format!(
-        "{{\"v\":1,\"platform\":\"{}\",\"format\":1,\"active\":\"2026-11-20\"}}\n",
-        std::env::consts::OS
-    );
-    assert_eq!(setup.files.content(&path), expected);
+    assert_eq!(setup.files.content(&path), entry_text(NOV, None));
+    assert_eq!(replaces(&setup), 1);
+    // The same day: neither opening again nor touching writes.
+    setup.clock.set(NOV + HOUR);
+    store.touch().expect("touch");
+    drop(store);
+    let store = setup.open();
+    store.touch().expect("touch");
+    assert_eq!(replaces(&setup), 1);
+    // The next day in UTC: touching writes the new day once.
+    setup.clock.set(NOV + DAY);
+    store.touch().expect("touch");
+    store.touch().expect("touch");
+    assert_eq!(setup.files.content(&path), entry_text(NOV + DAY, None));
+    assert_eq!(replaces(&setup), 2);
+    // Opening three days later writes as well, never by appending.
     setup.clock.set(NOV + 3 * DAY);
     setup.open();
-    assert_eq!(setup.files.content(&path), expected);
-    // An evicted entry is there as well.
-    setup.files.set_state(&path, FileState::NotDownloaded);
-    let appends = setup.files.with(|fake| fake.appends);
+    assert_eq!(setup.files.content(&path), entry_text(NOV + 3 * DAY, None));
+    assert_eq!(replaces(&setup), 3);
+    assert_eq!(setup.files.with(|fake| fake.appends), 0);
+}
+
+#[test]
+fn a_half_evicted_or_other_entry_is_written_again() {
+    let setup = Setup::new("entry-broken");
     setup.open();
-    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+    let path = device_entry_path(setup.device());
+    let cases: [(&str, &[u8]); 5] = [
+        ("half", b"{\"v\":1,\"platfo"),
+        ("empty", b""),
+        ("other platform", b"{\"v\":1,\"platform\":\"beos\",\"format\":1,\"active\":\"2026-11-20\"}\n"),
+        ("no date", b"{\"v\":1,\"platform\":\"macos\",\"format\":1,\"active\":\"gestern\"}\n"),
+        ("wrong replaces", b"{\"v\":1,\"platform\":\"macos\",\"format\":1,\"active\":\"2026-11-20\",\"replaces\":7}\n"),
+    ];
+    for (name, content) in cases {
+        setup.files.put(&path, content);
+        setup.open();
+        assert_eq!(setup.files.content(&path), entry_text(NOV, None), "{name}");
+    }
+    // An evicted entry is not fetched, it is written over.
+    setup.files.set_state(&path, FileState::NotDownloaded);
+    let before = replaces(&setup);
+    setup.open();
+    assert_eq!(replaces(&setup), before + 1);
+    assert_eq!(setup.files.content(&path), entry_text(NOV, None));
+    assert!(setup.files.with(|fake| fake.downloads.is_empty()));
+}
+
+#[test]
+fn a_failed_entry_does_not_stop_opening_and_is_tried_again() {
+    let setup = Setup::new("entry-fails");
+    let io = FileError::Io("disk full".into());
+    setup
+        .files
+        .with(|fake| fake.replace_faults.push_back(io.clone()));
+    let store = setup.open();
+    let path = device_entry_path(setup.device());
+    assert!(!setup.files.exists(&path));
+    // Writing works without it; the next touch writes it, even on the same day.
+    store.append(change()).expect("append");
+    setup
+        .files
+        .with(|fake| fake.replace_faults.push_back(io.clone()));
+    assert_eq!(store.touch(), Err(StoreError::File(io)));
+    assert!(!setup.files.exists(&path));
+    store.touch().expect("touch");
+    assert_eq!(setup.files.content(&path), entry_text(NOV, None));
+    let count = replaces(&setup);
+    store.touch().expect("touch");
+    assert_eq!(replaces(&setup), count);
+}
+
+#[test]
+fn a_new_id_names_the_old_one_in_its_entry() {
+    let setup = Setup::new("entry-replaces");
+    let old = setup.device();
+    let path = setup.log("2026-11");
+    let lines = [line_text(1, NOV, 0, old), line_text(3, NOV, 1, old)];
+    let content: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    setup.files.put(&path, content.as_bytes());
+    let store = setup.open();
+    let new = setup.device();
+    assert_ne!(new, old);
+    // Only the id it writes under gets an entry at opening.
+    assert!(!setup.files.exists(&device_entry_path(old)));
+    let entry = device_entry_path(new);
+    assert_eq!(setup.files.content(&entry), entry_text(NOV, Some(old)));
+    // The predecessor stays over a new day and a new start, which reads it from the file.
+    setup.clock.set(NOV + DAY);
+    store.touch().expect("touch");
+    assert_eq!(
+        setup.files.content(&entry),
+        entry_text(NOV + DAY, Some(old))
+    );
+    drop(store);
+    setup.clock.set(NOV + 2 * DAY);
+    setup.open();
+    assert_eq!(
+        setup.files.content(&entry),
+        entry_text(NOV + 2 * DAY, Some(old))
+    );
+    let parsed = DeviceEntry::parse(setup.files.content(&entry).as_bytes()).expect("entry");
+    assert_eq!(parsed.replaces, Some(old));
+    assert_eq!(parsed.active, "2026-11-22");
+}
+
+#[test]
+fn touching_takes_over_an_id_renewed_by_another_store() {
+    let setup = Setup::new("entry-switch");
+    let store = setup.open();
+    let old = setup.device();
+    let new = setup.identity.renew(old).expect("renew");
+    store.touch().expect("touch");
+    assert_eq!(store.device(), Ok(new));
+    assert_eq!(
+        setup.files.content(&device_entry_path(new)),
+        entry_text(NOV, Some(old))
+    );
+    let appended = store.append(change()).expect("append");
+    assert_eq!(appended.line.seq, 1);
+    assert_eq!(appended.line.hlc.device, new);
+}
+
+#[test]
+fn device_entries_are_read_leniently() {
+    let newer = b"{\"v\":2,\"platform\":\"ios\",\"format\":3,\"active\":\"2026-11-20\",\"name\":\"x\"}\nmehr";
+    assert_eq!(
+        DeviceEntry::parse(newer),
+        Some(DeviceEntry {
+            platform: "ios".into(),
+            format: 3,
+            active: "2026-11-20".into(),
+            replaces: None,
+        })
+    );
+    for wrong in [
+        &b"[]"[..],
+        b"{\"v\":0,\"platform\":\"ios\",\"format\":1,\"active\":\"2026-11-20\"}",
+        b"{\"platform\":\"ios\",\"format\":1,\"active\":\"2026-11-20\"}",
+        b"{\"v\":1,\"format\":1,\"active\":\"2026-11-20\"}",
+        b"{\"v\":1,\"platform\":\"ios\",\"format\":\"1\",\"active\":\"2026-11-20\"}",
+        b"{\"v\":1,\"platform\":\"ios\",\"format\":1,\"active\":\"2026-11-31\"}",
+        b"{\"v\":1,\"platform\":\"ios\",\"format\":1,\"active\":\"2026-11-20\",\"replaces\":\"x\"}",
+        b"{\"v\":1,\"platform\":\"ios\",\"format\":1,\"active\":\"2026-11-20\",\"replaces\":\"01937B00-0000-7000-8000-0000000000FF\"}",
+    ] {
+        assert_eq!(DeviceEntry::parse(wrong), None, "{}", String::from_utf8_lossy(wrong));
+    }
 }
 
 #[test]
