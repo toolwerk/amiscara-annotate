@@ -254,6 +254,43 @@ final class LibraryFileWriterTests: XCTestCase {
         XCTAssertEqual(Set(lines.map { $0.prefix(while: { $0 != "x" }) }).count, 200)
     }
 
+    /// Exklusiv anlegen: samt Ordnern beim ersten Mal, danach nie wieder (#157).
+    func testCreateNewCreatesOnce() throws {
+        let file = folder.appendingPathComponent("Amiscara Annotate/library.json")
+        XCTAssertTrue(try LibraryFileWriter.createNew(url: file, data: Data("eins\n".utf8)))
+        XCTAssertFalse(try LibraryFileWriter.createNew(url: file, data: Data("eins\n".utf8)))
+        XCTAssertFalse(try LibraryFileWriter.createNew(url: file, data: Data("zwei\n".utf8)))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "eins\n")
+    }
+
+    /// Der Platzhalter einer ausgelagerten iCloud-Datei zählt als vorhanden.
+    func testCreateNewKeepsAnEvictedFile() throws {
+        let file = folder.appendingPathComponent("library.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent(".library.json.icloud"))
+        XCTAssertFalse(try LibraryFileWriter.createNew(url: file, data: Data("x\n".utf8)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Acht Threads legen zugleich an: genau einer bekommt `true`, eine Zeile bleibt.
+    func testOneOfEightCreatorsWins() async throws {
+        for round in 0..<20 {
+            let file = folder.appendingPathComponent("runde-\(round)/library.json")
+            let created = await withTaskGroup(of: Bool.self) { group in
+                for thread in 0..<8 {
+                    group.addTask {
+                        (try? LibraryFileWriter.createNew(url: file, data: Data("\(thread)\n".utf8))) ?? false
+                    }
+                }
+                var all: [Bool] = []
+                for await made in group { all.append(made) }
+                return all
+            }
+            XCTAssertEqual(created.filter { $0 }.count, 1, "Runde \(round)")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count, 1)
+        }
+    }
+
     /// Ein Ordner, wo die Datei hin soll, scheitert mit Meldung.
     func testFolderInTheWayFails() throws {
         let file = folder.appendingPathComponent("im-weg")

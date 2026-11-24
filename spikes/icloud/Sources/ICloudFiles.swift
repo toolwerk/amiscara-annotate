@@ -255,6 +255,39 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         if let writeError { throw Self.accessError(writeError, path: path) }
     }
 
+    /// Legt die Datei nur an, wenn dort nichts liegt, auch kein Platzhalter (#157).
+    /// `.withoutOverwriting` öffnet mit `O_EXCL`, so legt von zwei Aufrufen nur einer an.
+    func createNew(path: String, data: Data) throws -> Bool {
+        let target = url(for: path)
+        var created = false
+        var writeError: NSError?
+        var coordinationError: NSError?
+        coordinator.coordinate(
+            writingItemAt: target, options: [.forMerging], error: &coordinationError
+        ) { url in
+            if FileManager.default.fileExists(atPath: Self.placeholder(of: url).path) { return }
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: [.withoutOverwriting])
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                // Vor der Rückkehr auf der Platte (docs/datenkonzept.md, Abschnitt 6.4).
+                try handle.synchronize()
+                created = true
+            } catch let error as NSError
+                where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError
+            {
+                created = false
+            } catch {
+                writeError = error as NSError
+            }
+        }
+        if let coordinationError { throw Self.accessError(coordinationError, path: path) }
+        if let writeError { throw Self.accessError(writeError, path: path) }
+        return created
+    }
+
     func startDownload(path: String) throws {
         do {
             try FileManager.default.startDownloadingUbiquitousItem(at: url(for: path))

@@ -1,6 +1,6 @@
-// Anhängen an Dateien der Bibliothek für den Kern (docs/datenkonzept.md, Abschnitt 6.4;
-// docs/store.md, „Pflichten der Hülle“): koordiniert, nur anhängen, und erst zurück,
-// wenn die Bytes auf der Platte stehen. Ohne andere Typen der App, weil der Swift-Probelauf
+// Anhängen an Dateien der Bibliothek und exklusives Anlegen für den Kern
+// (docs/datenkonzept.md, Abschnitt 6.4; docs/store.md, „Pflichten der Hülle“): koordiniert,
+// nur anhängen oder neu anlegen, und erst zurück, wenn die Bytes auf der Platte stehen. Ohne andere Typen der App, weil der Swift-Probelauf
 // (scripts/ffi-smoke.sh) die Datei mitkompiliert.
 import Foundation
 
@@ -17,13 +17,37 @@ enum LibraryFileWriter {
     /// `NSFileCoordinator` mit `.forMerging`, damit iCloud und andere Programme mit
     /// Dateikoordination nicht zugleich schreiben.
     static func append(url: URL, data: Data) throws(LibraryWriteError) {
+        _ = try coordinated(url) { url throws(LibraryWriteError) in
+            try write(data, to: url, exclusive: false)
+        }
+    }
+
+    /// Legt die Datei `url` mit `data` samt fehlender Ordner an, aber nur, wenn dort noch
+    /// nichts liegt, auch kein Platzhalter einer ausgelagerten iCloud-Datei (`.<name>.icloud`).
+    /// `true`, wenn dieser Aufruf sie angelegt hat, mit den Bytes auf der Platte wie bei
+    /// `append`; `false`, wenn schon etwas da war, dann ist nichts geschrieben. `O_EXCL`
+    /// entscheidet, wer von zwei gleichzeitigen Aufrufen anlegt (#157).
+    static func createNew(url: URL, data: Data) throws(LibraryWriteError) -> Bool {
+        try coordinated(url) { url throws(LibraryWriteError) in
+            let placeholder = url.deletingLastPathComponent()
+                .appendingPathComponent(".\(url.lastPathComponent).icloud")
+            if FileManager.default.fileExists(atPath: placeholder.path) { return false }
+            return try write(data, to: url, exclusive: true)
+        }
+    }
+
+    /// Führt `body` koordiniert mit `.forMerging` aus.
+    private static func coordinated(
+        _ url: URL, _ body: (URL) throws(LibraryWriteError) -> Bool
+    ) throws(LibraryWriteError) -> Bool {
         var coordinationError: NSError?
         var failure: LibraryWriteError?
+        var result = false
         NSFileCoordinator(filePresenter: nil).coordinate(
             writingItemAt: url, options: .forMerging, error: &coordinationError
         ) { url in
             do throws(LibraryWriteError) {
-                try write(data, to: url)
+                result = try body(url)
             } catch {
                 failure = error
             }
@@ -32,13 +56,21 @@ enum LibraryFileWriter {
             throw LibraryWriteError(description: coordinationError.localizedDescription)
         }
         if let failure { throw failure }
+        return result
     }
 
-    private static func write(_ data: Data, to url: URL) throws(LibraryWriteError) {
+    /// Schreibt `data`: angehängt, oder mit `exclusive` nur in eine neue Datei. `false` nur,
+    /// wenn `exclusive` die Datei schon vorfand.
+    @discardableResult
+    private static func write(_ data: Data, to url: URL, exclusive: Bool) throws(LibraryWriteError) -> Bool {
         let folder = url.deletingLastPathComponent()
         let created = try makeFolders(folder)
-        let isNew = !FileManager.default.fileExists(atPath: url.path)
-        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        let isNew = exclusive || !FileManager.default.fileExists(atPath: url.path)
+        let flags = exclusive
+            ? O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
+            : O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC
+        let fd = open(url.path, flags, 0o644)
+        if fd < 0, exclusive, errno == EEXIST { return false }
         guard fd >= 0 else { throw failure("öffnen", url) }
         var closed = false
         defer { if !closed { close(fd) } }
@@ -65,6 +97,7 @@ enum LibraryFileWriter {
             try syncFolder(folder)
             for made in created { try syncFolder(made.deletingLastPathComponent()) }
         }
+        return true
     }
 
     /// Legt fehlende Ordner an und gibt sie zurück, der äußerste zuerst.
