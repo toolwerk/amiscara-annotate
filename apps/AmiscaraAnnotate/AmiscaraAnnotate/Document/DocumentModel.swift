@@ -502,9 +502,17 @@ final class DocumentModel {
     /// in dem die Seite liegt, sonst „Seite N“.
     func bookmarkName(page: Int) async -> String {
         await loadOutline()
+        // Lädt es gerade für den Reiter „Inhalt“, kurz warten statt gleich „Seite N“ zu nehmen.
+        let deadline = ContinuousClock.now + Self.outlineWait
+        while outline == .loading, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         guard case .loaded(let outline) = outline else { return Self.bookmarkName(page: page, outline: nil) }
         return Self.bookmarkName(page: page, outline: outline)
     }
+
+    /// So lange wartet der Name eines neuen Lesezeichens höchstens auf das Inhaltsverzeichnis.
+    static let outlineWait: Duration = .seconds(2)
 
     /// Der Abschnitt aus `outline`, in dem `page` liegt, sonst „Seite N“.
     static func bookmarkName(page: Int, outline: Outline?) -> String {
@@ -528,12 +536,13 @@ final class DocumentModel {
     /// benannt nach dem Abschnitt des Inhaltsverzeichnisses; der Name lässt sich gleich ändern.
     @discardableResult
     func addBookmark() async -> BookmarkItem? {
-        guard document != nil, markups.canMark else { return nil }
+        guard let document, markups.canMark else { return nil }
         let page = currentPage
         guard markups.bookmark(onPage: page) == nil else { return nil }
         let name = await bookmarkName(page: page)
-        // Während der Name gesucht wurde, kam vielleicht eins dazu.
-        guard markups.bookmark(onPage: page) == nil else { return nil }
+        // Während der Name gesucht wurde, kam vielleicht eins dazu, oder die Hälfte zeigt ein
+        // anderes Dokument: dann nicht in dieses schreiben.
+        guard document === self.document, markups.bookmark(onPage: page) == nil else { return nil }
         let created = await markups.toggleBookmark(page: page, name: name)
         if let created { bookmarkToRename = created }
         return created

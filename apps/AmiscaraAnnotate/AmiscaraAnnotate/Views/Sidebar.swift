@@ -39,16 +39,28 @@ struct Sidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             // Vier Reiter als Symbole, der Name als Hilfetext und für die Bedienung ohne Sicht.
-            Picker("Seitenleiste", selection: $section) {
-                ForEach(Section.allCases, id: \.self) { section in
-                    Label(section.title, systemImage: section.symbol)
-                        .labelStyle(.iconOnly)
-                        .help(Text(section.title))
-                        .tag(section)
+            // Eigene Knöpfe statt eines segmentierten Pickers: dessen Segmente zeigen auf dem
+            // Mac keinen Hilfetext.
+            HStack(spacing: 2) {
+                ForEach(Section.allCases, id: \.self) { item in
+                    let chosen = item == section
+                    Button {
+                        section = item
+                    } label: {
+                        Image(systemName: item.symbol)
+                            .frame(maxWidth: .infinity, minHeight: 22)
+                            .contentShape(Rectangle())
+                            .background(
+                                chosen ? Color.accentColor.opacity(0.2) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(Text(item.title))
+                    .accessibilityLabel(Text(item.title))
+                    .accessibilityAddTraits(chosen ? [.isSelected] : [])
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()

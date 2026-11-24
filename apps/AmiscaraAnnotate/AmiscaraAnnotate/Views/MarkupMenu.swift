@@ -161,7 +161,8 @@ struct MarkupMenu: View {
             if current?.type.isShape != true, current?.type != .ink {
                 Button("Kopieren") { Task { await model.copy() } }
             }
-            if let markup = model.menuMarkup, model.canMark {
+            // Ein Strich, den der Kern noch schreibt, bekommt Tags erst mit seiner Kennung.
+            if let markup = model.menuMarkup, model.canMark, !markup.id.hasPrefix(MarkupItem.inkDraftPrefix) {
                 Button("Tags…") { tagging = true }
                     .popover(isPresented: $tagging, arrowEdge: .bottom) {
                         TagEditor(markups: model, id: markup.id)

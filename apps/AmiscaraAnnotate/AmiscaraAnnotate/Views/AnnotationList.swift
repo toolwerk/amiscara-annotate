@@ -5,6 +5,41 @@ import SwiftUI
 
 // MARK: Annotationen
 
+/// Warum die Datei (noch) keine Annotationen haben kann; nil, wenn sie welche haben kann.
+private struct AnnotationHint: View {
+    let availability: MarkupModel.Availability
+
+    init?(_ availability: MarkupModel.Availability) {
+        switch availability {
+        case .ready, .none: return nil
+        default: self.availability = availability
+        }
+    }
+
+    var body: some View {
+        switch availability {
+        case .loading:
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        default:
+            ContentUnavailableView {
+                Label("Keine Annotationen", systemImage: "highlighter")
+            } description: {
+                Text(text)
+            }
+        }
+    }
+
+    private var text: String {
+        switch availability {
+        case .copy: String(localized: "Diese Datei ist eine Kopie. Annotationen gibt es, sobald sie als eigenes Dokument übernommen ist.")
+        case .ambiguous: String(localized: "Diese Datei passt zu mehreren Dokumenten der Bibliothek.")
+        case .failed(let message): message
+        default: String(localized: "Annotationen gibt es nur für Dokumente einer Bibliothek.")
+        }
+    }
+}
+
 struct AnnotationPane: View {
     let model: DocumentModel
 
@@ -12,12 +47,8 @@ struct AnnotationPane: View {
 
     var body: some View {
         let markups = model.markups
-        if markups.availability == .outsideLibrary {
-            ContentUnavailableView {
-                Label("Keine Annotationen", systemImage: "highlighter")
-            } description: {
-                Text("Annotationen gibt es nur für Dokumente einer Bibliothek.")
-            }
+        if let hint = AnnotationHint(markups.availability) {
+            hint
         } else {
             let list = model.list
             let result = list.result
@@ -332,12 +363,8 @@ struct BookmarkPane: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            if markups.availability == .outsideLibrary {
-                ContentUnavailableView {
-                    Label("Keine Lesezeichen", systemImage: "bookmark")
-                } description: {
-                    Text("Lesezeichen gibt es nur für Dokumente einer Bibliothek.")
-                }
+            if let hint = AnnotationHint(markups.availability) {
+                hint
             } else if markups.bookmarks.isEmpty {
                 ContentUnavailableView {
                     Label("Keine Lesezeichen", systemImage: "bookmark")

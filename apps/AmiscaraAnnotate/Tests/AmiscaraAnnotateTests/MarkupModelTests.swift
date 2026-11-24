@@ -441,8 +441,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     /// Wie der Kern: Rand und führendes # weg, Schreibung eines bekannten Tags.
     func normalizeTag(_ input: String, known: [String]) -> String? {
-        let tag = input.trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "#" }
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = input.drop { $0 == "#" || $0.isWhitespace }.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty else { return nil }
         return known.first { $0 == tag } ?? known.first { $0.lowercased() == tag.lowercased() } ?? tag
     }
