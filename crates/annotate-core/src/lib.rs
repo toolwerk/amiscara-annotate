@@ -20,7 +20,7 @@ pub mod tools;
 pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
-pub use annotate_model::{ColorMeaning, InkTool, ObjectId, StyleKind};
+pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
 pub use annotate_store::{
     DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,
     SyncStatus,
