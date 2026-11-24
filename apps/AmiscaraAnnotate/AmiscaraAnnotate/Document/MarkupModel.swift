@@ -111,6 +111,11 @@ final class MarkupModel {
     /// Ob gerade geladen wird; ein Einlesen der Bibliothek währenddessen lädt danach neu.
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var reloadQueued = false
+    /// Zählt eigene Änderungen an den Markierungen; ein Laden, das davor begann, überschreibt
+    /// sie nicht, sondern lädt danach neu.
+    @ObservationIgnored private var localChanges = 0
+    /// Ob gerade eine Kopie übernommen wird; ein zweiter Klick übernimmt nicht noch einmal.
+    @ObservationIgnored private var adopting = false
 
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
     /// `copyText` legt Text in die Zwischenablage.
@@ -192,6 +197,7 @@ final class MarkupModel {
                 reload()
             }
         }
+        let changes = localChanges
         do throws(MarkupFailure) {
             if store == nil {
                 // Ohne Begleitordner gibt es noch nichts zu zeigen; die erste Markierung legt ihn an.
@@ -205,22 +211,27 @@ final class MarkupModel {
                 store = opened
             }
             guard let store else { return }
-            // Noch kein Dokument: vielleicht hat es inzwischen eine andere Hälfte oder ein
-            // anderes Gerät angemeldet.
-            if ref == nil || ref?.state == .unknown {
+            // Noch kein Dokument (unbekannt, Kopie, mehrdeutig): vielleicht hat es inzwischen
+            // eine andere Hälfte oder ein anderes Gerät angemeldet oder übernommen.
+            if ref == nil || ref?.state != .document {
                 let identified = try await store.identify(path: place.path)
                 guard generation == self.generation else { return }
                 // Eine Markierung dazwischen hat den neueren Handle; ein unbekannter ersetzt
                 // nie einen anderen, sonst meldete eine laufende Markierung die Datei doppelt an.
-                if ref == nil || (ref?.state == .unknown && identified.state != .unknown) { ref = identified }
+                if ref == nil || (ref?.state != .document && identified.state != .unknown) { ref = identified }
             }
             guard let ref else { return }
             let shown = try await store.markups(of: ref, in: document)
             let colors = await store.colors()
             guard generation == self.generation else { return }
             self.colors = colors
-            markups = shown
             availability = Self.availability(of: ref.state)
+            guard changes == localChanges else {
+                // Eine eigene Änderung kam dazwischen: dieses Ergebnis ist schon veraltet.
+                reloadQueued = true
+                return
+            }
+            markups = shown
         } catch {
             guard generation == self.generation else { return }
             switch error {
@@ -430,6 +441,7 @@ final class MarkupModel {
             noteTask?.cancel()
             note = nil
         }
+        localChanges += 1
         do throws(MarkupFailure) {
             try await store.delete(item.id)
             markups.removeAll { $0.id == item.id }
@@ -466,6 +478,7 @@ final class MarkupModel {
                 return nil
             }
             let start = ContinuousClock.now
+            localChanges += 1
             let item = try await store.create(
                 in: ref, document: document, page: selection.page, range: selection.range, type: type,
                 color: color)
@@ -491,6 +504,7 @@ final class MarkupModel {
         let type = type ?? item.type
         let color = color ?? item.color
         guard type != item.type || color != item.color else { return }
+        localChanges += 1
         do throws(MarkupFailure) {
             try await store.setStyle(id, type: type, color: color)
             guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
@@ -608,6 +622,7 @@ final class MarkupModel {
             if let pending = unwritten, pending.version <= version { unwritten = nil }
             return
         }
+        localChanges += 1
         do throws(MarkupFailure) {
             try await store.setNote(note.markup, text: text, dropping: dropping)
             writtenVersion = max(writtenVersion, version)
@@ -645,14 +660,22 @@ final class MarkupModel {
 
     /// „Als eigenes Dokument übernehmen“ für eine Kopie.
     func adoptCopy() async {
-        guard availability == .copy, let store, let ref, let document else { return }
+        guard availability == .copy, let store, let place, let document, !adopting else { return }
+        adopting = true
+        defer { adopting = false }
         let generation = generation
+        localChanges += 1
         do throws(MarkupFailure) {
-            try await store.adoptCopy(ref)
-            let shown = try await store.markups(of: ref, in: document)
+            // Vielleicht hat die andere Hälfte oder ein anderes Gerät sie schon übernommen;
+            // dann gilt deren Dokument, sonst entstünde ein zweites mit denselben Markierungen.
+            let fresh = try await store.identify(path: place.path)
+            guard generation == self.generation else { return }
+            ref = fresh
+            if fresh.state == .copy { try await store.adoptCopy(fresh) }
+            let shown = try await store.markups(of: fresh, in: document)
             guard generation == self.generation else { return }
             markups = shown
-            availability = Self.availability(of: ref.state)
+            availability = Self.availability(of: fresh.state)
         } catch {
             message = error.message
         }

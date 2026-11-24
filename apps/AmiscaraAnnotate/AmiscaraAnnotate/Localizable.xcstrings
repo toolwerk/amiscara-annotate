@@ -609,6 +609,21 @@
     },
     "Die PDF-Engine läuft nicht." : {
 
+    },
+    "Bedeutung von %@" : {
+
+    },
+    "Notiz · %@" : {
+
+    },
+    "Notiz · %@ · %@" : {
+
+    },
+    "Fertig" : {
+
+    },
+    "Die Markierung ließ sich nicht speichern: %@" : {
+
     }
   },
   "version" : "1.0"

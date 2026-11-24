@@ -80,7 +80,30 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> [MarkupItem]
     {
-        lock.withLock { items }
+        let read = lock.withLock { items }
+        // Mit `holdMarkups` wartet die Antwort mit dem gelesenen Stand, bis `releaseMarkups` kommt.
+        if lock.withLock({ markupsHeld }) {
+            await withCheckedContinuation { continuation in
+                lock.withLock { markupsWaiting.append(continuation) }
+            }
+        }
+        return read
+    }
+
+    private var markupsHeld = false
+    private var markupsWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdMarkups() { lock.withLock { markupsHeld = true } }
+
+    var markupsWaitingCount: Int { lock.withLock { markupsWaiting.count } }
+
+    func releaseMarkups() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            markupsHeld = false
+            defer { markupsWaiting = [] }
+            return markupsWaiting
+        }
+        for continuation in waiting { continuation.resume() }
     }
 
     func create(
@@ -596,6 +619,52 @@ final class MarkupModelTests: XCTestCase {
         // Jede Flagge sind zwei Unicode-Zeichen, aber ein Graphem.
         await model.setMeaning(String(repeating: "🇩🇪", count: 60), for: MarkupColor.defaults[0])
         XCTAssertEqual(model.colors[0].meaning?.unicodeScalars.count, 100)
+    }
+
+    /// Hat die andere Hälfte die Kopie schon übernommen, übernimmt diese sie nicht noch
+    /// einmal, sondern zeigt das Dokument; das nächste Einlesen erkennt es auch von selbst.
+    func testCopyAdoptedElsewhereIsNotAdoptedTwice() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .copy
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .copy)
+        libraries.store.state = .document
+        await model.adoptCopy()
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertFalse(libraries.store.calls.contains("adopt"))
+
+        let other = self.model(libraries)
+        libraries.store.state = .copy
+        other.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(other.availability == .copy)
+        libraries.store.state = .document
+        other.reload()
+        await eventually(other.availability == .ready)
+    }
+
+    /// Ein Laden, das vor einer eigenen Änderung begann, bringt eine gelöschte Markierung
+    /// nicht zurück, sondern lädt danach neu.
+    func testLoadingDoesNotUndoALocalChange() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        let renderer = FakeRenderer(pages: 3)
+        model.setDocument(renderer, url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        // Das Laden liest die Markierungen, das Löschen kommt, bevor es sie zeigt.
+        libraries.store.holdMarkups()
+        model.reload()
+        await eventually(libraries.store.markupsWaitingCount == 1)
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        await model.deleteMarkup()
+        XCTAssertTrue(model.markups.isEmpty)
+        libraries.store.releaseMarkups()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(model.markups.contains { $0.id == id }, "die veraltete Liste gilt nicht")
     }
 }
 
