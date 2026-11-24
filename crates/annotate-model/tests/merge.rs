@@ -314,6 +314,56 @@ fn removing_a_tag_keeps_the_same_tag_added_elsewhere_at_the_same_time() {
 }
 
 #[test]
+fn tag_adds_name_the_live_additions_of_a_tag() {
+    let cases: [(&str, Vec<LogLine>, &str, Vec<Hlc>); 5] = [
+        (
+            "no tag",
+            vec![put(at(10, 1), annotation("#FFD60A", &[], None))],
+            "statistik",
+            vec![],
+        ),
+        (
+            "set by the put",
+            vec![put(at(10, 1), annotation("#FFD60A", &["klausur"], None))],
+            "klausur",
+            vec![at(10, 1)],
+        ),
+        (
+            "two devices, earliest first",
+            vec![
+                add(at(21, 2), "statistik"),
+                add(at(20, 1), "statistik"),
+                add(at(22, 1), "varianz"),
+            ],
+            "statistik",
+            vec![at(20, 1), at(21, 2)],
+        ),
+        (
+            "one removed",
+            vec![
+                add(at(20, 1), "statistik"),
+                add(at(21, 2), "statistik"),
+                remove(at(30, 1), "statistik", &[at(20, 1)]),
+            ],
+            "statistik",
+            vec![at(21, 2)],
+        ),
+        (
+            "below the tags as a whole",
+            vec![
+                add(at(15, 2), "alt"),
+                patch(at(20, 1), json!({ "aa:tags": ["neu"] })),
+            ],
+            "alt",
+            vec![],
+        ),
+    ];
+    for (name, lines, tag, expected) in cases {
+        assert_eq!(merged(&lines).tag_adds(tag), expected, "{name}");
+    }
+}
+
+#[test]
 fn remove_before_add_stays_removed() {
     let lines = [
         remove(at(30, 1), "statistik", &[at(20, 2)]),
