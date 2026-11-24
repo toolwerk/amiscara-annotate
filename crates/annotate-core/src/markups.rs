@@ -1102,15 +1102,32 @@ impl LibraryMarkups {
         })
     }
 
-    /// Reads what is new in the logs of all devices; returns the number of lines that
-    /// changed an object.
+    /// Reads what is new in the logs of all devices: how many lines changed an object and
+    /// how many logs could not be read yet.
     ///
     /// # Errors
     ///
     /// [`MarkupError::Store`] if reading fails.
-    pub fn refresh(&self) -> Result<usize, MarkupError> {
-        Ok(self.store.refresh()?.changed)
+    pub fn refresh(&self) -> Result<MarkupsRefreshed, MarkupError> {
+        let refreshed = self.store.refresh()?;
+        Ok(MarkupsRefreshed {
+            changed: refreshed.changed,
+            evicted: refreshed.evicted.len(),
+            waiting: refreshed.waiting.len(),
+        })
     }
+}
+
+/// What one [`LibraryMarkups::refresh`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MarkupsRefreshed {
+    /// Lines that changed an object; only then does an open document draw again.
+    pub changed: usize,
+    /// Logs that are not on the device yet. Their download is asked for; the shell looks
+    /// again a little later, since the system does not always report the arrival (#35).
+    pub evicted: usize,
+    /// Logs of other devices whose reading waits at a line that may still be in transfer.
+    pub waiting: usize,
 }
 
 /// A selection on one page: characters `start..end` of its text, end exclusive.

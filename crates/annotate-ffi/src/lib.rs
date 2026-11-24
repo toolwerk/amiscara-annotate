@@ -626,7 +626,12 @@ pub trait LibraryFiles: Send + Sync {
     /// All files of the library, folders walked recursively, folders themselves left out.
     fn list(&self) -> Result<Vec<FileEntry>, FileAccessError>;
 
-    /// Reads the file from `offset` to its end.
+    /// The files below `folder` (relative to the root, ends in `/`), walked recursively,
+    /// paths relative to the root. A folder that does not exist yields no files.
+    fn list_folder(&self, folder: String) -> Result<Vec<FileEntry>, FileAccessError>;
+
+    /// Reads the file from `offset` to its end. A file that is not downloaded is not
+    /// fetched but reported as `NotDownloaded`.
     fn read_from(&self, path: String, offset: u64) -> Result<Vec<u8>, FileAccessError>;
 
     /// Appends `data` to the file, creating it and its folders if needed. The bytes are on
@@ -635,6 +640,27 @@ pub trait LibraryFiles: Send + Sync {
 
     /// Asks the system to fetch the content of an evicted file.
     fn start_download(&self, path: String) -> Result<(), FileAccessError>;
+}
+
+/// What one refresh of the markups found, mirrors `annotate_core::MarkupsRefreshed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupRefresh {
+    /// Lines that changed an object; only then does an open document draw again.
+    pub changed: u64,
+    /// Logs that are not on the device yet; the shell looks again a little later.
+    pub evicted: u32,
+    /// Logs of other devices that wait at a line still in transfer.
+    pub waiting: u32,
+}
+
+impl From<annotate_core::MarkupsRefreshed> for MarkupRefresh {
+    fn from(refreshed: annotate_core::MarkupsRefreshed) -> Self {
+        Self {
+            changed: u64::try_from(refreshed.changed).unwrap_or(u64::MAX),
+            evicted: u32::try_from(refreshed.evicted).unwrap_or(u32::MAX),
+            waiting: u32::try_from(refreshed.waiting).unwrap_or(u32::MAX),
+        }
+    }
 }
 
 /// Passes the foreign trait through to the core, the only place that converts the types.
@@ -647,6 +673,18 @@ impl annotate_core::LibraryFiles for ForeignFiles {
         Ok(self
             .files
             .list()?
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<_>>())
+    }
+
+    fn list_folder(
+        &self,
+        folder: &str,
+    ) -> Result<Vec<annotate_core::FileEntry>, annotate_core::FileError> {
+        Ok(self
+            .files
+            .list_folder(folder.to_owned())?
             .into_iter()
             .map(Into::into)
             .collect::<Vec<_>>())
@@ -2860,8 +2898,9 @@ impl AnnotateLibraryMarkups {
         Ok(self.inner.adopt_copy(&handle.inner)?.device_changed)
     }
 
-    /// Reads what is new in the logs; the number of lines that changed something.
-    pub fn refresh(&self) -> Result<u64, MarkupError> {
-        Ok(u64::try_from(self.inner.refresh()?).unwrap_or(u64::MAX))
+    /// Reads what is new in the logs: lines that changed something and logs that could
+    /// not be read yet.
+    pub fn refresh(&self) -> Result<MarkupRefresh, MarkupError> {
+        Ok(self.inner.refresh()?.into())
     }
 }
