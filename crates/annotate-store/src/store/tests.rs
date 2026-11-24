@@ -9,7 +9,7 @@ use crate::clock::month_of;
 use crate::files::FileState;
 use crate::fs::FsFiles;
 use crate::log::log_path;
-use crate::state::STATE_FILE;
+use crate::state::{QuarantineReason, STATE_FILE};
 use crate::testing::lines::{
     SHA, SHA2, Writer, anchor_data, annotation, annotation_data, body, change, device, doc, object,
 };
@@ -309,6 +309,41 @@ fn the_trash_empties_after_30_days_on_every_device() {
     assert_eq!(store.object(&ObjectType::Anchor, late).expect("late"), None);
     assert!(store.anchors(doc()).expect("anchors").is_empty());
     assert_eq!(Anchor::id_for(a, SHA), anchor);
+}
+
+#[test]
+fn a_log_waiting_at_a_line_in_transfer_holds_up_the_trash() {
+    let setup = Setup::new("store-trash-waiting");
+    let store = setup.open();
+    let c = annotation(3);
+    let mut mac = Writer::new(2);
+    mac.write(&*setup.files, put(c, None), NOV);
+    mac.write(
+        &*setup.files,
+        change(Op::Del, ObjectType::Annotation, c, None),
+        NOV,
+    );
+    // The sync service has brought only the start of the next line, maybe a restore.
+    let mac_log = log_path(device(2), &month_of(NOV));
+    setup.files.add(&mac_log, b"{\"v\":1,\"seq\":3");
+
+    setup.clock.set(NOV + 30 * DAY);
+    let refreshed = store.refresh().expect("waiting");
+    assert_eq!(refreshed.waiting, vec![mac_log.clone()]);
+    assert_eq!(refreshed.purged, 0);
+    assert_eq!(store.trash(None).expect("trash").len(), 1);
+    assert!(store.quarantine().expect("quarantine").is_empty());
+
+    // A day later the piece is in quarantine, and the trash is emptied.
+    setup.clock.set(NOV + 31 * DAY);
+    let refreshed = store.refresh().expect("a day later");
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(refreshed.purged, 1);
+    let quarantine = store.quarantine().expect("quarantine");
+    assert_eq!(quarantine.len(), 1);
+    assert_eq!(quarantine[0].path, mac_log);
+    assert_eq!(quarantine[0].reason, QuarantineReason::Damaged);
+    assert_eq!(quarantine[0].since, NOV + 31 * DAY);
 }
 
 #[test]

@@ -123,18 +123,38 @@ pub fn device_entry_path(device: DeviceId) -> String {
     format!("{DEVICES_FOLDER}{device}.json")
 }
 
-/// Device of a log file `log/<device>/<yyyy-mm>.jsonl`, relative to the root of the
-/// library, with the device id and the month written as the store writes them; `None` for
-/// any other path (conflict copies and foreign files follow with #33).
-pub(crate) fn log_device(path: &str) -> Option<DeviceId> {
+/// What a file in a device folder of `log/` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogKind {
+    /// A month file `yyyy-mm.jsonl` as the store writes it.
+    Month,
+    /// Any other file on `.jsonl`: a conflict copy of a sync service, such as
+    /// `2026-11 (Konflikt).jsonl` or `2026-11.sync-conflict-<...>.jsonl`. It is read
+    /// like a log (data concept 6.5), but never written to.
+    Copy,
+}
+
+/// Device and kind of a log file `log/<device>/<name>.jsonl`, relative to the root of the
+/// library, with the device id written as the store writes it. Names that start with `.`
+/// (hidden files and temporary files of sync services) and deeper paths are no logs.
+pub(crate) fn log_file(path: &str) -> Option<(DeviceId, LogKind)> {
     let (device, name) = path.strip_prefix(LOG_FOLDER)?.split_once('/')?;
-    month_key(name)?;
     let id: DeviceId = device.parse().ok()?;
-    (id.to_string() == device).then_some(id)
+    if id.to_string() != device {
+        return None;
+    }
+    if month_key(name).is_some() {
+        return Some((id, LogKind::Month));
+    }
+    let copy = name.len() > ".jsonl".len()
+        && name.ends_with(".jsonl")
+        && !name.starts_with('.')
+        && !name.contains('/');
+    copy.then_some((id, LogKind::Copy))
 }
 
 /// Year and month of an own log file name `yyyy-mm.jsonl`, `None` for any other name
-/// (conflict copies and foreign files are left to the reader, #33).
+/// (conflict copies are left to the reader, [`log_file`]).
 fn month_key(name: &str) -> Option<(u64, u64)> {
     let stem = name.strip_suffix(".jsonl")?;
     let (year, month) = stem.split_once('-')?;
@@ -358,7 +378,8 @@ impl LogStore {
     /// and writes the device entry if it is missing, then reads the newest own log file to
     /// continue `seq` and the clock. A file that stops in the middle of a line gets a line
     /// end. Valid lines with a gap, a doubled number or the time of another device mean
-    /// that another device writes under this id: the store takes a new id at once.
+    /// that another device writes under this id: the store takes a new id at once. So it
+    /// does when the latest own line lies more than 24 hours ahead of the wall clock.
     ///
     /// # Errors
     ///
@@ -375,6 +396,17 @@ impl LogStore {
         create_library_files(&*files)?;
         write_device_entry(&*files, device, now)?;
         let state = match scan_own(&*files, device, now)? {
+            // The own lines lie more than 24 hours ahead: the clock was set ahead when they
+            // were written. Going on would carry every later line of this device into the
+            // future, so the device takes a new id with a clock after the wall clock.
+            Scan::Own {
+                last: Some((_, latest)),
+                ..
+            } if latest.millis > now.saturating_add(MAX_AHEAD_MS) => {
+                let renewed = identity.renew(device)?;
+                write_device_entry(&*files, renewed, now)?;
+                State::fresh(renewed)
+            }
             Scan::Own { file, last } => {
                 let mut state = State::fresh(device);
                 state.file = file;

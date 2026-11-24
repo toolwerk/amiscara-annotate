@@ -5,8 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::clock::month_of;
-use crate::files::FileEntry;
-use crate::log::log_path;
+use crate::files::{FileEntry, LOG_FOLDER};
+use crate::log::{Change, log_path};
 use crate::testing::lines::{
     DOC, OTHER_DOC, SHA, SHA2, Writer, anchor_data, annotation, annotation_data, body, change,
     device, doc, id, object,
@@ -17,7 +17,7 @@ use crate::testing::{FakeFiles, Folder};
 const NOV: u64 = 1_795_183_625_000;
 const LIB: &str = "01937b00-0000-7000-8000-0000000000aa";
 
-type Row = (
+pub(super) type Row = (
     String,
     String,
     Option<String>,
@@ -29,7 +29,7 @@ type Row = (
 );
 
 /// Every row of the local state, ordered, with the state read back.
-fn rows(state: &LocalState) -> Vec<Row> {
+pub(super) fn rows(state: &LocalState) -> Vec<Row> {
     let mut stmt = state
         .conn
         .prepare(
@@ -58,7 +58,7 @@ fn rows(state: &LocalState) -> Vec<Row> {
     .collect()
 }
 
-fn positions(state: &LocalState) -> Vec<(String, i64)> {
+pub(super) fn positions(state: &LocalState) -> Vec<(String, i64)> {
     let mut stmt = state
         .conn
         .prepare("SELECT path, offset FROM logs ORDER BY path")
@@ -187,7 +187,7 @@ fn the_state_of_a_library_with_two_devices() {
     let files = library();
     let folder = Folder::new("state-two-devices");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files, None).expect("refresh");
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
     assert_eq!(refreshed.lines, LIBRARY_LINES);
     assert_eq!(refreshed.latest.len(), 2);
     assert_eq!(refreshed.latest[&device(1)].millis, NOV + 31);
@@ -249,7 +249,7 @@ fn a_deleted_cache_is_built_again_identically() {
     let files = library();
     let folder = Folder::new("state-rebuild");
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("refresh");
+    state.refresh(&files, None, NOV).expect("refresh");
     let expected = (rows(&state), positions(&state));
     assert_eq!(expected.0.len(), 7);
     assert_eq!(expected.1.len(), 2);
@@ -260,9 +260,9 @@ fn a_deleted_cache_is_built_again_identically() {
         let mut state = open(&folder);
         assert!(rows(&state).is_empty());
         let refreshed = if reversed {
-            state.refresh(&Reversed(&files), None)
+            state.refresh(&Reversed(&files), None, NOV)
         } else {
-            state.refresh(&files, None)
+            state.refresh(&files, None, NOV)
         }
         .expect("refresh");
         assert_eq!(refreshed.lines, LIBRARY_LINES);
@@ -275,11 +275,11 @@ fn reopening_reads_only_new_lines() {
     let files = library();
     let folder = Folder::new("state-reopen");
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("refresh");
+    state.refresh(&files, None, NOV).expect("refresh");
     drop(state);
     let mut state = open(&folder);
     assert_eq!(rows(&state).len(), 7);
-    assert_eq!(state.refresh(&files, None).expect("again").lines, 0);
+    assert_eq!(state.refresh(&files, None, NOV).expect("again").lines, 0);
     Writer {
         device: device(2),
         seq: 12,
@@ -289,7 +289,7 @@ fn reopening_reads_only_new_lines() {
         change(Op::Restore, ObjectType::Annotation, annotation(2), None),
         NOV + 50,
     );
-    let refreshed = state.refresh(&files, None).expect("new line");
+    let refreshed = state.refresh(&files, None, NOV).expect("new line");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 1));
     assert_eq!(state.annotations(doc()).expect("live").len(), 2);
 }
@@ -301,7 +301,7 @@ fn another_library_version_or_file_builds_the_cache_again() {
     let path = folder.path().join(STATE_FILE);
     let filled = |library: Option<&str>| {
         let mut state = LocalState::open(folder.path(), library).expect("open");
-        state.refresh(&files, None).expect("refresh");
+        state.refresh(&files, None, NOV).expect("refresh");
         assert_eq!(rows(&state).len(), 7);
     };
     let empty = |library: Option<&str>| {
@@ -383,49 +383,418 @@ fn a_half_line_is_read_once_it_is_complete() {
 
     let folder = Folder::new("state-half");
     let mut state = open(&folder);
-    assert_eq!(state.refresh(&files, None).expect("refresh").lines, 1);
+    assert_eq!(state.refresh(&files, None, NOV).expect("refresh").lines, 1);
     assert_eq!(positions(&state), [(path.clone(), first)]);
 
     files.add(&path, format!("{tail}\n").as_bytes());
-    assert_eq!(state.refresh(&files, None).expect("complete").lines, 1);
+    assert_eq!(state.refresh(&files, None, NOV).expect("complete").lines, 1);
     assert_eq!(state.trash(None).expect("trash").len(), 1);
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
 }
 
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+fn put(n: ObjectId) -> Change {
+    change(
+        Op::Put,
+        ObjectType::Annotation,
+        n,
+        Some(annotation_data(n, doc(), None)),
+    )
+}
+
+fn del(n: ObjectId) -> Change {
+    change(Op::Del, ObjectType::Annotation, n, None)
+}
+
+/// Path, position and reason of every line in quarantine, by path and position.
+fn quarantine_of(state: &LocalState) -> Vec<(String, i64, QuarantineReason)> {
+    let mut entries: Vec<_> = state
+        .quarantine()
+        .expect("quarantine")
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.path,
+                i64::try_from(entry.offset).expect("offset"),
+                entry.reason,
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    entries
+}
+
+/// A line of `writer` whose checksum no longer fits, as a sync service may leave it.
+fn broken(writer: &mut Writer, change: Change, millis: u64) -> String {
+    writer
+        .line(change, millis)
+        .encode()
+        .replace("\"del\"", "\"Del\"")
+}
+
 #[test]
-fn reading_stops_before_an_invalid_line() {
+fn a_broken_line_before_a_gap_is_damaged_and_reading_goes_on() {
     let files = FakeFiles::default();
     let mut ipad = Writer::new(1);
     let a = annotation(1);
     let path = log_path(device(1), &month_of(NOV));
-    ipad.write(
-        &files,
-        change(
-            Op::Put,
-            ObjectType::Annotation,
-            a,
-            Some(annotation_data(a, doc(), None)),
-        ),
-        NOV,
-    );
+    ipad.write(&files, put(a), NOV);
     let before = file_len(&files, &path);
-    let broken = ipad
-        .line(change(Op::Del, ObjectType::Annotation, a, None), NOV + 1)
-        .encode()
-        .replace("\"del\"", "\"Del\"");
-    files.add(&path, format!("{broken}\n").as_bytes());
-    ipad.write(
-        &files,
-        change(Op::Del, ObjectType::Annotation, a, None),
-        NOV + 2,
+    // The line with seq 2 is broken for good: the next line has seq 3.
+    let line = broken(&mut ipad, del(a), NOV + 1);
+    files.add(&path, format!("{line}\n").as_bytes());
+    ipad.write(&files, del(a), NOV + 2);
+
+    let folder = Folder::new("state-damaged");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (2, 1));
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), before, QuarantineReason::Damaged)]
+    );
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+    assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+    let entry = &state.quarantine().expect("quarantine")[0];
+    assert_eq!(entry.since, NOV);
+    assert_eq!(state.refresh(&files, None, NOV).expect("again").lines, 0);
+}
+
+#[test]
+fn a_piece_of_a_crash_in_a_foreign_log_is_a_rest() {
+    let files = FakeFiles::default();
+    let mut own = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    own.write(&files, put(a), NOV);
+    // A write broke off after 30 bytes; the store closed the piece with a line end and
+    // wrote the line again with the same number.
+    let path = log_path(device(1), &month_of(NOV));
+    let piece = own.line(put(b), NOV + 1).encode();
+    files.add(&path, format!("{}\n", &piece[..30]).as_bytes());
+    let at = file_len(&files, &path) - 31;
+    own.seq -= 1;
+    own.write(&files, put(b), NOV + 2);
+
+    let folder = Folder::new("state-rest");
+    let mut state = open(&folder);
+    let refreshed = state
+        .refresh(&files, Some(device(2)), NOV)
+        .expect("refresh");
+    assert_eq!(refreshed.lines, 2);
+    assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+    assert_eq!(quarantine_of(&state), [(path, at, QuarantineReason::Rest)]);
+}
+
+#[test]
+fn a_broken_last_line_waits_a_day() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    let line = broken(&mut ipad, del(a), NOV + 1);
+    files.add(&path, format!("{line}\n").as_bytes());
+
+    let folder = Folder::new("state-wait");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!(refreshed.lines, 1);
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    assert!(quarantine_of(&state).is_empty());
+    assert_eq!(positions(&state), [(path.clone(), at)]);
+
+    // A day from the first look, not from the last one.
+    let refreshed = state.refresh(&files, None, NOV + DAY - 1).expect("later");
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(refreshed.quarantined, 1);
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Damaged)]
+    );
+    assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+
+    // The lines behind it are read.
+    ipad.write(&files, del(a), NOV + DAY);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("behind");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (1, 0));
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+}
+
+#[test]
+fn a_broken_last_line_is_read_once_the_sync_service_brings_it_whole() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let whole = files.content(&path);
+    let line = ipad.line(del(a), NOV + 1).encode();
+    files.add(
+        &path,
+        format!("{}\n", line.replace("\"del\"", "\"Del\"")).as_bytes(),
     );
 
-    let folder = Folder::new("state-invalid");
+    let folder = Folder::new("state-wait-whole");
     let mut state = open(&folder);
-    assert_eq!(state.refresh(&files, None).expect("refresh").lines, 1);
-    assert_eq!(positions(&state), [(path.clone(), before)]);
+    assert_eq!(
+        state
+            .refresh(&files, None, NOV)
+            .expect("refresh")
+            .waiting
+            .len(),
+        1
+    );
+    files.put(&path, format!("{whole}{line}\n").as_bytes());
+    let refreshed = state.refresh(&files, None, NOV + HOUR).expect("whole");
+    assert_eq!((refreshed.lines, refreshed.waiting.len()), (1, 0));
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+    assert!(quarantine_of(&state).is_empty());
+}
+
+#[test]
+fn a_piece_without_a_line_end_goes_into_quarantine_and_out_again_when_complete() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    let line = ipad.line(del(a), NOV + 1).encode();
+    let (head, tail) = line.split_at(40);
+    files.add(&path, head.as_bytes());
+
+    let folder = Folder::new("state-piece");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!(refreshed.waiting, vec![path.clone()]);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(refreshed.quarantined, 1);
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Damaged)]
+    );
+    // The position stays in front of the piece.
+    assert_eq!(positions(&state), [(path.clone(), at)]);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("again");
+    assert_eq!((refreshed.quarantined, refreshed.waiting.len()), (0, 0));
+
+    // It grows, still without a line end: one entry for the place.
+    files.add(&path, &tail.as_bytes()[..5]);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("grown");
+    assert_eq!((refreshed.quarantined, refreshed.waiting.len()), (1, 0));
+    assert_eq!(quarantine_of(&state).len(), 1);
+
+    files.add(&path, format!("{}\n", &tail[5..]).as_bytes());
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("complete");
+    assert_eq!(refreshed.lines, 1);
+    assert!(quarantine_of(&state).is_empty());
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+}
+
+#[test]
+fn lines_against_the_format_go_into_quarantine() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let first = file_len(&files, &path);
+    // The checksum fits, but `seq` 0 is against the format.
+    let mut line = ipad.line(del(a), NOV + 1);
+    line.seq = 0;
+    files.add(&path, format!("{}\n", line.encode()).as_bytes());
+    let second = file_len(&files, &path);
+    // A broken line right behind it: its number is unknown, so it counts as damaged.
+    let line = broken(&mut ipad, del(a), NOV + 2);
+    files.add(&path, format!("{line}\n").as_bytes());
+    ipad.write(&files, put(b), NOV + 3);
+
+    let folder = Folder::new("state-format");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (2, 2));
+    assert_eq!(
+        quarantine_of(&state),
+        [
+            (path.clone(), first, QuarantineReason::Format),
+            (path.clone(), second, QuarantineReason::Damaged),
+        ]
+    );
+    assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+}
+
+#[test]
+fn a_line_of_a_newer_version_waits_in_quarantine_for_the_app() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    let current = ipad.line(del(a), NOV + 1);
+    let mut newer = current.clone();
+    newer.v = annotate_model::FORMAT_VERSION + 1;
+    files.add(&path, format!("{}\n", newer.encode()).as_bytes());
+    ipad.write(&files, put(b), NOV + 2);
+
+    let folder = Folder::new("state-newer");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (2, 1));
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Newer)]
+    );
     assert!(state.trash(None).expect("trash").is_empty());
-    assert_eq!(state.refresh(&files, None).expect("again").lines, 0);
+    assert_eq!(state.refresh(&files, None, NOV).expect("again").lines, 0);
+
+    // An app that reads the version takes the line from the quarantine: here the stored
+    // text is put back to the current version.
+    state
+        .conn
+        .execute("UPDATE quarantine SET line = ?1", [current.encode()])
+        .expect("newer app");
+    let refreshed = state.refresh(&files, None, NOV).expect("newer app");
+    assert_eq!(refreshed.lines, 1);
+    assert!(quarantine_of(&state).is_empty());
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+}
+
+#[test]
+fn a_line_far_ahead_waits_in_quarantine_for_its_time() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let at = file_len(&files, &path);
+    // The iPad clock stood two days ahead for one line.
+    ipad.write(&files, del(a), NOV + 2 * DAY);
+    ipad.write(&files, put(b), NOV + 2);
+
+    let folder = Folder::new("state-future");
+    let mut state = open(&folder);
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
+    assert_eq!((refreshed.lines, refreshed.quarantined), (2, 1));
+    assert_eq!(refreshed.latest[&device(1)].millis, NOV + 2);
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Future)]
+    );
+    assert!(state.trash(None).expect("trash").is_empty());
+    assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+
+    // A day ahead of the clock is near enough.
+    let refreshed = state.refresh(&files, None, NOV + DAY - 1).expect("not yet");
+    assert_eq!(refreshed.lines, 0);
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("due");
+    assert_eq!(refreshed.lines, 1);
+    assert_eq!(refreshed.latest[&device(1)].millis, NOV + 2 * DAY);
+    assert!(quarantine_of(&state).is_empty());
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+}
+
+#[test]
+fn a_shorter_log_does_not_wait_again_for_a_line_in_quarantine() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b) = (annotation(1), annotation(2));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    let line = broken(&mut ipad, del(a), NOV + 1);
+    files.add(&path, format!("{line}\n").as_bytes());
+    let folder = Folder::new("state-shorter-quarantine");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV).expect("refresh");
+    state.refresh(&files, None, NOV + DAY).expect("a day");
+    ipad.write(&files, put(b), NOV + DAY);
+    state.refresh(&files, None, NOV + DAY).expect("behind");
+    assert_eq!(quarantine_of(&state).len(), 1);
+
+    // The sync service brings an older version: up to the broken line.
+    let content = files.content(&path);
+    let shorter: String = content
+        .lines()
+        .take(2)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    files.put(&path, shorter.as_bytes());
+    let refreshed = state.refresh(&files, None, NOV + DAY).expect("shorter");
+    assert_eq!(refreshed.lines, 1);
+    assert!(refreshed.waiting.is_empty());
+    assert_eq!(refreshed.quarantined, 0);
+    assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
+}
+
+#[test]
+fn conflict_copies_are_read_also_of_the_own_log() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let (a, b, c) = (annotation(1), annotation(2), annotation(3));
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    // The sync service kept a version with another line as a copy of each log.
+    let copy = format!("{LOG_FOLDER}{}/2026-11 (Konflikt).jsonl", device(1));
+    let mut theirs = files.content(&path);
+    theirs.push_str(&format!("{}\n", ipad.line(put(b), NOV + 1).encode()));
+    files.put(&copy, theirs.as_bytes());
+
+    let mut own = Writer::new(2);
+    own.write(&files, put(c), NOV + 2);
+    let own_copy = format!(
+        "{LOG_FOLDER}{}/2026-11.sync-conflict-20261120-140705-ABCDEFG.jsonl",
+        device(2)
+    );
+    let mut copied = files.content(&log_path(device(2), &month_of(NOV)));
+    copied.push_str(&format!("{}\n", own.line(del(c), NOV + 3).encode()));
+    // A piece at the end of the own copy waits like in a foreign log.
+    copied.push_str("{\"v\":1");
+    files.put(&own_copy, copied.as_bytes());
+    // A hidden file of a sync service is no log.
+    files.put(
+        &format!("{LOG_FOLDER}{}/.2026-11.jsonl", device(1)),
+        b"kein Log",
+    );
+
+    let folder = Folder::new("state-copies");
+    let mut state = open(&folder);
+    let refreshed = state
+        .refresh(&files, Some(device(2)), NOV)
+        .expect("refresh");
+    // One line in each log, two in each copy.
+    assert_eq!(refreshed.lines, 6);
+    assert_eq!(refreshed.waiting, vec![own_copy.clone()]);
+    assert_eq!(state.annotations(doc()).expect("live").len(), 2);
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+    // Nothing is written or deleted.
+    assert!(files.exists(&copy));
+    assert!(files.exists(&own_copy));
+    assert_eq!(files.with(|fake| fake.appends), 2);
+}
+
+#[test]
+fn an_evicted_log_is_asked_for_again_after_it_was_there() {
+    let files = library();
+    let path = log_path(device(2), &month_of(NOV));
+    files.set_state(&path, FileState::NotDownloaded);
+    let folder = Folder::new("state-evicted-again");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV).expect("refresh");
+    state.refresh(&files, None, NOV).expect("asked once");
+    assert_eq!(files.with(|fake| fake.downloads.len()), 1);
+    files.set_state(&path, FileState::Local);
+    state.refresh(&files, None, NOV).expect("there");
+    files.set_state(&path, FileState::NotDownloaded);
+    state.refresh(&files, None, NOV).expect("evicted again");
+    state.refresh(&files, None, NOV).expect("asked again once");
+    assert_eq!(files.with(|fake| fake.downloads.len()), 2);
 }
 
 #[test]
@@ -448,7 +817,7 @@ fn a_line_against_the_format_is_read_but_not_applied() {
 
     let folder = Folder::new("state-against-format");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files, None).expect("refresh");
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 0));
     // A line that is not applied does not move the clock.
     assert!(refreshed.latest.is_empty());
@@ -461,7 +830,7 @@ fn a_shorter_log_is_read_from_the_start() {
     let files = library();
     let folder = Folder::new("state-shorter");
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("refresh");
+    state.refresh(&files, None, NOV).expect("refresh");
     let expected = rows(&state);
 
     // The sync service brings an older version of the iPad log: only its first line.
@@ -474,7 +843,7 @@ fn a_shorter_log_is_read_from_the_start() {
         .to_owned()
         + "\n";
     files.put(&path, first.as_bytes());
-    let refreshed = state.refresh(&files, None).expect("shorter");
+    let refreshed = state.refresh(&files, None, NOV).expect("shorter");
     assert_eq!((refreshed.lines, refreshed.changed), (1, 0));
     assert_eq!(rows(&state), expected);
     assert!(positions(&state).contains(&(path.clone(), file_len(&files, &path))));
@@ -487,10 +856,10 @@ fn an_evicted_log_is_asked_for_once_and_read_when_it_is_there() {
     files.set_state(&path, FileState::NotDownloaded);
     let folder = Folder::new("state-evicted");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files, None).expect("refresh");
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
     assert_eq!(refreshed.lines, 8);
     assert_eq!(refreshed.evicted, vec![path.clone()]);
-    state.refresh(&files, None).expect("again");
+    state.refresh(&files, None, NOV).expect("again");
     assert_eq!(
         files.with(|fake| fake.downloads.clone()),
         vec![path.clone()]
@@ -499,11 +868,11 @@ fn an_evicted_log_is_asked_for_once_and_read_when_it_is_there() {
     // Once per process, also for a store opened again.
     drop(state);
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("reopened");
+    state.refresh(&files, None, NOV).expect("reopened");
     assert_eq!(files.with(|fake| fake.downloads.len()), 1);
 
     files.set_state(&path, FileState::Local);
-    assert_eq!(state.refresh(&files, None).expect("local").lines, 9);
+    assert_eq!(state.refresh(&files, None, NOV).expect("local").lines, 9);
     assert_eq!(state.annotations(doc()).expect("live").len(), 1);
 }
 
@@ -512,11 +881,11 @@ fn a_log_that_is_gone_loses_its_position_but_not_its_objects() {
     let files = library();
     let folder = Folder::new("state-gone");
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("refresh");
+    state.refresh(&files, None, NOV).expect("refresh");
     let expected = rows(&state);
     let path = log_path(device(2), &month_of(NOV));
     files.with(|fake| fake.files.remove(&path));
-    assert_eq!(state.refresh(&files, None).expect("gone").lines, 0);
+    assert_eq!(state.refresh(&files, None, NOV).expect("gone").lines, 0);
     assert_eq!(positions(&state).len(), 1);
     assert_eq!(rows(&state), expected);
 }
@@ -575,7 +944,7 @@ fn record_moves_the_position_only_from_the_start_of_its_line() {
     assert_eq!(positions(&state), [(path.clone(), after_put)]);
     assert_eq!(state.trash(None).expect("trash").len(), 1);
 
-    let refreshed = state.refresh(&files, None).expect("refresh");
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
     assert_eq!((refreshed.lines, refreshed.changed), (2, 1));
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
 }
@@ -600,7 +969,7 @@ fn a_long_log_is_read_in_blocks() {
     let path = log_path(device(2), &month_of(NOV));
     let folder = Folder::new("state-blocks");
     let mut state = open(&folder);
-    let mut pass = Refresh::new(None, u64::MAX);
+    let mut pass = Refresh::new(None, NOV);
     assert!(!state.refresh_step(&files, &mut pass).expect("first"));
     assert_eq!(pass.result.lines, BLOCK_LINES);
     let after_first = positions(&state);
@@ -608,7 +977,7 @@ fn a_long_log_is_read_in_blocks() {
     assert!(after_first[0].1 > 0);
 
     // The position moved between two blocks: the pass reads from there.
-    set_position(&state.conn, &path, 0).expect("move");
+    set_position(&state.conn, &path, LogPosition::default()).expect("move");
     assert!(!state.refresh_step(&files, &mut pass).expect("second"));
     assert!(!state.refresh_step(&files, &mut pass).expect("third"));
     assert!(state.refresh_step(&files, &mut pass).expect("last"));
@@ -632,7 +1001,7 @@ fn anchors_follow_their_annotation() {
     let mut state = open(&folder);
     let mut step = |state: &mut LocalState, op, t, id, data, millis| {
         ipad.write(&files, change(op, t, id, data), millis);
-        state.refresh(&files, None).expect("refresh");
+        state.refresh(&files, None, NOV).expect("refresh");
     };
     step(
         &mut state,
@@ -760,7 +1129,7 @@ fn the_trash_lists_the_latest_deletion_first() {
 
     let folder = Folder::new("state-trash");
     let mut state = open(&folder);
-    state.refresh(&files, None).expect("refresh");
+    state.refresh(&files, None, NOV).expect("refresh");
     let ids = |entries: Vec<TrashEntry>| entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
     assert_eq!(ids(state.trash(None).expect("all")), [b, other, a]);
     assert_eq!(ids(state.trash(Some(doc())).expect("doc")), [b, a]);
@@ -816,9 +1185,9 @@ fn an_anchor_purged_on_its_own_follows_its_annotation_in_any_order() {
         let _ = fs::remove_dir_all(folder.path());
         let mut state = open(&folder);
         if reversed {
-            state.refresh(&Reversed(&files), None)
+            state.refresh(&Reversed(&files), None, NOV)
         } else {
-            state.refresh(&files, None)
+            state.refresh(&files, None, NOV)
         }
         .expect("refresh");
         let anchor = Anchor::id_for(annotation(1), SHA);
@@ -839,40 +1208,28 @@ fn a_closed_piece_in_the_own_log_is_passed_over() {
     let files = FakeFiles::default();
     let mut own = Writer::new(1);
     let (a, b) = (annotation(1), annotation(2));
-    let put = |n| {
-        change(
-            Op::Put,
-            ObjectType::Annotation,
-            n,
-            Some(annotation_data(n, doc(), None)),
-        )
-    };
     own.write(&files, put(a), NOV);
-    // A write broke off after 30 bytes; the store closed the piece with a line end.
+    // A write broke off after 30 bytes; the store closed the piece with a line end and
+    // wrote the line again with the same number.
     let path = log_path(device(1), &month_of(NOV));
     let piece = own.line(put(b), NOV + 1).encode();
     files.add(&path, format!("{}\n", &piece[..30]).as_bytes());
+    own.seq -= 1;
     own.write(&files, put(b), NOV + 2);
 
     let folder = Folder::new("state-own-piece");
     let mut state = open(&folder);
     assert_eq!(
-        state.refresh(&files, Some(device(1))).expect("own").lines,
+        state
+            .refresh(&files, Some(device(1)), NOV)
+            .expect("own")
+            .lines,
         2
     );
     assert_eq!(state.annotations(doc()).expect("live").len(), 2);
     assert_eq!(positions(&state), [(path.clone(), file_len(&files, &path))]);
-
-    // Read as the log of another device, the piece stops the reading (#33).
-    let _ = fs::remove_dir_all(folder.path());
-    let mut state = open(&folder);
-    assert_eq!(
-        state
-            .refresh(&files, Some(device(2)))
-            .expect("foreign")
-            .lines,
-        1
-    );
+    // In the own log a piece is no entry.
+    assert!(quarantine_of(&state).is_empty());
 }
 
 #[test]
@@ -885,7 +1242,7 @@ fn a_log_that_cannot_be_read_does_not_stop_the_others() {
     });
     let folder = Folder::new("state-unreadable");
     let mut state = open(&folder);
-    let refreshed = state.refresh(&files, None).expect("refresh");
+    let refreshed = state.refresh(&files, None, NOV).expect("refresh");
     assert_eq!(refreshed.lines, 9);
     assert_eq!(
         refreshed.unreadable,
@@ -893,6 +1250,6 @@ fn a_log_that_cannot_be_read_does_not_stop_the_others() {
     );
 
     files.with(|fake| fake.read_errors.clear());
-    let refreshed = state.refresh(&files, None).expect("again");
+    let refreshed = state.refresh(&files, None, NOV).expect("again");
     assert_eq!((refreshed.lines, refreshed.unreadable.len()), (8, 0));
 }

@@ -21,20 +21,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use annotate_model::{DeviceId, Hlc, LogLine, ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
+use annotate_model::{
+    DeviceId, Hlc, LineError, LogLine, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::documents::normalize_path;
+use crate::documents::{normalize_path, sha256_hex};
 use crate::files::{FileError, FileState, LibraryFiles};
-use crate::log::{Appended, StoreError, log_device};
+use crate::log::{Appended, LogKind, MAX_AHEAD_MS, StoreError, log_file};
 
 /// Name of the local state in its cache folder.
 pub const STATE_FILE: &str = "state.sqlite";
 
 /// Version of the tables and of the JSON in `state`. A cache with another version is
 /// built again.
-pub const STATE_SCHEMA: i64 = 2;
+pub const STATE_SCHEMA: i64 = 3;
 
 /// Lines applied in one transaction, together with the positions.
 const BLOCK_LINES: usize = 500;
@@ -45,7 +47,21 @@ static ASKED: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
 
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE logs (path TEXT PRIMARY KEY, offset INTEGER NOT NULL);
+CREATE TABLE logs (
+    path TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL,
+    seq INTEGER,
+    waiting_since INTEGER
+);
+CREATE TABLE quarantine (
+    key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    offset INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    line TEXT
+);
+CREATE INDEX quarantine_place ON quarantine (path, offset);
 CREATE TABLE objects (
     t TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -113,6 +129,12 @@ pub struct Refreshed {
     /// Logs that are not on the device in this pass; their download is asked for, and
     /// they are read once they are there.
     pub evicted: Vec<String>,
+    /// Logs of other devices whose reading waits at a line that may still be in transfer
+    /// (no line end or a wrong checksum, data concept 6.5); the line goes into quarantine
+    /// after 24 hours. [`crate::LibraryStore::refresh`] treats them like evicted logs.
+    pub waiting: Vec<String>,
+    /// Lines that went into quarantine in this pass ([`LocalState::quarantine`]).
+    pub quarantined: usize,
     /// Objects deleted for good because they lay in the trash for 30 days
     /// ([`crate::LibraryStore::refresh`]).
     pub purged: usize,
@@ -137,13 +159,85 @@ pub struct TrashEntry {
     pub since: Hlc,
 }
 
+/// Why a line is in quarantine (data concept 6.5, `docs/store.md`, "Einlesen").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineReason {
+    /// The rest of a write that broke off: a broken line followed by a valid line whose
+    /// number follows the line before without a gap. Nothing is missing.
+    Rest,
+    /// A broken line (no valid text or a wrong checksum) with a gap in the numbers behind
+    /// it, or one that stayed broken for 24 hours at the end of its log.
+    Damaged,
+    /// A line with a valid checksum that is no log line or breaks a rule of the format.
+    Format,
+    /// A line of a newer format version. It is checked again in every pass and applied
+    /// once this version of the app reads it.
+    Newer,
+    /// A line more than 24 hours ahead of the clock of this device. It is checked again in
+    /// every pass and applied once its time is near enough.
+    Future,
+}
+
+impl QuarantineReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::Damaged => "damaged",
+            Self::Format => "format",
+            Self::Newer => "newer",
+            Self::Future => "future",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, StoreError> {
+        Ok(match text {
+            "rest" => Self::Rest,
+            "damaged" => Self::Damaged,
+            "format" => Self::Format,
+            "newer" => Self::Newer,
+            "future" => Self::Future,
+            other => return Err(cache(format!("reason of a quarantined line: {other}"))),
+        })
+    }
+}
+
+/// A line in quarantine: not applied, reading goes on behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantineEntry {
+    /// The log, relative to the root of the library.
+    pub path: String,
+    /// Where the line starts in the log.
+    pub offset: u64,
+    pub reason: QuarantineReason,
+    /// When the line went into quarantine, milliseconds of the wall clock.
+    pub since: u64,
+}
+
+/// What the local state knows about one log.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LogPosition {
+    /// Read up to here, always right behind a line end (or 0).
+    offset: u64,
+    /// `seq` of the last valid line before `offset`, `None` if unknown.
+    seq: Option<u64>,
+    /// Since when reading waits at `offset` for a line that may still be in transfer.
+    waiting_since: Option<u64>,
+}
+
 /// Bytes of a log not applied yet, from `start` in the file.
 struct Chunk {
     path: String,
+    /// A month file of this device: an invalid line in it is a closed piece, never a line
+    /// in transfer.
+    own: bool,
     start: u64,
     bytes: Vec<u8>,
     /// Applied up to here.
     pos: usize,
+    /// `seq` of the last valid line before `pos`.
+    seq: Option<u64>,
+    /// Since when reading waits at `pos`.
+    waiting_since: Option<u64>,
 }
 
 impl Chunk {
@@ -151,14 +245,40 @@ impl Chunk {
     fn offset(&self) -> u64 {
         self.start + self.pos as u64
     }
+
+    fn position(&self) -> LogPosition {
+        LogPosition {
+            offset: self.offset(),
+            seq: self.seq,
+            waiting_since: self.waiting_since,
+        }
+    }
+}
+
+/// What becomes of the next line of a chunk.
+enum Verdict {
+    /// Apply it.
+    Apply(Box<LogLine>),
+    /// Pass over it, into quarantine if a reason is given (with the text of the line for
+    /// the reasons that are checked again). `seq` is the number of the line if it is valid.
+    Pass {
+        entry: Option<(QuarantineReason, Option<String>)>,
+        seq: Option<u64>,
+    },
+    /// The log ends here for this pass: the line may still be in transfer.
+    Wait,
 }
 
 /// Where a pass over the logs stands between two blocks.
 pub(crate) struct Refresh {
     /// This device, whose logs hold no line in transfer.
     own: Option<DeviceId>,
-    /// Latest milliseconds that count for [`Refreshed::latest`].
+    /// Wall clock at the start of the pass.
+    now: u64,
+    /// Lines up to here are applied, later ones wait in quarantine (data concept 6.2).
     horizon: u64,
+    /// Whether the lines in quarantine have been checked again in this pass.
+    retried: bool,
     /// Logs still to read; `None` before the listing.
     queue: Option<VecDeque<String>>,
     chunk: Option<Chunk>,
@@ -166,13 +286,34 @@ pub(crate) struct Refresh {
 }
 
 impl Refresh {
-    pub(crate) fn new(own: Option<DeviceId>, horizon: u64) -> Self {
+    pub(crate) fn new(own: Option<DeviceId>, now: u64) -> Self {
         Self {
             own,
-            horizon,
+            now,
+            horizon: now.saturating_add(MAX_AHEAD_MS),
+            retried: false,
             queue: None,
             chunk: None,
             result: Refreshed::default(),
+        }
+    }
+
+    /// Counts an applied line.
+    fn count(&mut self, line: &LogLine, applied: &Applied) {
+        self.result.lines += 1;
+        self.result.changed += usize::from(applied.changed);
+        if applied.accepted && line.hlc.millis <= self.horizon {
+            self.result
+                .latest
+                .entry(line.hlc.device)
+                .and_modify(|latest| *latest = (*latest).max(line.hlc))
+                .or_insert(line.hlc);
+        }
+    }
+
+    fn wait(&mut self, path: &str) {
+        if !self.result.waiting.iter().any(|known| known == path) {
+            self.result.waiting.push(path.to_owned());
         }
     }
 }
@@ -262,8 +403,18 @@ fn connect(path: &Path, library: &str) -> rusqlite::Result<Option<Connection>> {
             |_| Ok(()),
         )
         .optional()?;
-        conn.query_row("SELECT path, offset FROM logs LIMIT 1", [], |_| Ok(()))
-            .optional()?;
+        conn.query_row(
+            "SELECT path, offset, seq, waiting_since FROM logs LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?;
+        conn.query_row(
+            "SELECT key, path, offset, reason, since, line FROM quarantine LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?;
         conn.query_row(
             "SELECT id, path, path_nfc, sha256, size, pdfid, fingerprint, alias
              FROM documents LIMIT 1",
@@ -303,24 +454,151 @@ fn parse_id(text: &str) -> Result<ObjectId, StoreError> {
         .map_err(|err| cache(format!("id of an object: {err}")))
 }
 
-/// Position read in a log, 0 if none is stored.
-fn position(conn: &Connection, path: &str) -> Result<u64, StoreError> {
-    let offset: Option<i64> = conn
-        .prepare_cached("SELECT offset FROM logs WHERE path = ?1")
-        .and_then(|mut stmt| stmt.query_row([path], |row| row.get(0)).optional())
+/// What is stored about a log, all empty if nothing is.
+fn position(conn: &Connection, path: &str) -> Result<LogPosition, StoreError> {
+    let row: Option<(i64, Option<i64>, Option<i64>)> = conn
+        .prepare_cached("SELECT offset, seq, waiting_since FROM logs WHERE path = ?1")
+        .and_then(|mut stmt| {
+            stmt.query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .optional()
+        })
         .map_err(cache)?;
-    Ok(offset
-        .and_then(|offset| u64::try_from(offset).ok())
-        .unwrap_or(0))
+    let number = |value: i64| u64::try_from(value).ok();
+    Ok(
+        row.map_or_else(LogPosition::default, |(offset, seq, waiting)| LogPosition {
+            offset: number(offset).unwrap_or(0),
+            seq: seq.and_then(number),
+            waiting_since: waiting.and_then(number),
+        }),
+    )
 }
 
-fn set_position(conn: &Connection, path: &str, offset: u64) -> Result<(), StoreError> {
+fn set_position(conn: &Connection, path: &str, position: LogPosition) -> Result<(), StoreError> {
     conn.prepare_cached(
-        "INSERT INTO logs (path, offset) VALUES (?1, ?2)
-         ON CONFLICT (path) DO UPDATE SET offset = excluded.offset",
+        "INSERT INTO logs (path, offset, seq, waiting_since) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (path) DO UPDATE SET offset = excluded.offset, seq = excluded.seq,
+             waiting_since = excluded.waiting_since",
+    )
+    .and_then(|mut stmt| {
+        stmt.execute(params![
+            path,
+            millis(position.offset),
+            position.seq.map(millis),
+            position.waiting_since.map(millis)
+        ])
+    })
+    .map_err(cache)?;
+    Ok(())
+}
+
+/// Key of a line in quarantine: SHA-256 of its bytes without the line end.
+fn line_key(raw: &[u8]) -> String {
+    sha256_hex(raw)
+}
+
+fn quarantined(conn: &Connection, key: &str) -> Result<bool, StoreError> {
+    conn.prepare_cached("SELECT 1 FROM quarantine WHERE key = ?1")
+        .and_then(|mut stmt| stmt.exists([key]))
+        .map_err(cache)
+}
+
+/// Puts a line into quarantine unless it is there; returns whether it is new.
+fn put_in_quarantine(
+    conn: &Connection,
+    key: &str,
+    path: &str,
+    offset: u64,
+    reason: QuarantineReason,
+    since: u64,
+    line: Option<&str>,
+) -> Result<bool, StoreError> {
+    let added = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO quarantine (key, path, offset, reason, since, line)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                key,
+                path,
+                millis(offset),
+                reason.as_str(),
+                millis(since),
+                line
+            ])
+        })
+        .map_err(cache)?;
+    Ok(added > 0)
+}
+
+/// Forgets the entries for a line that waited at this place and was quarantined as
+/// damaged before it was complete.
+fn forget_waiting(conn: &Connection, path: &str, offset: u64) -> Result<(), StoreError> {
+    conn.prepare_cached(
+        "DELETE FROM quarantine WHERE path = ?1 AND offset = ?2 AND reason = 'damaged'",
     )
     .and_then(|mut stmt| stmt.execute(params![path, millis(offset)]))
     .map_err(cache)?;
+    Ok(())
+}
+
+/// The bytes of a line as text and as a log line: `Err(None)` if they are no UTF-8.
+fn decode(raw: &[u8]) -> Result<LogLine, Option<LineError>> {
+    let text = std::str::from_utf8(raw).map_err(|_| None)?;
+    LogLine::decode(text).map_err(Some)
+}
+
+/// Whether the checksum of a line was found right: it was transferred whole.
+const fn checked(decoded: &Result<LogLine, Option<LineError>>) -> bool {
+    matches!(
+        decoded,
+        Ok(_)
+            | Err(Some(
+                LineError::Json(_) | LineError::NewerVersion(_) | LineError::Invalid(_)
+            ))
+    )
+}
+
+/// The first line with a line end and a right checksum in `bytes`: whether there is one,
+/// and its `seq` if it is a valid line.
+fn next_checked(bytes: &[u8]) -> Option<Option<u64>> {
+    let mut rest = bytes;
+    while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+        let decoded = decode(&rest[..end]);
+        if checked(&decoded) {
+            return Some(decoded.ok().map(|line| line.seq));
+        }
+        rest = &rest[end + 1..];
+    }
+    None
+}
+
+/// Checks the lines in quarantine that wait for their time or for this version of the
+/// app again and applies those that are due.
+fn retry_quarantine(conn: &Connection, pass: &mut Refresh) -> Result<(), StoreError> {
+    let rows: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT key, line FROM quarantine
+             WHERE reason IN ('future', 'newer') AND line IS NOT NULL ORDER BY since, key",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(cache)?;
+    for (key, text) in rows {
+        let Ok(line) = LogLine::decode(&text) else {
+            continue;
+        };
+        if line.hlc.millis > pass.horizon {
+            continue;
+        }
+        let applied = apply_line(conn, &line)?;
+        conn.prepare_cached("DELETE FROM quarantine WHERE key = ?1")
+            .and_then(|mut stmt| stmt.execute([&key]))
+            .map_err(cache)?;
+        pass.count(&line, &applied);
+    }
     Ok(())
 }
 
@@ -569,39 +847,201 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
     })
 }
 
-/// The bytes of a log from `offset`, or from the start if the file no longer ends a line
-/// right before `offset` (it got shorter or was replaced). `None` if the file is gone.
+/// The bytes of a log from the stored position, or from the start if the file no longer
+/// ends a line right before it (it got shorter or was replaced); then the stored number
+/// and waiting are forgotten. `None` if the file is gone.
 fn read_chunk(
     files: &dyn LibraryFiles,
     path: &str,
-    offset: u64,
+    own: bool,
+    stored: LogPosition,
 ) -> Result<Option<Chunk>, FileError> {
+    let chunk = |start: u64, bytes: Vec<u8>| {
+        let kept = start == stored.offset;
+        Chunk {
+            path: path.to_owned(),
+            own,
+            start,
+            bytes,
+            pos: 0,
+            seq: stored.seq.filter(|_| kept),
+            waiting_since: stored.waiting_since.filter(|_| kept),
+        }
+    };
     let whole = |files: &dyn LibraryFiles| -> Result<Option<Chunk>, FileError> {
         match files.read_from(path, 0) {
-            Ok(bytes) => Ok(Some(Chunk {
-                path: path.to_owned(),
-                start: 0,
-                bytes,
-                pos: 0,
-            })),
+            Ok(bytes) => Ok(Some(chunk(0, bytes))),
             Err(FileError::NotFound) => Ok(None),
             Err(err) => Err(err),
         }
     };
+    let offset = stored.offset;
     if offset == 0 {
         return whole(files);
     }
     match files.read_from(path, offset - 1) {
-        Ok(bytes) if bytes.first() == Some(&b'\n') => Ok(Some(Chunk {
-            path: path.to_owned(),
-            start: offset,
-            bytes: bytes[1..].to_vec(),
-            pos: 0,
-        })),
+        Ok(bytes) if bytes.first() == Some(&b'\n') => Ok(Some(chunk(offset, bytes[1..].to_vec()))),
         Ok(_) => whole(files),
         Err(FileError::NotFound) => Ok(None),
         Err(err) => Err(err),
     }
+}
+
+/// Reads the lines of `chunk` while `budget` lasts. Returns whether the chunk is done for
+/// this pass (read to its end, or stopped at a line that may still be in transfer).
+fn read_lines(
+    conn: &Connection,
+    pass: &mut Refresh,
+    chunk: &mut Chunk,
+    budget: &mut usize,
+) -> Result<bool, StoreError> {
+    while *budget > 0 {
+        let rest = &chunk.bytes[chunk.pos..];
+        let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
+            if !rest.is_empty() && !chunk.own {
+                wait_for_tail(conn, pass, chunk)?;
+            }
+            return Ok(true);
+        };
+        let verdict = judge(conn, pass, chunk, end)?;
+        let line_start = chunk.offset();
+        let (entry, line) = match verdict {
+            Verdict::Wait => {
+                pass.wait(&chunk.path);
+                return Ok(true);
+            }
+            Verdict::Apply(line) => (None, Some(line)),
+            Verdict::Pass { entry, seq } => {
+                if seq.is_some() {
+                    chunk.seq = seq;
+                }
+                (entry, None)
+            }
+        };
+        if chunk.waiting_since.take().is_some() {
+            forget_waiting(conn, &chunk.path, line_start)?;
+        }
+        if let Some((reason, text)) = entry {
+            let key = line_key(&chunk.bytes[chunk.pos..chunk.pos + end]);
+            if put_in_quarantine(
+                conn,
+                &key,
+                &chunk.path,
+                line_start,
+                reason,
+                pass.now,
+                text.as_deref(),
+            )? {
+                pass.result.quarantined += 1;
+            }
+            if matches!(reason, QuarantineReason::Format | QuarantineReason::Newer) {
+                // The number of such a line is not read: a broken line behind it counts
+                // as damaged, never as the rest of a write.
+                chunk.seq = None;
+            }
+        }
+        chunk.pos += end + 1;
+        *budget -= 1;
+        if let Some(line) = line {
+            let applied = apply_line(conn, &line)?;
+            chunk.seq = Some(line.seq);
+            pass.count(&line, &applied);
+        }
+    }
+    Ok(false)
+}
+
+/// What becomes of the line of `chunk` that ends `end` bytes after its position. The
+/// first rule that fits counts (`docs/store.md`, "Einlesen").
+fn judge(
+    conn: &Connection,
+    pass: &Refresh,
+    chunk: &mut Chunk,
+    end: usize,
+) -> Result<Verdict, StoreError> {
+    let raw = &chunk.bytes[chunk.pos..chunk.pos + end];
+    let decoded = decode(raw);
+    if let Ok(line) = decoded {
+        if line.hlc.millis <= pass.horizon {
+            return Ok(Verdict::Apply(Box::new(line)));
+        }
+        let seq = Some(line.seq);
+        let entry = (!quarantined(conn, &line_key(raw))?).then(|| {
+            (
+                QuarantineReason::Future,
+                Some(String::from_utf8_lossy(raw).into_owned()),
+            )
+        });
+        return Ok(Verdict::Pass { entry, seq });
+    }
+    let pass_over = |entry| Ok(Verdict::Pass { entry, seq: None });
+    if chunk.own || quarantined(conn, &line_key(raw))? {
+        return pass_over(None);
+    }
+    let text = || String::from_utf8_lossy(raw).into_owned();
+    match decoded {
+        Err(Some(LineError::NewerVersion(_))) => {
+            return pass_over(Some((QuarantineReason::Newer, Some(text()))));
+        }
+        Err(Some(LineError::Json(_) | LineError::Invalid(_) | LineError::TooLong(_))) => {
+            return pass_over(Some((QuarantineReason::Format, None)));
+        }
+        _ => {}
+    }
+    // No text or a wrong checksum. A sync service does not leave a line half transferred
+    // in the middle of a file: with a whole line behind it, the line is broken for good.
+    if let Some(next) = next_checked(&chunk.bytes[chunk.pos + end + 1..]) {
+        let follows = chunk.seq.and_then(|seq| seq.checked_add(1));
+        let reason = if next.is_some() && next == follows {
+            QuarantineReason::Rest
+        } else {
+            QuarantineReason::Damaged
+        };
+        return pass_over(Some((reason, None)));
+    }
+    match chunk.waiting_since {
+        Some(since) if pass.now >= since.saturating_add(MAX_AHEAD_MS) => {
+            pass_over(Some((QuarantineReason::Damaged, None)))
+        }
+        Some(_) => Ok(Verdict::Wait),
+        None => {
+            chunk.waiting_since = Some(pass.now);
+            Ok(Verdict::Wait)
+        }
+    }
+}
+
+/// The end of a log of another device without a line end: reading waits there. After
+/// 24 hours the piece is in quarantine and the log no longer counts as waiting; the
+/// position stays, and the entry goes again once the line is complete.
+fn wait_for_tail(
+    conn: &Connection,
+    pass: &mut Refresh,
+    chunk: &mut Chunk,
+) -> Result<(), StoreError> {
+    let key = line_key(&chunk.bytes[chunk.pos..]);
+    if quarantined(conn, &key)? {
+        return Ok(());
+    }
+    let since = *chunk.waiting_since.get_or_insert(pass.now);
+    if pass.now < since.saturating_add(MAX_AHEAD_MS) {
+        pass.wait(&chunk.path);
+        return Ok(());
+    }
+    // A piece that grew since its entry: only the latest stays.
+    forget_waiting(conn, &chunk.path, chunk.offset())?;
+    if put_in_quarantine(
+        conn,
+        &key,
+        &chunk.path,
+        chunk.offset(),
+        QuarantineReason::Damaged,
+        pass.now,
+        None,
+    )? {
+        pass.result.quarantined += 1;
+    }
+    Ok(())
 }
 
 impl LocalState {
@@ -642,10 +1082,15 @@ impl LocalState {
         &self.path
     }
 
-    /// Reads the new lines of the logs of all devices and applies them. `own` is this
+    /// Reads the new lines of the logs of all devices and applies them, with `now` as
+    /// the wall clock (data concept 6.5, `docs/store.md`, "Einlesen"). `own` is this
     /// device: in its own logs an invalid line is a piece the store closed after a write
     /// broke off (`docs/store.md`, "Nach einem gescheiterten Anhängen"), never a line in
-    /// transfer, so reading goes on behind it.
+    /// transfer, so reading goes on behind it. In the logs of other devices and in
+    /// conflict copies, a line that may still be in transfer stops the reading of its log
+    /// for up to 24 hours ([`Refreshed::waiting`]); other broken lines, lines against the
+    /// format, of a newer version and more than 24 hours ahead go into quarantine
+    /// ([`Self::quarantine`]), and reading goes on behind them.
     ///
     /// # Errors
     ///
@@ -656,14 +1101,15 @@ impl LocalState {
         &mut self,
         files: &dyn LibraryFiles,
         own: Option<DeviceId>,
+        now: u64,
     ) -> Result<Refreshed, StoreError> {
-        let mut pass = Refresh::new(own, u64::MAX);
+        let mut pass = Refresh::new(own, now);
         while !self.refresh_step(files, &mut pass)? {}
         Ok(pass.result)
     }
 
-    /// Asks for the download of a log once per process. A request that fails is asked
-    /// again in the next pass; it does not stop the reading of the other logs.
+    /// Asks for the download of a log once while it is evicted. A request that fails is
+    /// asked again in the next pass; it does not stop the reading of the other logs.
     fn ask(&self, files: &dyn LibraryFiles, path: &str) {
         let key = (self.path.clone(), path.to_owned());
         let Ok(mut asked) = ASKED.lock() else {
@@ -674,8 +1120,9 @@ impl LocalState {
         }
     }
 
-    /// Lists the logs: those on the device go to the queue, evicted ones are asked for,
-    /// positions of logs that are gone are forgotten.
+    /// Lists the logs (month files and conflict copies): those on the device go to the
+    /// queue and may be asked for again once they are evicted again, evicted ones are
+    /// asked for, positions of logs that are gone are forgotten.
     fn list(
         &mut self,
         files: &dyn LibraryFiles,
@@ -684,11 +1131,14 @@ impl LocalState {
         let mut queue = VecDeque::new();
         let mut present = HashSet::new();
         for entry in files.list()? {
-            if log_device(&entry.path).is_none() {
+            if log_file(&entry.path).is_none() {
                 continue;
             }
             present.insert(entry.path.clone());
             if entry.state == FileState::Local {
+                if let Ok(mut asked) = ASKED.lock() {
+                    asked.remove(&(self.path.clone(), entry.path.clone()));
+                }
                 queue.push_back(entry.path);
             } else {
                 self.ask(files, &entry.path);
@@ -723,15 +1173,21 @@ impl LocalState {
         }
         let mut evicted = Vec::new();
         let tx = self.conn.transaction().map_err(cache)?;
+        if !pass.retried {
+            retry_quarantine(&tx, pass)?;
+            pass.retried = true;
+        }
         let mut budget = BLOCK_LINES;
         let done = loop {
             if pass.chunk.is_none() {
                 let Some(path) = pass.queue.as_mut().and_then(VecDeque::pop_front) else {
                     break true;
                 };
-                match read_chunk(files, &path, position(&tx, &path)?) {
+                let own = pass.own.is_some()
+                    && log_file(&path) == pass.own.map(|own| (own, LogKind::Month));
+                match read_chunk(files, &path, own, position(&tx, &path)?) {
                     Ok(Some(chunk)) => {
-                        set_position(&tx, &path, chunk.start)?;
+                        set_position(&tx, &path, chunk.position())?;
                         pass.chunk = Some(chunk);
                     }
                     Ok(None) => {
@@ -749,55 +1205,20 @@ impl LocalState {
                     }
                 }
             }
-            let Some(chunk) = pass.chunk.as_mut() else {
+            let Some(mut chunk) = pass.chunk.take() else {
                 continue;
             };
             // A line recorded between two blocks moves the position of the own log.
-            if position(&tx, &chunk.path)? != chunk.offset() {
-                let path = chunk.path.clone();
-                pass.chunk = None;
+            if position(&tx, &chunk.path)?.offset != chunk.offset() {
                 if let Some(queue) = pass.queue.as_mut() {
-                    queue.push_front(path);
+                    queue.push_front(chunk.path);
                 }
                 continue;
             }
-            let mut finished = false;
-            while budget > 0 {
-                let rest = &chunk.bytes[chunk.pos..];
-                let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
-                    finished = true;
-                    break;
-                };
-                let Some(line) = std::str::from_utf8(&rest[..end])
-                    .ok()
-                    .and_then(|text| LogLine::decode(text).ok())
-                else {
-                    if pass.own.is_some() && log_device(&chunk.path) == pass.own {
-                        // A closed piece in the own log: passed over.
-                        chunk.pos += end + 1;
-                        budget -= 1;
-                        continue;
-                    }
-                    // The position stays before the first invalid line (data concept 6.5).
-                    finished = true;
-                    break;
-                };
-                let applied = apply_line(&tx, &line)?;
-                chunk.pos += end + 1;
-                budget -= 1;
-                pass.result.lines += 1;
-                pass.result.changed += usize::from(applied.changed);
-                if applied.accepted && line.hlc.millis <= pass.horizon {
-                    pass.result
-                        .latest
-                        .entry(line.hlc.device)
-                        .and_modify(|latest| *latest = (*latest).max(line.hlc))
-                        .or_insert(line.hlc);
-                }
-            }
-            set_position(&tx, &chunk.path, chunk.offset())?;
-            if finished {
-                pass.chunk = None;
+            let finished = read_lines(&tx, pass, &mut chunk, &mut budget)?;
+            set_position(&tx, &chunk.path, chunk.position())?;
+            if !finished {
+                pass.chunk = Some(chunk);
             }
             if budget == 0 {
                 break false;
@@ -827,12 +1248,53 @@ impl LocalState {
         let applied = apply_line(&tx, &appended.line)?;
         let len = appended.line.encode().len() as u64 + 1;
         if let Some(start) = appended.end.checked_sub(len)
-            && position(&tx, &appended.path)? == start
+            && position(&tx, &appended.path)?.offset == start
         {
-            set_position(&tx, &appended.path, appended.end)?;
+            set_position(
+                &tx,
+                &appended.path,
+                LogPosition {
+                    offset: appended.end,
+                    seq: Some(appended.line.seq),
+                    waiting_since: None,
+                },
+            )?;
         }
         tx.commit().map_err(cache)?;
         Ok(applied.state)
+    }
+
+    /// The lines in quarantine, latest first: not applied, reading goes on behind them
+    /// (data concept 6.5). Lines that wait for their time or for a newer version of the
+    /// app leave the list once they are applied.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn quarantine(&self) -> Result<Vec<QuarantineEntry>, StoreError> {
+        let rows: Vec<(String, i64, String, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT path, offset, reason, since FROM quarantine
+                 ORDER BY since DESC, path, offset",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(cache)?;
+        rows.into_iter()
+            .map(|(path, offset, reason, since)| {
+                Ok(QuarantineEntry {
+                    path,
+                    offset: u64::try_from(offset).unwrap_or(0),
+                    reason: QuarantineReason::parse(&reason)?,
+                    since: u64::try_from(since).unwrap_or(0),
+                })
+            })
+            .collect()
     }
 
     /// The state of an object, also in the trash and as a tombstone. `None` if no line
@@ -1174,5 +1636,7 @@ impl LocalState {
     }
 }
 
+#[cfg(test)]
+mod fuzz;
 #[cfg(test)]
 mod tests;
