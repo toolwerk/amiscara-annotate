@@ -402,7 +402,9 @@ Findet ein Gerät in seinem eigenen Log Zeilen, die es nicht geschrieben hat
 (Lücke, doppelte Nummer oder die Zeit eines anderen Geräts), legt es sofort
 eine neue Kennung an und schreibt ab dann dort weiter. Dasselbe gilt, wenn die
 eigene Datei vor dem Schreiben nicht mehr so endet, wie das Gerät sie verlassen
-hat (fremde Bytes dahinter oder kürzer). Umgesetzt ist das im Store
+hat (fremde Bytes dahinter oder kürzer), oder wenn der lokale Stand schon eine
+höhere eigene Nummer kennt als die letzte Zeile im eigenen Log (ein Sync-Dienst hat
+eine ältere Fassung zurückgebracht). Umgesetzt ist das im Store
 (`annotate-store`, `docs/store.md`). Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
 über die laufende App (Umsetzungsplan, V1.4).
 

@@ -456,8 +456,8 @@ impl LogStore {
     ///
     /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing.
     /// [`StoreError::NotDownloaded`] if the own file has been evicted. [`StoreError::File`]
-    /// after a failed write: the line may still have landed, the next append finds out and
-    /// counts it.
+    /// after a failed write: the line may still have landed, the next append (or the
+    /// check on reading, [`Self::verify`]) finds out and counts it.
     pub fn append(&self, change: Change) -> Result<Appended, StoreError> {
         let mut state = self.lock()?;
         let now = self.clock.now_ms();
@@ -559,6 +559,70 @@ impl LogStore {
         }
         state.clock.observe(remote, now)?;
         Ok(())
+    }
+
+    /// Checks the own log against `known_seq`, the highest number the local state has
+    /// read or recorded in the logs of `device` (#188). Is it higher than the last own
+    /// line, or does the own file no longer end where this store left it, a sync service
+    /// brought back an older version of the own log: the store takes a new device id at
+    /// once, as after a restored backup, so it never writes a number or a time twice.
+    /// A failed append is settled first, as before the next append; a line of it that
+    /// landed in the file counts as written.
+    ///
+    /// Does nothing if the store no longer writes under `device` or another store of
+    /// this device has renewed the id (the next append switches), and leaves out the
+    /// check of the file while it is evicted.
+    ///
+    /// Returns whether the store took a new id.
+    ///
+    /// # Errors
+    ///
+    /// The error of renewing the id or of writing the device entry,
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub(crate) fn verify(
+        &self,
+        device: DeviceId,
+        known_seq: Option<u64>,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock()?;
+        if state.device != device || self.identity.id() != state.device {
+            return Ok(false);
+        }
+        let now = self.clock.now_ms();
+        // First find out what a failed append left, as the next append would: a restart
+        // before it would forget the try, and with it a cut file behind it. While the
+        // file cannot be read, the try stays and the check of the file waits; any other
+        // error (a new id that could not be taken) is passed on.
+        match self.settle(&mut state, now) {
+            Ok(()) => {}
+            Err(StoreError::NotDownloaded(_) | StoreError::File(_)) if state.pending.is_some() => {}
+            Err(err) => return Err(err),
+        }
+        if state.device != device {
+            return Ok(true);
+        }
+        let written = state
+            .pending
+            .as_ref()
+            .map_or(state.seq, |pending| state.seq.max(pending.seq));
+        let behind = known_seq.is_some_and(|known| known > written);
+        // With a failed append the file may hold more than the store left; `settle`
+        // finds out with the next append.
+        let cut = state.pending.is_none()
+            && match &state.file {
+                Some(file) => self
+                    .differs(&file.path, file.len)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+                None => false,
+            };
+        if !behind && !cut {
+            return Ok(false);
+        }
+        let renewed = self.identity.renew(state.device)?;
+        self.switch(&mut state, renewed, now)?;
+        Ok(true)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {

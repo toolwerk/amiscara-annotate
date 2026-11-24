@@ -117,14 +117,25 @@ impl LibraryStore {
     /// `restore` of another device in it would otherwise be overtaken by a `purge` that
     /// cannot be taken back.
     ///
+    /// Before and after reading, the own log is checked against the numbers the local
+    /// state knows of it: if a sync service brought back an older version, the store
+    /// takes a new device id at once ([`LogStore::verify`], #188).
+    ///
     /// # Errors
     ///
-    /// The error of reading the logs, of the local state or of the clock. Joining and
+    /// The error of reading the logs, of the local state, of the clock or of renewing
+    /// the device id. Joining and
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        // Before reading, the local state may still know numbers of the own log that a
+        // sync service took back; after a new id the pass reads with that id as its own.
+        self.verify_own()?;
         let mut pass = Refresh::new(self.log.device().ok(), self.clock.now_ms());
         while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
+        // After reading, a conflict copy may show newer own lines. Checked before the
+        // clock takes over the times read, so a new id orders after the old one.
+        self.verify_own()?;
         let mut result = pass.result;
         for latest in result.latest.values() {
             self.log.observe(latest)?;
@@ -151,6 +162,15 @@ impl LibraryStore {
             }
         }
         Ok(result)
+    }
+
+    /// Takes a new device id if the own log lies behind what the local state has read or
+    /// recorded of it (#188, [`LogStore::verify`]). Never holds both locks at once.
+    fn verify_own(&self) -> Result<(), StoreError> {
+        let device = self.log.device()?;
+        let known = self.lock()?.own_seq(device)?;
+        self.log.verify(device, known)?;
+        Ok(())
     }
 
     /// Deletes an object for good if it still lies in the trash since `cutoff` or earlier.
