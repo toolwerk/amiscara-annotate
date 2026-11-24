@@ -665,6 +665,48 @@ fn a_crash_piece_closed_and_continued_in_one_go_is_a_rest() {
 }
 
 #[test]
+fn a_whole_line_without_its_line_end_is_read_once_the_end_comes() {
+    // Once with a time near the clock, once with a time far ahead.
+    for ahead in [0, 3 * DAY] {
+        let files = FakeFiles::default();
+        let mut ipad = Writer::new(1);
+        let a = annotation(1);
+        let path = log_path(device(1), &month_of(NOV));
+        ipad.write(&files, put(a), NOV);
+        let at = file_len(&files, &path);
+        // The iPad crashed right before the line end and stays away for days.
+        let line = ipad.line(del(a), NOV + 1 + ahead).encode();
+        files.add(&path, line.as_bytes());
+        let folder = Folder::new("state-whole-line");
+        let mut state = open(&folder);
+        state.refresh(&files, None, NOV).expect("refresh");
+        state.refresh(&files, None, NOV + DAY).expect("a day");
+        assert_eq!(
+            quarantine_of(&state),
+            [(path.clone(), at, QuarantineReason::Damaged)]
+        );
+
+        files.add(&path, b"\n");
+        state
+            .refresh(&files, None, NOV + 2 * DAY)
+            .expect("line end");
+        if ahead == 0 {
+            assert!(quarantine_of(&state).is_empty());
+            assert_eq!(state.trash(None).expect("trash").len(), 1);
+        } else {
+            assert_eq!(
+                quarantine_of(&state),
+                [(path.clone(), at, QuarantineReason::Future)]
+            );
+            assert!(state.trash(None).expect("trash").is_empty());
+            state.refresh(&files, None, NOV + 3 * DAY).expect("due");
+            assert!(quarantine_of(&state).is_empty());
+            assert_eq!(state.trash(None).expect("trash").len(), 1);
+        }
+    }
+}
+
+#[test]
 fn only_the_last_line_waits() {
     let files = FakeFiles::default();
     let mut ipad = Writer::new(1);

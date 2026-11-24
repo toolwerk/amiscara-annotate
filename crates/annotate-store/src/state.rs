@@ -530,28 +530,37 @@ fn put_in_quarantine(
     since: u64,
     line: Option<&str>,
 ) -> Result<bool, StoreError> {
+    let known = quarantined(conn, key)?;
+    // The same line at the same place keeps its entry and time with the new reason. A
+    // line that waits for its time or for a newer app takes over an entry of the same
+    // bytes elsewhere that has no text, or it would never be applied.
     conn.prepare_cached(
-        "UPDATE quarantine SET reason = ?4 WHERE key = ?1 AND path = ?2 AND offset = ?3",
+        "INSERT INTO quarantine (key, path, offset, reason, since, line)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (key) DO UPDATE SET reason = excluded.reason, line = excluded.line,
+             path = excluded.path, offset = excluded.offset
+         WHERE (quarantine.path = excluded.path AND quarantine.offset = excluded.offset)
+             OR (excluded.line IS NOT NULL AND quarantine.line IS NULL)",
     )
-    .and_then(|mut stmt| stmt.execute(params![key, path, millis(offset), reason.as_str()]))
+    .and_then(|mut stmt| {
+        stmt.execute(params![
+            key,
+            path,
+            millis(offset),
+            reason.as_str(),
+            millis(since),
+            line
+        ])
+    })
     .map_err(cache)?;
-    let added = conn
-        .prepare_cached(
-            "INSERT OR IGNORE INTO quarantine (key, path, offset, reason, since, line)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )
-        .and_then(|mut stmt| {
-            stmt.execute(params![
-                key,
-                path,
-                millis(offset),
-                reason.as_str(),
-                millis(since),
-                line
-            ])
-        })
-        .map_err(cache)?;
-    Ok(added > 0)
+    Ok(!known)
+}
+
+/// Whether a valid line waits in quarantine for its time or for a newer app.
+fn put_back(conn: &Connection, key: &str) -> Result<bool, StoreError> {
+    conn.prepare_cached("SELECT 1 FROM quarantine WHERE key = ?1 AND line IS NOT NULL")
+        .and_then(|mut stmt| stmt.exists([key]))
+        .map_err(cache)
 }
 
 /// Forgets the entries for a line that waited at this place and was quarantined as
@@ -996,7 +1005,9 @@ fn read_lines(
         };
         let key = line_key(&chunk.bytes[chunk.pos..chunk.pos + end]);
         if waited.is_some() {
-            forget_waiting(conn, &chunk.path, line_start, Some(&key))?;
+            // The entry of the line itself stays only if it goes into quarantine again.
+            let keep = entry.as_ref().map(|_| key.as_str());
+            forget_waiting(conn, &chunk.path, line_start, keep)?;
         }
         if let Some((reason, text)) = entry {
             if put_in_quarantine(
@@ -1061,7 +1072,7 @@ fn judge(
             return Ok(Verdict::Apply(Box::new(line)));
         }
         let seq = Some(line.seq);
-        let entry = (!quarantined(conn, &line_key(raw))?).then(|| {
+        let entry = (!put_back(conn, &line_key(raw))?).then(|| {
             (
                 QuarantineReason::Future,
                 Some(String::from_utf8_lossy(raw).into_owned()),
