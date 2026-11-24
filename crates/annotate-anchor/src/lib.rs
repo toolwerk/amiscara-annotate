@@ -175,24 +175,18 @@ fn non_empty(text: String) -> Option<String> {
 /// [`PageText::chars`], end exclusive, or `None` if `exact` is empty or not on the page.
 #[must_use]
 pub fn find_quote(text: &PageText, quote: &TextQuoteSelector) -> Option<[u32; 2]> {
-    let exact: Vec<char> = normalize(&quote.exact).trim_matches(' ').chars().collect();
+    let raw = normalize(&quote.exact);
+    let exact: Vec<char> = raw.trim_matches(' ').chars().collect();
     if exact.is_empty() {
         return None;
     }
-    let prefix: Vec<char> = quote
-        .prefix
-        .as_deref()
-        .map(normalize)
-        .unwrap_or_default()
-        .chars()
-        .collect();
-    let suffix: Vec<char> = quote
-        .suffix
-        .as_deref()
-        .map(normalize)
-        .unwrap_or_default()
-        .chars()
-        .collect();
+    // White space at the edges of `exact` is compared as part of the context.
+    let lead = if raw.starts_with(' ') { " " } else { "" };
+    let trail = if raw.ends_with(' ') { " " } else { "" };
+    let prefix = quote.prefix.as_deref().unwrap_or_default().to_owned() + lead;
+    let suffix = trail.to_owned() + quote.suffix.as_deref().unwrap_or_default();
+    let prefix: Vec<char> = normalize(&prefix).chars().collect();
+    let suffix: Vec<char> = normalize(&suffix).chars().collect();
     let normalized = Normalized::of_page(text);
     let page = &normalized.chars;
 

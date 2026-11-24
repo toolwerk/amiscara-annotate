@@ -216,6 +216,15 @@ fn the_context_decides_between_equal_places() -> Result<(), AnchorError> {
         extra: Map::new(),
     };
     assert_eq!(find_quote(&text, &bare), Some([0, 6]));
+    // White space at the edges of the quote counts as context: here it joins the prefix
+    // "wieder" and points to the second place.
+    let padded = TextQuoteSelector {
+        exact: " Mittel ".into(),
+        prefix: Some("wieder".into()),
+        suffix: Some("als".into()),
+        extra: Map::new(),
+    };
+    assert_eq!(find_quote(&text, &padded), Some([28, 34]));
     // An empty quote finds nothing.
     let empty = TextQuoteSelector {
         exact: " \r\n".into(),

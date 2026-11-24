@@ -213,7 +213,8 @@ fn check_case(text: &PageText, case: &Case) -> Result<Marked, String> {
     // The two-column paper: the case lies in the right column.
     if case.file.starts_with("columns/") {
         let middle = left + (right - left) / 2.0;
-        if marked.anchor.quads.iter().any(|q| q[0] <= middle) {
+        let left_of_middle = |q: &[f64; 8]| q.iter().step_by(2).any(|x| *x <= middle);
+        if marked.anchor.quads.iter().any(left_of_middle) {
             return Err(format!(
                 "quads {:?} not right of the middle {middle}",
                 marked.anchor.quads
