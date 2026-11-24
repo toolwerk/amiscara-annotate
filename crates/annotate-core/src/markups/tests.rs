@@ -1595,3 +1595,237 @@ fn an_own_undo_does_not_make_the_value_of_another_device_its_own() -> TestResult
     );
     Ok(())
 }
+
+#[test]
+fn tags_are_added_removed_and_undone() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let id = created.markup.id;
+    assert!(created.markup.tags.is_empty());
+    let tags = |markups: &LibraryMarkups| -> Result<Vec<String>, Box<dyn Error>> {
+        Ok(markups
+            .markups(&handle, &document)?
+            .first()
+            .map(|m| m.tags.clone())
+            .unwrap_or_default())
+    };
+    let time = first.markups(&handle, &document)?[0].time.clone();
+
+    // Adding writes one `add`, without touching the time of the change.
+    let added = first.add_tag(id, "klausur")?;
+    first.add_tag(id, "statistik")?;
+    assert_eq!(tags(&first)?, ["klausur", "statistik"]);
+    assert_eq!(first.markups(&handle, &document)?[0].time, time);
+    let log = fixture.logs_of(a.device());
+    assert!(log.contains(r#""op":"add""#) && log.contains(r#""value":"klausur""#));
+    assert!(!log.contains("aa:tags"), "never the tags as a whole");
+    // The same tag again writes nothing and is no step.
+    let lines = log.lines().count();
+    assert_eq!(first.add_tag(id, "klausur")?.undo, None);
+    assert_eq!(fixture.logs_of(a.device()).lines().count(), lines);
+    // Only normalized tags are written.
+    assert!(matches!(
+        first.add_tag(id, "#neu"),
+        Err(MarkupError::Invalid(_))
+    ));
+
+    // Undo takes the addition back, redo adds it again, and so on.
+    let redo = undo(&first, added.undo)?;
+    assert_eq!(tags(&first)?, ["statistik"]);
+    let again = undo(&first, Some(redo))?;
+    assert_eq!(tags(&first)?, ["statistik", "klausur"]);
+    let redo = undo(&first, Some(again))?;
+    assert_eq!(tags(&first)?, ["statistik"]);
+    undo(&first, Some(redo))?;
+
+    // Removing names the additions seen; undo adds the tag again.
+    let removed = first.remove_tag(id, "statistik")?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+    assert_eq!(
+        first.remove_tag(id, "statistik")?.undo,
+        None,
+        "gone already"
+    );
+    let redo = undo(&first, removed.undo)?;
+    assert_eq!(tags(&first)?, ["klausur", "statistik"]);
+    undo(&first, Some(redo))?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+
+    // Two steps on the same tag go back one after the other: adding, then removing; undoing
+    // the removal adds it under a new time, and undoing the addition still takes it away.
+    let added = first.add_tag(id, "kette")?;
+    let removed = first.remove_tag(id, "kette")?;
+    let redo_remove = undo(&first, removed.undo)?;
+    assert_eq!(tags(&first)?, ["klausur", "kette"]);
+    let redo_add = undo(&first, added.undo)?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+    // And forward again in order.
+    undo(&first, Some(redo_add))?;
+    assert_eq!(tags(&first)?, ["klausur", "kette"]);
+    undo(&first, Some(redo_remove))?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+
+    // A tag sits beside a note change: undoing the style keeps the tags.
+    let styled = first.set_style(id, StyleKind::Underline, "#FF453A")?;
+    first.add_tag(id, "neu")?;
+    undo(&first, styled.undo)?;
+    assert_eq!(tags(&first)?, ["klausur", "neu"]);
+
+    // A new start of the app finds the same tags.
+    drop(first);
+    let reopened = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = reopened.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(
+        reopened.markups(&handle, &document)?[0].tags,
+        ["klausur", "neu"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tag_set_on_two_devices_survives_one_removal() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = first
+        .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
+        .markup
+        .id;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let second_handle = second.identify(&fixture.session, "Skript.pdf")?;
+
+    // Both set the same tag before reading the other.
+    let own = first.add_tag(id, "klausur")?;
+    second.add_tag(id, "klausur")?;
+    second.add_tag(id, "varianz")?;
+    // Device a takes back its own addition: the one of b stays.
+    first.remove_tag(id, "klausur")?;
+    first.refresh()?;
+    assert_eq!(
+        first.markups(&handle, &document)?[0].tags,
+        ["klausur", "varianz"]
+    );
+    second.refresh()?;
+    assert_eq!(
+        second.markups(&second_handle, &document)?[0].tags,
+        ["klausur", "varianz"]
+    );
+    // Undoing the own addition finds none of it left: outdated, nothing written.
+    let lines = fixture.logs_of(a.device()).lines().count();
+    assert_eq!(
+        first.apply(&own.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: false }
+    );
+    assert_eq!(fixture.logs_of(a.device()).lines().count(), lines);
+
+    // Removing now names both additions; b sees the tag gone.
+    first.remove_tag(id, "klausur")?;
+    second.refresh()?;
+    assert_eq!(
+        second.markups(&second_handle, &document)?[0].tags,
+        ["varianz"]
+    );
+    // A tag on a deleted markup cannot be undone.
+    let tagged = second.add_tag(id, "spaeter")?;
+    second.delete(id)?;
+    assert_eq!(
+        second.apply(&tagged.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: false }
+    );
+    assert_eq!(
+        second.add_tag(id, "x").err(),
+        Some(MarkupError::UnknownMarkup)
+    );
+    Ok(())
+}
+
+#[test]
+fn bookmarks_are_set_renamed_listed_and_deleted() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let markups = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    assert!(markups.bookmarks(&handle)?.is_empty());
+
+    // A file that is no document yet becomes one with its first bookmark.
+    let created = markups.create_bookmark(&handle, 0, "  Formelsammlung ")?;
+    let id = created.bookmark.id;
+    assert_eq!(created.bookmark.name, "Formelsammlung");
+    assert!(matches!(handle.status(), DocumentStatus::Document(_)));
+    let listed = markups.bookmarks(&handle)?;
+    assert_eq!(listed, vec![created.bookmark.clone()]);
+    // No markup: nothing to draw on the page.
+    assert!(markups.markups(&handle, &document)?.is_empty());
+
+    // As stored: bookmarking, kind only, the page, the name as plain text.
+    let log = fixture.logs_of(a.device());
+    for part in [
+        r#""motivation":"bookmarking""#,
+        r#""aa:style":{"kind":"bookmark"}"#,
+        r#""value":"page=1""#,
+        r#""format":"text/plain""#,
+        r#""purpose":"describing""#,
+        r#""value":"Formelsammlung""#,
+    ] {
+        assert!(log.contains(part), "{part} in {log}");
+    }
+
+    // Renaming, with undo; the same name writes nothing.
+    let renamed = markups.rename_bookmark(id, "t-Tabelle")?;
+    assert_eq!(markups.bookmarks(&handle)?[0].name, "t-Tabelle");
+    assert_eq!(markups.rename_bookmark(id, " t-Tabelle")?.undo, None);
+    let redo = undo(&markups, renamed.undo)?;
+    assert_eq!(markups.bookmarks(&handle)?[0].name, "Formelsammlung");
+    undo(&markups, Some(redo))?;
+    assert_eq!(markups.bookmarks(&handle)?[0].name, "t-Tabelle");
+
+    // Tags work on bookmarks as on markups.
+    markups.add_tag(id, "klausur")?;
+    assert_eq!(markups.bookmarks(&handle)?[0].tags, ["klausur"]);
+
+    // Refused: an empty name, a page the file does not have, renaming a markup.
+    assert!(matches!(
+        markups.create_bookmark(&handle, 0, " "),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        markups.create_bookmark(&handle, 1, "Seite 2"),
+        Err(MarkupError::Invalid(_))
+    ));
+    let markup = markups
+        .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
+        .markup
+        .id;
+    assert_eq!(
+        markups.rename_bookmark(markup, "x").err(),
+        Some(MarkupError::UnknownMarkup)
+    );
+
+    // Deleting goes through the trash; undo sets it again, and undoing the creation
+    // removes it.
+    let deleted = markups.delete(id)?;
+    assert!(markups.bookmarks(&handle)?.is_empty());
+    undo(&markups, deleted.undo)?;
+    assert_eq!(markups.bookmarks(&handle)?.len(), 1);
+    undo(&markups, created.written.undo)?;
+    assert!(markups.bookmarks(&handle)?.is_empty());
+
+    // Another device sees the bookmark, not as its own.
+    let second_bookmark = markups.create_bookmark(&handle, 0, "Zweites")?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let other = second.identify(&fixture.session, "Skript.pdf")?;
+    let seen = second.bookmarks(&other)?;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].id, second_bookmark.bookmark.id);
+    assert!(!seen[0].own);
+    Ok(())
+}

@@ -91,7 +91,8 @@ struct ViewCommands: Commands {
     }
 }
 
-/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, ohne Dokument aus.
+/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links und Lesezeichen der
+/// aktuellen Seite, ohne Dokument aus.
 struct GoCommands: Commands {
     @FocusedValue(\.navigationCommands) private var actions
 
@@ -103,6 +104,14 @@ struct GoCommands: Commands {
             Button("Vorwärts") { actions?.goForward() }
                 .keyboardShortcut("]")
                 .disabled(actions?.canGoForward != true)
+            Divider()
+            Button {
+                actions?.toggleBookmark()
+            } label: {
+                actions?.hasBookmark == true ? Text("Lesezeichen entfernen") : Text("Lesezeichen setzen")
+            }
+            .keyboardShortcut("d")
+            .disabled(actions?.canBookmark != true)
         }
     }
 }

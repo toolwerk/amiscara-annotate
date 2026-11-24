@@ -34,12 +34,15 @@ final class FakeMarkupDocument: MarkupDocumentRef, @unchecked Sendable {
     }
 }
 
-/// Schritt der Attrappe: setzt die genannten Markierungen auf ihren Stand davor (nil: weg).
+/// Schritt der Attrappe: setzt die genannten Markierungen und Lesezeichen auf ihren Stand
+/// davor (nil: weg).
 final class FakeUndoStep: MarkupUndoStep, @unchecked Sendable {
     let restore: [(id: String, item: MarkupItem?)]
+    let bookmarks: [(id: String, item: BookmarkItem?)]
 
-    init(_ restore: [(id: String, item: MarkupItem?)]) {
+    init(_ restore: [(id: String, item: MarkupItem?)], bookmarks: [(id: String, item: BookmarkItem?)] = []) {
         self.restore = restore
+        self.bookmarks = bookmarks
     }
 }
 
@@ -47,6 +50,7 @@ final class FakeUndoStep: MarkupUndoStep, @unchecked Sendable {
 final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [MarkupItem] = []
+    private var marks: [BookmarkItem] = []
     private var stored: [MarkupColor] = MarkupColor.defaults
     private var log: [String] = []
     private var next = 0
@@ -90,7 +94,9 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     /// Ein Schritt, der `ids` auf ihren Stand von jetzt zurücksetzt; unter der Sperre.
     private func snapshot(_ ids: [String]) -> FakeUndoStep {
-        FakeUndoStep(ids.map { id in (id, items.first { $0.id == id }) })
+        FakeUndoStep(
+            ids.map { id in (id, items.first { $0.id == id }) },
+            bookmarks: ids.map { id in (id, marks.first { $0.id == id }) })
     }
 
     func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult {
@@ -104,6 +110,13 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
                     if let item { items[index] = item } else { items.remove(at: index) }
                 } else if let item {
                     items.append(item)
+                }
+            }
+            for (id, item) in step.bookmarks {
+                if let index = marks.firstIndex(where: { $0.id == id }) {
+                    if let item { marks[index] = item } else { marks.remove(at: index) }
+                } else if let item {
+                    marks.append(item)
                 }
             }
             return .done(redo: redo)
@@ -223,6 +236,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         return lock.withLock {
             let step = snapshot([id])
             items.removeAll { $0.id == id }
+            marks.removeAll { $0.id == id }
             return step
         }
     }
@@ -360,6 +374,112 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func refresh() async {}
 
     func setRoot(_ root: URL) {}
+
+    // MARK: Tags und Lesezeichen
+
+    /// Was der Store an Lesezeichen hält.
+    var currentBookmarks: [BookmarkItem] { lock.withLock { marks } }
+
+    /// Ein Lesezeichen, als hätte ein anderes Gerät es gesetzt.
+    func add(_ bookmark: BookmarkItem) { lock.withLock { marks.append(bookmark) } }
+
+    func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem] {
+        lock.withLock { marks.sorted { ($0.page, $0.created ?? .distantPast) < ($1.page, $1.created ?? .distantPast) } }
+    }
+
+    func createBookmark(in ref: any MarkupDocumentRef, page: Int, name: String) async throws(MarkupFailure)
+        -> NewBookmark
+    {
+        try record("bookmark \(page) \(name)")
+        let item = lock.withLock { () -> BookmarkItem in
+            next += 1
+            let now = Date()
+            let item = BookmarkItem(
+                id: "b\(next)", page: page, name: name, time: now, author: nil, own: true, created: now)
+            marks.append(item)
+            return item
+        }
+        (ref as? FakeMarkupDocument)?.state = .document
+        return NewBookmark(item: item, undo: FakeUndoStep([], bookmarks: [(item.id, nil)]))
+    }
+
+    func renameBookmark(_ id: String, name: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        try record("rename \(id) \(name)")
+        return lock.withLock {
+            let step = snapshot([id])
+            guard let index = marks.firstIndex(where: { $0.id == id }) else { return nil }
+            marks[index].name = name
+            return step
+        }
+    }
+
+    func addTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        try record("tag \(id) \(tag)")
+        return lock.withLock {
+            let step = snapshot([id])
+            if let index = items.firstIndex(where: { $0.id == id }) {
+                guard !items[index].tags.contains(tag) else { return nil }
+                items[index].tags.append(tag)
+            } else if let index = marks.firstIndex(where: { $0.id == id }) {
+                guard !marks[index].tags.contains(tag) else { return nil }
+                marks[index].tags.append(tag)
+            }
+            return step
+        }
+    }
+
+    func removeTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        try record("untag \(id) \(tag)")
+        return lock.withLock {
+            let step = snapshot([id])
+            if let index = items.firstIndex(where: { $0.id == id }) {
+                items[index].tags.removeAll { $0 == tag }
+            } else if let index = marks.firstIndex(where: { $0.id == id }) {
+                marks[index].tags.removeAll { $0 == tag }
+            }
+            return step
+        }
+    }
+
+    /// Wie der Kern: Rand und führendes # weg, Schreibung eines bekannten Tags.
+    func normalizeTag(_ input: String, known: [String]) -> String? {
+        let tag = input.drop { $0 == "#" || $0.isWhitespace }.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tag.isEmpty else { return nil }
+        let usable = known.filter { !$0.hasPrefix("#") }
+        return usable.first { $0 == tag } ?? usable.first { $0.lowercased() == tag.lowercased() } ?? tag
+    }
+
+    /// Wie der Kern, einfach gerechnet: innerhalb eines Filters „oder“, zwischen „und“.
+    func filterList(_ entries: [AnnotationEntry], filter: AnnotationFilter, palette: [String])
+        -> AnnotationListResult
+    {
+        func admits(_ entry: AnnotationEntry) -> Bool {
+            (filter.kinds.isEmpty || filter.kinds.contains(entry.kind))
+                && (filter.colors.isEmpty || entry.color.map { filter.colors.contains($0.uppercased()) } == true)
+                && (filter.tags.isEmpty || entry.tags.contains { filter.tags.contains($0) })
+                && (filter.authors.isEmpty || filter.authors.contains(entry.author))
+        }
+        func counts<Value: Hashable>(_ values: [Value]) -> [AnnotationCount<Value>] {
+            var order: [Value] = []
+            var number: [Value: Int] = [:]
+            for value in values {
+                if number[value] == nil { order.append(value) }
+                number[value, default: 0] += 1
+            }
+            return order.map { AnnotationCount(value: $0, count: number[$0] ?? 0) }
+        }
+        let kinds = counts(entries.map(\.kind)).sorted {
+            (AnnotationKind.allCases.firstIndex(of: $0.value) ?? 0) < (AnnotationKind.allCases.firstIndex(of: $1.value) ?? 0)
+        }
+        let place = { (color: String) in palette.firstIndex(of: color) ?? Int.max }
+        let colors = counts(entries.compactMap { $0.color?.uppercased() }).sorted {
+            (place($0.value), $0.value) < (place($1.value), $1.value)
+        }
+        let tags = counts(entries.flatMap { Array(Set($0.tags)) }).sorted { $0.value.lowercased() < $1.value.lowercased() }
+        let authors = counts(entries.map(\.author))
+        return AnnotationListResult(
+            visible: entries.filter(admits).map(\.id), kinds: kinds, colors: colors, tags: tags, authors: authors)
+    }
 }
 
 /// Eine Bibliothek unter `/Bibliothek`; ihr Store entsteht ohne Begleitordner erst mit

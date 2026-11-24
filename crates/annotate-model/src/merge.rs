@@ -417,6 +417,19 @@ impl ObjectState {
         self.tags.list()
     }
 
+    /// The live additions of `tag` (of an annotation; for a document of the version
+    /// `tag`): the times of the lines that added it and are not removed, earliest first,
+    /// empty without one. A `remove` names them in `adds` (data concept, 6.3).
+    #[must_use]
+    pub fn tag_adds(&self, tag: &str) -> Vec<Hlc> {
+        self.tags
+            .elements
+            .iter()
+            .filter(|(value, _)| value == tag)
+            .map(|(_, hlc)| *hlc)
+            .collect()
+    }
+
     /// For a document: the smallest id `alias` named, whatever its time; `None` if no line
     /// named one or after `purge`.
     #[must_use]

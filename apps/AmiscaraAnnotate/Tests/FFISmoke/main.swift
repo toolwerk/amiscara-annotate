@@ -579,6 +579,32 @@ do {
         fail("leere Freihand angelegt")
     } catch MarkupError.Failed {}
 
+    // Tags mit Rückgängig, ein Lesezeichen, die Liste mit Filter.
+    guard normalizeTag(input: " #Klausur", known: ["klausur"]) == "klausur" else { fail("Tag nicht normalisiert") }
+    let tagged = try library.addTag(id: shape.markup.id, tag: "klausur")
+    guard try library.markups(handle: handle, document: document).first(where: { $0.id == shape.markup.id })?
+        .tags == ["klausur"], let untag = tagged.undo
+    else { fail("Tag fehlt") }
+    let untagged = try library.applyUndo(step: untag)
+    guard !untagged.outdated,
+        try library.markups(handle: handle, document: document).first(where: { $0.id == shape.markup.id })?
+            .tags == []
+    else { fail("Tag nicht zurückgenommen") }
+    let bookmark = try library.createBookmark(handle: handle, page: 0, name: "Seite 1")
+    _ = try library.renameBookmark(id: bookmark.bookmark.id, name: "Anfang")
+    guard try library.bookmarks(handle: handle).map(\.name) == ["Anfang"] else { fail("Lesezeichen fehlt") }
+    let items = try library.markups(handle: handle, document: document).map { markup in
+        MarkupListItem(
+            id: markup.id, kind: markupListKind(kind: markup.kind), color: markup.color, tags: markup.tags,
+            author: markupListAuthor(own: markup.own, name: markup.author))
+    } + [MarkupListItem(id: bookmark.bookmark.id, kind: .bookmark, color: nil, tags: [], author: .own)]
+    let listed = try filterMarkupList(
+        items: items, filter: MarkupListFilter(kinds: [.shape, .bookmark], colors: [], tags: [], authors: []),
+        palette: ["#FFD60A"])
+    guard listed.visible == [shape.markup.id, bookmark.bookmark.id],
+        listed.colors.first?.value == "#FFD60A", listed.colors.first?.count == 49
+    else { fail("Liste \(listed)") }
+
     let sorted = times.sorted()
     let median = (sorted[24] + sorted[25]) / 2
     let maximum = sorted.last ?? 0

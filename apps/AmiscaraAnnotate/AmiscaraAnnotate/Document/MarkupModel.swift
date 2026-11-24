@@ -2,8 +2,9 @@
 // Markierungen, die Auswahl im Text, das Menü und die Notiz (docs/app.md, Abschnitt
 // „Markierungen“), dazu Werkzeug, Notizen, Textfelder und Formen (Abschnitt „Notizen,
 // Textfelder und Formen“), die Freihand (Abschnitt „Freihand“), Radierer und Rückgängig
-// (Abschnitt „Werkzeugleiste, Palette und Rückgängig“). Ohne die Typen des Kerns, die Tests
-// geben eine Attrappe des Stores.
+// (Abschnitt „Werkzeugleiste, Palette und Rückgängig“), Tags und Lesezeichen (Abschnitt
+// „Annotationsliste und Lesezeichen“). Ohne die Typen des Kerns, die Tests geben eine
+// Attrappe des Stores.
 import CoreGraphics
 import Foundation
 import Observation
@@ -162,6 +163,8 @@ final class MarkupModel {
 
     private(set) var availability: Availability = .none
     private(set) var markups: [MarkupItem] = []
+    /// Lesezeichen der Datei, nach Seite.
+    private(set) var bookmarks: [BookmarkItem] = []
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
     var menu: Menu?
@@ -338,6 +341,7 @@ final class MarkupModel {
         store = nil
         ref = nil
         markups = []
+        bookmarks = []
         clearSelection()
         note = nil
         tool = nil
@@ -418,6 +422,7 @@ final class MarkupModel {
             }
             guard let ref else { return }
             let shown = try await store.markups(of: ref, in: document)
+            let marks = try await store.bookmarks(of: ref)
             let colors = await store.colors()
             guard generation == self.generation else { return }
             self.colors = colors
@@ -428,6 +433,7 @@ final class MarkupModel {
                 return
             }
             markups = shown
+            bookmarks = marks
         } catch {
             guard generation == self.generation else { return }
             switch error {
@@ -750,8 +756,12 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             let step = try await store.delete(id)
             localChanges += 1
+            let bookmark = bookmarks.contains { $0.id == id }
             markups.removeAll { $0.id == id }
-            register(step, String(localized: "Löschen"), store: store)
+            bookmarks.removeAll { $0.id == id }
+            register(
+                step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
+                store: store)
         } catch {
             message = error.message
         }
@@ -823,7 +833,8 @@ final class MarkupModel {
         markups.sort { ($0.page, Self.top(of: $0)) < ($1.page, Self.top(of: $1)) }
     }
 
-    private static func top(of item: MarkupItem) -> CGFloat {
+    /// Oberkante einer Markierung auf ihrer Seite (Punkte der Seite).
+    static func top(of item: MarkupItem) -> CGFloat {
         if let ink = item.ink { return ink.reduce(CGRect.null) { $0.union($1.pathBounds) }.minY }
         return item.geometry?.bounds().minY ?? item.corners.first?.topLeft.y ?? 0
     }
@@ -849,6 +860,144 @@ final class MarkupModel {
         } catch {
             message = error.message
         }
+    }
+
+    // MARK: Tags und Lesezeichen
+
+    /// Alle Tags der Datei, für die Vorschläge: jeder einmal, alphabetisch.
+    var documentTags: [String] {
+        var seen = Set<String>()
+        let all = (markups.flatMap(\.tags) + bookmarks.flatMap(\.tags)).filter { seen.insert($0).inserted }
+        return all.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Die Tags der Annotation `id`, Markierung oder Lesezeichen.
+    func tags(of id: String) -> [String] {
+        markups.first { $0.id == id }?.tags ?? bookmarks.first { $0.id == id }?.tags ?? []
+    }
+
+    /// Das Lesezeichen der Seite `page`, wenn sie eins hat.
+    func bookmark(onPage page: Int) -> BookmarkItem? {
+        bookmarks.first { $0.page == page }
+    }
+
+    /// Gibt der Annotation `id` den Tag aus `input`: ohne führendes # und Leerraum am Rand,
+    /// in der Schreibung eines vorhandenen Tags, der nur in Groß- und Kleinschreibung abweicht.
+    func addTag(_ input: String, to id: String) async {
+        guard let id = await written(id), let store else { return }
+        guard let tag = store.normalizeTag(input, known: documentTags) else { return }
+        guard !tags(of: id).contains(tag) else { return }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.addTag(id, tag: tag)
+            localChanges += 1
+            register(step, String(localized: "Tag hinzufügen"), store: store)
+            changeTags(of: id) { tags in if !tags.contains(tag) { tags.append(tag) } }
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// Nimmt der Annotation `id` den Tag `tag`.
+    func removeTag(_ tag: String, from id: String) async {
+        guard let id = await written(id), let store, tags(of: id).contains(tag) else { return }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.removeTag(id, tag: tag)
+            localChanges += 1
+            register(step, String(localized: "Tag entfernen"), store: store)
+            changeTags(of: id) { tags in tags.removeAll { $0 == tag } }
+        } catch {
+            message = error.message
+        }
+    }
+
+    private func changeTags(of id: String, _ change: (inout [String]) -> Void) {
+        if let index = markups.firstIndex(where: { $0.id == id }) {
+            change(&markups[index].tags)
+        } else if let index = bookmarks.firstIndex(where: { $0.id == id }) {
+            change(&bookmarks[index].tags)
+        }
+    }
+
+    /// Setzt ein Lesezeichen namens `name` auf die Seite `page` oder entfernt das, das sie hat.
+    /// Gibt das neue Lesezeichen zurück, damit die Ansicht es gleich umbenennen lässt.
+    @discardableResult
+    func toggleBookmark(page: Int, name: String) async -> BookmarkItem? {
+        if let existing = bookmark(onPage: page) {
+            await delete(existing.id)
+            return nil
+        }
+        guard !creating else { return nil }
+        creating = true
+        defer { creating = false }
+        let generation = generation
+        do throws(MarkupFailure) {
+            guard let target = try await writableTarget() else { return nil }
+            localChanges += 1
+            let created = try await target.store.createBookmark(in: target.ref, page: page, name: name)
+            localChanges += 1
+            register(created.undo, String(localized: "Lesezeichen setzen"), store: target.store)
+            guard generation == self.generation else { return nil }
+            bookmarks.append(created.item)
+            // Wie der Kern: nach Seite, dann nach dem Anlegen.
+            bookmarks.sort { ($0.page, $0.created ?? .distantPast) < ($1.page, $1.created ?? .distantPast) }
+            return created.item
+        } catch {
+            guard generation == self.generation else { return nil }
+            message = error.message
+            return nil
+        }
+    }
+
+    /// Benennt das Lesezeichen `id` um; ein leerer Name ändert nichts.
+    func renameBookmark(_ id: String, to name: String) async {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let store, !name.isEmpty, let index = bookmarks.firstIndex(where: { $0.id == id }),
+            bookmarks[index].name != name
+        else { return }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.renameBookmark(id, name: name)
+            localChanges += 1
+            register(step, String(localized: "Umbenennen"), store: store)
+            guard let index = bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            bookmarks[index].name = name
+            bookmarks[index].time = Date()
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// „Löschen“ im Kontextmenü der Liste: die Annotation `id` geht in den Papierkorb.
+    func deleteAnnotation(_ id: String) async {
+        await delete(id)
+    }
+
+    /// Die Annotationen der Datei für die Liste, in der Reihenfolge der Liste: nach Seite,
+    /// auf einer Seite das Lesezeichen zuerst, dann die Markierungen von oben nach unten.
+    var entries: [AnnotationEntry] {
+        let marks = bookmarks.map { item in
+            (page: item.page, top: -CGFloat.infinity, entry: AnnotationEntry(
+                id: item.id, kind: .bookmark, color: nil, tags: item.tags,
+                author: AnnotationAuthor(own: item.own, name: item.author)))
+        }
+        let items = markups.filter { !$0.id.hasPrefix(MarkupItem.inkDraftPrefix) }.map { item in
+            (page: item.page, top: Self.top(of: item), entry: AnnotationEntry(
+                id: item.id, kind: AnnotationKind(item.type), color: item.color.uppercased(), tags: item.tags,
+                author: AnnotationAuthor(own: item.own, name: item.author)))
+        }
+        // Stabil nach Seite; innerhalb einer Seite stehen die Markierungen schon nach Kante.
+        return (marks + items).enumerated()
+            .sorted { ($0.element.page, $0.element.top, $0.offset) < ($1.element.page, $1.element.top, $1.offset) }
+            .map(\.element.entry)
+    }
+
+    /// Die Liste mit `filter`: ohne Store (noch kein Begleitordner) gibt es keine Annotation.
+    func list(filter: AnnotationFilter) -> AnnotationListResult {
+        let entries = entries
+        guard let store else { return AnnotationListResult(visible: entries.map(\.id)) }
+        return store.filterList(entries, filter: filter, palette: colors.map(\.id))
     }
 
     // MARK: Notiz

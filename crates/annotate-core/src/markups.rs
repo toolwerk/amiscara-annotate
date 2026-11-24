@@ -38,14 +38,22 @@ use crate::documents::DocumentError;
 use crate::library::{FileError, LibraryFiles};
 use crate::session::{Document, Session};
 
+mod bookmarks;
 mod ink;
+mod list;
 mod shapes;
+mod tags;
 mod undo;
 
+pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
+pub use list::{
+    AuthorKey, Facet, Facets, KindGroup, ListFilter, ListItem, ListResult, filter_list,
+};
 use shapes::{Class, class_of};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
+pub use tags::normalize_tag;
 pub use undo::{Applied, UndoStep};
 
 /// Opacity of a highlight; underline and strike-out are drawn opaque.
@@ -332,6 +340,8 @@ pub struct Markup {
     pub ink: Option<Vec<InkStroke>>,
     /// Kind of pencil of an ink annotation, a pen without one in the style.
     pub tool: Option<InkTool>,
+    /// Tags, ordered by the time each was first added.
+    pub tags: Vec<String>,
 }
 
 /// Another version of a note ("Andere Fassung", data concept 6.3).
@@ -630,6 +640,7 @@ impl LibraryMarkups {
             font_size: None,
             ink: None,
             tool: None,
+            tags: annotation.tags.clone().unwrap_or_default(),
         })
     }
 
@@ -749,6 +760,7 @@ impl LibraryMarkups {
             font_size: None,
             ink: None,
             tool: None,
+            tags: Vec::new(),
         };
         Ok(Created {
             markup,

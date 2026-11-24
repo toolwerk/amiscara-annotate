@@ -274,6 +274,35 @@ fn ink_carries_strokes_tools_and_tilt() {
     assert!(moved.contains_key("aa:ink"));
 }
 
+#[test]
+fn a_bookmark_names_its_page_in_a_plain_text_body() {
+    let lines = lines_of(&fixtures().join("valid/put-bookmark.jsonl"));
+    let line = read_line(&lines[0]).expect("put");
+    let annotation: Annotation =
+        serde_json::from_value(Value::Object(line.data.expect("data"))).expect("annotation");
+    annotation.validate().expect("valid");
+    assert_eq!(annotation.style.kind, StyleKind::Bookmark);
+    assert_eq!(annotation.style.color, None);
+    let body = &annotation.body.expect("body")[0];
+    assert_eq!(
+        (
+            body.format.as_deref(),
+            body.purpose.as_deref(),
+            body.value.as_deref()
+        ),
+        (
+            Some("text/plain"),
+            Some("describing"),
+            Some("Formelsammlung")
+        )
+    );
+    // Renaming patches the body and names the version it replaces.
+    let rename = read_line(&lines[1]).expect("patch");
+    assert_eq!(rename.op, Op::Patch);
+    assert!(rename.base.is_some_and(|base| base.len() == 1));
+    assert_eq!(read_line(&lines[2]).expect("add").op, Op::Add);
+}
+
 /// What the reader and the schema say about an invalid line.
 #[derive(Debug, Clone, Copy)]
 enum Schema {

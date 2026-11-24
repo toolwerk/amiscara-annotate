@@ -1,6 +1,7 @@
-// Seitenleiste eines Fensters mit Dokument: Miniaturen aller Seiten und das
-// Inhaltsverzeichnis aus der Gliederung des PDFs; ein Klick springt dorthin
-// (docs/app.md, Abschnitt „Seitenleiste“).
+// Seitenleiste eines Fensters mit Dokument: Miniaturen aller Seiten, das
+// Inhaltsverzeichnis aus der Gliederung des PDFs, die Annotationen und die Lesezeichen;
+// ein Klick springt dorthin (docs/app.md, Abschnitte „Seitenleiste“ und
+// „Annotationsliste und Lesezeichen“).
 import SwiftUI
 
 struct Sidebar: View {
@@ -10,19 +11,56 @@ struct Sidebar: View {
 
     @State private var section: Section = .thumbnails
 
-    enum Section: Hashable {
+    enum Section: Hashable, CaseIterable {
         case thumbnails
         case contents
+        case annotations
+        case bookmarks
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .thumbnails: "Miniaturen"
+            case .contents: "Inhalt"
+            case .annotations: "Annotationen"
+            case .bookmarks: "Lesezeichen"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .thumbnails: "square.grid.2x2"
+            case .contents: "list.bullet.indent"
+            case .annotations: "highlighter"
+            case .bookmarks: "bookmark"
+            }
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Seitenleiste", selection: $section) {
-                Text("Miniaturen").tag(Section.thumbnails)
-                Text("Inhalt").tag(Section.contents)
+            // Vier Reiter als Symbole, der Name als Hilfetext und für die Bedienung ohne Sicht.
+            // Eigene Knöpfe statt eines segmentierten Pickers: dessen Segmente zeigen auf dem
+            // Mac keinen Hilfetext.
+            HStack(spacing: 2) {
+                ForEach(Section.allCases, id: \.self) { item in
+                    let chosen = item == section
+                    Button {
+                        section = item
+                    } label: {
+                        Image(systemName: item.symbol)
+                            .frame(maxWidth: .infinity, minHeight: 22)
+                            .contentShape(Rectangle())
+                            .background(
+                                chosen ? Color.accentColor.opacity(0.2) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(Text(item.title))
+                    .accessibilityLabel(Text(item.title))
+                    .accessibilityAddTraits(chosen ? [.isSelected] : [])
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
@@ -41,6 +79,10 @@ struct Sidebar: View {
                 // Je Dokument neu, damit das Laden für ein neues Dokument wieder startet.
                 OutlinePane(model: model)
                     .id(ObjectIdentifier(document))
+            case .annotations:
+                AnnotationPane(model: model)
+            case .bookmarks:
+                BookmarkPane(model: model)
             }
         }
     }
