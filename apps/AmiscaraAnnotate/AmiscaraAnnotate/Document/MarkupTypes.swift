@@ -459,8 +459,10 @@ struct NewMarkup: Sendable {
 enum MarkupUndoResult: Sendable {
     /// Geschrieben; `redo` nimmt ihn wieder zurück.
     case done(redo: (any MarkupUndoStep)?)
-    /// Ein anderes Gerät hat die Annotation inzwischen geändert oder gelöscht: nichts geschrieben.
-    case outdated
+    /// Die Annotation hat sich inzwischen geändert oder ist gelöscht: nichts geschrieben. `here`,
+    /// wenn das nur auf diesem Gerät geschah (ein anderes Fenster, ein Textfeld, das mit seinem
+    /// Text wuchs), sonst hat ein anderes Gerät sie geändert.
+    case outdated(here: Bool)
 }
 
 /// Eine offene Datei, wie die Markierungen sie kennen; in der App `CoreMarkupDocument`.

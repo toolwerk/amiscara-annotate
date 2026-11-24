@@ -388,6 +388,7 @@ extension WindowView {
                 Label("Bibliothek", systemImage: "books.vertical")
             }
             .help("Bibliothek in einem neuen Tab")
+            .disabled(model?.document == nil)
         }
         ToolbarItem(id: "back", placement: .navigation) {
             Button {

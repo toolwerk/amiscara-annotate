@@ -741,6 +741,9 @@
     },
     "Wiederholen (⇧⌘Z)" : {
 
+    },
+    "Das hat sich inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen." : {
+
     }
   },
   "version" : "1.0"

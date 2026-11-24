@@ -139,6 +139,7 @@ struct PresetMenuItems: View {
             let presets = markups.toolBox.presets
             ForEach(presets) { preset in
                 Button(ToolLabel.of(preset)) { markups.apply(preset) }
+                    .disabled(!markups.canMark)
             }
             if presets.isEmpty {
                 Text("Keine Favoriten")

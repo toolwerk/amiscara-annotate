@@ -94,10 +94,10 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult {
-        guard let step = step as? FakeUndoStep else { return .outdated }
+        guard let step = step as? FakeUndoStep else { return .outdated(here: false) }
         try record("apply \(step.restore.map(\.id))")
         return lock.withLock { () -> MarkupUndoResult in
-            if outdating { return .outdated }
+            if outdating { return .outdated(here: false) }
             let redo = snapshot(step.restore.map(\.id))
             for (id, item) in step.restore {
                 if let index = items.firstIndex(where: { $0.id == id }) {

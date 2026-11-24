@@ -120,6 +120,7 @@ struct ToolPalette: View {
                                 markups.apply(preset)
                                 showsPresets = false
                             }
+                            .disabled(!markups.canMark)
                         }
                     }
                     .padding()

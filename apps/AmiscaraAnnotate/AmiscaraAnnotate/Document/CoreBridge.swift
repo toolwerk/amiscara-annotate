@@ -1185,9 +1185,10 @@ final class CoreMarkupStore: MarkupStore {
     }
 
     func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult {
-        guard let core = (step as? CoreUndoStep)?.step else { return .outdated }
+        guard let core = (step as? CoreUndoStep)?.step else { return .outdated(here: true) }
         let applied = try await run { try $0.applyUndo(step: core) }
-        return applied.outdated ? .outdated : .done(redo: CoreUndoStep.wrap(applied.redo))
+        return applied.outdated
+            ? .outdated(here: applied.changedHere) : .done(redo: CoreUndoStep.wrap(applied.redo))
     }
 
     func setWidth(_ id: String, width: CGFloat) async throws(MarkupFailure) -> (any MarkupUndoStep)? {

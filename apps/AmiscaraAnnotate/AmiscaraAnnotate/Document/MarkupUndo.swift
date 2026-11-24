@@ -16,6 +16,12 @@ final class MarkupUndo {
         String(localized: "Das hat ein anderes Gerät inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen.")
     }
 
+    /// Meldung, wenn es sich nur auf diesem Gerät geändert hat (ein anderes Fenster, ein
+    /// Textfeld, das mit seinem Text wuchs).
+    static var changedHereMessage: String {
+        String(localized: "Das hat sich inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen.")
+    }
+
     /// Was nach einem Schritt geschieht: `changed` nach dem Schreiben (alle Hälften zeigen
     /// neu), `message` bei einem veralteten oder gescheiterten Schritt.
     struct Report {
@@ -102,8 +108,8 @@ final class MarkupUndo {
                     case .done(let step):
                         redo = step
                         report.changed()
-                    case .outdated:
-                        report.message(Self.outdatedMessage)
+                    case .outdated(let here):
+                        report.message(here ? Self.changedHereMessage : Self.outdatedMessage)
                     }
                 } catch {
                     report.message(error.message)

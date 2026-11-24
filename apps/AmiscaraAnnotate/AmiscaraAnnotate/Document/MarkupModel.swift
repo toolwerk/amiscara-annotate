@@ -1536,8 +1536,8 @@ final class MarkupModel {
         }
         // Striche, die der Kern noch schreibt, löscht er unter ihrer Kennung.
         if current.hits.contains(where: { $0.hasPrefix(MarkupItem.inkDraftPrefix) }) { await inkWrites?.value }
-        guard erasing?.serial == current.serial else { return }
-        erasing = nil
+        // Ein Zug, der in der Zeit begann, läuft weiter; dieser löscht trotzdem.
+        if erasing?.serial == current.serial { erasing = nil }
         let ids = current.hits.compactMap { id in
             id.hasPrefix(MarkupItem.inkDraftPrefix) ? writtenInk[id] : id
         }
@@ -1550,8 +1550,11 @@ final class MarkupModel {
             localChanges += 1
             register(step, String(localized: "Radieren"), store: store)
         } catch {
+            // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
+            // Stand des Logs, bis dahin stehen alle wieder da.
             for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }
             message = error.message
+            reload()
         }
     }
 
@@ -1562,8 +1565,10 @@ final class MarkupModel {
 
     // MARK: Favoriten und Pencil
 
-    /// Ein Favorit gewählt: Werkzeug, Farbe und Breite gelten in dieser Hälfte.
+    /// Ein Favorit gewählt: Werkzeug, Farbe und Breite gelten in dieser Hälfte; nur, wo
+    /// Markieren geht.
     func apply(_ preset: ToolPreset) {
+        guard canMark else { return }
         toolBox.color = preset.color
         toolBox.setWeight(preset.weight, for: preset.tool)
         tool = preset.tool.tool
