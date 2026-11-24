@@ -165,9 +165,9 @@ impl LibraryMarkups {
     /// Applies `step`: first checks every revert against the current state, then writes
     /// them in order, a `patch` with the time of now as `modified`, a tag without. If one
     /// revert no longer fits (the annotation is not where the step expects it, a field of a
-    /// `patch` holds another value than after the change, a tag to remove has no addition
-    /// left the step names, or a deleted annotation is purged), nothing is written and the
-    /// result is [`Applied::Outdated`].
+    /// `patch` holds another value than after the change, a tag to remove has no live
+    /// addition the step names or this device wrote after them, or a deleted annotation is
+    /// purged), nothing is written and the result is [`Applied::Outdated`].
     ///
     /// # Errors
     ///

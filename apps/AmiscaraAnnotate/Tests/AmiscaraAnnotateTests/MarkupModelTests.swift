@@ -443,7 +443,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func normalizeTag(_ input: String, known: [String]) -> String? {
         let tag = input.drop { $0 == "#" || $0.isWhitespace }.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty else { return nil }
-        return known.first { $0 == tag } ?? known.first { $0.lowercased() == tag.lowercased() } ?? tag
+        let usable = known.filter { !$0.hasPrefix("#") }
+        return usable.first { $0 == tag } ?? usable.first { $0.lowercased() == tag.lowercased() } ?? tag
     }
 
     /// Wie der Kern, einfach gerechnet: innerhalb eines Filters „oder“, zwischen „und“.
