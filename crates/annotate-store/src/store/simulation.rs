@@ -196,12 +196,21 @@ impl Sim {
             together,
         };
         if together {
-            for device in &mut sim.devices {
-                device.store().expect("create at once");
+            // Every device creates the library and marks offline under its own id: a new
+            // annotation of its own, then its colour (#41).
+            for n in 0..count {
+                let number = u8::try_from(n + 1).expect("device");
+                sim.write(n, 0, number, 0);
+                sim.write(n, 1, number, number);
             }
+            assert_eq!(
+                sim.written.len(),
+                2 * count,
+                "a device could not mark offline"
+            );
             sim.world.settle();
-            // The devices that lost read the id of the library anew; no line is written
-            // before that, so every local state starts with the id that is valid.
+            // The devices that lost read the id of the library anew; their lines stay in
+            // the logs and come into every local state.
             for device in &mut sim.devices {
                 device.store = None;
                 device.store().expect("open after sync");
