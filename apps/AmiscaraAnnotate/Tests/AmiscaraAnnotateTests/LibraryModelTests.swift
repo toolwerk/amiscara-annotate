@@ -739,9 +739,22 @@ final class LibraryModelTests: XCTestCase {
             XCTAssertEqual(error, .notDownloaded)
         }
         await eventually("nachgesehen") { model.markupRevision == revision + 1 }
+
+        // Scheitert es erneut und öffnet ein anderes Dokument den Store, bevor nachgesehen
+        // wird, zeichnet das Nachsehen trotzdem neu: Das erste wartet sonst weiter.
+        do {
+            _ = try await model.markupStore(library: id, create: false)
+            XCTFail("Store trotz ausgelagerter Datei")
+        } catch {
+            XCTAssertEqual(error, .notDownloaded)
+        }
         arrived.value = true
         let opened = try await model.markupStore(library: id, create: false)
         XCTAssertTrue(opened === store)
+        await eventually("neu gezeichnet trotz Store") { model.markupRevision == revision + 2 }
+        XCTAssertEqual(store.refreshCount, 1)
+        await settle()
+        XCTAssertEqual(model.markupRevision, revision + 2, "danach kein weiteres Nachsehen")
     }
 
     /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.

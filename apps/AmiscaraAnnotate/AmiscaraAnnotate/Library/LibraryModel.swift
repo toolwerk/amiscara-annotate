@@ -165,6 +165,10 @@ final class LibraryModel: MarkupLibraries {
     @ObservationIgnored private var ticking: Task<Void, Never>?
     /// Wartendes Nachsehen je Bibliothek.
     @ObservationIgnored private var followUps: [String: Task<Void, Never>] = [:]
+    /// Bibliotheken, deren Store sich nicht öffnen ließ, weil eine Datei noch in iCloud lag,
+    /// mit der Zahl der Versuche in Folge: Das Nachsehen danach zeichnet immer neu, damit
+    /// offene Dokumente es erneut versuchen, und wartet jedes Mal länger.
+    @ObservationIgnored private var openRetries: [String: Int] = [:]
     /// Bibliotheken mit laufendem Abgleich der Markierungen; je Bibliothek läuft höchstens einer.
     @ObservationIgnored private var markupRefreshing: Set<String> = []
     /// Was während eines laufenden Abgleichs gemeldet wurde; genau ein Abgleich holt es nach.
@@ -412,6 +416,9 @@ final class LibraryModel: MarkupLibraries {
         ticking = nil
         for task in followUps.values { task.cancel() }
         followUps = [:]
+        // Bei der Rückkehr liest `refreshAll` ein und zeichnet neu; dann versuchen offene
+        // Dokumente das Öffnen ohnehin erneut.
+        openRetries = [:]
     }
 
     /// Zurück im Vordergrund: Beobachter jeder Bibliothek mit Ordner und Takt starten wieder.
@@ -437,16 +444,21 @@ final class LibraryModel: MarkupLibraries {
         }
     }
 
-    /// Sieht nach `followUp` noch einmal nach, wenn Logs beim Abgleich nicht geladen waren.
-    private func scheduleFollowUp(_ id: String) {
-        guard !suspended, followUps[id] == nil else { return }
-        let delay = followUp
+    /// Sieht nach `delay` (sonst `followUp`) noch einmal nach, wenn Logs beim Abgleich nicht
+    /// geladen waren oder sich der Store deshalb nicht öffnen ließ.
+    private func scheduleFollowUp(_ id: String, after delay: Duration? = nil) {
+        guard !suspended, followUps[id] == nil, entry(id) != nil else { return }
+        let delay = delay ?? followUp
         followUps[id] = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             followUps[id] = nil
             guard !suspended else { return }
-            refreshMarkups(id, always: false, trigger: .followUp)
+            // Nach einem gescheiterten Öffnen immer neu zeichnen, auch wenn ein anderes
+            // Dokument den Store inzwischen geöffnet hat; mit Store ist das Warten vorbei.
+            let retry = openRetries[id] != nil
+            if markupStores[id] != nil { openRetries[id] = nil }
+            refreshMarkups(id, always: retry, trigger: .followUp)
         }
     }
 
@@ -678,6 +690,7 @@ final class LibraryModel: MarkupLibraries {
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
         followUps.removeValue(forKey: id)?.cancel()
         markupRefreshQueued[id] = nil
+        openRetries[id] = nil
         releaseAccess(id)
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
@@ -898,7 +911,13 @@ final class LibraryModel: MarkupLibraries {
         // Lag `library.json` oder das eigene Log nicht auf dem Gerät, ist ihr Laden angestoßen.
         // Das Nachsehen hebt dann die Revision, und offene Dokumente versuchen es erneut, auch
         // wenn das System die Ankunft nicht meldet (#35).
-        if case .failure(.notDownloaded) = result { scheduleFollowUp(id) }
+        // Die Wartezeit verdoppelt sich bis 30 s, damit eine Datei, die offline nicht kommt,
+        // nicht alle 2 s jedes offene Dokument neu laden lässt.
+        if case .failure(.notDownloaded) = result {
+            let tries = openRetries[id, default: 0]
+            openRetries[id] = tries + 1
+            scheduleFollowUp(id, after: min(followUp * (1 << min(tries, 5)), .seconds(30)))
+        }
         guard case .success(let store?) = result else { return }
         guard let url = entry(id)?.url else {
             let path = Self.canonicalPath(root)
