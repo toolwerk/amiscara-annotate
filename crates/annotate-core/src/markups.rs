@@ -84,6 +84,25 @@ impl fmt::Display for MarkupError {
 
 impl std::error::Error for MarkupError {}
 
+impl MarkupError {
+    /// Whether a file of the library is not on the device yet: its download has been
+    /// asked for, and the same call works once it is there.
+    #[must_use]
+    pub const fn is_not_downloaded(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(StoreError::NotDownloaded(_) | StoreError::File(FileError::NotDownloaded))
+                | Self::Document(DocumentError::File(FileError::NotDownloaded))
+        )
+    }
+
+    /// Whether the selection holds no drawn character.
+    #[must_use]
+    pub const fn is_empty_selection(&self) -> bool {
+        matches!(self, Self::Anchor(AnchorError::EmptySelection))
+    }
+}
+
 impl From<StoreError> for MarkupError {
     fn from(err: StoreError) -> Self {
         Self::Store(err)
@@ -298,6 +317,34 @@ pub struct OtherNote {
     pub version: Hlc,
     /// Its text; `None` if the other device removed the note.
     pub text: Option<String>,
+}
+
+impl OtherNote {
+    /// The version as text `<millis>-<counter>-<device>`, for the shell to hand back when
+    /// dropping it ([`parse_version`]).
+    #[must_use]
+    pub fn key(&self) -> String {
+        let Hlc {
+            millis,
+            counter,
+            device,
+        } = self.version;
+        format!("{millis}-{counter}-{device}")
+    }
+}
+
+/// A version written by [`OtherNote::key`]; `None` for any other text.
+#[must_use]
+pub fn parse_version(key: &str) -> Option<Hlc> {
+    let mut parts = key.splitn(3, '-');
+    let millis = parts.next()?.parse().ok()?;
+    let counter = parts.next()?.parse().ok()?;
+    let device = parts.next()?.parse().ok()?;
+    Some(Hlc {
+        millis,
+        counter,
+        device,
+    })
 }
 
 /// What a change did besides writing.

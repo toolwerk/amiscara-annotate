@@ -344,7 +344,18 @@ fn notes_written_in_parallel_offer_the_other_version() -> TestResult {
         .map(|other| other.text.clone())
         .collect();
     assert_eq!(versions, [Some("Vom iPad".to_owned())]);
-    let dropped: Vec<Hlc> = shown[0].other_notes.iter().map(|o| o.version).collect();
+    let dropped: Vec<Hlc> = shown[0]
+        .other_notes
+        .iter()
+        .map(|other| parse_version(&other.key()))
+        .collect::<Option<_>>()
+        .ok_or("version key not read back")?;
+    assert_eq!(dropped[0], shown[0].other_notes[0].version);
+    assert_eq!(parse_version("1-2"), None);
+    assert_eq!(
+        parse_version("x-0-01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"),
+        None
+    );
     first.set_note(id, Some("Vom Mac"), &dropped)?;
     assert!(first.markups(&handle, &document)?[0].other_notes.is_empty());
     second.refresh()?;

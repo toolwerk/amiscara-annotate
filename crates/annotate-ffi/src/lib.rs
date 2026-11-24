@@ -426,6 +426,25 @@ impl AnnotateDocument {
             .collect())
     }
 
+    /// The boundary between two characters of the text of `page` at the point `x`, `y`
+    /// (points of the displayed page), or at the nearest character at most `tolerance`
+    /// points away; `None` without text there. For selecting text.
+    pub fn text_position(
+        &self,
+        page: u32,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Result<Option<u32>, AnnotateError> {
+        Ok(self.inner.text_position(page, x, y, tolerance)?)
+    }
+
+    /// The characters `start..end` of the text of `page` with unified white space, as a
+    /// selection is copied.
+    pub fn selection_text(&self, page: u32, start: u32, end: u32) -> Result<String, AnnotateError> {
+        Ok(self.inner.selection_text(page, start, end)?)
+    }
+
     /// Renders a tile of a page as RGBA pixels.
     pub fn render_tile(&self, request: TileRequest) -> Result<Tile, AnnotateError> {
         Ok(self.inner.render_tile(&request.into())?.into())
@@ -1419,5 +1438,448 @@ impl AnnotateShelf {
 
     pub fn last_opened(&self, library: String) -> Result<HashMap<String, u64>, ShelfError> {
         Ok(self.inner.last_opened(&library)?)
+    }
+}
+
+// Markups on text (`annotate_core::markups`).
+
+/// Error of the markups, mirrors `annotate_core::MarkupError`.
+///
+/// Flat: in Swift every case carries `message`, the text of the core error.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum MarkupError {
+    /// A file of the library is not on the device yet; its download has been asked for.
+    NotDownloaded { detail: String },
+    /// The file cannot get markups yet: a copy not taken over or an ambiguous file.
+    NotMarkable { detail: String },
+    /// No markup outside the trash has this id.
+    UnknownMarkup { detail: String },
+    /// The selection holds no drawn character.
+    EmptySelection { detail: String },
+    /// Any other failure (store, engine, device id, format).
+    Failed { detail: String },
+}
+
+impl From<annotate_core::MarkupError> for MarkupError {
+    fn from(err: annotate_core::MarkupError) -> Self {
+        let detail = err.to_string();
+        if err.is_not_downloaded() {
+            return Self::NotDownloaded { detail };
+        }
+        if err.is_empty_selection() {
+            return Self::EmptySelection { detail };
+        }
+        match err {
+            annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
+            annotate_core::MarkupError::UnknownMarkup => Self::UnknownMarkup { detail },
+            _ => Self::Failed { detail },
+        }
+    }
+}
+
+impl std::fmt::Display for MarkupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDownloaded { detail }
+            | Self::NotMarkable { detail }
+            | Self::UnknownMarkup { detail }
+            | Self::EmptySelection { detail }
+            | Self::Failed { detail } => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for MarkupError {}
+
+fn invalid_id(id: &str) -> MarkupError {
+    MarkupError::UnknownMarkup {
+        detail: format!("{id:?} is no markup id"),
+    }
+}
+
+fn markup_id(id: &str) -> Result<annotate_core::ObjectId, MarkupError> {
+    id.parse().map_err(|_| invalid_id(id))
+}
+
+/// Kind of a markup on text, mirrors `annotate_model::StyleKind` for text markups.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum MarkupKind {
+    Highlight,
+    Underline,
+    Strikeout,
+    Squiggly,
+    /// A kind of a newer version or of another tool, kept as written.
+    Other {
+        name: String,
+    },
+}
+
+impl From<annotate_core::StyleKind> for MarkupKind {
+    fn from(kind: annotate_core::StyleKind) -> Self {
+        use annotate_core::StyleKind as K;
+        match kind {
+            K::Highlight => Self::Highlight,
+            K::Underline => Self::Underline,
+            K::Strikeout => Self::Strikeout,
+            K::Squiggly => Self::Squiggly,
+            other => Self::Other {
+                name: other.as_str().to_owned(),
+            },
+        }
+    }
+}
+
+impl From<MarkupKind> for annotate_core::StyleKind {
+    fn from(kind: MarkupKind) -> Self {
+        match kind {
+            MarkupKind::Highlight => Self::Highlight,
+            MarkupKind::Underline => Self::Underline,
+            MarkupKind::Strikeout => Self::Strikeout,
+            MarkupKind::Squiggly => Self::Squiggly,
+            MarkupKind::Other { name } => Self::parse(&name),
+        }
+    }
+}
+
+/// A color of the library and its meaning, mirrors `annotate_model::ColorMeaning`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ColorMeaning {
+    /// `#RRGGBB`.
+    pub color: String,
+    pub meaning: Option<String>,
+}
+
+impl From<annotate_core::ColorMeaning> for ColorMeaning {
+    fn from(color: annotate_core::ColorMeaning) -> Self {
+        Self {
+            color: color.color,
+            meaning: color.meaning,
+        }
+    }
+}
+
+impl From<ColorMeaning> for annotate_core::ColorMeaning {
+    fn from(color: ColorMeaning) -> Self {
+        Self {
+            color: color.color,
+            meaning: color.meaning,
+            extra: Default::default(),
+        }
+    }
+}
+
+/// A quadrilateral in points of the displayed page: corners top left, top right, bottom
+/// left and bottom right as the page shows them.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct MarkupQuad {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub x3: f32,
+    pub y3: f32,
+    pub x4: f32,
+    pub y4: f32,
+}
+
+impl From<[f32; 8]> for MarkupQuad {
+    fn from([x1, y1, x2, y2, x3, y3, x4, y4]: [f32; 8]) -> Self {
+        Self {
+            x1,
+            y1,
+            x2,
+            y2,
+            x3,
+            y3,
+            x4,
+            y4,
+        }
+    }
+}
+
+/// Another version of a note, mirrors `annotate_core::OtherNote`; `version` is handed back
+/// to drop it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OtherNote {
+    pub version: String,
+    pub text: Option<String>,
+}
+
+/// One markup on text, mirrors `annotate_core::Markup`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Markup {
+    /// Id of the annotation as `urn:uuid:`.
+    pub id: String,
+    pub kind: MarkupKind,
+    /// `#RRGGBB`.
+    pub color: String,
+    pub opacity: f64,
+    /// Page index from 0.
+    pub page: u32,
+    pub quads: Vec<MarkupQuad>,
+    /// Characters of the page text, end exclusive.
+    pub char_start: u32,
+    pub char_end: u32,
+    pub quote: String,
+    /// Note in Markdown.
+    pub note: Option<String>,
+    pub other_notes: Vec<OtherNote>,
+    /// Time of the last change, else of creation, `yyyy-mm-ddThh:mm:ssZ`.
+    pub time: String,
+    pub author: Option<String>,
+    /// Whether this device created it.
+    pub own: bool,
+}
+
+impl From<annotate_core::Markup> for Markup {
+    fn from(markup: annotate_core::Markup) -> Self {
+        Self {
+            id: markup.id.to_string(),
+            kind: markup.kind.into(),
+            color: markup.color,
+            opacity: markup.opacity,
+            page: markup.page,
+            quads: markup.quads.into_iter().map(Into::into).collect(),
+            char_start: markup.chars[0],
+            char_end: markup.chars[1],
+            quote: markup.quote,
+            note: markup.note,
+            other_notes: markup
+                .other_notes
+                .iter()
+                .map(|other| OtherNote {
+                    version: other.key(),
+                    text: other.text.clone(),
+                })
+                .collect(),
+            time: markup.time,
+            author: markup.author,
+            own: markup.own,
+        }
+    }
+}
+
+/// A markup just created, mirrors `annotate_core::Created`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CreatedMarkup {
+    pub markup: Markup,
+    /// The device id changed while writing: exclude `device.json` from backups again.
+    pub device_changed: bool,
+}
+
+/// Which document an open file is, mirrors `annotate_core::DocumentStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DocumentStatus {
+    Document {
+        id: String,
+    },
+    /// No document yet; it becomes one with its first markup.
+    Unknown,
+    /// A copy whose original still lies at its path.
+    Copy {
+        original: String,
+    },
+    /// May be one of several documents.
+    Ambiguous {
+        candidates: Vec<String>,
+    },
+}
+
+impl From<annotate_core::DocumentStatus> for DocumentStatus {
+    fn from(status: annotate_core::DocumentStatus) -> Self {
+        use annotate_core::DocumentStatus as S;
+        match status {
+            S::Document(id) => Self::Document { id: id.to_string() },
+            S::Unknown => Self::Unknown,
+            S::Copy { original } => Self::Copy {
+                original: original.to_string(),
+            },
+            S::Ambiguous { candidates } => Self::Ambiguous {
+                candidates: candidates.iter().map(ToString::to_string).collect(),
+            },
+        }
+    }
+}
+
+/// The id of this device and the clock of the markups, wraps `annotate_core::Annotator`.
+/// One for the app.
+#[derive(uniffi::Object)]
+pub struct AnnotateAnnotator {
+    inner: annotate_core::Annotator,
+}
+
+#[uniffi::export]
+impl AnnotateAnnotator {
+    /// Reads the id of this device from `device.json` in `data_folder` (full path), or
+    /// gives it a new one.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Result<Arc<Self>, MarkupError> {
+        Ok(Arc::new(Self {
+            inner: annotate_core::Annotator::open(Path::new(&data_folder))?,
+        }))
+    }
+
+    /// Full path of `device.json`, to exclude from backups.
+    pub fn device_file(&self) -> String {
+        self.inner.device_file().to_string_lossy().into_owned()
+    }
+
+    /// Opens the markups of the library behind `files`, the local state in `cache_dir`
+    /// (full path, one folder per library). Without companion data `None` unless `create`;
+    /// with `create` the device that creates the companion folder writes `colors`.
+    pub fn open_library(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: String,
+        create: bool,
+        colors: Vec<ColorMeaning>,
+    ) -> Result<Option<Arc<AnnotateLibraryMarkups>>, MarkupError> {
+        let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
+        Ok(self
+            .inner
+            .open_library(
+                Arc::new(ForeignFiles { files }),
+                Path::new(&cache_dir),
+                create,
+                &colors,
+            )?
+            .map(|inner| Arc::new(AnnotateLibraryMarkups { inner })))
+    }
+}
+
+/// An open file as the markups know it, wraps `annotate_core::DocumentHandle`.
+#[derive(uniffi::Object)]
+pub struct AnnotateDocumentHandle {
+    inner: annotate_core::DocumentHandle,
+}
+
+#[uniffi::export]
+impl AnnotateDocumentHandle {
+    /// Which document the file is; after the first markup or taking over a copy a document.
+    pub fn status(&self) -> DocumentStatus {
+        self.inner.status().into()
+    }
+
+    /// SHA-256 of the file as recognized.
+    pub fn sha256(&self) -> String {
+        self.inner.facts().sha256.clone()
+    }
+}
+
+/// The markups of one library, wraps `annotate_core::LibraryMarkups`.
+#[derive(uniffi::Object)]
+pub struct AnnotateLibraryMarkups {
+    inner: annotate_core::LibraryMarkups,
+}
+
+#[uniffi::export]
+impl AnnotateLibraryMarkups {
+    /// Which document the file at `path` (relative to the library) is; reads the file.
+    pub fn identify(
+        &self,
+        session: Arc<AnnotateSession>,
+        path: String,
+    ) -> Result<Arc<AnnotateDocumentHandle>, MarkupError> {
+        Ok(Arc::new(AnnotateDocumentHandle {
+            inner: self.inner.identify(&session.inner, &path)?,
+        }))
+    }
+
+    /// The markups of the file of `handle`, opened as `document`; never writes.
+    pub fn markups(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> Result<Vec<Markup>, MarkupError> {
+        Ok(self
+            .inner
+            .markups(&handle.inner, &document.inner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Marks the characters `start..end` of `page` as `kind` in `color` (`#RRGGBB`).
+    #[allow(clippy::too_many_arguments, reason = "a flat call for Swift")]
+    pub fn create(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        page: u32,
+        start: u32,
+        end: u32,
+        kind: MarkupKind,
+        color: String,
+    ) -> Result<CreatedMarkup, MarkupError> {
+        let created = self.inner.create(
+            &handle.inner,
+            &document.inner,
+            annotate_core::Selection { page, start, end },
+            kind.into(),
+            &color,
+        )?;
+        Ok(CreatedMarkup {
+            markup: created.markup.into(),
+            device_changed: created.written.device_changed,
+        })
+    }
+
+    /// Sets kind and color of the markup `id`; true if the device id changed.
+    pub fn set_style(
+        &self,
+        id: String,
+        kind: MarkupKind,
+        color: String,
+    ) -> Result<bool, MarkupError> {
+        Ok(self
+            .inner
+            .set_style(markup_id(&id)?, kind.into(), &color)?
+            .device_changed)
+    }
+
+    /// Sets the note of the markup `id` (Markdown, empty removes it) and drops the other
+    /// versions `dropped`; true if the device id changed.
+    pub fn set_note(
+        &self,
+        id: String,
+        text: Option<String>,
+        dropped: Vec<String>,
+    ) -> Result<bool, MarkupError> {
+        let dropped = dropped
+            .iter()
+            .map(|key| annotate_core::parse_version(key).ok_or_else(|| invalid_id(key)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self
+            .inner
+            .set_note(markup_id(&id)?, text.as_deref(), &dropped)?
+            .device_changed)
+    }
+
+    /// Moves the markup `id` to the trash; true if the device id changed.
+    pub fn delete(&self, id: String) -> Result<bool, MarkupError> {
+        Ok(self.inner.delete(markup_id(&id)?)?.device_changed)
+    }
+
+    /// The colors of the library with their meanings.
+    pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
+        Ok(self.inner.colors()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Stores the colors of the library for every device; true if the device id changed.
+    pub fn set_colors(&self, colors: Vec<ColorMeaning>) -> Result<bool, MarkupError> {
+        let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
+        Ok(self.inner.set_colors(&colors)?.device_changed)
+    }
+
+    /// Takes the copy of `handle` over as a document of its own; true if the device id
+    /// changed.
+    pub fn adopt_copy(&self, handle: Arc<AnnotateDocumentHandle>) -> Result<bool, MarkupError> {
+        Ok(self.inner.adopt_copy(&handle.inner)?.device_changed)
+    }
+
+    /// Reads what is new in the logs; the number of lines that changed something.
+    pub fn refresh(&self) -> Result<u64, MarkupError> {
+        Ok(u64::try_from(self.inner.refresh()?).unwrap_or(u64::MAX))
     }
 }

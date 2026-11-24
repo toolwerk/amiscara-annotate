@@ -17,6 +17,7 @@ mod testing;
 pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
+pub use annotate_model::{ColorMeaning, ObjectId, StyleKind};
 pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
 pub use documents::{DocumentError, DocumentPresence, document_facts, reconcile};
 pub use index::{
@@ -28,7 +29,7 @@ pub use library::{
 };
 pub use markups::{
     Annotator, Created, DocumentHandle, DocumentStatus, LibraryMarkups, Markup, MarkupError,
-    OtherNote, Selection, Written,
+    OtherNote, Selection, Written, parse_version,
 };
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
