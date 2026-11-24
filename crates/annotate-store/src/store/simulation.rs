@@ -20,7 +20,8 @@
 //!   share a time (device and HLC);
 //! - only broken pieces are in quarantine (`rest`, `damaged`).
 //!
-//! 256 runs in the normal test (`PROPTEST_CASES` sets more), 10 000 in the long one, which
+//! 256 runs in each of the two normal tests, one per way of creating the library
+//! (`PROPTEST_CASES` sets more), 10 000 in the long one, which
 //! `scripts/sync-sim.sh` runs in a release build (`docs/store.md`, "Tests").
 
 use std::collections::BTreeSet;
@@ -505,22 +506,32 @@ fn config(cases: u32) -> ProptestConfig {
 proptest! {
     #![proptest_config(config(ProptestConfig::default().cases))]
 
+    /// The first device creates the library. Without a parameter for that, so every saved
+    /// seed gives exactly the run it was saved for.
     #[test]
     fn devices_reach_the_same_state(
         count in 2..=4_usize,
         skews in vec(0..=MAX_SKEW, 4),
         actions in actions(),
-        // Last, so the saved seeds still give the same devices, clocks and actions.
-        together in any::<bool>(),
     ) {
-        run(count, &skews, &actions, together);
+        run(count, &skews, &actions, false);
+    }
+
+    /// Every device creates the library at once (#157).
+    #[test]
+    fn devices_that_create_the_library_at_once_reach_the_same_state(
+        count in 2..=4_usize,
+        skews in vec(0..=MAX_SKEW, 4),
+        actions in actions(),
+    ) {
+        run(count, &skews, &actions, true);
     }
 }
 
 proptest! {
     #![proptest_config(config(10_000))]
 
-    /// The long run of `scripts/sync-sim.sh`.
+    /// The long run of `scripts/sync-sim.sh`, both ways of creating the library mixed.
     #[test]
     #[ignore = "long run, scripts/sync-sim.sh"]
     fn devices_reach_the_same_state_long(
