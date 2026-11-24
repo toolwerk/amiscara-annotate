@@ -9,6 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use crate::id::ObjectId;
 use crate::ink::Ink;
@@ -457,6 +458,22 @@ pub struct Style {
     pub extra: Map<String, Value>,
 }
 
+/// Namespace of the UUIDv5 that names an annotation taken over from a PDF after its
+/// document and its key in the PDF (data concept, 5.4): every device gives the same
+/// annotation the same id.
+pub const PDF_IMPORT_NAMESPACE: Uuid = Uuid::from_u128(0x9af8_556c_e2b6_4600_ab05_e65d_2a7d_281e);
+
+impl ObjectId {
+    /// Id of the annotation taken over from the annotation with `key` (`aa:pdf.nm`) in a
+    /// file of the document `doc`: UUIDv5 in [`PDF_IMPORT_NAMESPACE`] of
+    /// `<doc uuid in lower case>:<key>`, like the id of an anchor.
+    #[must_use]
+    pub fn of_pdf_annotation(doc: Self, key: &str) -> Self {
+        let name = format!("{}:{key}", doc.as_uuid().hyphenated());
+        Self::from_uuid(Uuid::new_v5(&PDF_IMPORT_NAMESPACE, name.as_bytes()))
+    }
+}
+
 /// Largest line width of a shape in PDF points.
 pub const MAX_LINE_WIDTH: f64 = 100.0;
 
@@ -856,6 +873,26 @@ impl PdfRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn id_of_a_pdf_annotation_follows_document_and_key() {
+        let doc: ObjectId = "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b"
+            .parse()
+            .expect("valid id");
+        let other: ObjectId = "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6c"
+            .parse()
+            .expect("valid id");
+        let id = ObjectId::of_pdf_annotation(doc, "hl-1");
+        assert_eq!(id, ObjectId::of_pdf_annotation(doc, "hl-1"));
+        assert_eq!(id.as_uuid().get_version_num(), 5);
+        assert_ne!(id, ObjectId::of_pdf_annotation(doc, "hl-2"));
+        assert_ne!(id, ObjectId::of_pdf_annotation(other, "hl-1"));
+        let name = "01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b:hl-1";
+        assert_eq!(
+            id.as_uuid(),
+            &Uuid::new_v5(&PDF_IMPORT_NAMESPACE, name.as_bytes())
+        );
+    }
 
     #[test]
     fn time_form() {
