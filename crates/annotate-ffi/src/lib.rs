@@ -638,6 +638,12 @@ pub trait LibraryFiles: Send + Sync {
     /// the disk when the call returns.
     fn append(&self, path: String, data: Vec<u8>) -> Result<(), FileAccessError>;
 
+    /// Creates the file with `data`, and its folders if needed, only if nothing lies at
+    /// `path`, an evicted file (iCloud placeholder) included. `true` if this call created
+    /// it, with the bytes on the disk; `false` if something was there, nothing written. Of
+    /// two calls at the same time exactly one gets `true` (#157).
+    fn create_new(&self, path: String, data: Vec<u8>) -> Result<bool, FileAccessError>;
+
     /// Asks the system to fetch the content of an evicted file.
     fn start_download(&self, path: String) -> Result<(), FileAccessError>;
 }
@@ -696,6 +702,10 @@ impl annotate_core::LibraryFiles for ForeignFiles {
 
     fn append(&self, path: &str, data: &[u8]) -> Result<(), annotate_core::FileError> {
         Ok(self.files.append(path.to_owned(), data.to_vec())?)
+    }
+
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, annotate_core::FileError> {
+        Ok(self.files.create_new(path.to_owned(), data.to_vec())?)
     }
 
     fn start_download(&self, path: &str) -> Result<(), annotate_core::FileError> {

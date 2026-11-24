@@ -112,6 +112,19 @@ impl LibraryFiles for FakeFiles {
         Ok(())
     }
 
+    /// A file in any state counts as there, as in the store.
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        Ok(self.with(|fake| {
+            if fake.files.contains_key(path) {
+                return false;
+            }
+            fake.files
+                .insert(path.to_owned(), (data.to_vec(), FileState::Local));
+            *fake.writes.entry(path.to_owned()).or_default() += 1;
+            true
+        }))
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         let mut fake = self.state.lock().expect("fake lock");
         if fake.download_errors.contains(path) {
