@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
 # XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
-# Testkorpus, Index-Messtest, cargo deny.
+# Testkorpus, Anker-Korpus, Index-Messtest, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -97,6 +97,8 @@ step "test" cargo test --workspace --locked
 # Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
 step "Korpus laden" scripts/fetch-corpus.sh
 step "Korpus" cargo test -p annotate-engine --test corpus --locked -- --ignored
+# Anker auf Korpusseiten gegen feste Werte (tests/corpus/anchors.json, docs/anker.md).
+step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ignored
 # Messtest des Index: 500 erzeugte Dokumente, jede Suche unter 200 ms (docs/index.md).
 step "Index-Messtest" cargo test -p annotate-index --release --test bench --locked -- --ignored
 step "deny" cargo deny --locked check

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use annotate_engine::{
     DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PdfEngine, PdfiumEngine,
-    Rect, RenderWorker, TextChar, Tile, TileRequest, WorkerConfig,
+    Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
 };
 
 use crate::index::{CharRange, IndexError, LibraryIndex};
@@ -174,35 +174,6 @@ fn render_whole(
     Ok((tile, size))
 }
 
-/// Boxes of the lines that `chars` cover, in their order. Characters without a box
-/// (generated ones) are left out. A character joins the box being built if it overlaps it
-/// vertically by at least half the smaller of both heights and the horizontal gap between
-/// them is at most its own height; otherwise it starts a new box.
-pub(crate) fn line_rects(chars: &[TextChar]) -> Vec<Rect> {
-    let mut rects: Vec<Rect> = Vec::new();
-    for bounds in chars.iter().filter_map(|c| c.bounds) {
-        if let Some(line) = rects.last_mut()
-            && same_line(line, &bounds)
-        {
-            line.left = line.left.min(bounds.left);
-            line.top = line.top.min(bounds.top);
-            line.right = line.right.max(bounds.right);
-            line.bottom = line.bottom.max(bounds.bottom);
-        } else {
-            rects.push(bounds);
-        }
-    }
-    rects
-}
-
-/// Whether `next` continues the line `line` (see [`line_rects`]).
-fn same_line(line: &Rect, next: &Rect) -> bool {
-    let overlap = line.bottom.min(next.bottom) - line.top.max(next.top);
-    let smaller = line.height().min(next.height());
-    let gap = (next.left - line.right).max(line.left - next.right);
-    overlap >= 0.5 * smaller && gap <= next.height()
-}
-
 /// Longest edge of a thumbnail in pixels, the largest tile the engine renders.
 const THUMBNAIL_MAX_EDGE: u32 = 4096;
 /// Scale bounds of a thumbnail: a huge page still gets a few pixels, a tiny one is not
@@ -243,7 +214,7 @@ impl Document {
     }
 
     /// Boxes of the characters `start .. start + count` of the text of `page`, one per
-    /// line, in points of the displayed page (see [`line_rects`]). Character indexes are
+    /// line, in points of the displayed page (see [`annotate_anchor::line_rects`]). Character indexes are
     /// those of the page text of the engine, as the index reports them in a hit. The range
     /// is cut at the end of the text; a range beyond it gives no box.
     pub fn text_rects(&self, page: u32, start: u32, count: u32) -> Result<Vec<Rect>, EngineError> {
@@ -253,7 +224,7 @@ impl Document {
         let to = from
             .saturating_add(usize::try_from(count).unwrap_or(usize::MAX))
             .min(len);
-        Ok(line_rects(&text.chars[from..to]))
+        Ok(annotate_anchor::line_rects(&text.chars[from..to]))
     }
 
     /// Renders a tile of a page as RGBA pixels.
@@ -667,53 +638,6 @@ mod tests {
             Err(other) => Err(format!("expected FileNotFound, got {other:?}").into()),
             Ok(_) => Err("missing file rendered".into()),
         }
-    }
-
-    fn char_at(left: f32, top: f32) -> TextChar {
-        TextChar {
-            ch: 'x',
-            bounds: Some(Rect {
-                left,
-                top,
-                right: left + 5.0,
-                bottom: top + 10.0,
-            }),
-            generated: false,
-        }
-    }
-
-    #[test]
-    fn line_rects_join_a_line_and_split_lines() {
-        assert!(line_rects(&[]).is_empty());
-        let space = TextChar {
-            ch: ' ',
-            bounds: None,
-            generated: true,
-        };
-        // One line: the space has no box, the gap of 5 points is below the height.
-        let one = line_rects(&[char_at(10.0, 20.0), space, char_at(20.0, 21.0)]);
-        assert_eq!(
-            one,
-            [Rect {
-                left: 10.0,
-                top: 20.0,
-                right: 25.0,
-                bottom: 31.0
-            }]
-        );
-        // The next line starts left again, below the first.
-        let two = line_rects(&[
-            char_at(10.0, 20.0),
-            char_at(15.0, 20.0),
-            char_at(10.0, 32.0),
-        ]);
-        assert_eq!(two.len(), 2, "{two:?}");
-        assert_eq!((two[1].left, two[1].top), (10.0, 32.0));
-        // Same height, but far apart: two boxes.
-        assert_eq!(
-            line_rects(&[char_at(10.0, 20.0), char_at(100.0, 20.0)]).len(),
-            2
-        );
     }
 
     /// Writes a PDF with text on each of `pages` to a file of its own.

@@ -229,6 +229,16 @@ eigenen Objekten vom Typ `anchor`, je Annotation und Fassung (Schema
  "chars":[1834,1855],"engine":"chromium/8165","source":"created"}
 ```
 
+Die Vierecke sind auf 1/100 Punkt gerundet, `chars` zählt die Zeichen im
+Seitentext der Engine samt der Zeichen, die sie selbst einfügt (Leerzeichen und
+Zeilenumbrüche zwischen Textstücken). Das Zitat in der Annotation
+(`TextQuoteSelector`) entsteht aus demselben Seitentext mit vereinheitlichtem
+Leerraum: Erzeugte Zeichen und Leerraum werden in jeder Folge ein Leerzeichen,
+ein Trennstrich am Zeilenende (bei PDFium U+0002) wird `-`, andere Steuerzeichen
+entfallen. `exact` ist der markierte Text, auf gezeichnete Zeichen gekürzt,
+`prefix` und `suffix` sind die je 32 Zeichen davor und danach, am Seitenrand
+weniger. Die Regeln und das Wiederfinden beschreibt `docs/anker.md`.
+
 Die Kennung eines Ankers wird berechnet, nicht zufällig vergeben: UUIDv5 im
 Namensraum `c6eeeb3a-6048-40b2-87ff-6b940575c3a0` aus
 `<UUID der Annotation, klein>:<sha256>`, für das Beispiel

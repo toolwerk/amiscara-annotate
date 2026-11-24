@@ -26,6 +26,7 @@ pages annots/annotation-stamp.pdf 1
 pages annots/annotation-strikeout.pdf 1
 pages annots/annotation-text-widget.pdf 1
 pages annots/annotation-underline.pdf 1
+pages columns/tracemonkey.pdf 14
 pages f1040.pdf 2
 pages fw9.pdf 6
 pages generated/annots_many.pdf 3
@@ -58,6 +59,7 @@ size annots/annotation-stamp.pdf 0 595.32 841.92
 size annots/annotation-strikeout.pdf 0 595.32 841.92
 size annots/annotation-text-widget.pdf 0 612 792
 size annots/annotation-underline.pdf 0 595.32 841.92
+size columns/tracemonkey.pdf 0 612 792
 size f1040.pdf 0 612 792
 size fw9.pdf 0 611.976 791.968
 size generated/annots_many.pdf 0 595 842
