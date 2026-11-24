@@ -111,7 +111,7 @@ targets:
     # Passwörter im Schlüsselbund, das Einlesen eines Bibliotheksordners, Bookmarks, der
     # Dateibeobachter, das Modell der Bibliothek, die Suche darin und die Titelseiten
     # (Regal, Katalog, Index und Rendern als Attrappen), dazu Markierungen, Auswahl und
-    # Notiz mit einem Store als Attrappe, das Anhängen an Dateien der Bibliothek und der
+    # Notiz mit einem Store als Attrappe, das Anhängen an und Lesen von Dateien der Bibliothek und der
     # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern, dazu
     # Rückgängig mit echtem UndoManager und der Werkzeugkasten mit einer Ablage als Attrappe,
     # dazu die Annotationsliste, Tags und Lesezeichen.
@@ -142,6 +142,7 @@ targets:
       - path: AmiscaraAnnotate/Library/LibrarySearchModel.swift
       - path: AmiscaraAnnotate/Library/ThumbnailCache.swift
       - path: AmiscaraAnnotate/Library/LibraryFileWriter.swift
+      - path: AmiscaraAnnotate/Library/LibraryFileReader.swift
       - path: AmiscaraAnnotate/Library/BackupExclusion.swift
       - path: AmiscaraAnnotate/Document/MarkupTypes.swift
       - path: AmiscaraAnnotate/Document/MarkupModel.swift

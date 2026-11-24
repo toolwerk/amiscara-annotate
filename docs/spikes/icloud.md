@@ -95,6 +95,8 @@ Zwei Arbeitspakete setzen auf diesen Spike auf: M2-08 (#17, Dateibeobachter und 
 
 Stand nach M2-08: #17 hat nur Beobachten und das Laden ausgelagerter PDFs gebaut. Die Swift-Seite des Traits (Punkte 1, 3, 5 und 6) kommt mit der Suche (#127) bzw. dem Abgleich (#35).
 
+Stand nach M4-03: Punkte 3, 5 und 6 sind erledigt. `list_folder` steht im Trait aller Plattformen, der Store listet damit nur noch die Logs auf; die Swift-Hülle liest über `LibraryFileReader` koordiniert und meldet eine ausgelagerte Datei als nicht geladen, statt auf sie zu warten; Größen kommen aus `FolderScanner`, das ohne Größe einen Fehler meldet. Punkt 4 ist als Takt alle 5 Sekunden auf dem iPad eingebaut, ob er nötig ist, zeigt das Log „Abgleich … nach Takt“ auf dem Gerät (`docs/app.md`, „Abgleich“).
+
 ## Was offen bleibt
 
 | Punkt | Woher die Antwort kommt |

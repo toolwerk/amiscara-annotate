@@ -176,6 +176,10 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    func listFolder(folder: String) throws -> [FileEntry] {
+        try list().filter { $0.path.hasPrefix(folder) }
+    }
+
     func readFrom(path: String, offset: UInt64) throws -> Data {
         guardLock.lock()
         defer { guardLock.unlock() }
@@ -425,7 +429,7 @@ do {
 // --- Markierungen: über einen Dateizugriff mit LibraryFileWriter (docs/app.md) ---
 
 /// Bibliothek auf der Platte wie in der App: anhängen mit `LibraryFileWriter`
-/// (Dateikoordination, F_FULLFSYNC), lesen und auflisten direkt.
+/// (Dateikoordination, F_FULLFSYNC), lesen mit `LibraryFileReader`, auflisten direkt.
 final class DiskFiles: LibraryFiles, @unchecked Sendable {
     let root: URL
 
@@ -436,6 +440,11 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
     }
 
     func list() throws -> [FileEntry] {
+        lists += 1
+        return try entries()
+    }
+
+    private func entries() throws -> [FileEntry] {
         guard let walker = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
         else { return [] }
@@ -454,11 +463,23 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
         return entries
     }
 
+    /// Gezählt, damit der Probelauf sieht, dass der Abgleich nur die Logs auflistet.
+    private(set) var lists = 0
+
+    func listFolder(folder: String) throws -> [FileEntry] {
+        try entries().filter { $0.path.hasPrefix(folder) }
+    }
+
     func readFrom(path: String, offset: UInt64) throws -> Data {
-        guard let handle = try? FileHandle(forReadingFrom: url(path)) else { throw FileAccessError.NotFound }
-        defer { try? handle.close() }
-        try handle.seek(toOffset: offset)
-        return try handle.readToEnd() ?? Data()
+        do throws(LibraryReadError) {
+            return try LibraryFileReader.read(url: url(path), from: offset)
+        } catch {
+            switch error {
+            case .notFound: throw FileAccessError.NotFound
+            case .notDownloaded: throw FileAccessError.NotDownloaded
+            case .failed(let detail): throw FileAccessError.Io(detail: detail)
+            }
+        }
     }
 
     func append(path: String, data: Data) throws {
@@ -520,6 +541,12 @@ do {
     guard case .document = handle.status() else { fail("kein Dokument nach der ersten Markierung") }
     let shown = try library.markups(handle: handle, document: document)
     guard shown.count == 50 else { fail("\(shown.count) Markierungen statt 50") }
+    // Abgleich: nichts Neues, nichts ausgelagert, und nur der Ordner der Logs wird
+    // aufgelistet, nie die ganze Bibliothek (#35).
+    let listsBefore = files.lists
+    let refreshed = try library.refresh()
+    guard refreshed == MarkupRefresh(changed: 0, evicted: 0, waiting: 0) else { fail("Abgleich \(refreshed)") }
+    guard files.lists == listsBefore else { fail("Abgleich listet die ganze Bibliothek auf") }
     let first = shown[0]
     _ = try library.setNote(id: first.id, text: "Gilt **nur** hier", dropped: [])
     guard try library.markups(handle: handle, document: document).first(where: { $0.id == first.id })?.note

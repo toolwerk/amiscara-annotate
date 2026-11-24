@@ -86,15 +86,54 @@ struct SimpleCatalog: LibraryCatalog {
 /// Beobachter, der nichts beobachtet; der Test löst den Rückruf selbst aus.
 final class FakeWatcher: FolderWatching, @unchecked Sendable {
     let url: URL
-    let onChange: @Sendable () -> Void
+    private let report: @Sendable (FolderChange) -> Void
     private(set) var stopped = false
 
-    init(url: URL, onChange: @escaping @Sendable () -> Void) {
+    init(url: URL, onChange: @escaping @Sendable (FolderChange) -> Void) {
         self.url = url
-        self.onChange = onChange
+        report = onChange
+    }
+
+    /// Meldet eine Änderung, ohne `companionOnly` in der ganzen Bibliothek.
+    func onChange(companionOnly: Bool = false) {
+        report(FolderChange(companionOnly: companionOnly))
     }
 
     func stop() { stopped = true }
+}
+
+/// Ein Schalter, den Test und Attrappe aus verschiedenen Threads lesen.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = false
+
+    var value: Bool {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}
+
+/// Katalog wie `SimpleCatalog`, der mitzählt, wie oft PDFs eingelesen wurden.
+final class CountingCatalog: LibraryCatalog, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let inner = SimpleCatalog()
+
+    var scans: Int { lock.withLock { count } }
+
+    func documents(_ files: [ScannedFile]) -> [LibraryDocument] {
+        lock.withLock { count += 1 }
+        return inner.documents(files)
+    }
+
+    func folders(_ documents: [LibraryDocument]) -> [LibraryFolder] { inner.folders(documents) }
+
+    func sort(
+        _ documents: [LibraryDocument], by key: LibrarySortKey, ascending: Bool,
+        lastOpened: [String: UInt64]
+    ) -> [LibraryDocument] {
+        inner.sort(documents, by: key, ascending: ascending, lastOpened: lastOpened)
+    }
 }
 
 /// Laden aus iCloud ohne iCloud: lokal ist, was der Test als lokal setzt.
@@ -553,6 +592,173 @@ final class LibraryModelTests: XCTestCase {
         await eventually(within: 4, "Warten endet") { model.pending.isEmpty }
         XCTAssertEqual(model.message, String(localized: "Die Datei lässt sich nicht laden: \("voll")"))
         XCTAssertEqual(model.items(for: .library(id)).first?.document.availability, .notDownloaded)
+    }
+
+    // MARK: Live-Aktualisierung (#35)
+
+    /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
+    private func liveModel(
+        tick: Duration? = nil, followUp: Duration = .milliseconds(50)
+    ) async throws -> (LibraryModel, String, CountingCatalog, FakeMarkupStore) {
+        try put("a.pdf")
+        let catalog = CountingCatalog()
+        let store = FakeMarkupStore()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: catalog, defaults: defaults,
+            watch: { [weak self] url, onChange in
+                let watcher = FakeWatcher(url: url, onChange: onChange)
+                self?.watchers.append(watcher)
+                return watcher
+            },
+            downloads: downloads, openMarkups: { _, _, _ in store }, tick: tick, followUp: followUp)
+        let id = try await addedLibrary(model)
+        _ = try await model.markupStore(library: id, create: false)
+        XCTAssertEqual(catalog.scans, 1)
+        return (model, id, catalog, store)
+    }
+
+    /// Kurz warten, damit etwas, das nicht kommen soll, Gelegenheit dazu hatte.
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// Eine Meldung nur im Begleitordner liest die Markierungen, nicht die PDFs; offene
+    /// Dokumente zeichnen nur neu, wenn sich etwas geändert hat. Eine andere Meldung liest
+    /// die PDFs und zeichnet immer neu.
+    func testCompanionChangeReadsOnlyTheMarkups() async throws {
+        let (model, _, catalog, store) = try await liveModel()
+        let watcher = try XCTUnwrap(watchers.last)
+        let revision = model.markupRevision
+
+        watcher.onChange(companionOnly: true)
+        await eventually("Abgleich ohne Änderung") { store.refreshCount == 1 }
+        await settle()
+        XCTAssertEqual(model.markupRevision, revision, "nichts geändert, nichts neu zu zeichnen")
+        XCTAssertEqual(catalog.scans, 1, "keine PDFs eingelesen")
+
+        store.queueRefresh(MarkupRefreshResult(changed: 2, evicted: 0))
+        watcher.onChange(companionOnly: true)
+        await eventually("neu gezeichnet") { model.markupRevision == revision + 1 }
+        XCTAssertEqual(catalog.scans, 1)
+
+        watcher.onChange(companionOnly: false)
+        await eventually("eingelesen") { catalog.scans == 2 && model.markupRevision == revision + 2 }
+        XCTAssertEqual(store.refreshCount, 3)
+    }
+
+    /// Meldungen während eines laufenden Abgleichs holt genau einer nach.
+    func testChangesDuringARefreshFollowOnce() async throws {
+        let (model, _, _, store) = try await liveModel()
+        let watcher = try XCTUnwrap(watchers.last)
+        store.pauseRefresh(.milliseconds(150))
+        for _ in 0..<4 { watcher.onChange(companionOnly: true) }
+        await eventually("nachgeholt") { store.refreshCount == 2 }
+        await settle()
+        XCTAssertEqual(store.refreshCount, 2)
+        withExtendedLifetime(model) {}
+    }
+
+    /// Waren Logs nicht geladen, sieht die App kurz danach noch einmal nach, bis alle da sind.
+    func testEvictedLogsAreLookedAtAgain() async throws {
+        let (model, _, _, store) = try await liveModel()
+        let revision = model.markupRevision
+        store.queueRefresh(
+            MarkupRefreshResult(changed: 0, evicted: 1), MarkupRefreshResult(changed: 1, evicted: 0))
+        try XCTUnwrap(watchers.last).onChange(companionOnly: true)
+        await eventually("nachgesehen") { store.refreshCount == 2 && model.markupRevision == revision + 1 }
+        await settle()
+        XCTAssertEqual(store.refreshCount, 2, "alles da, kein weiteres Nachsehen")
+    }
+
+    /// Der Takt liest die Logs ohne Meldung; ausgesetzt ruht er samt Nachsehen und
+    /// Beobachtern, danach läuft er wieder.
+    func testTickAndSuspension() async throws {
+        let (model, _, catalog, store) = try await liveModel(tick: .milliseconds(40), followUp: .milliseconds(40))
+        let revision = model.markupRevision
+        await eventually("Takt") { store.refreshCount >= 2 }
+        XCTAssertEqual(model.markupRevision, revision, "Takt ohne Änderung zeichnet nicht neu")
+        XCTAssertEqual(catalog.scans, 1)
+
+        store.queueRefresh(MarkupRefreshResult(changed: 0, evicted: 1))
+        model.suspend()
+        XCTAssertTrue(try XCTUnwrap(watchers.last).stopped)
+        await settle()
+        let paused = store.refreshCount
+        await settle()
+        XCTAssertEqual(store.refreshCount, paused, "ausgesetzt: kein Takt und kein Nachsehen")
+
+        let before = watchers.count
+        model.resume()
+        XCTAssertEqual(watchers.count, before + 1, "neuer Beobachter")
+        await eventually("Takt nach der Rückkehr") { store.refreshCount >= paused + 2 }
+    }
+
+    /// Ohne Store gibt es nichts abzugleichen; eine Meldung im Begleitordner zeichnet neu,
+    /// denn vielleicht gibt es jetzt einen Begleitordner.
+    func testCompanionChangeWithoutStoreRedraws() async throws {
+        try put("a.pdf")
+        let catalog = CountingCatalog()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: catalog, defaults: defaults,
+            watch: { [weak self] url, onChange in
+                let watcher = FakeWatcher(url: url, onChange: onChange)
+                self?.watchers.append(watcher)
+                return watcher
+            },
+            downloads: downloads, tick: nil)
+        let id = try await addedLibrary(model)
+        let revision = model.markupRevision
+        try XCTUnwrap(watchers.last).onChange(companionOnly: true)
+        await eventually("neu gezeichnet") { model.markupRevision == revision + 1 }
+        XCTAssertEqual(catalog.scans, 1)
+        XCTAssertEqual(model.entry(id)?.status, .ready)
+    }
+
+    /// Lässt sich der Store nicht öffnen, weil eine Datei noch in iCloud liegt, hebt das
+    /// Nachsehen die Revision, damit offene Dokumente es erneut versuchen, auch wenn das
+    /// System die Ankunft nicht meldet.
+    func testStoreWaitingForADownloadIsTriedAgain() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        let arrived = Flag()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads,
+            openMarkups: { _, _, _ throws(MarkupFailure) in
+                guard arrived.value else { throw .notDownloaded }
+                return store
+            },
+            tick: nil, followUp: .milliseconds(50))
+        let id = try await addedLibrary(model)
+        let revision = model.markupRevision
+        // Zwei Dokumente warten auf dasselbe Öffnen: Es zählt als ein Fehlschlag.
+        let other = Task { try await model.markupStore(library: id, create: false) }
+        do {
+            _ = try await model.markupStore(library: id, create: false)
+            XCTFail("Store trotz ausgelagerter Datei")
+        } catch {
+            XCTAssertEqual(error, .notDownloaded)
+        }
+        _ = try? await other.value
+        XCTAssertEqual(model.openRetries[id], 1)
+        await eventually("nachgesehen") { model.markupRevision == revision + 1 }
+
+        // Scheitert es erneut und öffnet ein anderes Dokument den Store, bevor nachgesehen
+        // wird, zeichnet das Nachsehen trotzdem neu: Das erste wartet sonst weiter.
+        do {
+            _ = try await model.markupStore(library: id, create: false)
+            XCTFail("Store trotz ausgelagerter Datei")
+        } catch {
+            XCTAssertEqual(error, .notDownloaded)
+        }
+        arrived.value = true
+        let opened = try await model.markupStore(library: id, create: false)
+        XCTAssertTrue(opened === store)
+        await eventually("neu gezeichnet trotz Store") { model.markupRevision == revision + 2 }
+        XCTAssertEqual(store.refreshCount, 1)
+        await settle()
+        XCTAssertEqual(model.markupRevision, revision + 2, "danach kein weiteres Nachsehen")
     }
 
     /// Ohne Regal meldet das Modell den Grund und hat keine Bibliotheken.

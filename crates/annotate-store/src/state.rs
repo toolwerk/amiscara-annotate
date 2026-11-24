@@ -28,7 +28,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::documents::{normalize_path, sha256_hex};
-use crate::files::{FileError, FileState, LibraryFiles};
+use crate::files::{FileError, FileState, LOG_FOLDER, LibraryFiles};
 use crate::log::{Appended, LogKind, MAX_AHEAD_MS, StoreError, log_file};
 
 /// Name of the local state in its cache folder.
@@ -1235,7 +1235,9 @@ impl LocalState {
     ) -> Result<VecDeque<String>, StoreError> {
         let mut queue = VecDeque::new();
         let mut present = HashSet::new();
-        for entry in files.list()? {
+        // Only the folder of the logs: a library with many PDFs is not walked on every
+        // change (#35).
+        for entry in files.list_folder(LOG_FOLDER)? {
             if log_file(&entry.path).is_none() {
                 continue;
             }

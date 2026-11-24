@@ -196,7 +196,7 @@ fn only_the_creating_device_writes_the_colors() -> TestResult {
     changed[2].meaning = Some("Prüfung".into());
     second.set_colors(&changed)?;
     assert_eq!(second.colors()?, changed);
-    assert!(first.refresh()? > 0);
+    assert!(first.refresh()?.changed > 0);
     assert_eq!(first.colors()?, changed);
     assert!(matches!(
         first.set_colors(&[]),
@@ -2373,6 +2373,38 @@ fn an_annotation_too_large_for_the_log_stays_in_the_pdf() -> TestResult {
     assert_eq!(
         counts(&markups.import_pdf(&handle, &reopened)?),
         (0, 1, 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn refresh_counts_changes_and_logs_that_wait() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(first.refresh()?, MarkupsRefreshed::default());
+
+    let handle = second.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    second.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let refreshed = first.refresh()?;
+    assert!(refreshed.changed > 0);
+    assert_eq!((refreshed.evicted, refreshed.waiting), (0, 0));
+    // Nothing new: an open document need not draw again (#35).
+    assert_eq!(first.refresh()?.changed, 0);
+
+    // A line of a third device that is still in transfer, without its line end.
+    let folder = fixture
+        .root
+        .join("Amiscara Annotate/log/01937b00-0000-7000-8000-0000000000aa");
+    fs::create_dir_all(&folder)?;
+    fs::write(folder.join("2026-11.jsonl"), "{\"v\":1,\"seq\":1")?;
+    let refreshed = first.refresh()?;
+    assert_eq!(
+        (refreshed.changed, refreshed.evicted, refreshed.waiting),
+        (0, 0, 1)
     );
     Ok(())
 }

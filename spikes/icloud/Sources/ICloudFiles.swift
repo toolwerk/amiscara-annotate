@@ -76,6 +76,11 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         return entries
     }
 
+    /// Nur die Dateien unter `folder`; hier einfach aus der ganzen Liste gefiltert.
+    func listFolder(folder: String) throws -> [FileEntry] {
+        try list().filter { $0.path.hasPrefix(folder) }
+    }
+
     /// Läuft den Ordner rekursiv ab und meldet je Datei Pfad, Größe und Zustand.
     ///
     /// Versteckte Namen bleiben außen vor, nur die `.icloud`-Platzhalter zählen: iOS und

@@ -60,6 +60,25 @@ struct CatalogItem: Identifiable, Hashable {
     var modifiedMs: UInt64 { document.modifiedMs }
 }
 
+/// Was einen Abgleich der Markierungen ausgelöst hat, für das Log (#35).
+enum MarkupRefreshTrigger: String, Sendable {
+    /// Der Beobachter hat eine Änderung im Begleitordner gemeldet.
+    case report = "Meldung"
+    /// Der Takt im Vordergrund (iPad).
+    case tick = "Takt"
+    /// Nachsehen nach Logs, die noch nicht geladen waren.
+    case followUp = "Nachsehen"
+    /// Die Bibliothek wurde eingelesen.
+    case scan = "Einlesen"
+}
+
+/// Ein Abgleich, der wartet, bis der laufende fertig ist.
+struct MarkupRefreshRequest {
+    var always: Bool
+    var trigger: MarkupRefreshTrigger
+    var since: ContinuousClock.Instant
+}
+
 @MainActor
 @Observable
 final class LibraryModel: MarkupLibraries {
@@ -120,7 +139,7 @@ final class LibraryModel: MarkupLibraries {
     @ObservationIgnored private var scanning: Set<String> = []
     /// Bibliotheken, die nach dem laufenden Einlesen noch einmal dran sind.
     @ObservationIgnored private var rescanQueued: Set<String> = []
-    @ObservationIgnored private let watch: (URL, @escaping @Sendable () -> Void) -> any FolderWatching
+    @ObservationIgnored private let watch: (URL, @escaping @Sendable (FolderChange) -> Void) -> any FolderWatching
     @ObservationIgnored private let downloads: any DownloadControl
     /// Laufender Beobachter je Bibliothek mit Ordner.
     @ObservationIgnored private var watchers: [String: any FolderWatching] = [:]
@@ -135,8 +154,25 @@ final class LibraryModel: MarkupLibraries {
     /// Volltextindex je Bibliothek, geöffnet beim ersten Auflösen; ein zweiter würde im Kern
     /// scheitern, weil ein Index nur einen Schreiber hat.
     @ObservationIgnored private var indexes: [String: any LibrarySearchIndex] = [:]
-    /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung.
-    @ObservationIgnored private var watchingSuspended = false
+    /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung,
+    /// und weder Takt noch Nachsehen lesen.
+    @ObservationIgnored private var suspended = false
+    /// Abstand des Takts, der im Vordergrund die Logs liest, auch wenn kein Beobachter etwas
+    /// meldet; nil ohne Takt (#35).
+    @ObservationIgnored private let tick: Duration?
+    /// Nach so langer Zeit sieht die App noch einmal nach, wenn Logs noch nicht geladen waren.
+    @ObservationIgnored private let followUp: Duration
+    @ObservationIgnored private var ticking: Task<Void, Never>?
+    /// Wartendes Nachsehen je Bibliothek.
+    @ObservationIgnored private var followUps: [String: Task<Void, Never>] = [:]
+    /// Bibliotheken, deren Store sich nicht öffnen ließ, weil eine Datei noch in iCloud lag,
+    /// mit der Zahl der Versuche in Folge: Das Nachsehen danach zeichnet immer neu, damit
+    /// offene Dokumente es erneut versuchen, und wartet jedes Mal länger.
+    @ObservationIgnored private(set) var openRetries: [String: Int] = [:]
+    /// Bibliotheken mit laufendem Abgleich der Markierungen; je Bibliothek läuft höchstens einer.
+    @ObservationIgnored private var markupRefreshing: Set<String> = []
+    /// Was während eines laufenden Abgleichs gemeldet wurde; genau ein Abgleich holt es nach.
+    @ObservationIgnored private var markupRefreshQueued: [String: MarkupRefreshRequest] = [:]
     /// Öffnet die Markierungen einer Bibliothek (Kennung, Ordner, Begleitordner anlegen);
     /// nil ohne Begleitordner. Läuft außerhalb des Main Actors.
     @ObservationIgnored private let openMarkups:
@@ -149,26 +185,41 @@ final class LibraryModel: MarkupLibraries {
     /// Laufendes Öffnen je Bibliothek; ein zweites wartet darauf.
     @ObservationIgnored private var markupOpening:
         [String: (task: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>, root: URL)] = [:]
-    /// Steigt nach jedem Einlesen einer Bibliothek; offene Dokumente zeigen danach ihre
-    /// Markierungen neu, auch die anderer Geräte.
+    /// Steigt nach jedem Einlesen einer Bibliothek und wenn ein Abgleich Änderungen anderer
+    /// Geräte gelesen hat; offene Dokumente zeigen danach ihre Markierungen neu.
     private(set) var markupRevision = 0
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
+    /// Takt der Logs ab Werk: auf dem iPad alle 5 s, falls das System Änderungen aus iCloud
+    /// nicht meldet; auf dem Mac meldet FSEvents jede Änderung, dort ohne Takt.
+    static var defaultTick: Duration? {
+        #if os(iOS)
+        .seconds(5)
+        #else
+        nil
+        #endif
+    }
+
     /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt. `watch`
     /// beobachtet einen Ordner, `downloads` lädt ausgelagerte Dateien, `openIndex` öffnet den
-    /// Volltextindex einer Bibliothek (ohne gibt es keine Suche).
+    /// Volltextindex einer Bibliothek (ohne gibt es keine Suche). `tick` ist der Takt, in dem
+    /// die Logs im Vordergrund gelesen werden (nil ohne), `followUp` die Wartezeit, bis nach
+    /// noch nicht geladenen Logs gesehen wird.
     init(
         shelf: Result<any ShelfStore, ShelfFailure>, catalog: any LibraryCatalog,
         defaults: UserDefaults = .standard,
-        watch: @escaping (URL, @escaping @Sendable () -> Void) -> any FolderWatching = {
+        watch: @escaping (URL, @escaping @Sendable (FolderChange) -> Void) -> any FolderWatching = {
             FolderWatcher(url: $0, onChange: $1)
         },
         downloads: any DownloadControl = SystemDownloads(),
         openMarkups: @escaping @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)? = {
             _, _, _ in nil
         },
-        openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil }
+        openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil },
+        tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2)
     ) {
+        self.tick = tick
+        self.followUp = followUp
         self.openIndex = openIndex
         self.openMarkups = openMarkups
         self.defaults = defaults
@@ -187,10 +238,14 @@ final class LibraryModel: MarkupLibraries {
             shelfError = error.message
         }
         observeLifecycle()
+        startTicking()
     }
 
     /// Nur iPad: Im Hintergrund ruht jeder Beobachter, denn ein Presenter einer angehaltenen
-    /// App kann die Dateikoordination anderer Programme aufhalten.
+    /// App kann die Dateikoordination anderer Programme aufhalten; Takt und Nachsehen ruhen
+    /// mit. Eine Aufgabe im Hintergrund braucht es nicht: Jede Zeile steht auf der Platte,
+    /// bevor das Schreiben zurückkommt (Datenkonzept 6.7). Bei der Rückkehr liest
+    /// `refreshAll` alles neu ein.
     private func observeLifecycle() {
         #if os(iOS)
         let center = NotificationCenter.default
@@ -198,12 +253,12 @@ final class LibraryModel: MarkupLibraries {
             center.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stopWatching() }
+                MainActor.assumeIsolated { self?.suspend() }
             },
             center.addObserver(
                 forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.resumeWatching() }
+                MainActor.assumeIsolated { self?.resume() }
             },
         ]
         #endif
@@ -328,34 +383,82 @@ final class LibraryModel: MarkupLibraries {
 
     private func startWatching(_ id: String, url: URL) {
         watchers.removeValue(forKey: id)?.stop()
-        guard !watchingSuspended else { return }
-        watchers[id] = watch(url) { [weak self] in
-            Task { @MainActor in self?.folderChanged(id) }
+        guard !suspended else { return }
+        watchers[id] = watch(url) { [weak self] change in
+            // Ab hier zählt die Dauer bis zum Neuzeichnen, im Log des Abgleichs.
+            let since = ContinuousClock.now
+            Task { @MainActor in self?.folderChanged(id, change, since: since) }
         }
     }
 
-    /// Meldung des Beobachters: neu einlesen. Ist der Ordner selbst weg (umbenannt oder
-    /// verschoben), wird das Bookmark neu aufgelöst, das ihm folgt, samt neuem Beobachter.
-    private func folderChanged(_ id: String) {
+    /// Meldung des Beobachters. Nur im Begleitordner: die Markierungen neu lesen, die PDFs
+    /// nicht (#35). Sonst neu einlesen; ist der Ordner selbst weg (umbenannt oder verschoben),
+    /// wird das Bookmark neu aufgelöst, das ihm folgt, samt neuem Beobachter.
+    private func folderChanged(_ id: String, _ change: FolderChange, since: ContinuousClock.Instant) {
         guard let url = entry(id)?.url else { return refresh(id) }
         if (try? url.checkResourceIsReachable()) == true {
-            refresh(id)
+            if change.companionOnly, entry(id)?.status == .ready {
+                refreshMarkups(id, always: false, trigger: .report, since: since)
+            } else {
+                refresh(id)
+            }
         } else {
             resolve(id)
         }
     }
 
-    private func stopWatching() {
-        watchingSuspended = true
+    /// Im Hintergrund: Beobachter, Takt und Nachsehen ruhen.
+    func suspend() {
+        suspended = true
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
+        ticking?.cancel()
+        ticking = nil
+        for task in followUps.values { task.cancel() }
+        followUps = [:]
+        // Bei der Rückkehr liest `refreshAll` ein und zeichnet neu; dann versuchen offene
+        // Dokumente das Öffnen ohnehin erneut.
+        openRetries = [:]
     }
 
-    /// Startet die Beobachter jeder Bibliothek mit Ordner wieder.
-    private func resumeWatching() {
-        watchingSuspended = false
+    /// Zurück im Vordergrund: Beobachter jeder Bibliothek mit Ordner und Takt starten wieder.
+    func resume() {
+        suspended = false
         for entry in libraries {
             if let url = entry.url, watchers[entry.id] == nil { startWatching(entry.id, url: url) }
+        }
+        startTicking()
+    }
+
+    /// Liest im Takt die Logs jeder Bibliothek mit Markierungen, solange nicht ausgesetzt.
+    private func startTicking() {
+        guard let tick, ticking == nil, !suspended else { return }
+        ticking = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: tick)
+                guard !Task.isCancelled, let self else { return }
+                for id in markupStores.keys where entry(id)?.status == .ready {
+                    refreshMarkups(id, always: false, trigger: .tick)
+                }
+            }
+        }
+    }
+
+    /// Sieht nach `delay` (sonst `followUp`) noch einmal nach, wenn Logs beim Abgleich nicht
+    /// geladen waren oder sich der Store deshalb nicht öffnen ließ.
+    private func scheduleFollowUp(_ id: String, after delay: Duration? = nil) {
+        guard !suspended, followUps[id] == nil, entry(id) != nil else { return }
+        let delay = delay ?? followUp
+        followUps[id] = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            followUps[id] = nil
+            guard !suspended else { return }
+            // Nach einem gescheiterten Öffnen immer neu zeichnen, auch wenn ein anderes
+            // Dokument den Store inzwischen geöffnet hat; mit Store ist das Warten vorbei.
+            let retry = openRetries[id] != nil
+            if markupStores[id] != nil { openRetries[id] = nil }
+            refreshMarkups(id, always: retry, trigger: .followUp)
         }
     }
 
@@ -375,6 +478,7 @@ final class LibraryModel: MarkupLibraries {
         guard let url = entry(id)?.url, let generation = scans[id] else { return }
         scanning.insert(id)
         let catalog = catalog
+        let started = ContinuousClock.now
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 () -> Result<([LibraryDocument], [LibraryFolder]), FolderScanError> in
@@ -397,7 +501,7 @@ final class LibraryModel: MarkupLibraries {
                 libraries[index].folders = folders
                 libraries[index].status = .ready
                 indexes[id]?.update(documents)
-                refreshMarkups(id)
+                refreshMarkups(id, always: true, trigger: .scan, since: started)
                 // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
                 // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
@@ -584,6 +688,9 @@ final class LibraryModel: MarkupLibraries {
         // Auch eine nicht erreichbare Bibliothek gibt ihren Store an ihren gemerkten Ordner.
         let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
+        followUps.removeValue(forKey: id)?.cancel()
+        markupRefreshQueued[id] = nil
+        openRetries[id] = nil
         releaseAccess(id)
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
@@ -629,15 +736,50 @@ final class LibraryModel: MarkupLibraries {
         markupRevision += 1
     }
 
-    private func refreshMarkups(_ id: String) {
+    /// Liest neue Zeilen aller Geräte. Offene Dokumente zeichnen neu, wenn sich etwas
+    /// geändert hat, nach einem Einlesen (`always`) immer, ohne Store auch immer (dann gibt
+    /// es vielleicht jetzt einen Begleitordner). Je Bibliothek läuft ein Abgleich; was
+    /// währenddessen kommt, holt genau einer nach. Waren Logs nicht geladen, sieht die App
+    /// nach `followUp` noch einmal nach. Das Log nennt Auslöser und Dauer ab dem Auslöser.
+    private func refreshMarkups(
+        _ id: String, always: Bool, trigger: MarkupRefreshTrigger, since: ContinuousClock.Instant = .now
+    ) {
         guard let store = markupStores[id] else {
             markupRevision += 1
             return
         }
-        Task {
-            await store.refresh()
-            markupRevision += 1
+        if markupRefreshing.contains(id) {
+            // Ein Takt wartet nur, solange nichts anderes kommt: Das Log soll „Meldung“ nennen,
+            // wenn das System gemeldet hat, sonst führte es bei der Prüfung in die Irre.
+            markupRefreshQueued[id] = markupRefreshQueued[id].map {
+                $0.trigger == .tick && trigger != .tick
+                    ? MarkupRefreshRequest(always: $0.always || always, trigger: trigger, since: since)
+                    : MarkupRefreshRequest(always: $0.always || always, trigger: $0.trigger, since: $0.since)
+            } ?? MarkupRefreshRequest(always: always, trigger: trigger, since: since)
+            return
         }
+        markupRefreshing.insert(id)
+        Task {
+            let result = await store.refresh()
+            markupRefreshing.remove(id)
+            if always || (result?.changed ?? 0) > 0 { markupRevision += 1 }
+            if let result {
+                let ms = Self.milliseconds(ContinuousClock.now - since)
+                // Der Takt läuft auf dem iPad alle 5 s; er steht nur im Log, wenn er etwas fand.
+                if result.changed > 0 || trigger != .tick {
+                    Self.log.info(
+                        "Abgleich \(id, privacy: .public): \(result.changed) Änderungen, \(ms) ms nach \(trigger.rawValue, privacy: .public)")
+                }
+                if result.evicted > 0 { scheduleFollowUp(id) }
+            }
+            if let next = markupRefreshQueued.removeValue(forKey: id) {
+                refreshMarkups(id, always: next.always, trigger: next.trigger, since: next.since)
+            }
+        }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int64 {
+        duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
     }
 
     // MARK: Favoriten und Zuletzt
@@ -757,9 +899,22 @@ final class LibraryModel: MarkupLibraries {
         markupOpening[id] = (task, root)
         let result = await task.value
         if markupOpening[id]?.task == task { markupOpening[id] = nil }
+        // Nur wer geöffnet hat, zählt den Fehlschlag, nicht jeder, der darauf wartete.
+        if case .failure(.notDownloaded) = result { retryOpening(id) }
         keep(result, for: id, root: root)
         if let store = markupStores[id] { return store }
         return try result.get()
+    }
+
+    /// Lag `library.json` oder das eigene Log nicht auf dem Gerät, ist ihr Laden angestoßen.
+    /// Das Nachsehen hebt dann die Revision, und offene Dokumente versuchen es erneut, auch
+    /// wenn das System die Ankunft nicht meldet (#35). Die Wartezeit verdoppelt sich bis 30 s,
+    /// damit eine Datei, die offline nicht kommt, nicht alle 2 s jedes offene Dokument neu
+    /// laden lässt.
+    private func retryOpening(_ id: String) {
+        let tries = openRetries[id, default: 0]
+        openRetries[id] = tries + 1
+        scheduleFollowUp(id, after: min(followUp * (1 << min(tries, 5)), .seconds(30)))
     }
 
     /// Merkt einen geöffneten Store, solange es die Bibliothek gibt; ein umgezogener Ordner
