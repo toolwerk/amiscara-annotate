@@ -185,6 +185,7 @@ struct UndoButton: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup)) { _ in update() }
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in update() }
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in update() }
+        .onReceive(NotificationCenter.default.publisher(for: MarkupUndo.historyChanged)) { _ in update() }
     }
 
     private func update() {

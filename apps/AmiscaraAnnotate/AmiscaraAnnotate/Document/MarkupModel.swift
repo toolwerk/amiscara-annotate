@@ -216,6 +216,13 @@ final class MarkupModel {
     static let defaultLength: CGFloat = 72
     /// Bildschirmpunkte, die der Radierer neben einem Strich noch trifft (zur halben Breite).
     static let eraserReach: CGFloat = 4
+    /// Ob ein Klick mit dem Radierer radiert: auf dem Mac die Maus; auf dem iPad radiert nur
+    /// der Pencil (über die Ansicht), ein Tippen mit dem Finger wirkt wie ohne Werkzeug.
+    #if os(macOS)
+    static let tapErases = true
+    #else
+    static let tapErases = false
+    #endif
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "markups")
 
     @ObservationIgnored private let libraries: (any MarkupLibraries)?
@@ -547,7 +554,8 @@ final class MarkupModel {
     /// Werkzeug (außer der Freihand, die selbst zeichnet) und auf einer Notiz, einem
     /// Textfeld, einer Form oder der Freihand.
     func claimsTap(page: Int, point: CGPoint, tolerance: CGFloat) -> Bool {
-        tool?.placedType != nil || tool == .eraser || shapeHit(page: page, point: point, tolerance: tolerance) != nil
+        tool?.placedType != nil || (tool == .eraser && Self.tapErases)
+            || shapeHit(page: page, point: point, tolerance: tolerance) != nil
     }
 
     /// Stiftart, Farbe und Breite für die Ansicht, solange die Freihand das Werkzeug ist.
@@ -580,8 +588,8 @@ final class MarkupModel {
             Task { await place(tool: tool, page: page, at: point, location: location, zoom: zoom) }
             return true
         }
-        if tool == .eraser {
-            // Ein Tippen ist ein kurzer Zug.
+        if tool == .eraser, Self.tapErases {
+            // Ein Klick ist ein kurzer Zug.
             beginErase(page: page, point: point, zoom: zoom)
             Task { await endErase() }
             return true

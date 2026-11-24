@@ -1106,6 +1106,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         didSet {
             guard pointer != oldValue else { return }
             erasePan.isEnabled = pointer == .eraser
+            eraseTap.isEnabled = pointer == .eraser
             if pointer != .eraser, erasePage != nil {
                 erasePage = nil
                 onErase(.cancelled)
@@ -1116,8 +1117,9 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onErase: (CanvasEraseEvent) -> Void = { _ in }
     weak var history: UndoManager?
     override var undoManager: UndoManager? { history ?? super.undoManager }
-    /// Zug des Radierers, nur mit dem Pencil.
+    /// Zug des Radierers, nur mit dem Pencil; ein Tippen mit dem Pencil ist ein kurzer Zug.
     private let erasePan = UIPanGestureRecognizer()
+    private let eraseTap = UITapGestureRecognizer()
     /// Seite, auf der der laufende Zug des Radierers begann.
     private var erasePage: Int?
 
@@ -1139,7 +1141,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private var fingerGestures: [UIGestureRecognizer] {
         var recognizers = (gestureRecognizers ?? []) + (canvas.gestureRecognizers ?? [])
         if let pinch = pinchGestureRecognizer { recognizers.append(pinch) }
-        return recognizers.filter { $0 !== erasePan }
+        return recognizers.filter { $0 !== erasePan && $0 !== eraseTap }
     }
     private var originalTouchTypes: [ObjectIdentifier: [NSNumber]] = [:]
     /// Seite, auf der die laufende Auswahl begann.
@@ -1209,6 +1211,10 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         erasePan.maximumNumberOfTouches = 1
         erasePan.isEnabled = false
         canvas.addGestureRecognizer(erasePan)
+        eraseTap.addTarget(self, action: #selector(eraseTapped))
+        eraseTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        eraseTap.isEnabled = false
+        canvas.addGestureRecognizer(eraseTap)
         // Tippen macht die Hälfte zur aktiven, ohne Scrollen und Wischen zu stören.
         let activation = UITapGestureRecognizer(target: self, action: #selector(activated))
         activation.cancelsTouchesInView = false
@@ -1318,6 +1324,14 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         default:
             break
         }
+    }
+
+    @objc private func eraseTapped(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended, erasePage == nil,
+            let hit = controller.layout?.page(at: recognizer.location(in: canvas))
+        else { return }
+        onErase(.began(page: hit.page, point: hit.point, zoom: zoomScale))
+        onErase(.ended)
     }
 
     @objc private func erased(_ recognizer: UIPanGestureRecognizer) {

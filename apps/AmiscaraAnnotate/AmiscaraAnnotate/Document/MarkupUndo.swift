@@ -51,6 +51,10 @@ final class MarkupUndo {
     /// Das letzte Anwenden; das nächste wartet darauf.
     private var queue: Task<Void, Never>?
 
+    /// Ein wartender Gegenschritt ist wieder aus dem Verlauf (Objekt: der UndoManager); die
+    /// Knöpfe Widerrufen und Wiederholen prüfen sich neu, weil das System dazu nichts meldet.
+    static let historyChanged = Notification.Name("net.staude.amiscara.annotate.markupHistoryChanged")
+
     /// Trägt `step` unter `name` ein, nachdem die Änderung geschrieben ist.
     func register(
         _ step: any MarkupUndoStep, name: String, store: any MarkupStore, manager: UndoManager, report: Report
@@ -106,7 +110,10 @@ final class MarkupUndo {
                 }
             }
             next.settle(redo)
-            if redo == nil { manager.removeAllActions(withTarget: next) }
+            if redo == nil {
+                manager.removeAllActions(withTarget: next)
+                NotificationCenter.default.post(name: Self.historyChanged, object: manager)
+            }
         }
         next.task = task
         queue = task
