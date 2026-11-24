@@ -379,10 +379,22 @@ impl Sim {
         for (n, device) in self.devices.iter().enumerate() {
             let store = device.store.as_ref().expect("store");
             let state = store.state.lock().expect("state");
-            assert!(
-                rows(&state) == reference,
-                "device {n} differs from the reference"
-            );
+            let own = rows(&state);
+            if own != reference {
+                let at = own
+                    .iter()
+                    .zip(&reference)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or_else(|| own.len().min(reference.len()));
+                panic!(
+                    "device {n} differs from the reference at row {at} ({} rows, reference {}):\n\
+                     device:    {:?}\nreference: {:?}",
+                    own.len(),
+                    reference.len(),
+                    own.get(at),
+                    reference.get(at)
+                );
+            }
             for entry in state.quarantine().expect("quarantine") {
                 assert!(
                     matches!(
