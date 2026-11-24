@@ -58,9 +58,11 @@ pub(crate) enum Class {
     Area,
     /// Line and arrow.
     Stroke,
+    /// Ink, placed by its strokes (`ink`).
+    Ink,
 }
 
-/// The class of `kind`; `None` for a kind the app does not show yet (ink, stamp, ...).
+/// The class of `kind`; `None` for a kind the app does not show yet (stamp, ...).
 pub(crate) const fn class_of(kind: &StyleKind) -> Option<Class> {
     match kind {
         StyleKind::Highlight
@@ -71,8 +73,17 @@ pub(crate) const fn class_of(kind: &StyleKind) -> Option<Class> {
         StyleKind::Textbox => Some(Class::TextBox),
         StyleKind::Rect | StyleKind::Ellipse => Some(Class::Area),
         StyleKind::Line | StyleKind::Arrow => Some(Class::Stroke),
+        StyleKind::Ink => Some(Class::Ink),
         _ => None,
     }
+}
+
+/// Whether `class` is placed by a geometry: note, text box and shape.
+const fn has_geometry(class: Class) -> bool {
+    matches!(
+        class,
+        Class::Point | Class::TextBox | Class::Area | Class::Stroke
+    )
 }
 
 /// Whether `geometry` is the geometry of `class`.
@@ -99,7 +110,7 @@ const fn narrow(value: f64) -> f32 {
 }
 
 /// Width and height of the displayed page; `None` for an unknown frame.
-fn display_size(frame: &PageFrame) -> Option<(f32, f32)> {
+pub(super) fn display_size(frame: &PageFrame) -> Option<(f32, f32)> {
     if frame.width <= 0.0 || frame.height <= 0.0 {
         return None;
     }
@@ -213,7 +224,7 @@ impl ShapeGeometry {
 }
 
 /// The page of the page selector of `annotation`.
-fn annotation_page(annotation: &Annotation) -> Option<u32> {
+pub(super) fn annotation_page(annotation: &Annotation) -> Option<u32> {
     annotation
         .target
         .selector
@@ -250,7 +261,7 @@ impl LibraryMarkups {
             return None;
         }
         let style = &annotation.style;
-        let class = class_of(&style.kind).filter(|class| *class != Class::Text)?;
+        let class = class_of(&style.kind).filter(|class| has_geometry(*class))?;
         let page = annotation_page(annotation)?;
         if page >= document.page_count() {
             return None;
@@ -297,6 +308,8 @@ impl LibraryMarkups {
             font_size: style
                 .font_size
                 .or((class == Class::TextBox).then_some(TEXTBOX_FONT_SIZE)),
+            ink: None,
+            tool: None,
         })
     }
 
@@ -329,7 +342,7 @@ impl LibraryMarkups {
         text: Option<&str>,
     ) -> Result<Created, MarkupError> {
         let class = class_of(&kind)
-            .filter(|class| *class != Class::Text)
+            .filter(|class| has_geometry(*class))
             .ok_or_else(|| MarkupError::Invalid(format!("{} is no shape", kind.as_str())))?;
         if !fits(class, &geometry) {
             return Err(MarkupError::Invalid(format!(
@@ -430,6 +443,8 @@ impl LibraryMarkups {
             geometry: Some(shown),
             line_width: annotation.style.width,
             font_size: annotation.style.font_size,
+            ink: None,
+            tool: None,
         };
         Ok(Created {
             markup,
@@ -448,7 +463,7 @@ impl LibraryMarkups {
     ) -> Result<(Annotation, ObjectId, Class, PageFrame), MarkupError> {
         let (annotation, doc) = self.annotation(id)?;
         let class = class_of(&annotation.style.kind)
-            .filter(|class| *class != Class::Text)
+            .filter(|class| has_geometry(*class))
             .ok_or_else(|| MarkupError::Invalid("no note, text box or shape".into()))?;
         let page = annotation_page(&annotation)
             .filter(|page| *page < document.page_count())
@@ -639,7 +654,9 @@ mod tests {
         assert_eq!(class_of(&StyleKind::Textbox), Some(Class::TextBox));
         assert_eq!(class_of(&StyleKind::Ellipse), Some(Class::Area));
         assert_eq!(class_of(&StyleKind::Arrow), Some(Class::Stroke));
-        assert_eq!(class_of(&StyleKind::Ink), None);
+        assert_eq!(class_of(&StyleKind::Ink), Some(Class::Ink));
+        assert_eq!(class_of(&StyleKind::Stamp), None);
+        assert!(!has_geometry(Class::Ink) && !has_geometry(Class::Text));
         assert!(!fits(
             Class::TextBox,
             &ShapeGeometry::Point { x: 0.0, y: 0.0 }
