@@ -276,6 +276,10 @@ impl Annotator {
             removed: Arc::clone(&self.removed),
             reported: Mutex::new(sync::Reported::default()),
         };
+        // What the pass at opening put into quarantine is new only there.
+        if let Some(pass) = markups.store.take_opening_pass() {
+            markups.report(&pass);
+        }
         if markups.store.created_library()
             && let Some(id) = library
             && markups.store.object(&ObjectType::Library, id)?.is_none()

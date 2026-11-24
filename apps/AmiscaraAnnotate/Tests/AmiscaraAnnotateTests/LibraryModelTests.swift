@@ -732,8 +732,11 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(store.syncCount, 1, "nichts Neues, kein weiteres Lesen")
         store.queueRefresh(MarkupRefreshResult(changed: 0, evicted: 0, quarantined: 1))
         await eventually("nach Quarantäne") { store.syncCount == 2 }
+        // Ein Log wartet, im Takt danach nicht mehr: beide Wechsel lesen, dann ist Ruhe.
         store.queueRefresh(MarkupRefreshResult(changed: 0, evicted: 0, waiting: 1))
-        await eventually("nach Warten") { store.syncCount == 3 }
+        await eventually("nach Warten und Ende des Wartens") { store.syncCount >= 4 }
+        await settle()
+        XCTAssertEqual(store.syncCount, 4)
         withExtendedLifetime(model) {}
     }
 

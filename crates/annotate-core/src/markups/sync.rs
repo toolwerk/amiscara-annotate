@@ -229,18 +229,25 @@ mod tests {
 
     impl Setup {
         fn new(name: &str) -> Self {
-            let folder = TempFolder::new(name);
+            Self::with_folder(TempFolder::new(name), None)
+        }
+
+        /// A device with its data in `folder`, on `files` or a new library; the cache is
+        /// new each time, so opening reads every log.
+        fn with_folder(folder: TempFolder, files: Option<Arc<FakeFiles>>) -> Self {
+            static CACHES: AtomicU64 = AtomicU64::new(0);
             let clock = Arc::new(Clock(AtomicU64::new(NOV)));
             let annotator = Annotator::with_clock(
                 &folder.path().join("data"),
                 Arc::clone(&clock) as Arc<dyn WallClock>,
             )
             .expect("annotator");
-            let files = Arc::new(FakeFiles::default());
+            let files = files.unwrap_or_default();
+            let cache = format!("cache-{}", CACHES.fetch_add(1, Ordering::Relaxed));
             let markups = annotator
                 .open_library(
                     Arc::clone(&files) as Arc<dyn crate::LibraryFiles>,
-                    &folder.path().join("cache"),
+                    &folder.path().join(cache),
                     true,
                     &[crate::ColorMeaning {
                         color: "#FFD60A".into(),
@@ -319,6 +326,20 @@ mod tests {
                 crate::library::FileState::Local,
             );
         }
+    }
+
+    #[test]
+    fn quarantine_found_while_opening_goes_into_the_error_log() {
+        let folder = TempFolder::new("markups-sync-opening");
+        let first = Setup::with_folder(folder, None);
+        first.log(1, &[1, 2, 4], Some(1));
+        // A second start reads the logs while opening.
+        let again = Setup::with_folder(first.folder, Some(first.files));
+        let lines = again.error_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["kind"], "quarantine");
+        again.markups.refresh().expect("refresh");
+        assert_eq!(again.error_lines().len(), 1);
     }
 
     #[test]

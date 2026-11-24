@@ -203,6 +203,9 @@ final class LibraryModel: MarkupLibraries {
     /// Wann der Sync-Stand einer Bibliothek zuletzt gelesen wurde; ein Takt ohne Änderung
     /// liest ihn nach `syncAge` wieder, damit ein neuer Tag ein stilles Gerät zeigt.
     @ObservationIgnored private var syncRead: [String: ContinuousClock.Instant] = [:]
+    /// Wartende Logs je Bibliothek im letzten Abgleich; ändert sich die Zahl, liest auch ein
+    /// Takt den Stand.
+    @ObservationIgnored private var lastWaiting: [String: Int] = [:]
     private static let syncAge: Duration = .seconds(15 * 60)
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
@@ -710,6 +713,7 @@ final class LibraryModel: MarkupLibraries {
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
         syncSnapshots[id] = nil
         syncRead[id] = nil
+        lastWaiting[id] = nil
         withoutCompanion.remove(id)
         followUps.removeValue(forKey: id)?.cancel()
         markupRefreshQueued[id] = nil
@@ -794,7 +798,8 @@ final class LibraryModel: MarkupLibraries {
                         "Abgleich \(id, privacy: .public): \(result.changed) Änderungen, \(ms) ms nach \(trigger.rawValue, privacy: .public)")
                 }
                 if result.evicted > 0 { scheduleFollowUp(id) }
-                if result.changed > 0 || trigger != .tick || syncOutdated(id, after: result) {
+                let outdated = syncOutdated(id, after: result)
+                if result.changed > 0 || trigger != .tick || outdated {
                     await updateSync(id, store: store)
                 }
             }
@@ -818,12 +823,12 @@ final class LibraryModel: MarkupLibraries {
     }
 
     /// Ob ein Takt ohne Änderung den Stand trotzdem lesen soll: noch keiner gelesen, eine
-    /// Zeile kam in Quarantäne, die Zahl wartender Logs hat sich geändert, oder er ist
-    /// älter als `syncAge`.
+    /// Zeile kam in Quarantäne, die Zahl wartender Logs ist eine andere als im Abgleich
+    /// davor, oder er ist älter als `syncAge`.
     private func syncOutdated(_ id: String, after result: MarkupRefreshResult) -> Bool {
-        guard let snapshot = syncSnapshots[id], let read = syncRead[id] else { return true }
-        return result.quarantined > 0 || result.waiting != snapshot.waiting
-            || ContinuousClock.now - read > Self.syncAge
+        let waitingChanged = lastWaiting.updateValue(result.waiting, forKey: id).map { $0 != result.waiting } ?? true
+        guard syncSnapshots[id] != nil, let read = syncRead[id] else { return true }
+        return result.quarantined > 0 || waitingChanged || ContinuousClock.now - read > Self.syncAge
     }
 
     /// Liest den Stand für die Ansicht „Sync“; öffnet dafür die Markierungen, ohne einen

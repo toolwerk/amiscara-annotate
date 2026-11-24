@@ -56,6 +56,8 @@ pub struct LibraryStore {
     log: LogStore,
     clock: Arc<dyn WallClock>,
     state: Mutex<LocalState>,
+    /// What the pass at opening found, until [`Self::take_opening_pass`] takes it.
+    opening: Mutex<Option<Refreshed>>,
 }
 
 impl LibraryStore {
@@ -86,9 +88,23 @@ impl LibraryStore {
             log,
             clock,
             state: Mutex::new(state),
+            opening: Mutex::new(None),
         };
-        store.refresh()?;
+        let pass = store.refresh()?;
+        if let Ok(mut opening) = store.opening.lock() {
+            *opening = Some(pass);
+        }
         Ok(store)
+    }
+
+    /// What the pass over the logs at opening found, once: lines that went into
+    /// quarantine then are new only in that pass (#36, error log).
+    #[must_use]
+    pub fn take_opening_pass(&self) -> Option<Refreshed> {
+        self.opening
+            .lock()
+            .ok()
+            .and_then(|mut opening| opening.take())
     }
 
     /// Whether opening this store created `library.json` ([`LogStore::created_library`]).
