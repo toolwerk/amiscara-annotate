@@ -47,7 +47,7 @@ Bibliothek/
 └── Amiscara Annotate/
     ├── library.json                     Kennung und Formatversion, nach dem Anlegen unveränderlich
     ├── LIESMICH.txt                     kurze Erklärung, was der Ordner ist und dass er nicht gelöscht werden sollte
-    ├── devices/<geraet>.json            Plattform, Formatversion, zuletzt aktiv (Datum), nur das Gerät selbst schreibt
+    ├── devices/<geraet>.json            Plattform, Formatversion, zuletzt aktiv (Datum), Vorgängerkennung, nur das Gerät selbst schreibt
     ├── log/<geraet>/<jjjj-mm>.jsonl     Änderungsdateien dieses Geräts, nur anhängen
     ├── state/<geraet>.json.zst          verdichteter Stand dieses Geräts (Abschnitt 7)
     └── assets/<sha256>.<ext>            Bildausschnitte, Stempel, Bilder auf Seiten
@@ -61,7 +61,7 @@ Bibliothek/
 ```json
 {"v":1,"seq":2,"op":"patch","t":"library","id":"urn:uuid:01937b00-0000-7000-8000-00000000000a","hlc":[1795180100000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"data":{"colors":[{"color":"#FFD60A","meaning":"Wichtig"},{"color":"#30D158","meaning":"Definition"},{"color":"#0A84FF","meaning":"Prüfung"},{"color":"#FF453A","meaning":"Widerspruch"},{"color":"#BF5AF2"}]},"crc":"b5397d32"}
 ```
-- `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen, nur `{"v":1,"platform":"macos","format":1,"active":"2026-11-23"}`: Betriebssystem, Formatversion der Logzeilen und den Tag in UTC, an dem das Gerät zuletzt aktiv war. Bis zur Sync-Prüfung (6.6, #36) legt der Store die Datei nur einmal an (`docs/store.md`). Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
+- `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen, nur `{"v":1,"platform":"macos","format":1,"active":"2026-11-23"}`: Betriebssystem, Formatversion der Logzeilen und den Tag in UTC, an dem das Gerät zuletzt aktiv war. Hat das Gerät eine neue Kennung genommen (6.1), nennt der Eintrag der neuen die alte im optionalen Feld `replaces` (`{"v":1,"platform":"ios","format":1,"active":"2026-11-24","replaces":"<alte uuid>"}`), damit die alte keinen Hinweis der Sync-Prüfung auslöst (6.6). Das Gerät schreibt die Datei beim Öffnen der Bibliothek und einmal am Tag ganz neu („ersetzen“, 6.4), nur wenn sich etwas geändert hat; Schema `schema/v1/device.schema.json`, Regeln in `docs/store.md`, Abschnitt „Geräteeintrag“. Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
 - Die Logs sind nach Monat geteilt, damit keine einzelne Datei unbegrenzt wächst und Sync-Dienste nur kleine Dateien übertragen.
 - `assets/` ist inhaltsadressiert. Gleiche Bilder liegen nur einmal da, eine Datei wird nie geändert.
 - Eine Bibliothek in einer anderen Bibliothek ist nicht erlaubt. Die App prüft das beim Hinzufügen.
@@ -405,7 +405,8 @@ eine neue Kennung an und schreibt ab dann dort weiter. Dasselbe gilt, wenn die
 eigene Datei vor dem Schreiben nicht mehr so endet, wie das Gerät sie verlassen
 hat (fremde Bytes dahinter oder kürzer), oder wenn der lokale Stand schon eine
 höhere eigene Nummer kennt als die letzte Zeile im eigenen Log (ein Sync-Dienst hat
-eine ältere Fassung zurückgebracht). Umgesetzt ist das im Store
+eine ältere Fassung zurückgebracht). Der Geräteeintrag der neuen Kennung nennt die alte
+in `replaces` (Abschnitt 3). Umgesetzt ist das im Store
 (`annotate-store`, `docs/store.md`). Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
 über die laufende App (Umsetzungsplan, V1.4).
 
@@ -492,7 +493,10 @@ einem Dokument.
 ### 6.4 Dateizugriff
 
 Der Kern greift über ein Trait auf Dateien zu (anhängen, exklusiv anlegen,
-lesen ab Position, auflisten, herunterladen anstoßen). Exklusiv anlegen heißt:
+ersetzen, lesen ab Position, auflisten, herunterladen anstoßen). Ersetzen schreibt
+eine Datei ganz über eine temporäre Datei im selben Ordner, die dann an ihren Platz
+rückt, so dass kein Leser ein Stück sieht; das gilt nur für Dateien eines einzigen
+Schreibers, den Geräteeintrag (Abschnitt 3), nie für ein Log. Exklusiv anlegen heißt:
 nur, wenn unter dem Pfad nichts liegt, entschieden vom Dateisystem in einem
 Schritt (`O_EXCL`), nie durch Prüfen vor dem Schreiben; so entsteht
 `library.json` auf einem Gerät genau einmal (Abschnitt 3). Beobachten ist keine Methode des Traits:
@@ -507,7 +511,7 @@ auf ihre Weise (Spike-Bericht `docs/spikes/icloud.md`).
 ### 6.5 Lesen fremder Logs
 
 - Die App liest neue Zeilen ab der gemerkten Position. Die Position rückt bis vor eine Zeile, auf die sie warten muss (unten), und hinter jede Zeile in Quarantäne.
-- Eine Zeile ohne Zeilenende oder die letzte Zeile mit falscher Prüfsumme einer Datei wird beim nächsten Durchlauf erneut gelesen (der Sync-Dienst hat die Datei vielleicht noch nicht fertig übertragen). Ist sie nach 24 Stunden noch ungültig, kommt sie in **Quarantäne**: Sie wird nicht angewendet, steht im Fehlerprotokoll und in den Einstellungen unter „Sync“, und die Zeilen danach werden gelesen. Solange gewartet wird, löscht das Gerät nichts endgültig.
+- Eine Zeile ohne Zeilenende oder die letzte Zeile mit falscher Prüfsumme einer Datei wird beim nächsten Durchlauf erneut gelesen (der Sync-Dienst hat die Datei vielleicht noch nicht fertig übertragen). Ist sie nach 24 Stunden noch ungültig, kommt sie in **Quarantäne**: Sie wird nicht angewendet, steht im Fehlerprotokoll (Abschnitt 10) und in der Ansicht „Sync“ der Bibliothek (6.6), und die Zeilen danach werden gelesen. Solange gewartet wird, löscht das Gerät nichts endgültig.
 - Steht hinter einer Zeile mit falscher Prüfsumme schon eine weitere Zeile mit Zeilenende, kommt sie sofort in Quarantäne: Sync-Dienste lassen eine Datei nicht in der Mitte halb übertragen. Hat die nächste Zeile mit richtiger Prüfsumme die `seq` direkt nach der Zeile davor, ist sie der Rest eines abgebrochenen Schreibens und es fehlt nichts; sonst ist sie beschädigt. So hält ein Absturz beim Schreiben die späteren Zeilen eines Geräts nicht einen Tag lang zurück, und von mehreren beschädigten Zeilen am Ende wartet nur die letzte. Schreibt ein Gerät hinter einer Zeile, die schon als beschädigt in Quarantäne steht, mit der passenden `seq` weiter, gilt sie nachträglich als Rest.
 - Zeilen mit richtiger Prüfsumme, die gegen das Format verstoßen, kommen sofort in Quarantäne; die App liest hinter ihnen weiter. Zeilen einer neueren Formatversion und Zeilen aus der Zukunft (6.2) werden zurückgestellt und bei jedem Einlesen neu geprüft.
 - Wird eine Datei kürzer als die gemerkte Position (Sync-Dienst hat eine ältere Fassung geliefert), liest die App sie ganz neu. Bereits angewendete Zeilen ändern nichts, weil das Zusammenführen idempotent ist (6.3); Zeilen in Quarantäne erkennt sie wieder und wartet nicht erneut.
@@ -515,12 +519,36 @@ auf ihre Weise (Spike-Bericht `docs/spikes/icloud.md`).
 
 ### 6.6 Sync-Prüfung
 
-Jedes Gerät schreibt beim Start und einmal am Tag `devices/<geraet>.json` neu
-(nur das Datum, nicht die Uhrzeit). Sieht ein Gerät die Datei eines anderen,
-bekannten Geräts sieben Tage lang nicht aktualisiert, obwohl es selbst Änderungen
-dieses Geräts erwartet, zeigt die App einen Hinweis: „Das iPad hat seit sieben
-Tagen nichts geliefert. Prüfen Sie, ob der Ordner ‚Amiscara Annotate‘ dort
-synchronisiert wird.“ Geräte lassen sich in den Einstellungen entfernen.
+Jedes Gerät schreibt beim Öffnen einer Bibliothek und einmal am Tag
+`devices/<geraet>.json` neu (nur das Datum, nicht die Uhrzeit; Abschnitt 3). Ein
+Wolken-Knopf in der Kopfzeile der Bibliothek zeigt den Zustand des Abgleichs und
+öffnet die Ansicht „Sync“ (`docs/app.md`, Abschnitt „Sync“, Regeln in
+`docs/store.md`, Abschnitt „Sync-Prüfung“):
+
+- **Geräte:** jedes Gerät mit Eintrag in `devices/` oder Logs, nach seinem System
+  benannt („Mac“, „iPad“), mit „zuletzt aktiv“, der Größe seiner Änderungsdateien und
+  der Zeit der jüngsten gelesenen Änderung. Eine Kennung, die ein anderer Eintrag in
+  `replaces` nennt, fehlt, außer sie war in den letzten sieben Tagen aktiv.
+- **Hinweis auf ein stilles Gerät:** Steht im Eintrag eines anderen Geräts ein Tag,
+  der 7 bis 179 Tage zurückliegt, und kam von ihm in diesen sieben Tagen auch keine
+  Logzeile an, zeigt die App: „Vom iPad kam seit 9 Tagen nichts an.
+  Prüfen Sie, ob der Ordner ‚Amiscara Annotate‘ dort synchronisiert wird.“ Ältere
+  Geräte gelten wie beim Löschen alter Logs (7) als ausgemustert und warnen nicht mehr.
+- **Fehlende Änderungen:** Beginnt eine Monatsdatei eines Geräts mit einer höheren
+  Nummer als der nach der letzten Zeile seiner Monatsdatei davor, und hält keine
+  Konfliktkopie die fehlenden, zeigt die App „Vom iPad fehlen Änderungen zwischen
+  2026-09 und 2026-11.“ Geprüft wird nur, wenn die frühere Datei geladen, bis zu ihrem
+  Ende gelesen ist und auf keine Zeile in Übertragung wartet.
+- **Übertragung und Quarantäne:** wie viele Logs noch geladen werden oder auf eine
+  Zeile in Übertragung warten, und die Zeilen in Quarantäne mit ihrem Grund (6.5).
+- **Gerät entfernen:** blendet ein Gerät nur auf diesem Gerät aus, bis sein Eintrag
+  einen späteren Tag nennt, es also wieder etwas liefert
+  (`removed-devices.json`, Abschnitt 10). Ein Entfernen für alle Geräte bräuchte eine
+  neue Art Logzeile.
+
+Neue Zeilen in Quarantäne, Logs, die sich nicht lesen lassen, ein Geräteeintrag, der
+sich nicht schreiben lässt, und fehlende Änderungen stehen im Fehlerprotokoll
+(Abschnitt 10), ein andauernder Fehler einmal je Start der App, bis er verschwunden ist.
 
 ### 6.7 Lebenszyklus auf iPad und iPhone
 
@@ -573,10 +601,12 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
 | `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist bis zum Abgleich über Geräte (#40) der Pfad der Datei (nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1), nur auf diesem Gerät |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
+| `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens), Art (`quarantine`, `unreadable`, `device-entry`, `gap`), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
+| `removed-devices.json` | in der Ansicht „Sync“ entfernte Geräte dieses Geräts (6.6): `{"v":1,"removed":[{"library","device","active"}]}`, das Gerät bleibt ausgeblendet, bis sein Eintrag einen späteren Tag als `active` nennt. Eigene Datei statt `settings.toml`, weil die Werkzeuge `settings.toml` ganz aus ihrem Stand beim Start zurückschreiben |
 | `backup/<jjjj-mm-tt>/` | tägliche Sicherung des zusammengeführten Stands aller Geräte, 14 Tage |
 
-`libraries.json` und `shelf.json` schreibt die App atomar (temporäre Datei,
-umbenennen). Favoriten und „Zuletzt“ hängen am Pfad des Dokuments in seiner
+`libraries.json`, `shelf.json` und `removed-devices.json` schreibt die App atomar
+(temporäre Datei, umbenennen). Favoriten und „Zuletzt“ hängen am Pfad des Dokuments in seiner
 Bibliothek und gelten nur für dieses Gerät, bis M4 sie abgleicht; nach
 Umbenennen oder Verschieben sind sie weg. Eine nicht lesbare Datei wird zu
 `<name>.broken-<ms>`, eine Datei mit höherem `v` lässt die App unangetastet und
@@ -644,6 +674,7 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 | Abgelehnte Vorschläge | 30 Tage |
 | Logs | bis zum Verdichten (7) |
 | Agenten-Protokoll | 90 Tage |
+| Fehlerprotokoll `errors.jsonl` | 90 Tage, gekürzt beim Start der App |
 | Sicherungen im Datenordner | 14 Tage |
 | Begleitdaten eines Dokuments, dessen Datei fehlt | bleiben, bis der Nutzer sie im Bereich „Fehlende Dokumente“ löscht |
 | Bibliothek entfernen | löscht nur den Eintrag in der App; „Begleitdaten löschen“ entfernt zusätzlich den Ordner `Amiscara Annotate/` nach Rückfrage |
@@ -658,7 +689,8 @@ unberührt. Solange nur Felder hinzukommen, bleibt die Formatversion 1.
 Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
 `logline.schema.json` für die Zeile, `annotation.schema.json`,
 `anchor.schema.json`, `document.schema.json` und `library.schema.json` für den Inhalt
-von `put` (und `patch`, soweit das Schema es beschreibt). Die Kennungen (`$id`) beginnen mit
+von `put` (und `patch`, soweit das Schema es beschreibt), `device.schema.json` für den
+Geräteeintrag `devices/<geraet>.json`. Die Kennungen (`$id`) beginnen mit
 `https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
 eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
 Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,

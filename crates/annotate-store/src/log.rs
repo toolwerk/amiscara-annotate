@@ -14,13 +14,13 @@ use annotate_model::{
 };
 use serde_json::{Map, Value};
 
-use crate::clock::{WallClock, date_of, month_name, month_parts};
+use crate::clock::{WallClock, date_of, days_of, month_name, month_parts};
 use crate::device::{DeviceError, DeviceIdentity};
 use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
-use crate::library::{create_library_files, exists};
+use crate::library::create_library_files;
 
 /// Format version of the device entry `devices/<device>.json`.
-const DEVICE_ENTRY_FORMAT: u32 = 1;
+const DEVICE_ENTRY_FORMAT: u64 = 1;
 
 /// Lines more than this far ahead of the wall clock are not taken over by the clock
 /// (data concept, section 6.2: they would be quarantined anyway).
@@ -123,6 +123,70 @@ pub fn device_entry_path(device: DeviceId) -> String {
     format!("{DEVICES_FOLDER}{device}.json")
 }
 
+/// The entry of a device in `devices/<device>.json` (data concept, section 3): only the
+/// device itself writes it, at opening and once a day (#36, `docs/store.md`,
+/// "Geräteeintrag").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceEntry {
+    /// Operating system: `macos`, `ios`, `windows`, `linux` or `android`.
+    pub platform: String,
+    /// Format version of the log lines the device writes.
+    pub format: u64,
+    /// The day in UTC the device was last active, `yyyy-mm-dd`.
+    pub active: String,
+    /// The id this device wrote under before it took a new one (#188), so the old id no
+    /// longer counts as a silent device.
+    pub replaces: Option<DeviceId>,
+}
+
+impl DeviceEntry {
+    /// The entry in the first line of `bytes`, `None` if it is no JSON object with `v` of
+    /// 1 or more, `platform`, `format` and a date in `active`, or if a field has the wrong
+    /// type. Fields a newer version adds are left out.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let first = bytes.split(|byte| *byte == b'\n').next()?;
+        let value: Value = serde_json::from_slice(first).ok()?;
+        let object = value.as_object()?;
+        if object.get("v")?.as_u64()? < DEVICE_ENTRY_FORMAT {
+            return None;
+        }
+        let active = object.get("active")?.as_str()?;
+        days_of(active)?;
+        let replaces = match object.get("replaces") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let text = value.as_str()?;
+                let id: DeviceId = text.parse().ok()?;
+                (id.to_string() == text).then_some(id)?;
+                Some(id)
+            }
+        };
+        Some(Self {
+            platform: object.get("platform")?.as_str()?.to_owned(),
+            format: object.get("format")?.as_u64()?,
+            active: active.to_owned(),
+            replaces,
+        })
+    }
+
+    /// The entry as one line with line end.
+    fn encode(&self) -> String {
+        let mut entry = serde_json::json!({
+            "v": DEVICE_ENTRY_FORMAT,
+            "platform": self.platform,
+            "format": self.format,
+            "active": self.active,
+        });
+        if let (Some(replaces), Some(object)) = (self.replaces, entry.as_object_mut()) {
+            object.insert("replaces".into(), Value::from(replaces.to_string()));
+        }
+        let mut text = entry.to_string();
+        text.push('\n');
+        text
+    }
+}
+
 /// What a file in a device folder of `log/` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogKind {
@@ -155,7 +219,7 @@ pub(crate) fn log_file(path: &str) -> Option<(DeviceId, LogKind)> {
 
 /// Year and month of an own log file name `yyyy-mm.jsonl`, `None` for any other name
 /// (conflict copies are left to the reader, [`log_file`]).
-fn month_key(name: &str) -> Option<(u64, u64)> {
+pub(crate) fn month_key(name: &str) -> Option<(u64, u64)> {
     let stem = name.strip_suffix(".jsonl")?;
     let (year, month) = stem.split_once('-')?;
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
@@ -195,6 +259,11 @@ struct State {
     seq: u64,
     file: Option<OwnFile>,
     pending: Option<Pending>,
+    /// The day the device entry was last written or found up to date; `None` before and
+    /// after a failed write, so the next [`LogStore::touch`] tries again.
+    entry_day: Option<String>,
+    /// The id this device wrote under before (`replaces` in the device entry).
+    replaces: Option<DeviceId>,
 }
 
 impl State {
@@ -205,6 +274,8 @@ impl State {
             seq: 0,
             file: None,
             pending: None,
+            entry_day: None,
+            replaces: None,
         }
     }
 }
@@ -258,28 +329,55 @@ pub(crate) fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
     }
 }
 
-/// Writes `devices/<device>.json` unless it is there (data concept, section 3). Only
-/// appending is possible through [`LibraryFiles`], so the entry is written once; keeping
-/// "active" up to date follows with the sync check (#36).
-fn write_device_entry(
+/// Brings `devices/<device>.json` up to date (data concept, sections 3 and 6.6): reads it
+/// and replaces it whole if it is missing, cannot be read or parsed, names another
+/// platform, format or predecessor, or another day than today in UTC. Writes nothing if it
+/// is up to date. `replaces` is the id the device wrote under before; without one, the one
+/// in the file stays. Returns the predecessor the entry names now.
+///
+/// An evicted entry is written over only with a known predecessor. Without one it may
+/// still name one, which the store forgets on a restart: its download is asked for, and
+/// [`StoreError::NotDownloaded`] says to try again once it is there.
+fn ensure_entry(
     files: &dyn LibraryFiles,
     device: DeviceId,
+    replaces: Option<DeviceId>,
     now: u64,
-) -> Result<(), StoreError> {
+) -> Result<Option<DeviceId>, StoreError> {
     let path = device_entry_path(device);
-    if exists(files, &path)? {
-        return Ok(());
+    let found = match files.read_from(&path, 0) {
+        Ok(bytes) => DeviceEntry::parse(&bytes),
+        Err(FileError::NotDownloaded) if replaces.is_none() => return Err(evicted(files, &path)),
+        // Missing, evicted with a known predecessor, or not readable: written fresh, only
+        // this device writes it.
+        Err(_) => None,
+    };
+    let replaces = replaces.or_else(|| found.as_ref().and_then(|entry| entry.replaces));
+    let wanted = DeviceEntry {
+        platform: std::env::consts::OS.to_owned(),
+        format: u64::from(FORMAT_VERSION),
+        active: date_of(now),
+        replaces,
+    };
+    if found.as_ref() != Some(&wanted) {
+        files.replace(&path, wanted.encode().as_bytes())?;
     }
-    let entry = serde_json::json!({
-        "v": DEVICE_ENTRY_FORMAT,
-        "platform": std::env::consts::OS,
-        "format": FORMAT_VERSION,
-        "active": date_of(now),
-    });
-    let mut text = entry.to_string();
-    text.push('\n');
-    files.append(&path, text.as_bytes())?;
-    Ok(())
+    Ok(replaces)
+}
+
+/// Writes the device entry of `state` and remembers the day, or that it failed.
+fn write_entry(files: &dyn LibraryFiles, state: &mut State, now: u64) -> Result<(), StoreError> {
+    match ensure_entry(files, state.device, state.replaces, now) {
+        Ok(replaces) => {
+            state.replaces = replaces;
+            state.entry_day = Some(date_of(now));
+            Ok(())
+        }
+        Err(err) => {
+            state.entry_day = None;
+            Err(err)
+        }
+    }
 }
 
 /// What the own log files of a device say when the store opens.
@@ -378,8 +476,10 @@ impl LogStore {
     ///
     /// Creates `library.json` and `LIESMICH.txt` if the library has no `library.json` yet
     /// ([`create_library_files`]: exclusively, a store that loses takes over the id that is
-    /// there) and writes the device entry if it is missing, then reads the newest own log file to
-    /// continue `seq` and the clock. A file that stops in the middle of a line gets a line
+    /// there), then reads the newest own log file to
+    /// continue `seq` and the clock, and brings the device entry of the id it writes under
+    /// up to date ([`Self::touch`]); a failure there does not stop the opening, the next
+    /// [`Self::touch`] tries again. A file that stops in the middle of a line gets a line
     /// end. Valid lines with a gap, a doubled number or the time of another device mean
     /// that another device writes under this id: the store takes a new id at once. So it
     /// does when the latest own line lies more than 24 hours ahead of the wall clock.
@@ -397,8 +497,7 @@ impl LogStore {
         let now = clock.now_ms();
         let device = identity.id();
         let created_library = create_library_files(&*files)?;
-        write_device_entry(&*files, device, now)?;
-        let state = match scan_own(&*files, device, now)? {
+        let mut state = match scan_own(&*files, device, now)? {
             // The own lines lie more than 24 hours ahead: the clock was set ahead when they
             // were written. Going on would carry every later line of this device into the
             // future, so the device takes a new id with a clock after the wall clock.
@@ -407,8 +506,9 @@ impl LogStore {
                 ..
             } if latest.millis > now.saturating_add(MAX_AHEAD_MS) => {
                 let renewed = identity.renew(device)?;
-                write_device_entry(&*files, renewed, now)?;
-                State::fresh(renewed)
+                let mut state = State::fresh(renewed);
+                state.replaces = Some(device);
+                state
             }
             Scan::Own { file, last } => {
                 let mut state = State::fresh(device);
@@ -421,8 +521,8 @@ impl LogStore {
             }
             Scan::Foreign { latest } => {
                 let renewed = identity.renew(device)?;
-                write_device_entry(&*files, renewed, now)?;
                 let mut state = State::fresh(renewed);
+                state.replaces = Some(device);
                 // The new id orders after the lines found, unless a clock set ahead wrote
                 // them: those would carry every later line of this device into the future.
                 if let Some(latest) = latest {
@@ -431,6 +531,8 @@ impl LogStore {
                 state
             }
         };
+        // A failed write is remembered in the state and tried again by `touch`.
+        let _ = write_entry(&*files, &mut state, now);
         Ok(Self {
             files,
             identity,
@@ -438,6 +540,28 @@ impl LogStore {
             state: Mutex::new(state),
             created_library,
         })
+    }
+
+    /// Brings the device entry up to date once a day, or again after a failed write, and
+    /// first takes over an id that another store of this device has renewed. Called by
+    /// [`crate::LibraryStore::refresh`] before reading.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing the entry ([`StoreError::File`]); the next call tries again.
+    /// The error of taking over the id, [`StoreError::File`] if the lock is poisoned.
+    pub fn touch(&self) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        let now = self.clock.now_ms();
+        let current = self.identity.id();
+        if current != state.device {
+            // As before the next append: the entry of the new id is written there.
+            return self.switch(&mut state, current, now);
+        }
+        if state.entry_day.as_deref() == Some(date_of(now).as_str()) {
+            return Ok(());
+        }
+        write_entry(&*self.files, &mut state, now)
     }
 
     /// Whether opening this store created `library.json`, so the library is new and this
@@ -663,18 +787,20 @@ impl LogStore {
             .ok_or_else(|| evicted(&*self.files, path))
     }
 
-    /// Writes under `device` from now on: its device entry, `seq` from 1, a clock after
-    /// everything seen so far.
+    /// Writes under `device` from now on: `seq` from 1, a clock after everything seen so
+    /// far, and its device entry naming the id before as `replaces`. A failed write of the
+    /// entry does not stop the switch; [`Self::touch`] tries again.
     fn switch(&self, state: &mut State, device: DeviceId, now: u64) -> Result<(), StoreError> {
-        write_device_entry(&*self.files, device, now)?;
         let mut clock = HlcClock::new(device);
         if let Some(last) = state.clock.last() {
             clock.observe(&last, now)?;
         }
         *state = State {
             clock,
+            replaces: Some(state.device),
             ..State::fresh(device)
         };
+        let _ = write_entry(&*self.files, state, now);
         Ok(())
     }
 

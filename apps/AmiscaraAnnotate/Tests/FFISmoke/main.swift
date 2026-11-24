@@ -206,6 +206,14 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         return true
     }
 
+    func replace(path: String, data: Data) throws {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        contents[path] = data
+        evicted.remove(path)
+        writes[path, default: 0] += 1
+    }
+
     func startDownload(path: String) throws {
         guardLock.lock()
         defer { guardLock.unlock() }
@@ -507,6 +515,14 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    func replace(path: String, data: Data) throws {
+        do throws(LibraryWriteError) {
+            try LibraryFileWriter.replace(url: url(path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
     func startDownload(path: String) throws {}
 }
 
@@ -569,8 +585,36 @@ do {
     // aufgelistet, nie die ganze Bibliothek (#35).
     let listsBefore = files.lists
     let refreshed = try library.refresh()
-    guard refreshed == MarkupRefresh(changed: 0, evicted: 0, waiting: 0) else { fail("Abgleich \(refreshed)") }
+    guard refreshed == MarkupRefresh(changed: 0, evicted: 0, waiting: 0, quarantined: 0) else {
+        fail("Abgleich \(refreshed)")
+    }
     guard files.lists == listsBefore else { fail("Abgleich listet die ganze Bibliothek auf") }
+
+    // Sync-Prüfung (#36): Der Geräteeintrag steht über LibraryFileWriter.replace da, ein
+    // anderes Gerät seit zehn Tagen still gibt einen Hinweis und lässt sich entfernen.
+    let ownID = annotator.deviceId()
+    let entry = try String(
+        contentsOf: root.appendingPathComponent("Amiscara Annotate/devices/\(ownID).json"), encoding: .utf8)
+    guard entry.hasPrefix("{\"v\":1,\"platform\":\"macos\""), entry.hasSuffix("\n") else { fail("Eintrag \(entry)") }
+    let tenDaysAgo = Date(timeIntervalSinceNow: -10 * 86_400)
+    let day = tenDaysAgo.formatted(Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day())
+    let other = "01937b00-0000-7000-8000-0000000000aa"
+    try LibraryFileWriter.replace(
+        url: root.appendingPathComponent("Amiscara Annotate/devices/\(other).json"),
+        data: Data("{\"v\":1,\"platform\":\"ios\",\"format\":1,\"active\":\"\(day)\"}\n".utf8))
+    let status = try library.syncStatus()
+    guard status.devices.first?.isThisDevice == true, status.devices.first?.device == ownID,
+        status.devices.first?.entry == .ok,
+        let silent = status.devices.first(where: { $0.device == other }), silent.silent,
+        silent.inactiveDays == 10, silent.platform == "ios", status.quarantine.isEmpty
+    else { fail("Sync-Stand \(status)") }
+    do {
+        try library.removeDevice(device: ownID)
+        fail("eigenes Gerät entfernt")
+    } catch MarkupError.Failed {}
+    try library.removeDevice(device: other)
+    guard try library.syncStatus().devices.map(\.device) == [ownID] else { fail("Gerät nicht entfernt") }
+    guard annotator.errorLog().hasSuffix("/daten/errors.jsonl") else { fail("Fehlerprotokoll \(annotator.errorLog())") }
     let first = shown[0]
     _ = try library.setNote(id: first.id, text: "Gilt **nur** hier", dropped: [])
     guard try library.markups(handle: handle, document: document).first(where: { $0.id == first.id })?.note

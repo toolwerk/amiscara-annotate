@@ -56,6 +56,8 @@ pub struct LibraryStore {
     log: LogStore,
     clock: Arc<dyn WallClock>,
     state: Mutex<LocalState>,
+    /// What the pass at opening found, until [`Self::take_opening_pass`] takes it.
+    opening: Mutex<Option<Refreshed>>,
 }
 
 impl LibraryStore {
@@ -86,9 +88,23 @@ impl LibraryStore {
             log,
             clock,
             state: Mutex::new(state),
+            opening: Mutex::new(None),
         };
-        store.refresh()?;
+        let pass = store.refresh()?;
+        if let Ok(mut opening) = store.opening.lock() {
+            *opening = Some(pass);
+        }
         Ok(store)
+    }
+
+    /// What the pass over the logs at opening found, once: lines that went into
+    /// quarantine then are new only in that pass (#36, error log).
+    #[must_use]
+    pub fn take_opening_pass(&self) -> Option<Refreshed> {
+        self.opening
+            .lock()
+            .ok()
+            .and_then(|mut opening| opening.take())
     }
 
     /// Whether opening this store created `library.json` ([`LogStore::created_library`]).
@@ -127,6 +143,10 @@ impl LibraryStore {
     /// state knows of it: if a sync service brought back an older version, the store
     /// takes a new device id at once ([`LogStore::verify`], #188).
     ///
+    /// First of all the device entry is brought up to date once a day
+    /// ([`LogStore::touch`], #36); if that fails, [`Refreshed::entry_error`] says why and
+    /// the pass goes on.
+    ///
     /// # Errors
     ///
     /// The error of reading the logs, of the local state, of the clock or of renewing
@@ -134,6 +154,12 @@ impl LibraryStore {
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        // An evicted entry waits for its download, which is no error.
+        let entry_error = self
+            .log
+            .touch()
+            .err()
+            .filter(|err| !matches!(err, StoreError::NotDownloaded(_)));
         // Before reading, the local state may still know numbers of the own log that a
         // sync service took back; after a new id the pass reads with that id as its own.
         self.verify_own()?;
@@ -143,6 +169,7 @@ impl LibraryStore {
         // clock takes over the times read, so a new id orders after the old one.
         self.verify_own()?;
         let mut result = pass.result;
+        result.entry_error = entry_error;
         for latest in result.latest.values() {
             self.log.observe(latest)?;
         }
@@ -374,5 +401,6 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 mod recognize;
 #[cfg(test)]
 mod simulation;
+pub mod sync;
 #[cfg(test)]
 mod tests;

@@ -207,6 +207,38 @@ impl LibraryFiles for FsFiles {
         Ok(true)
     }
 
+    /// Writes `.<name>.tmp-<pid>` in the same folder, flushes it and renames it over the
+    /// file, then flushes the folder (and every folder created for it the folder above),
+    /// so the new name survives a power loss. A temporary file left by a crash is passed
+    /// over by every reader: its name starts with `.`.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        let full = self.full(path)?;
+        let mut changed = new_entries(&full);
+        create_folder(&full, path)?;
+        let folder = full
+            .parent()
+            .ok_or_else(|| FileError::Io(format!("{path}: no folder")))?;
+        let name = full
+            .file_name()
+            .ok_or_else(|| FileError::Io(format!("{path}: no name")))?
+            .to_string_lossy();
+        let temporary = folder.join(format!(".{name}.tmp-{}", std::process::id()));
+        let written = fs::File::create(&temporary).and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        });
+        if let Err(err) = written.and_then(|()| fs::rename(&temporary, &full)) {
+            let _ = fs::remove_file(&temporary);
+            return Err(io_error(path)(err));
+        }
+        // The folder holds a new name even if the file was there before.
+        if changed.is_empty() {
+            changed.push(folder.to_owned());
+        }
+        sync_folders(&changed);
+        Ok(())
+    }
+
     fn start_download(&self, _path: &str) -> Result<(), FileError> {
         Ok(())
     }
@@ -262,6 +294,37 @@ mod tests {
         for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
             assert!(
                 matches!(files.create_new(path, b"x"), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn replaces_a_file_whole() {
+        let folder = Folder::new("fs-replace");
+        let files = FsFiles::new(folder.path());
+        files.replace("a/b/c.json", b"eins\n").expect("create");
+        assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"eins\n");
+        files
+            .replace("a/b/c.json", "zwei, länger\n".as_bytes())
+            .expect("replace");
+        assert_eq!(
+            files.read_from("a/b/c.json", 0).expect("read"),
+            "zwei, länger\n".as_bytes()
+        );
+        files.replace("a/b/c.json", b"x").expect("shorter");
+        assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"x");
+        // No temporary file stays behind.
+        let listed: Vec<String> = files
+            .list()
+            .expect("list")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(listed, ["a/b/c.json"]);
+        for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
+            assert!(
+                matches!(files.replace(path, b"x"), Err(FileError::Io(_))),
                 "{path}"
             );
         }
@@ -326,6 +389,10 @@ mod tests {
 
         fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
             self.0.create_new(path, data)
+        }
+
+        fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+            self.0.replace(path, data)
         }
 
         fn start_download(&self, path: &str) -> Result<(), FileError> {

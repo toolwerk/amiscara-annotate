@@ -188,6 +188,25 @@ final class LibraryModel: MarkupLibraries {
     /// Steigt nach jedem Einlesen einer Bibliothek und wenn ein Abgleich Änderungen anderer
     /// Geräte gelesen hat; offene Dokumente zeigen danach ihre Markierungen neu.
     private(set) var markupRevision = 0
+    /// Stand des Abgleichs je Bibliothek für die Ansicht „Sync“ (#36), nach jedem Abgleich
+    /// außer einem Takt ohne Änderung, beim Öffnen der Ansicht und nach dem Entfernen eines
+    /// Geräts. Ohne Eintrag ist er noch nicht gelesen.
+    private(set) var syncSnapshots: [String: SyncSnapshot] = [:]
+    /// Bibliotheken ohne Begleitordner, wie die Ansicht „Sync“ zuletzt sah.
+    private(set) var withoutCompanion: Set<String> = []
+    /// Das Fehlerprotokoll im Datenordner (#36); nil ohne Kern.
+    let errorLog: URL?
+    /// Ob nach dem Einlesen einer Bibliothek ihr Sync-Stand gelesen wird, auch ohne offenes
+    /// Dokument: Das öffnet ihre Markierungen und schreibt den Geräteeintrag (Datenkonzept
+    /// 6.6). In der App an, in Tests, die das Öffnen zählen, aus.
+    @ObservationIgnored private let syncOnScan: Bool
+    /// Wann der Sync-Stand einer Bibliothek zuletzt gelesen wurde; ein Takt ohne Änderung
+    /// liest ihn nach `syncAge` wieder, damit ein neuer Tag ein stilles Gerät zeigt.
+    @ObservationIgnored private var syncRead: [String: ContinuousClock.Instant] = [:]
+    /// Wartende Logs je Bibliothek im letzten Abgleich; ändert sich die Zahl, liest auch ein
+    /// Takt den Stand.
+    @ObservationIgnored private var lastWaiting: [String: Int] = [:]
+    private static let syncAge: Duration = .seconds(15 * 60)
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
     /// Takt der Logs ab Werk: auf dem iPad alle 5 s, falls das System Änderungen aus iCloud
@@ -215,9 +234,12 @@ final class LibraryModel: MarkupLibraries {
         openMarkups: @escaping @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)? = {
             _, _, _ in nil
         },
+        errorLog: URL? = nil, syncOnScan: Bool = false,
         openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil },
         tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2)
     ) {
+        self.errorLog = errorLog
+        self.syncOnScan = syncOnScan
         self.tick = tick
         self.followUp = followUp
         self.openIndex = openIndex
@@ -502,6 +524,7 @@ final class LibraryModel: MarkupLibraries {
                 libraries[index].status = .ready
                 indexes[id]?.update(documents)
                 refreshMarkups(id, always: true, trigger: .scan, since: started)
+                if syncOnScan, markupStores[id] == nil { Task { await loadSync(id) } }
                 // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
                 // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
@@ -688,6 +711,10 @@ final class LibraryModel: MarkupLibraries {
         // Auch eine nicht erreichbare Bibliothek gibt ihren Store an ihren gemerkten Ordner.
         let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
+        syncSnapshots[id] = nil
+        syncRead[id] = nil
+        lastWaiting[id] = nil
+        withoutCompanion.remove(id)
         followUps.removeValue(forKey: id)?.cancel()
         markupRefreshQueued[id] = nil
         openRetries[id] = nil
@@ -771,10 +798,81 @@ final class LibraryModel: MarkupLibraries {
                         "Abgleich \(id, privacy: .public): \(result.changed) Änderungen, \(ms) ms nach \(trigger.rawValue, privacy: .public)")
                 }
                 if result.evicted > 0 { scheduleFollowUp(id) }
+                let outdated = syncOutdated(id, after: result)
+                if result.changed > 0 || trigger != .tick || outdated {
+                    await updateSync(id, store: store)
+                }
             }
             if let next = markupRefreshQueued.removeValue(forKey: id) {
                 refreshMarkups(id, always: next.always, trigger: next.trigger, since: next.since)
             }
+        }
+    }
+
+    // MARK: Sync
+
+    /// Zustand der Wolke am Knopf der Bibliothek `id`; bis der Stand gelesen ist, „lädt“.
+    func syncState(_ id: String) -> SyncState {
+        switch entry(id)?.status {
+        case .unreachable?, nil: return .unreachable
+        case .loading?: return .loading
+        case .ready?: break
+        }
+        if withoutCompanion.contains(id) { return .noData }
+        return syncSnapshots[id]?.state ?? .loading
+    }
+
+    /// Ob ein Takt ohne Änderung den Stand trotzdem lesen soll: noch keiner gelesen, eine
+    /// Zeile kam in Quarantäne, die Zahl wartender Logs ist eine andere als im Abgleich
+    /// davor, oder er ist älter als `syncAge`.
+    private func syncOutdated(_ id: String, after result: MarkupRefreshResult) -> Bool {
+        let waitingChanged = lastWaiting.updateValue(result.waiting, forKey: id).map { $0 != result.waiting } ?? true
+        guard syncSnapshots[id] != nil, let read = syncRead[id] else { return true }
+        return result.quarantined > 0 || waitingChanged || ContinuousClock.now - read > Self.syncAge
+    }
+
+    /// Liest den Stand für die Ansicht „Sync“; öffnet dafür die Markierungen, ohne einen
+    /// Begleitordner anzulegen.
+    func loadSync(_ id: String) async {
+        guard entry(id)?.status == .ready else { return }
+        let store: (any MarkupStore)?
+        do throws(MarkupFailure) {
+            store = try await markupStore(library: id, create: false)
+        } catch {
+            Self.log.notice("Sync-Stand nicht gelesen: \(String(describing: error), privacy: .public)")
+            return
+        }
+        guard let store else {
+            withoutCompanion.insert(id)
+            syncSnapshots[id] = nil
+            return
+        }
+        withoutCompanion.remove(id)
+        await updateSync(id, store: store)
+    }
+
+    /// Blendet das Gerät `device` der Bibliothek `id` aus, bis es wieder etwas liefert.
+    func removeDevice(library id: String, device: String) async {
+        guard let store = markupStores[id] else { return }
+        do throws(MarkupFailure) {
+            try await store.removeDevice(device)
+        } catch {
+            message = error.message
+            return
+        }
+        await updateSync(id, store: store)
+    }
+
+    private func updateSync(_ id: String, store: any MarkupStore) async {
+        do throws(MarkupFailure) {
+            let snapshot = try await store.syncStatus()
+            // Die Bibliothek ist inzwischen vielleicht entfernt.
+            guard markupStores[id] === store else { return }
+            syncRead[id] = .now
+            withoutCompanion.remove(id)
+            if syncSnapshots[id] != snapshot { syncSnapshots[id] = snapshot }
+        } catch {
+            Self.log.notice("Sync-Stand nicht gelesen: \(String(describing: error), privacy: .public)")
         }
     }
 

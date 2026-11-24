@@ -93,6 +93,10 @@ pub(crate) struct FakeState {
     pub(crate) creates: usize,
     /// Number of `list` calls: the store lists only the folder of the logs (#35).
     pub(crate) lists: usize,
+    /// Number of `replace` calls, failed ones included.
+    pub(crate) replaces: usize,
+    /// The next replaces fail like this and change nothing, one entry per replace.
+    pub(crate) replace_faults: VecDeque<FileError>,
 }
 
 /// A library in memory.
@@ -248,6 +252,19 @@ impl LibraryFiles for FakeFiles {
                 Some(fault) => Err(fault.error),
                 None => Ok(true),
             }
+        })
+    }
+
+    /// Puts the content whole, also over an evicted file; a fault changes nothing.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.with(|fake| {
+            fake.replaces += 1;
+            if let Some(err) = fake.replace_faults.pop_front() {
+                return Err(err);
+            }
+            fake.files
+                .insert(path.to_owned(), (data.to_vec(), FileState::Local));
+            Ok(())
         })
     }
 

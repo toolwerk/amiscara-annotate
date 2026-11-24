@@ -30,6 +30,8 @@ struct LibraryView: View {
     /// Suche der Hälfte; mit Text zeigt sie die Treffer statt der Dokumente.
     @State private var search: LibrarySearchModel
     @FocusState private var searchFocused: Bool
+    /// Ob die Ansicht „Sync“ am Wolken-Knopf offen ist.
+    @State private var syncShown = false
 
     /// Ein Dokument, das nach dem Laden öffnet; aus der Suche mit seinem Treffer.
     private struct Awaiting: Equatable {
@@ -451,6 +453,7 @@ struct LibraryView: View {
                 .help("In dieser Bibliothek oder in allen suchen")
             }
             if !search.isActive { viewControls(selection) }
+            if let id = libraryID(of: selection) { syncButton(id) }
             Button {
                 actions.openPDF()
             } label: {
@@ -463,6 +466,31 @@ struct LibraryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    /// Die Bibliothek einer Auswahl, nil für Zuletzt und Favoriten.
+    private func libraryID(of selection: LibrarySelection) -> String? {
+        switch selection {
+        case .library(let id), .folder(let id, _): id
+        default: nil
+        }
+    }
+
+    /// Wolke mit dem Zustand des Abgleichs; ein Klick zeigt die Ansicht „Sync“ (#36).
+    private func syncButton(_ id: String) -> some View {
+        let state = library.syncState(id)
+        return Button {
+            syncShown.toggle()
+        } label: {
+            Label("Sync: \(state.label)", systemImage: state.symbol)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(state == .attention ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+        }
+        .buttonStyle(.borderless)
+        .help("Sync: \(state.label)")
+        .popover(isPresented: $syncShown, arrowEdge: .bottom) {
+            SyncPopover(library: library, id: id)
+        }
     }
 
     /// Die Bibliothek eines Ordners, für den Namen im Schalter des Umfangs.

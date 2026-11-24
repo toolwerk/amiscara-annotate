@@ -215,6 +215,10 @@ mod tests {
             self.inner.create_new(path, data)
         }
 
+        fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+            self.inner.replace(path, data)
+        }
+
         fn start_download(&self, path: &str) -> Result<(), FileError> {
             self.inner.start_download(path)
         }

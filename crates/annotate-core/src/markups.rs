@@ -35,7 +35,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::documents::DocumentError;
+use crate::errorlog::ErrorLog;
 use crate::library::{FileError, LibraryFiles};
+use crate::removed_devices::RemovedDevices;
 use crate::session::{Document, Session};
 
 mod bookmarks;
@@ -43,6 +45,7 @@ mod import;
 mod ink;
 mod list;
 mod shapes;
+mod sync;
 mod tags;
 mod undo;
 
@@ -86,6 +89,8 @@ pub enum MarkupError {
     NoLibraryId,
     /// The change breaks a rule of the format.
     Invalid(String),
+    /// A file of the app in its data folder could not be read or written.
+    Io(String),
 }
 
 impl fmt::Display for MarkupError {
@@ -100,6 +105,7 @@ impl fmt::Display for MarkupError {
             Self::UnknownMarkup => f.write_str("no markup has this id"),
             Self::NoLibraryId => f.write_str("the library has no readable library.json"),
             Self::Invalid(detail) => write!(f, "invalid markup: {detail}"),
+            Self::Io(detail) => f.write_str(detail),
         }
     }
 }
@@ -165,11 +171,16 @@ impl From<FileError> for MarkupError {
 pub struct Annotator {
     identity: Arc<DeviceIdentity>,
     clock: Arc<dyn WallClock>,
+    /// `errors.jsonl` in the data folder, shared by every library (#36).
+    error_log: Arc<ErrorLog>,
+    /// `removed-devices.json` in the data folder, shared by every library (#36).
+    removed: Arc<RemovedDevices>,
 }
 
 impl Annotator {
     /// Reads the id of this device from `device.json` in `data_folder`, the data folder of
-    /// the app, or gives it a new one.
+    /// the app, or gives it a new one, and drops the lines of the error log there that are
+    /// older than 90 days ([`crate::ERROR_LOG_DAYS`]).
     ///
     /// # Errors
     ///
@@ -185,10 +196,21 @@ impl Annotator {
     ///
     /// As [`Annotator::open`].
     pub fn with_clock(data_folder: &Path, clock: Arc<dyn WallClock>) -> Result<Self, MarkupError> {
+        let error_log = Arc::new(ErrorLog::new(data_folder));
+        error_log.prune(clock.now_ms());
         Ok(Self {
             identity: Arc::new(DeviceIdentity::open(data_folder)?),
             clock,
+            error_log,
+            removed: Arc::new(RemovedDevices::new(data_folder)),
         })
+    }
+
+    /// Path of the error log `errors.jsonl` in the data folder (#36). It exists once the
+    /// first event is written; on the Mac the app shows it in the Finder.
+    #[must_use]
+    pub fn error_log(&self) -> PathBuf {
+        self.error_log.path().to_path_buf()
     }
 
     /// Path of `device.json`, for the shell to exclude it from backups. A new id replaces
@@ -250,7 +272,14 @@ impl Annotator {
             opened_library: library,
             defaults: colors.to_vec(),
             registering: Mutex::new(()),
+            error_log: Arc::clone(&self.error_log),
+            removed: Arc::clone(&self.removed),
+            reported: Mutex::new(sync::Reported::default()),
         };
+        // What the pass at opening put into quarantine is new only there.
+        if let Some(pass) = markups.store.take_opening_pass() {
+            markups.report(&pass);
+        }
         if markups.store.created_library()
             && let Some(id) = library
             && markups.store.object(&ObjectType::Library, id)?.is_none()
@@ -415,6 +444,12 @@ pub struct LibraryMarkups {
     /// Held while a file becomes a document, so two handles of the same file (two halves
     /// of a window) register it once.
     registering: Mutex<()>,
+    /// The error log of the app (#36).
+    error_log: Arc<ErrorLog>,
+    /// The devices removed from the view "Sync" on this device (#36).
+    removed: Arc<RemovedDevices>,
+    /// What the error log already holds from the passes before (#36).
+    reported: Mutex<sync::Reported>,
 }
 
 /// Id of the settings object of the library: the id in `library.json` as a URN. `None` if
@@ -1126,10 +1161,12 @@ impl LibraryMarkups {
     /// [`MarkupError::Store`] if reading fails.
     pub fn refresh(&self) -> Result<MarkupsRefreshed, MarkupError> {
         let refreshed = self.store.refresh()?;
+        self.report(&refreshed);
         Ok(MarkupsRefreshed {
             changed: refreshed.changed,
             evicted: refreshed.evicted.len(),
             waiting: refreshed.waiting.len(),
+            quarantined: refreshed.quarantined,
         })
     }
 }
@@ -1144,6 +1181,8 @@ pub struct MarkupsRefreshed {
     pub evicted: usize,
     /// Logs of other devices whose reading waits at a line that may still be in transfer.
     pub waiting: usize,
+    /// Lines that went into quarantine in this pass; each is in the error log.
+    pub quarantined: usize,
 }
 
 /// A selection on one page: characters `start..end` of its text, end exclusive.

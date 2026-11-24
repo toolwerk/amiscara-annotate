@@ -288,6 +288,27 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         return created
     }
 
+    /// Ersetzt den ganzen Inhalt (Geräteeintrag, #36): `.atomic` schreibt erst eine
+    /// temporäre Datei und setzt sie dann an ihren Platz.
+    func replace(path: String, data: Data) throws {
+        let target = url(for: path)
+        var writeError: NSError?
+        var coordinationError: NSError?
+        coordinator.coordinate(
+            writingItemAt: target, options: [.forReplacing], error: &coordinationError
+        ) { url in
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: [.atomic])
+            } catch {
+                writeError = error as NSError
+            }
+        }
+        if let coordinationError { throw Self.accessError(coordinationError, path: path) }
+        if let writeError { throw Self.accessError(writeError, path: path) }
+    }
+
     func startDownload(path: String) throws {
         do {
             try FileManager.default.startDownloadingUbiquitousItem(at: url(for: path))

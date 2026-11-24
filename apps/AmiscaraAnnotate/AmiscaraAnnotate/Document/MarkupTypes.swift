@@ -714,6 +714,11 @@ protocol MarkupStore: AnyObject, Sendable {
         -> AnnotationListResult
     /// Liest neue Zeilen aller Geräte ein; nil bei einem Fehler, der nur im Log steht.
     func refresh() async -> MarkupRefreshResult?
+    /// Geräte, Hinweise und Zeilen in Quarantäne für die Ansicht „Sync“ (#36); schreibt nichts.
+    func syncStatus() async throws(MarkupFailure) -> SyncSnapshot
+    /// Blendet das Gerät `device` (Kennung) in der Ansicht „Sync“ auf diesem Gerät aus, bis
+    /// es wieder etwas liefert.
+    func removeDevice(_ device: String) async throws(MarkupFailure)
     /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).
     func setRoot(_ root: URL)
 }
@@ -725,6 +730,10 @@ struct MarkupRefreshResult: Equatable, Sendable {
     /// Logs, die noch nicht auf dem Gerät liegen; ihr Laden ist angestoßen, die App sieht
     /// kurz danach noch einmal nach.
     var evicted: Int
+    /// Logs anderer Geräte, die auf eine Zeile in Übertragung warten (#36).
+    var waiting: Int = 0
+    /// Zeilen, die in diesem Durchlauf in Quarantäne kamen (#36).
+    var quarantined: Int = 0
 }
 
 /// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.

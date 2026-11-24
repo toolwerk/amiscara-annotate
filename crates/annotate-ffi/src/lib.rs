@@ -644,6 +644,12 @@ pub trait LibraryFiles: Send + Sync {
     /// two calls at the same time exactly one gets `true` (#157).
     fn create_new(&self, path: String, data: Vec<u8>) -> Result<bool, FileAccessError>;
 
+    /// Puts `data` as the whole content of the file, creating it and its folders if
+    /// needed, also over an evicted file: first into a temporary file in the same folder,
+    /// then in its place, so a reader never sees a piece. The bytes are on the disk when
+    /// the call returns. Only for the device entry (#36).
+    fn replace(&self, path: String, data: Vec<u8>) -> Result<(), FileAccessError>;
+
     /// Asks the system to fetch the content of an evicted file.
     fn start_download(&self, path: String) -> Result<(), FileAccessError>;
 }
@@ -657,6 +663,8 @@ pub struct MarkupRefresh {
     pub evicted: u32,
     /// Logs of other devices that wait at a line still in transfer.
     pub waiting: u32,
+    /// Lines that went into quarantine in this pass.
+    pub quarantined: u32,
 }
 
 impl From<annotate_core::MarkupsRefreshed> for MarkupRefresh {
@@ -665,6 +673,174 @@ impl From<annotate_core::MarkupsRefreshed> for MarkupRefresh {
             changed: u64::try_from(refreshed.changed).unwrap_or(u64::MAX),
             evicted: u32::try_from(refreshed.evicted).unwrap_or(u32::MAX),
             waiting: u32::try_from(refreshed.waiting).unwrap_or(u32::MAX),
+            quarantined: u32::try_from(refreshed.quarantined).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// What the entry of a device in `devices/` says, mirrors `annotate_core::EntryState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AnnotateEntryState {
+    Ok,
+    /// The device has logs but no entry.
+    Missing,
+    /// Not on this device yet; its download is asked for.
+    Evicted,
+    Unreadable,
+}
+
+impl From<annotate_core::EntryState> for AnnotateEntryState {
+    fn from(state: annotate_core::EntryState) -> Self {
+        match state {
+            annotate_core::EntryState::Ok => Self::Ok,
+            annotate_core::EntryState::Missing => Self::Missing,
+            annotate_core::EntryState::Evicted => Self::Evicted,
+            annotate_core::EntryState::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+/// Why a line is in quarantine, mirrors `annotate_core::QuarantineReason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AnnotateQuarantineReason {
+    /// The rest of a write that broke off; nothing is missing.
+    Rest,
+    /// A broken line.
+    Damaged,
+    /// A line against the format.
+    Format,
+    /// A line of a newer version, read after an update.
+    Newer,
+    /// A line more than 24 hours in the future, read at its time.
+    Future,
+}
+
+impl From<annotate_core::QuarantineReason> for AnnotateQuarantineReason {
+    fn from(reason: annotate_core::QuarantineReason) -> Self {
+        match reason {
+            annotate_core::QuarantineReason::Rest => Self::Rest,
+            annotate_core::QuarantineReason::Damaged => Self::Damaged,
+            annotate_core::QuarantineReason::Format => Self::Format,
+            annotate_core::QuarantineReason::Newer => Self::Newer,
+            annotate_core::QuarantineReason::Future => Self::Future,
+        }
+    }
+}
+
+/// Missing changes between two month files of a device, mirrors `annotate_core::LogGap`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateLogGap {
+    /// Month of the earlier file, `yyyy-mm`.
+    pub after: String,
+    /// Month of the later file, `yyyy-mm`.
+    pub before: String,
+}
+
+/// One device of a library, mirrors `annotate_core::DeviceStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateDeviceStatus {
+    /// Device id (UUID).
+    pub device: String,
+    /// The id this device writes under.
+    pub is_this_device: bool,
+    pub entry: AnnotateEntryState,
+    /// `macos`, `ios`, `windows`, `linux`, `android` or what a newer version writes.
+    pub platform: Option<String>,
+    /// The day in UTC it was last active, `yyyy-mm-dd`.
+    pub active: Option<String>,
+    /// Whole days from `active` to today in UTC.
+    pub inactive_days: Option<u32>,
+    /// Latest time of the lines read from its logs, milliseconds since 1970.
+    pub latest_ms: Option<u64>,
+    /// Size of its logs on this device in bytes.
+    pub bytes: u64,
+    pub logs: u32,
+    /// Logs not on this device yet.
+    pub evicted: u32,
+    /// Logs that wait at a line in transfer.
+    pub waiting: u32,
+    pub gaps: Vec<AnnotateLogGap>,
+    /// Silent for 7 to 179 days: the app shows a hint.
+    pub silent: bool,
+}
+
+impl From<annotate_core::DeviceStatus> for AnnotateDeviceStatus {
+    fn from(status: annotate_core::DeviceStatus) -> Self {
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Self {
+            device: status.device.to_string(),
+            is_this_device: status.this,
+            entry: status.entry.into(),
+            platform: status.platform,
+            active: status.active,
+            inactive_days: status
+                .inactive_days
+                .map(|days| u32::try_from(days).unwrap_or(u32::MAX)),
+            latest_ms: status.latest_ms,
+            bytes: status.bytes,
+            logs: count(status.logs),
+            evicted: count(status.evicted),
+            waiting: count(status.waiting),
+            gaps: status
+                .gaps
+                .into_iter()
+                .map(|gap| AnnotateLogGap {
+                    after: gap.after,
+                    before: gap.before,
+                })
+                .collect(),
+            silent: status.silent,
+        }
+    }
+}
+
+/// A line in quarantine, mirrors `annotate_core::QuarantineEntry`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateQuarantineEntry {
+    /// The log, relative to the root of the library.
+    pub path: String,
+    /// The device of the log, from its path.
+    pub device: Option<String>,
+    /// Where the line starts in the log.
+    pub offset: u64,
+    pub reason: AnnotateQuarantineReason,
+    /// When it went into quarantine, milliseconds since 1970.
+    pub since_ms: u64,
+}
+
+impl From<annotate_core::QuarantineEntry> for AnnotateQuarantineEntry {
+    fn from(entry: annotate_core::QuarantineEntry) -> Self {
+        let device = entry
+            .path
+            .strip_prefix(annotate_core::LOG_FOLDER)
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(device, _)| device.parse::<annotate_core::DeviceId>().ok())
+            .map(|device| device.to_string());
+        Self {
+            path: entry.path,
+            device,
+            offset: entry.offset,
+            reason: entry.reason.into(),
+            since_ms: entry.since,
+        }
+    }
+}
+
+/// The devices of a library and its lines in quarantine, for the view "Sync"
+/// (`annotate_core::SyncStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateSyncStatus {
+    /// This device first, then by the day last active.
+    pub devices: Vec<AnnotateDeviceStatus>,
+    /// Latest first.
+    pub quarantine: Vec<AnnotateQuarantineEntry>,
+}
+
+impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
+    fn from(status: annotate_core::SyncStatus) -> Self {
+        Self {
+            devices: status.devices.into_iter().map(Into::into).collect(),
+            quarantine: status.quarantine.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -706,6 +882,10 @@ impl annotate_core::LibraryFiles for ForeignFiles {
 
     fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, annotate_core::FileError> {
         Ok(self.files.create_new(path.to_owned(), data.to_vec())?)
+    }
+
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), annotate_core::FileError> {
+        Ok(self.files.replace(path.to_owned(), data.to_vec())?)
     }
 
     fn start_download(&self, path: &str) -> Result<(), annotate_core::FileError> {
@@ -2516,6 +2696,11 @@ impl AnnotateAnnotator {
         self.inner.device_file().to_string_lossy().into_owned()
     }
 
+    /// Full path of the error log `errors.jsonl` (#36); it exists once something is in it.
+    pub fn error_log(&self) -> String {
+        self.inner.error_log().to_string_lossy().into_owned()
+    }
+
     /// The current id of this device. It changes when a store finds lines in its own log
     /// it did not write (also while opening or reading); then `device.json` is a new file
     /// to exclude from backups again.
@@ -2912,5 +3097,20 @@ impl AnnotateLibraryMarkups {
     /// not be read yet.
     pub fn refresh(&self) -> Result<MarkupRefresh, MarkupError> {
         Ok(self.inner.refresh()?.into())
+    }
+
+    /// The devices of the library and the lines in quarantine, for the view "Sync"
+    /// (#36); devices removed on this device are left out until they are active again.
+    pub fn sync_status(&self) -> Result<AnnotateSyncStatus, MarkupError> {
+        Ok(self.inner.sync_status()?.into())
+    }
+
+    /// Removes the device `device` (UUID) from the view "Sync" on this device, until it
+    /// delivers something again. This device itself cannot be removed.
+    pub fn remove_device(&self, device: String) -> Result<(), MarkupError> {
+        let id: annotate_core::DeviceId = device.parse().map_err(|_| MarkupError::Failed {
+            detail: format!("{device:?} is no device id"),
+        })?;
+        Ok(self.inner.remove_device(id)?)
     }
 }

@@ -113,6 +113,18 @@ pub trait LibraryFiles: Send + Sync {
     /// the two again.
     fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError>;
 
+    /// Puts `data` as the whole content of the file at `path`, creating it and its folders
+    /// if needed, also over an evicted file (#36).
+    ///
+    /// A reader sees the old content or the new one, never a piece: the bytes go to a
+    /// temporary file in the same folder first, which then takes the place of the file.
+    /// The new content is on the disk when the call returns, as after
+    /// [`LibraryFiles::append`]. Only for files that one device alone writes, such as its
+    /// entry in `devices/`; a log is never replaced.
+    ///
+    /// There is no default: appending cannot replace a file.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError>;
+
     /// Asks the system to fetch the content of an evicted file. Returns as soon as the
     /// request is placed, not when the file has arrived.
     fn start_download(&self, path: &str) -> Result<(), FileError>;

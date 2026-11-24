@@ -263,6 +263,20 @@ final class LibraryFileWriterTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "eins\n")
     }
 
+    /// Ganz ersetzen (#36): samt Ordnern angelegt, danach kürzer und länger ersetzt, ohne
+    /// temporäre Datei daneben.
+    func testReplaceWritesTheWholeFile() throws {
+        let file = folder.appendingPathComponent("Amiscara Annotate/devices/geraet.json")
+        try LibraryFileWriter.replace(url: file, data: Data("eins, lang\n".utf8))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "eins, lang\n")
+        try LibraryFileWriter.replace(url: file, data: Data("zwei\n".utf8))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "zwei\n")
+        try LibraryFileWriter.replace(url: file, data: Data("drei, noch länger\n".utf8))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "drei, noch länger\n")
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path), ["geraet.json"])
+    }
+
     /// Der Platzhalter einer ausgelagerten iCloud-Datei zählt als vorhanden.
     func testCreateNewKeepsAnEvictedFile() throws {
         let file = folder.appendingPathComponent("library.json")

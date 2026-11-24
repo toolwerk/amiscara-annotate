@@ -138,6 +138,7 @@ targets:
       - path: AmiscaraAnnotate/Library/FolderBookmark.swift
       - path: AmiscaraAnnotate/Library/FolderWatcher.swift
       - path: AmiscaraAnnotate/Library/LibraryTypes.swift
+      - path: AmiscaraAnnotate/Library/SyncTypes.swift
       - path: AmiscaraAnnotate/Library/LibraryModel.swift
       - path: AmiscaraAnnotate/Library/LibrarySearchModel.swift
       - path: AmiscaraAnnotate/Library/ThumbnailCache.swift

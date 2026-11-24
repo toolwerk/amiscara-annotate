@@ -19,7 +19,7 @@ pub mod store;
 #[cfg(test)]
 mod testing;
 
-pub use clock::{SystemClock, WallClock, date_of, month_of, time_of};
+pub use clock::{DAY_MS, SystemClock, WallClock, date_of, days_of, month_of, time_of};
 pub use device::{DEVICE_FILE, DeviceError, DeviceIdentity};
 pub use documents::{
     DocumentFacts, FINGERPRINT_MIN_CHARS, FINGERPRINT_PAGE_CHARS, FINGERPRINT_PAGES,
@@ -32,9 +32,10 @@ pub use fs::FsFiles;
 pub use library::{
     LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_id,
 };
-pub use log::{Appended, Change, LogStore, StoreError, device_entry_path, log_path};
+pub use log::{Appended, Change, DeviceEntry, LogStore, StoreError, device_entry_path, log_path};
 pub use state::{
-    DocumentRow, LocalState, QuarantineEntry, QuarantineReason, Refreshed, STATE_FILE,
+    DocumentRow, KnownLog, LocalState, QuarantineEntry, QuarantineReason, Refreshed, STATE_FILE,
     STATE_SCHEMA, TrashEntry,
 };
+pub use store::sync::{DeviceStatus, EntryState, LogGap, RETIRED_DAYS, SILENT_DAYS, SyncStatus};
 pub use store::{LibraryStore, TRASH_DAYS, Written};
