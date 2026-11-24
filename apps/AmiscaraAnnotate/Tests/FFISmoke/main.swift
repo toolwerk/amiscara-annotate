@@ -544,6 +544,31 @@ do {
         fail("leeres Textfeld angelegt")
     } catch MarkupError.Failed {}
 
+    // Freihand anlegen, lesen, verschieben, Stiftart wechseln.
+    let points = (0..<5).map { index in
+        MarkupInkPoint(
+            x: 40 + Float(index) * 2, y: 30, pressure: 0.5, timeMs: Double(index) * 8,
+            azimuth: 0.4, altitude: 1.1)
+    }
+    let ink = try library.createInk(
+        handle: handle, document: document, page: 0, tool: .fountain, color: "#0A84FF",
+        strokes: [MarkupInkStroke(points: points, width: 3, height: 3)])
+    guard ink.markup.kind == .ink, ink.markup.inkTool == .fountain,
+          ink.markup.ink?.first?.points.count == 5
+    else { fail("Freihand \(ink.markup)") }
+    _ = try library.moveInk(id: ink.markup.id, document: document, dx: 10, dy: 5)
+    _ = try library.setInkTool(id: ink.markup.id, tool: .marker)
+    guard let inkAfter = try library.markups(handle: handle, document: document)
+        .first(where: { $0.id == ink.markup.id }),
+        inkAfter.ink?.first?.points.first?.x == 50, inkAfter.inkTool == .marker,
+        abs(inkAfter.opacity - 0.4) < 0.001
+    else { fail("Freihand nicht verschoben oder Stiftart nicht gewechselt") }
+    do {
+        _ = try library.createInk(
+            handle: handle, document: document, page: 0, tool: .pen, color: "#0A84FF", strokes: [])
+        fail("leere Freihand angelegt")
+    } catch MarkupError.Failed {}
+
     let sorted = times.sorted()
     let median = (sorted[24] + sorted[25]) / 2
     let maximum = sorted.last ?? 0

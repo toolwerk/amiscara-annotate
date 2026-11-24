@@ -1,8 +1,9 @@
 // Warteschlange der Kacheln: ein Aufruf des Kerns zur Zeit, immer die erste noch
 // gewünschte Kachel. Was beim Blättern aus dem Bild läuft, wird gar nicht erst
 // gerendert. Eine Warteschlange je Fenster: Ansicht (Rang 0) und Miniaturen der
-// Seitenleiste (Rang 1) teilen sie. Den Render-Worker des Kerns mit echtem Abbruch
-// schließt #113 an.
+// Seitenleiste (Rang 1) teilen sie. Während eines Strichs der Freihand pausiert sie, damit
+// keine Kachel das Zeichnen aufhält (docs/app.md, Abschnitt „Freihand“). Den Render-Worker
+// des Kerns mit echtem Abbruch schließt #113 an.
 import CoreGraphics
 import os
 
@@ -50,9 +51,15 @@ final class TileRenderQueue {
     /// Quellen nach Rang, bei gleichem Rang in der Reihenfolge der Anmeldung.
     private var sources: [Entry] = []
     private var running = false
+    /// Offene Pausen; jede endet mit einem `resume()`.
+    private var pauses = 0
+    /// Wartet auf das Ende der Pause, um eine fertige Kachel abzugeben.
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// Ob gerade eine Abarbeitung läuft.
     var isRunning: Bool { running }
+    /// Ob die Warteschlange pausiert.
+    var isPaused: Bool { pauses > 0 }
 
     init() {}
 
@@ -73,17 +80,39 @@ final class TileRenderQueue {
         return nil
     }
 
-    /// Startet die Abarbeitung, falls sie nicht schon läuft.
+    /// Startet die Abarbeitung, falls sie nicht schon läuft und nicht pausiert.
     func kick() {
-        guard !running else { return }
+        guard !running, pauses == 0 else { return }
         running = true
         Task { await run() }
+    }
+
+    /// Pausiert: kein Auftrag beginnt, eine fertige Kachel wartet bis `resume()`.
+    func pause() {
+        pauses += 1
+    }
+
+    /// Beendet eine Pause; nach der letzten geht es weiter. Ohne Pause ohne Wirkung.
+    func resume() {
+        guard pauses > 0 else { return }
+        pauses -= 1
+        guard pauses == 0 else { return }
+        let resumed = waiting
+        waiting = []
+        for continuation in resumed { continuation.resume() }
+        kick()
+    }
+
+    private func untilResumed() async {
+        while pauses > 0 {
+            await withCheckedContinuation { waiting.append($0) }
+        }
     }
 
     private func run() async {
         // Die Wahl der nächsten Kachel und das Ende laufen auf dem Main Actor ohne
         // Unterbrechung, ein kick() dazwischen geht also nicht verloren.
-        while let next = nextJob() {
+        while pauses == 0, let next = nextJob() {
             let (job, entry) = next
             let result: Result<CGImage, CoreError>
             do {
@@ -94,6 +123,7 @@ final class TileRenderQueue {
             } catch {
                 result = .failure(error)
             }
+            await untilResumed()
             // Ergebnis an die Quelle des Auftrags, solange es sie noch gibt.
             entry.source?.deliver(result, for: job)
         }

@@ -906,3 +906,277 @@ fn a_kind_of_a_newer_version_on_text_can_become_a_known_one() -> TestResult {
     ));
     Ok(())
 }
+
+/// A stroke from `(x, y)` to the right, `count` points 2 points apart, 8 ms each.
+fn stroke(x: f32, y: f32, count: usize, start_ms: f64) -> InkStroke {
+    let points = (0..count)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss, reason = "few points")]
+            let step = index as f32;
+            InkPoint {
+                x: x + 2.0 * step,
+                y: y + 0.5 * step,
+                pressure: 0.25 + 0.05 * step,
+                time_ms: start_ms + 8.0 * f64::from(step),
+                azimuth: 0.4,
+                altitude: 1.1,
+            }
+        })
+        .collect();
+    InkStroke {
+        points,
+        width: 3.0,
+        height: 3.0,
+    }
+}
+
+#[test]
+fn ink_is_created_moved_restyled_and_deleted() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let pen = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Pen,
+        "#1C1C1E",
+        &[stroke(100.0, 80.0, 5, 0.0)],
+    )?;
+    let marker = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Marker,
+        "#FFD60A",
+        &[stroke(50.0, 20.0, 3, 0.0), stroke(60.0, 30.0, 2, 300.0)],
+    )?;
+    let fountain = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Fountain,
+        "#0A84FF",
+        &[stroke(300.0, 150.0, 4, 0.0)],
+    )?;
+    assert!(matches!(handle.status(), DocumentStatus::Document(_)));
+    let log = fixture.logs_of(device.device());
+    assert!(!log.contains("\"t\":\"anchor\""), "no anchor for ink");
+    assert!(
+        log.contains(r##""aa:style":{"kind":"ink","color":"#1C1C1E","opacity":1.0,"tool":"pen"}"##)
+    );
+    assert!(log.contains(r##""kind":"ink","color":"#FFD60A","opacity":0.4,"tool":"marker""##));
+    // The pen without a tilt, starting at (100, 80) of the page 200 high: y = 120 in PDF.
+    assert!(
+        log.contains(r#""aa:ink":{"strokes":[{"points":[10000,12000,250,0,200,-50,50,8,"#),
+        "{log}"
+    );
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 3);
+    // Ordered by the upper edge: marker, pen, fountain pen.
+    assert_eq!(shown[0], marker.markup);
+    assert_eq!(shown[1], pen.markup);
+    assert_eq!(shown[2], fountain.markup);
+    assert_eq!(shown[0].tool, Some(InkTool::Marker));
+    assert!((shown[0].opacity - MARKER_OPACITY).abs() < f64::EPSILON);
+    let strokes = shown[1].ink.as_ref().ok_or("no strokes")?;
+    assert_eq!(strokes.len(), 1);
+    assert_eq!(strokes[0].points.len(), 5);
+    let last = strokes[0].points[4];
+    assert_eq!((last.x, last.y, last.time_ms), (108.0, 82.0, 32.0));
+    assert!((last.pressure - 0.45).abs() < 0.001);
+    // The pen stores no tilt: upright. The fountain pen keeps it.
+    assert_eq!(
+        (last.azimuth, last.altitude),
+        (0.0, std::f32::consts::FRAC_PI_2)
+    );
+    let tilted = shown[2].ink.as_ref().ok_or("no strokes")?[0].points[0];
+    assert!((tilted.azimuth - 0.4).abs() < 0.001 && (tilted.altitude - 1.1).abs() < 0.001);
+    assert_eq!(shown[0].ink.as_ref().map(Vec::len), Some(2));
+
+    // Move (beyond the page: shortened), recolor, change the pencil, add a note.
+    markups.move_ink(pen.markup.id, &document, 1000.0, -10.0)?;
+    markups.set_style(pen.markup.id, StyleKind::Ink, "#FF453A")?;
+    markups.set_ink_tool(fountain.markup.id, InkTool::Marker)?;
+    markups.set_note(marker.markup.id, Some("Merken"), &[])?;
+    let log = fixture.logs_of(device.device());
+    let moved_line = log
+        .lines()
+        .find(|line| line.contains(r#""op":"patch""#) && line.contains("aa:ink"))
+        .ok_or("no move")?;
+    assert!(
+        !moved_line.contains("aa:style"),
+        "a move patches only aa:ink"
+    );
+
+    drop(markups);
+    let again = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = again.identify(&fixture.session, "Skript.pdf")?;
+    let reopened = again.markups(&handle, &document)?;
+    let find = |id: ObjectId| {
+        reopened
+            .iter()
+            .find(|markup| markup.id == id)
+            .cloned()
+            .ok_or("markup missing")
+    };
+    let pen_after = find(pen.markup.id)?;
+    let points = &pen_after.ink.as_ref().ok_or("no strokes")?[0].points;
+    // Right edge at 600: the last point moved from 108 to 600, the first by the same.
+    assert_eq!((points[0].x, points[4].x), (592.0, 600.0));
+    assert_eq!((points[0].y, points[4].y), (70.0, 72.0));
+    assert!((points[4].pressure - 0.45).abs() < 0.001 && points[4].time_ms == 32.0);
+    assert_eq!(
+        (pen_after.color.as_str(), pen_after.tool.clone()),
+        ("#FF453A", Some(InkTool::Pen))
+    );
+    let fountain_after = find(fountain.markup.id)?;
+    assert_eq!(fountain_after.tool, Some(InkTool::Marker));
+    assert!((fountain_after.opacity - MARKER_OPACITY).abs() < f64::EPSILON);
+    assert_eq!(find(marker.markup.id)?.note.as_deref(), Some("Merken"));
+
+    // Ink is no shape, and a shape no ink.
+    assert!(matches!(
+        again.set_geometry(pen.markup.id, &document, RECT),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        again.set_style(pen.markup.id, StyleKind::Rect, "#FF453A"),
+        Err(MarkupError::Invalid(_))
+    ));
+    let rect = again
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+        )?
+        .markup
+        .id;
+    assert!(matches!(
+        again.move_ink(rect, &document, 1.0, 1.0),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        again.set_ink_tool(rect, InkTool::Pen),
+        Err(MarkupError::Invalid(_))
+    ));
+
+    again.delete(pen.markup.id)?;
+    assert_eq!(again.markups(&handle, &document)?.len(), 3);
+    assert_eq!(
+        again.move_ink(pen.markup.id, &document, 1.0, 1.0),
+        Err(MarkupError::UnknownMarkup)
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_and_too_long_ink_is_refused() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let invalid =
+        |result: Result<Created, MarkupError>| matches!(result, Err(MarkupError::Invalid(_)));
+    let ink = |page: u32, strokes: &[InkStroke]| {
+        markups.create_ink(&handle, &document, page, InkTool::Pen, "#1C1C1E", strokes)
+    };
+    assert!(invalid(ink(0, &[])));
+    assert!(invalid(ink(0, &[stroke(10.0, 10.0, 0, 0.0)])));
+    assert!(invalid(ink(
+        0,
+        &[stroke(10.0, 10.0, annotate_model::MAX_INK_POINTS + 1, 0.0)]
+    )));
+    assert!(invalid(ink(7, &[stroke(10.0, 10.0, 3, 0.0)])));
+    assert!(
+        !fixture
+            .logs_of(device.device())
+            .contains("\"t\":\"annotation\""),
+        "no annotation written"
+    );
+    assert!(matches!(handle.status(), DocumentStatus::Unknown));
+    Ok(())
+}
+
+#[test]
+fn moving_and_recoloring_ink_on_two_devices_keeps_both() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = first
+        .create_ink(
+            &handle,
+            &document,
+            0,
+            InkTool::Pen,
+            "#1C1C1E",
+            &[stroke(100.0, 80.0, 3, 0.0)],
+        )?
+        .markup
+        .id;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let other = second.identify(&fixture.session, "Skript.pdf")?;
+    second.move_ink(id, &document, 10.0, 20.0)?;
+    first.set_style(id, StyleKind::Ink, "#0A84FF")?;
+    first.refresh()?;
+    second.refresh()?;
+    for (markups, handle) in [(&first, &handle), (&second, &other)] {
+        let shown = markups.markups(handle, &document)?;
+        assert_eq!(shown.len(), 1);
+        let start = shown[0].ink.as_ref().ok_or("no strokes")?[0].points[0];
+        assert_eq!((start.x, start.y), (110.0, 100.0));
+        assert_eq!(shown[0].color, "#0A84FF");
+    }
+    Ok(())
+}
+
+#[test]
+fn ink_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Gedreht.pdf"),
+        text_pdf_turned(&["Ein Wort hier"], Some(&[0xb2, 0x09]), None, 90),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Gedreht.pdf")?;
+    let document = fixture.document("Gedreht.pdf")?;
+    let drawn = stroke(20.0, 30.0, 3, 0.0);
+    let created = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Fountain,
+        "#0A84FF",
+        &[drawn],
+    )?;
+    // In PDF space without the turn: x from the displayed y, y from the displayed x; the
+    // azimuth of 0.4 on screen is 1.171 rad from the x axis of the page.
+    assert!(
+        fixture
+            .logs_of(device.device())
+            .contains(r#""points":[3000,2000,250,0,50,200,50,8,50,200,50,8],"width":3.0,"tilt":[1171,1100,0,0,0,0]"#),
+        "{}",
+        fixture.logs_of(device.device())
+    );
+    drop(markups);
+    let again = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = again.identify(&fixture.session, "Gedreht.pdf")?;
+    let shown = again.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0], created.markup);
+    let start = shown[0].ink.as_ref().ok_or("no strokes")?[0].points[0];
+    assert_eq!((start.x, start.y), (20.0, 30.0));
+    assert!((start.azimuth - 0.4).abs() < 0.001);
+    Ok(())
+}

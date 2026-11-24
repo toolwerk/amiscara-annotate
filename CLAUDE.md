@@ -42,7 +42,7 @@ Fremde Produkte werden nirgends als Vorbild oder Quelle genannt: nicht in Dateie
 - `scripts/build-ffi.sh [debug|release]` baut auf dem Mac `apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework` (macOS arm64 und x86_64, iOS-Gerät, iOS-Simulator) und `annotate_ffi.swift`; `Generated/` bleibt aus Git. PDFium bettet die App selbst ein und gibt den Pfad an `AnnotateSession`.
 - Der Engine-Spike läuft mit `spikes/engines/run.sh` (siehe README dort).
 - Der iCloud-Spike ist ein eigenes xcodegen-Projekt in `spikes/icloud/` (braucht `scripts/build-ffi.sh debug`, dann `xcodegen generate` dort); er läuft nicht in `scripts/check.sh`, weil die Versuche Signierung und ein echtes iPad brauchen. Bericht in `docs/spikes/icloud.md`.
-- Der Stift-Spike ist eine eigene Versuchs-App für das iPad: `spikes/stift/project.yml` (xcodegen, nutzt die Kachelansicht der App per Pfad mit, nicht in `scripts/check.sh`), Tests in `spikes/stift` nach `xcodegen generate` mit `xcodebuild test -scheme StrokeCodecTests -destination platform=macOS`, Latenz mit `spikes/stift/tools/latency.py` (siehe README dort).
+- Der Stift-Spike ist eine eigene Versuchs-App für das iPad: `spikes/stift/project.yml` (xcodegen, eine reine PencilKit-Fläche als Vergleich für die Freihand der App, ohne Kern, nicht in `scripts/check.sh`), Tests in `spikes/stift` nach `xcodegen generate` mit `xcodebuild test -scheme StrokeCodecTests -destination platform=macOS`, Latenz der App mit `spikes/stift/tools/raster.py` und `latency.py` (siehe README dort).
 - Konzept-PDF: `python3 tools/pdf/build.py` (braucht pandoc, xelatex, Google Chrome, Pillow und die Schrift Roboto in `~/Library/Fonts`).
 
 ## Deploy

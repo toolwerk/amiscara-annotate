@@ -1,21 +1,19 @@
-# Stift-Spike: PencilKit über der Kachelansicht
+# Stift-Spike: reine PencilKit-Fläche als Vergleich
 
-Versuchs-App für das iPad zu #9. Ergebnis und Empfehlung stehen in [`docs/spikes/stift.md`](../../docs/spikes/stift.md). Die App ist kein Teil des Produkts und läuft nicht in `scripts/check.sh`.
+Versuchs-App für das iPad zu #9. Ergebnis und Empfehlung stehen in [`docs/spikes/stift.md`](../../docs/spikes/stift.md). Seit der Freihand der App (#29) misst die Zeitlupe die App selbst; die Versuchs-App liefert nur noch die reine Zeichenfläche als Vergleich. Sie ist kein Teil des Produkts und läuft nicht in `scripts/check.sh`.
 
 ## Aufbau
 
-- `project.yml`: Projekt `StiftSpike` für xcodegen, nur iPadOS 18, Bundle-ID `net.staude.amiscara.annotate.spike-stift`. Die Kachelansicht (`TileLayout`, `TiledDocumentLayer`, `TileRenderQueue`) liegt als Kopie im Stand des Spikes in `Sources/TileView/`, weil die App sie mit #10 auf Zoom in der Scroll-Ansicht umgestellt hat; `CoreBridge.swift` und `CoreError.swift` kommen unverändert per Pfad aus `apps/AmiscaraAnnotate`, ebenso `Generated/` mit dem Kern.
-- `Sources/StrokeCodec.swift`: Striche als Punktfolge (`SpikeStroke`, `SpikePoint`) in PDF-Punkten und zurück über `PKStrokePoint`, `PKStrokePath` und `PKStroke`, in drei Stufen: `Voll` (alle Werte), `Ohne Neigung` (Azimut 0, Höhe π/2), `Minimal` (Lage, Druck und Zeit wie im Datenkonzept, dazu eine Breite je Strich als mittlere Größe, Deckkraft und Zweitskala 1). Gespeichert wird alles, was `PKStrokePoint` hat, dazu Zufallswert und Entstehungszeit des Strichs; nur die Maske des Radierers nicht, der Spike radiert nicht.
-- `Sources/PageCanvasView.swift`: Modus „Kacheln“. Scroll-Ansicht mit Zoom 1 bis 4, die Kacheln werden beim Zoomen nur vergrößert. Je Seite im Vorlauf ein Raster und eine durchsichtige `PKCanvasView` (`pencilOnly`), Striche enden am Seitenrand. Scrollen und Zoomen nur mit dem Finger.
-- `Sources/PlainCanvasView.swift`: Modus „Rein“, eine bildschirmfüllende `PKCanvasView` auf Weiß mit demselben Raster und Werkzeug (Stift, Schwarz, 3 pt).
-- `Sources/FrameMonitor.swift`: zählt zwischen Aufsetzen und Abheben des Stifts Bilder und verpasste Bilder (Abstand über 1,5 Bildern) mit einem `CADisplayLink` bis 120 Hz, je Modus.
-- `Sources/StrokeStore.swift`: „Speichern“ schreibt `[Seite: [Strich]]` nach `Documents/strokes.json`, „Laden“ ersetzt alle Zeichnungen in der gewählten Stufe. „Rückbau prüfen“ vergleicht für die Seite in der Mitte das Original mit dem Rückbau jeder Stufe (`PKDrawing.image(from:scale: 2)`, Anteil Pixel mit Kanaldifferenz > 48, bezogen auf die Seite und auf die Pixel mit Tinte).
-- `Tests/StrokeCodecTests.swift`: Hin- und Rückweg auf dem Mac, ohne Gerät.
-- `tools/latency.py` und `messung.csv`: Auswertung der Zeitlupenmessung.
+- `project.yml`: Projekt `StiftSpike` für xcodegen, nur iPadOS 18, Bundle-ID `net.staude.amiscara.annotate.spike-stift`. Ohne Kern und ohne Dateien der App, damit sie unabhängig von deren Stand baut. Der frühere Modus „Kacheln“ mit einer Kopie der Kachelansicht ist entfallen, die App zeichnet die Freihand jetzt selbst über ihren Kacheln.
+- `Sources/PlainCanvasView.swift`: „Rein“, eine bildschirmfüllende `PKCanvasView` auf Weiß mit einem Raster von 10 pt, Werkzeug Stift in Schwarz mit 3 pt, nur für den Stift.
+- `Sources/FrameMonitor.swift`: zählt zwischen Aufsetzen und Abheben des Stifts Bilder und verpasste Bilder (Abstand über 1,5 Bildern, jedes ausgefallene Bild einzeln, `FrameGap`) mit einem `CADisplayLink` bis 120 Hz.
+- `Sources/StrokeCodec.swift`: der Hin- und Rückweg der Striche aus dem Spike (`Voll`, `Ohne Neigung`, `Minimal`), nur noch für die Tests. Das Format der App steht in `docs/datenkonzept.md` 5.3, ihr Codec in `apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/InkCodec.swift`.
+- `Tests/`: `StrokeCodecTests` und `FrameGapTests` auf dem Mac, ohne Gerät.
+- `tools/latency.py` und `messung.csv`: Auswertung der Zeitlupenmessung; `tools/raster.py` legt ein PDF mit demselben Raster für die App an.
 
 ## Starten
 
-Voraussetzungen wie für die App: `scripts/fetch-pdfium.sh` (oder `./setup.sh`), xcodegen, Xcode.
+Voraussetzungen: xcodegen und Xcode.
 
 ```bash
 cd spikes/stift
@@ -24,26 +22,20 @@ xcodebuild test -scheme StrokeCodecTests -destination 'platform=macOS'
 open StiftSpike.xcodeproj
 ```
 
-In Xcode das Schema `StiftSpike` mit einem iPad mit Apple Pencil als Ziel starten (Signierung mit dem eigenen Team). Im Simulator lässt sich die Oberfläche ansehen, aber kein Stift messen; dort öffnet `SIMCTL_CHILD_SPIKE_PDF=<pfad> xcrun simctl launch <gerät> net.staude.amiscara.annotate.spike-stift` ein PDF ohne Dateidialog.
+In Xcode das Schema `StiftSpike` mit einem iPad mit Apple Pencil als Ziel starten (Signierung mit dem eigenen Team). Im Simulator lässt sich die Oberfläche ansehen, aber kein Stift messen.
 
 ## Messung der Latenz
 
-Gebraucht werden das iPad mit Apple Pencil und ein iPhone mit Zeitlupe (240 Bilder je Sekunde).
+Gebraucht werden das iPad mit Apple Pencil und ein iPhone mit Zeitlupe (240 Bilder je Sekunde). Gemessen wird die Mehrlatenz der Freihand der App über den Kacheln gegenüber der reinen Zeichenfläche dieser Versuchs-App; die Grenze ist 5 ms.
 
-1. Versuchs-App starten, ein PDF öffnen, Zoom 1 lassen.
-2. iPhone fest über dem iPad, das Raster gut im Bild. Je Modus („Rein“, „Kacheln“) einige zügige, gerade Striche entlang einer Rasterlinie ziehen und filmen.
+1. `python3 tools/raster.py raster.pdf` legt eine Seite A4 mit Raster von 10 pt an. Das PDF in eine Bibliothek der App legen und öffnen, Zoom 1 („Originalgröße“), Freihand mit dem Stift wählen.
+2. iPhone fest über dem iPad, das Raster gut im Bild. Je Modus einige zügige, gerade Striche entlang einer Rasterlinie ziehen und filmen: in der App (`app`) und in dieser Versuchs-App (`rein`).
 3. Aus der Mitte jedes Strichs rund 20 Einzelbilder je Modus auswählen. Je Bild in `messung.csv` eintragen:
-   - `modus`: `rein` oder `kacheln`
+   - `modus`: `rein` oder `app` (`kacheln` aus dem früheren Modus der Versuchs-App wird noch gelesen)
    - `bild`: Nummer des Einzelbilds (nur zur Nachverfolgung)
    - `abstand`: Weg von der Stiftspitze bis zum Ende des gezeichneten Strichs, in Rastereinheiten auf ein Zehntel
    - `schritt`: Weg der Spitze seit dem vorigen Einzelbild, in Rastereinheiten auf ein Zehntel
    Dezimalzahlen mit Punkt schreiben (`2.5`); eine Zeile mit Komma als Dezimalzeichen hat zu viele Felder und wird übersprungen.
-4. `python3 tools/latency.py` (oder `tools/latency.py <datei> --fps 240`) gibt je Modus Anzahl, Median und Mittel in ms aus, danach die Mehrlatenz als Differenz der Mediane. Zeilen ohne Zahl oder mit `schritt` 0 werden mit Meldung übersprungen, unter 5 Werten je Modus kommt eine Warnung.
+4. `python3 tools/latency.py` (oder `tools/latency.py <datei> --fps 240`) gibt je Modus Anzahl, Median und Mittel in ms aus, danach die Mehrlatenz als Differenz der Mediane (`app` minus `rein`). Zeilen ohne Zahl oder mit `schritt` 0 werden mit Meldung übersprungen, unter 5 Werten je Modus kommt eine Warnung.
 
-Dazu nach jedem Strich „Bilder n, verpasst m“ in der Leiste ablesen; „Zurücksetzen“ leert Zeichnung und Zähler des aktuellen Modus.
-
-## Rückbau prüfen
-
-1. Im Modus „Kacheln“ auf zwei Seiten zeichnen, mit dem Finger scrollen und bis 4-fach zoomen.
-2. Direkt nach dem Zeichnen, noch vor dem Speichern, die Seite in die Mitte holen und „Rückbau prüfen“: Die Leiste zeigt je Stufe die Abweichung des Rückbaus vom gezeichneten Original. Geprüft wird immer gegen die Zeichnung, die gerade zu sehen ist; nach einem „Laden“ ist das schon ein Rückbau.
-3. „Speichern“, App beenden und neu starten, dasselbe PDF öffnen, „Laden“ in jeder Stufe: Die Striche erscheinen wieder an ihrer Stelle, die Stufen lassen sich mit dem Auge vergleichen.
+Liegt die Mehrlatenz über 5 ms, setzt ein Folge-Issue den Ausweg aus `docs/spikes/stift.md` um; er ändert in der App nur `TileView/InkCapture.swift`. Dazu nach jedem Strich „Bilder n, verpasst m“ in der Leiste ablesen; „Zurücksetzen“ leert Zeichnung und Zähler.

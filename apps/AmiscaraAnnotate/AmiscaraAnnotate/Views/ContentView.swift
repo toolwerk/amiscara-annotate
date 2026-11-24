@@ -505,9 +505,10 @@ struct ViewMenuItems: View {
     }
 }
 
-/// Notiz, Textfeld und Formen in der Werkzeugleiste: wählt das Werkzeug der aktiven Hälfte;
-/// nach jeder angelegten Annotation ist wieder die Auswahl aktiv (docs/app.md, Abschnitt
-/// „Notizen, Textfelder und Formen“).
+/// Notiz, Textfeld, Formen und Freihand in der Werkzeugleiste: wählt das Werkzeug der aktiven
+/// Hälfte; nach jeder angelegten Annotation ist wieder die Auswahl aktiv, nur die Freihand
+/// bleibt, bis sie abgewählt wird oder Escape kommt (docs/app.md, Abschnitte „Notizen,
+/// Textfelder und Formen“ und „Freihand“).
 private struct AnnotationToolButtons: View {
     let markups: MarkupModel
 
@@ -528,6 +529,30 @@ private struct AnnotationToolButtons: View {
         }
         .help("Formen: Rechteck, Ellipse, Linie, Pfeil")
         .disabled(!markups.canMark)
+        Menu {
+            ForEach(InkTool.choices, id: \.self) { tool in
+                let (title, symbol) = MarkupMenu.label(of: tool)
+                Toggle(
+                    isOn: Binding(get: { markups.tool == .ink(tool) }, set: { markups.tool = $0 ? .ink(tool) : nil })
+                ) {
+                    Label(title, systemImage: symbol)
+                }
+            }
+            if markups.tool?.inkTool != nil {
+                Divider()
+                Button("Freihand beenden") { markups.tool = nil }
+            }
+        } label: {
+            Label("Freihand", systemImage: inkSymbol)
+        }
+        .help("Freihand: Stift, Marker, Füller")
+        .disabled(!markups.canMark)
+    }
+
+    /// Symbol der gewählten Stiftart, sonst das der Freihand.
+    private var inkSymbol: String {
+        if let tool = markups.tool?.inkTool { return MarkupMenu.label(of: tool).1 }
+        return "scribble"
     }
 
     /// Symbol der gewählten Form, sonst das des Rechtecks.

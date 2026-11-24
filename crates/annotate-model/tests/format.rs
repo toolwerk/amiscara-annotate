@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use annotate_model::{
-    Annotation, Document, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType, Op,
-    PdfOrigin, StyleKind,
+    Annotation, Document, InkTool, LineError, LogLine, MAX_LINE_BYTES, MAX_NOTE_CHARS, ObjectType,
+    Op, PdfOrigin, StyleKind,
 };
 use jsonschema::{Registry, Resource, Validator};
 use serde_json::Value;
@@ -234,6 +234,46 @@ fn notes_text_boxes_and_shapes_carry_their_geometry() {
     assert!(data.contains_key("aa:geometry"));
 }
 
+#[test]
+fn ink_carries_strokes_tools_and_tilt() {
+    let lines = lines_of(&fixtures().join("valid/put-ink.jsonl"));
+    let annotation = |index: usize| -> Annotation {
+        let line = read_line(&lines[index]).expect("put");
+        serde_json::from_value(Value::Object(line.data.expect("data"))).expect("annotation")
+    };
+    let tools: Vec<Option<InkTool>> = (0..4).map(|index| annotation(index).style.tool).collect();
+    assert_eq!(
+        tools,
+        [
+            Some(InkTool::Pen),
+            Some(InkTool::Marker),
+            Some(InkTool::Fountain),
+            Some(InkTool::Other("chalk".into()))
+        ]
+    );
+    let pen = annotation(0);
+    assert_eq!(pen.style.kind, StyleKind::Ink);
+    let ink = pen.ink.expect("ink");
+    assert_eq!(ink.strokes.len(), 2);
+    let samples = ink.strokes[0].decode().expect("decode");
+    assert_eq!(samples.len(), 4);
+    assert_eq!(
+        (samples[3].x, samples[3].y, samples[3].pressure),
+        (10_164, 69_937, 435)
+    );
+    assert_eq!(samples[3].time, 25);
+    assert!(samples.iter().all(|sample| sample.tilt.is_none()));
+    let marker = annotation(1).ink.expect("ink");
+    assert_eq!(marker.strokes[0].height, Some(3.0));
+    let fountain = annotation(2).ink.expect("ink").strokes[0]
+        .decode()
+        .expect("decode");
+    assert_eq!(fountain[2].tilt, Some((792, 1079)));
+    let moved = read_line(&lines[4]).expect("move").data.expect("data");
+    assert_eq!(moved.len(), 2, "a move patches only aa:ink and modified");
+    assert!(moved.contains_key("aa:ink"));
+}
+
 /// What the reader and the schema say about an invalid line.
 #[derive(Debug, Clone, Copy)]
 enum Schema {
@@ -294,6 +334,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Error::Invalid,
         Schema::Rejects,
     ),
+    (
+        "patch-annotation-ink-height",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
     ("patch-document-path-null", Error::Invalid, Schema::Rejects),
     (
         "patch-library-color-not-hex",
@@ -333,6 +378,57 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Schema::Accepts,
     ),
     ("put-annotation-width-zero", Error::Invalid, Schema::Rejects),
+    (
+        "put-annotation-ink-coordinate",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-no-strokes",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    ("put-annotation-ink-null", Error::Invalid, Schema::Rejects),
+    (
+        "put-annotation-ink-number-too-large",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-annotation-ink-point-fraction",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
+        "put-annotation-ink-points-odd",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-pressure",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-tilt-length",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-tilt-range",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-time-falling",
+        Error::Invalid,
+        Schema::Accepts,
+    ),
+    (
+        "put-annotation-ink-width-zero",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
     ("put-annotation-context", Error::Invalid, Schema::Rejects),
     ("put-annotation-device", Error::Invalid, Schema::Rejects),
     ("put-annotation-id-differs", Error::Invalid, Schema::Accepts),

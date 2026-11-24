@@ -1,4 +1,4 @@
-// Modus „Rein“: eine bildschirmfüllende PencilKit-Fläche auf Weiß, als Vergleich.
+// „Rein“: eine bildschirmfüllende PencilKit-Fläche auf Weiß, als Vergleich für die App.
 import PencilKit
 import UIKit
 
@@ -9,7 +9,7 @@ final class PlainCanvasView: UIView {
 
     init(monitor: FrameMonitor) {
         canvasDelegate = CanvasDelegate(
-            began: { [weak monitor] in monitor?.begin(.plain) },
+            began: { [weak monitor] in monitor?.begin() },
             ended: { [weak monitor] in monitor?.end() },
             changed: { _ in })
         super.init(frame: .zero)
@@ -34,7 +34,7 @@ final class PlainCanvasView: UIView {
     }
 }
 
-/// Gleiches Werkzeug und gleiche Einstellungen in beiden Modi.
+/// Werkzeug und Einstellungen wie die Freihand der App mit dem Stift, nur in Schwarz mit 3 pt.
 @MainActor
 enum SpikeInk {
     static func configure(_ canvas: PKCanvasView) {

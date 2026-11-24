@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::id::ObjectId;
+use crate::ink::Ink;
 use crate::serde_util::not_null;
 use crate::{MAX_NOTE_CHARS, W3C_CONTEXT};
 
@@ -117,6 +118,18 @@ text_enum! {
 }
 
 text_enum! {
+    /// Kind of pencil of an ink annotation in `aa:style.tool` (data concept, 5.3).
+    InkTool {
+        /// Pen: round tip, width with the pressure.
+        Pen => "pen",
+        /// Marker: wide tip, see-through.
+        Marker => "marker",
+        /// Fountain pen: width with the pressure, the direction and the tilt.
+        Fountain => "fountain",
+    }
+}
+
+text_enum! {
     /// Origin of an annotation in `aa:pdf.origin`.
     PdfOrigin {
         /// Made in the app.
@@ -180,6 +193,15 @@ pub struct Annotation {
         skip_serializing_if = "Option::is_none"
     )]
     pub geometry: Option<Geometry>,
+    /// Strokes of an ink annotation, in PDF points (data concept, 5.1 and 5.3). A field of
+    /// its own when merging, like `aa:geometry`.
+    #[serde(
+        rename = "aa:ink",
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ink: Option<Ink>,
     /// Link to the annotation in the PDF when embedding.
     #[serde(
         rename = "aa:pdf",
@@ -423,6 +445,13 @@ pub struct Style {
         skip_serializing_if = "Option::is_none"
     )]
     pub font_size: Option<f64>,
+    /// Kind of pencil of an ink annotation; without it a pen.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tool: Option<InkTool>,
     /// Fields of a newer version.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -600,6 +629,9 @@ impl Annotation {
         if let Some(geometry) = &self.geometry {
             geometry.validate()?;
         }
+        if let Some(ink) = &self.ink {
+            ink.validate()?;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.validate()?;
         }
@@ -650,6 +682,7 @@ impl Annotation {
                 "aa:geometry" if !value.is_null() => {
                     parse_field::<Geometry>(key, value)?.validate()?;
                 }
+                "aa:ink" if !value.is_null() => parse_field::<Ink>(key, value)?.validate()?,
                 _ => {}
             }
         }

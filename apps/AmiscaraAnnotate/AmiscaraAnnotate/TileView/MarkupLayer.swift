@@ -1,8 +1,9 @@
 // Ebene der Markierungen einer Seite, über den Kacheln und unter der Markierung eines
 // Treffers (docs/app.md, Abschnitte „Markierungen“ und „Notizen, Textfelder und Formen“):
-// Fläche, Linie unten, Linie mittig, Welle, Notizsymbol, Textfeld, Formen, Anfasser der
-// ausgewählten Form und die Auswahl. Alles in Punkten der Seite, den Zoom übernimmt die
-// Scroll-Ansicht; Text und Formen sind Wege und bleiben bei jedem Zoom scharf.
+// Fläche, Linie unten, Linie mittig, Welle, Notizsymbol, Textfeld, Formen, Freihand, Anfasser
+// der ausgewählten Form und die Auswahl. Alles in Punkten der Seite, den Zoom übernimmt die
+// Scroll-Ansicht; Text und Formen sind Wege und bleiben bei jedem Zoom scharf, die Freihand
+// ist ein Bild in der Skala der Kacheln (Abschnitt „Freihand“).
 import CoreText
 import QuartzCore
 
@@ -27,10 +28,11 @@ enum MarkupLayer {
 
     /// Die Ebene für `markups` und die Rechtecke der Auswahl `selection` auf einer Seite der
     /// Größe `size`, dazu Rahmen und Anfasser der Form `selected`; nil, wenn es nichts zu
-    /// zeichnen gibt.
+    /// zeichnen gibt. Freihand zeigt ihr Bild aus `inkImage`, ohne Bild ihren Weg.
     @MainActor
     static func layer(
-        markups: [MarkupItem], selection: [CGRect], size: CGSize, selected: ShapeSelectionMark? = nil
+        markups: [MarkupItem], selection: [CGRect], size: CGSize, selected: ShapeSelectionMark? = nil,
+        inkImage: (MarkupItem) -> InkImage? = { _ in nil }
     ) -> CALayer? {
         guard !markups.isEmpty || !selection.isEmpty else { return nil }
         let container = CALayer()
@@ -40,6 +42,13 @@ enum MarkupLayer {
         container.bounds = CGRect(origin: .zero, size: size)
         for markup in markups {
             let color = MarkupColor.cgColor(hex: markup.color)
+            if markup.ink != nil {
+                addInk(markup, image: inkImage(markup), color: color, to: container)
+                if let selected, selected.id == markup.id, let bounds = markup.inkBounds {
+                    addSelection(.rect(bounds), handleSize: selected.handleSize, handles: false, to: container)
+                }
+                continue
+            }
             if let geometry = markup.geometry {
                 addShape(markup, geometry: geometry, color: color, to: container)
                 if let selected, selected.id == markup.id {
@@ -90,7 +99,7 @@ enum MarkupLayer {
     static func fills(_ type: MarkupType) -> Bool {
         switch type {
         case .highlight, .other, .note, .textbox: true
-        case .underline, .strikeout, .squiggly, .rect, .ellipse, .line, .arrow: false
+        case .underline, .strikeout, .squiggly, .rect, .ellipse, .line, .arrow, .ink: false
         }
     }
 
@@ -144,6 +153,58 @@ enum MarkupLayer {
         }
     }
 
+    /// Freihand: das Bild ihrer Striche, ohne Bild (es entsteht noch) der Weg in der Breite
+    /// der Spitze; mit Notiz das kleine Notizsymbol oben rechts. Der Marker scheint im Bild
+    /// selbst durch, eine unbekannte Stiftart nimmt die Deckkraft der Annotation.
+    @MainActor
+    private static func addInk(_ markup: MarkupItem, image: InkImage?, color: CGColor, to container: CALayer) {
+        let opacity: Float
+        switch markup.inkTool {
+        case .pen, .marker, .fountainPen, nil: opacity = 1
+        case .other: opacity = Float(min(max(markup.opacity, 0), 1))
+        }
+        if let image {
+            let layer = CALayer()
+            layer.actions = TiledDocumentLayer.noAnimations
+            layer.frame = image.frame
+            layer.contentsScale = image.scale
+            layer.contents = image.image
+            layer.opacity = opacity
+            container.addSublayer(layer)
+        } else {
+            let shape = shapeLayer(in: container)
+            shape.path = inkPath(markup.ink ?? [])
+            shape.fillColor = nil
+            shape.strokeColor = color
+            shape.lineWidth = markup.ink?.map(\.width).max() ?? 2
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            shape.opacity = markup.inkTool == .marker ? Float(InkTool.marker.opacity) : opacity
+        }
+        if markup.note != nil, let symbol = noteSymbol(for: markup) {
+            let note = shapeLayer(in: container)
+            note.path = CGPath(roundedRect: symbol, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
+            note.fillColor = color
+            note.strokeColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45)
+            note.lineWidth = 0.5
+        }
+    }
+
+    /// Die Mittellinien der Striche als Weg.
+    static func inkPath(_ strokes: [InkStroke]) -> CGPath {
+        let path = CGMutablePath()
+        for stroke in strokes {
+            guard let first = stroke.points.first else { continue }
+            path.move(to: first.location)
+            if stroke.points.count == 1 {
+                path.addLine(to: first.location)
+            } else {
+                path.addLines(between: stroke.points.map(\.location))
+            }
+        }
+        return path
+    }
+
     /// Drei Zeilen im Notizsymbol.
     static func noteLines(in symbol: CGRect) -> CGPath {
         let path = CGMutablePath()
@@ -156,9 +217,12 @@ enum MarkupLayer {
         return path
     }
 
-    /// Rahmen um die ausgewählte Form und ihre Anfasser, `handleSize` Punkte der Seite.
+    /// Rahmen um die ausgewählte Form und ihre Anfasser, `handleSize` Punkte der Seite; die
+    /// Freihand ohne Anfasser (`handles`).
     @MainActor
-    private static func addSelection(_ geometry: ShapeGeometry, handleSize: CGFloat, to container: CALayer) {
+    private static func addSelection(
+        _ geometry: ShapeGeometry, handleSize: CGFloat, handles showsHandles: Bool = true, to container: CALayer
+    ) {
         let frame = shapeLayer(in: container)
         let bounds = geometry.bounds().insetBy(dx: -handleSize / 4, dy: -handleSize / 4)
         frame.path = CGPath(rect: bounds, transform: nil)
@@ -166,7 +230,7 @@ enum MarkupLayer {
         frame.strokeColor = handleColor
         frame.lineWidth = handleSize / 8
         frame.lineDashPattern = [NSNumber(value: Double(handleSize / 2)), NSNumber(value: Double(handleSize / 4))]
-        guard !geometry.handles.isEmpty else { return }
+        guard showsHandles, !geometry.handles.isEmpty else { return }
         let handles = shapeLayer(in: container)
         handles.path = handlePath(geometry, handleSize: handleSize)
         handles.fillColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
@@ -238,7 +302,7 @@ enum MarkupLayer {
         let width = lineWidth(for: markup)
         for corners in markup.corners {
             switch markup.type {
-            case .highlight, .other, .note, .textbox, .rect, .ellipse, .line, .arrow:
+            case .highlight, .other, .note, .textbox, .rect, .ellipse, .line, .arrow, .ink:
                 path.addLines(between: corners.outline)
                 path.closeSubpath()
             case .underline:

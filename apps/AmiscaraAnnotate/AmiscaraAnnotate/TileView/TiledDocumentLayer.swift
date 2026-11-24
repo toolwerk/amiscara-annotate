@@ -1,6 +1,6 @@
 // Ebenen der Kachelansicht: je Seite ein CALayer in der Farbe des Papiers, darin von unten nach oben
-// die Vorschau, die Kacheln der vorigen Skala, die aktuellen Kacheln, die Markierungen und
-// die Markierung eines Treffers (docs/app.md).
+// die Vorschau, die Kacheln der vorigen Skala, die aktuellen Kacheln, die Markierungen, die
+// Markierung eines Treffers und der laufende Strich der Freihand auf dem Mac (docs/app.md).
 import QuartzCore
 
 /// Markierte Stelle einer Seite, etwa ein Treffer der Suche: Rechtecke in Punkten der
@@ -66,6 +66,11 @@ final class TiledDocumentLayer: TileJobSource {
     /// Skala, auf die `rescaleTask` wartet; Scrollen allein startet die Pause nicht neu.
     private var scheduledScale: CGFloat?
     private let queue: TileRenderQueue
+    /// Bilder der Freihand in der Skala der Kacheln.
+    let inkImages: InkImageCache
+    /// Ein Strich, der gerade fertig ist: sobald die Markierungen seiner Seite sich danach
+    /// ändern (er steht in der Ebene oder ist gescheitert), läuft `then`.
+    private var inkWaits: [Int: (markups: [MarkupItem], then: () -> Void)] = [:]
 
     /// Ein Eintrag der Warteschlange: Vorschau einer Seite oder eine Kachel.
     private enum Wish {
@@ -75,11 +80,46 @@ final class TiledDocumentLayer: TileJobSource {
 
     /// `queue` ist die Warteschlange des Fensters (Rang 0, vor den Miniaturen); ohne
     /// legt die Ebene eine eigene an (Tests, Stift-Spike).
-    init(queue: TileRenderQueue? = nil) {
+    init(queue: TileRenderQueue? = nil, inkImages: InkImageCache? = nil) {
         self.queue = queue ?? TileRenderQueue()
+        self.inkImages = inkImages ?? InkImageCache()
         root.actions = Self.noAnimations
         self.queue.register(self, rank: 0)
+        self.inkImages.onReady = { [weak self] page in self?.inkImageReady(page: page) }
     }
+
+    /// Seiten, deren Bilder der Freihand fertig sind; gezeichnet einmal je Durchlauf, nicht
+    /// je Bild, damit eine Seite mit vielen Strichen ihre Ebene nicht vielfach neu aufbaut.
+    private var readyInkPages: Set<Int> = []
+
+    private func inkImageReady(page: Int) {
+        let first = readyInkPages.isEmpty
+        readyInkPages.insert(page)
+        guard first else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let ready = self.readyInkPages
+            self.readyInkPages = []
+            self.withoutAnimation {
+                for index in ready.sorted() {
+                    if let layer = self.pages[index] { self.drawMarkups(on: layer, index: index) }
+                }
+            }
+            self.inkRedraws += 1
+        }
+    }
+
+    /// Wie oft fertige Bilder der Freihand die Ebenen neu gezeichnet haben, für Tests.
+    private(set) var inkRedraws = 0
+
+    /// Pausiert die Warteschlange des Fensters während eines Strichs der Freihand.
+    func pauseRendering() { queue.pause() }
+
+    /// Beendet die Pause von `pauseRendering()`.
+    func resumeRendering() { queue.resume() }
+
+    /// Ob die Warteschlange pausiert.
+    var isRenderingPaused: Bool { queue.isPaused }
 
     /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen und Vorschauen.
     func setDocument(_ document: (any TileRenderer)?) {
@@ -108,6 +148,9 @@ final class TiledDocumentLayer: TileJobSource {
         markups = [:]
         selection = nil
         selectedShape = nil
+        inkImages.removeAll()
+        for wait in inkWaits.values { wait.then() }
+        inkWaits = [:]
     }
 
     /// Zeigt `markups` und die Auswahl `selection` über den Kacheln ihrer Seiten, ohne
@@ -127,20 +170,67 @@ final class TiledDocumentLayer: TileJobSource {
             }
             changed.formUnion([page(selected), page(selectedShape)].compactMap { $0 })
         }
+        // Ein neuer Strich der Freihand (ein Entwurf des Modells) wird sofort gezeichnet, nicht
+        // erst im Hintergrund; gespeicherte Striche eines neu geöffneten Dokuments nicht, damit
+        // das Öffnen nicht wartet.
+        let known = Set(self.markups.values.joined().map(\.id))
+        let fresh = Set(
+            markups.filter { $0.ink != nil && $0.id.hasPrefix(MarkupItem.inkDraftPrefix) && !known.contains($0.id) }
+                .map(\.id))
         self.markups = grouped
         self.selection = selection
         selectedShape = selected
         withoutAnimation {
-            for (index, page) in pages where changed.contains(index) { drawMarkups(on: page, index: index) }
+            for (index, page) in pages where changed.contains(index) {
+                drawMarkups(on: page, index: index, now: fresh)
+            }
+        }
+        for index in changed {
+            guard let wait = inkWaits[index], wait.markups != (grouped[index] ?? []) else { continue }
+            inkWaits[index] = nil
+            wait.then()
+        }
+        trimInkImages()
+    }
+
+    /// Pixel je Punkt der Bilder der Freihand: die der Kacheln, vor der ersten Kachel die
+    /// des Bildschirms.
+    private var inkScale: CGFloat { tileScale > 0 ? tileScale : max(displayScale, 2) }
+
+    private func drawMarkups(on page: PageLayer, index: Int, now: Set<String> = []) {
+        let rects = selection?.page == index ? selection?.rects ?? [] : []
+        let images = inkImages
+        let scale = inkScale
+        page.setMarkups(
+            MarkupLayer.layer(
+                markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size, selected: selectedShape,
+                inkImage: { images.image(for: $0, scale: scale, now: now.contains($0.id)) }))
+    }
+
+    /// Bilder der Freihand von Seiten ohne Ebene gehen, wenn es zu viele werden.
+    private func trimInkImages() {
+        let shown = Set(pages.keys.flatMap { markups[$0] ?? [] }.filter { $0.ink != nil }.map(\.id))
+        inkImages.trim(keeping: shown)
+    }
+
+    /// Ein Strich auf der Seite `page` ist fertig: `then` läuft, sobald sich die Markierungen
+    /// der Seite danach ändern (der neue Strich steht in der Ebene) oder das Dokument wechselt.
+    func awaitInk(page: Int, then: @escaping () -> Void) {
+        inkWaits[page]?.then()
+        inkWaits[page] = (markups[page] ?? [], then)
+    }
+
+    /// Der laufende Strich der Freihand als Bild über allen Ebenen der Seite `page`; nil
+    /// entfernt ihn.
+    func setLiveInk(_ image: InkImage?, page: Int) {
+        withoutAnimation {
+            for (index, layer) in pages where index != page { layer.setLive(nil) }
+            pages[page]?.setLive(image)
         }
     }
 
-    private func drawMarkups(on page: PageLayer, index: Int) {
-        let rects = selection?.page == index ? selection?.rects ?? [] : []
-        page.setMarkups(
-            MarkupLayer.layer(
-                markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size, selected: selectedShape))
-    }
+    /// Ob die Seite einen laufenden Strich zeigt.
+    func showsLiveInk(page: Int) -> Bool { pages[page]?.hasLive ?? false }
 
     /// Markiert Rechtecke einer Seite über ihren Kacheln, ohne Animation; `nil` entfernt
     /// die Markierung. Sie übersteht neue Skalen und Stile und hängt an der Seite, sobald
@@ -243,6 +333,10 @@ final class TiledDocumentLayer: TileJobSource {
         failed = []
         withoutAnimation {
             for page in pages.values { page.retireTiles(next: scale) }
+            // Die Freihand entsteht in der neuen Skala neu; bis dahin bleibt ihr altes Bild.
+            for (index, page) in pages where markups[index]?.contains(where: { $0.ink != nil }) == true {
+                drawMarkups(on: page, index: index)
+            }
         }
         tiles = [:]
     }
@@ -338,6 +432,7 @@ final class TiledDocumentLayer: TileJobSource {
             }
         }
         queue.kick()
+        trimInkImages()
     }
 
     /// Entfernt die Kacheln der vorigen Skala, sobald alle gewünschten da (oder
@@ -425,8 +520,8 @@ final class TiledDocumentLayer: TileJobSource {
         page.layer.backgroundColor = style.pageColor
         page.scale = tileScale
         if let highlight, highlight.page == index { page.setHighlight(highlight.rects) }
-        if markups[index] != nil || selection?.page == index { drawMarkups(on: page, index: index) }
         pages[index] = page
+        if markups[index] != nil || selection?.page == index { drawMarkups(on: page, index: index) }
         return page
     }
 
@@ -553,9 +648,29 @@ private final class PageLayer {
     private(set) var marks: CALayer?
     /// Markierungen und Auswahl, über den Kacheln und unter `marks`; nil ohne.
     private(set) var markupLayer: CALayer?
+    /// Laufender Strich der Freihand, über allem; nil ohne.
+    private var live: CALayer?
 
     var hasStale: Bool { stale != nil }
     var hasMarkups: Bool { markupLayer != nil }
+    var hasLive: Bool { live != nil }
+
+    /// Zeigt den laufenden Strich `image` über allen Ebenen, nil entfernt ihn.
+    func setLive(_ image: InkImage?) {
+        guard let image else {
+            live?.removeFromSuperlayer()
+            live = nil
+            return
+        }
+        let layer = live ?? CALayer()
+        layer.actions = TiledDocumentLayer.noAnimations
+        layer.zPosition = 10
+        layer.frame = image.frame
+        layer.contentsScale = image.scale
+        layer.contents = image.image
+        if layer.superlayer !== self.layer { self.layer.addSublayer(layer) }
+        live = layer
+    }
 
     /// Ersetzt die Ebene der Markierungen, nil entfernt sie.
     func setMarkups(_ next: CALayer?) {

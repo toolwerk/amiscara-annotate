@@ -1,6 +1,6 @@
-# Versuchs-App des Stift-Spikes (#9) für das iPad, erzeugt mit xcodegen.
-# Nutzt Kern und CoreBridge der App per Pfad (apps/AmiscaraAnnotate), die Kachelansicht
-# im Stand des Spikes als Kopie in Sources/TileView; läuft nicht in scripts/check.sh. Das .xcodeproj bleibt aus Git.
+# Versuchs-App des Stift-Spikes (#9) für das iPad, erzeugt mit xcodegen: eine reine
+# PencilKit-Fläche als Vergleich für die Latenz der Freihand in der App (#29). Ohne Kern und
+# ohne Dateien der App; läuft nicht in scripts/check.sh. Das .xcodeproj bleibt aus Git.
 name: StiftSpike
 options:
   bundleIdPrefix: net.staude
@@ -9,8 +9,6 @@ options:
   deploymentTarget:
     iOS: "18.0"
     macOS: "15.0"
-  # Baut den Kern einmal, wenn das XCFramework der App fehlt (frischer Checkout).
-  postGenCommand: test -d ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -19,25 +17,6 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    # Das Skript des Kerns schreibt nach target/, was die Sandbox der Skripte verbieten würde.
-    ENABLE_USER_SCRIPT_SANDBOXING: NO
-    # Das XCFramework hat für den Simulator nur arm64.
-    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-aggregateTargets:
-  AnnotateFFI:
-    buildScripts:
-      - name: Build annotate-ffi
-        script: |
-          if [ ! -d "$SRCROOT/../../vendor/pdfium.xcframework" ]; then
-            echo "error: vendor/pdfium.xcframework fehlt, zuerst scripts/fetch-pdfium.sh" >&2
-            exit 1
-          fi
-          if [ "$CONFIGURATION" = "Release" ]; then profile=release; else profile=debug; fi
-          "$SRCROOT/../../scripts/build-ffi.sh" "$profile"
-        basedOnDependencyAnalysis: false
-        outputFiles:
-          - $(SRCROOT)/../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework
-          - $(SRCROOT)/../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
 targets:
   StiftSpike:
     type: application
@@ -46,23 +25,6 @@ targets:
       - path: Sources
         excludes:
           - "**/.DS_Store"
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreBridge.swift
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/CoreError.swift
-      # Typ des Inhaltsverzeichnisses, den CoreBridge.swift kennt.
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/Document/Outline.swift
-      # Typ des Stils, den CoreBridge.swift kennt; der Spike rendert ohne Stil.
-      - path: ../../apps/AmiscaraAnnotate/AmiscaraAnnotate/TileView/TileStyle.swift
-      - path: ../../apps/AmiscaraAnnotate/Generated/annotate_ffi.swift
-        optional: true
-    dependencies:
-      - target: AnnotateFFI
-      - framework: ../../apps/AmiscaraAnnotate/Generated/AnnotateFFI.xcframework
-        embed: false
-      # PDFium lädt der Kern zur Laufzeit aus Frameworks/pdfium.framework.
-      - framework: ../../vendor/pdfium.xcframework
-        link: false
-        embed: true
-        codeSign: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.spike-stift

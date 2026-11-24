@@ -4,6 +4,11 @@
 Je Zeile ein Einzelbild: `abstand` ist der Weg von der Stiftspitze bis zum Ende
 des gezeichneten Strichs, `schritt` der Weg der Spitze seit dem vorigen Bild,
 beides in Rastereinheiten (10 pt). Latenz in ms = abstand / schritt * 1000 / fps.
+
+Modi: `rein` (reine Zeichenfläche der Versuchs-App), `app` (Freihand der App über
+den Kacheln, #29) und `kacheln` (früherer Modus der Versuchs-App, nur noch lesbar).
+Die Mehrlatenz ist der Median von `app` minus dem von `rein`, ohne `app` der von
+`kacheln`.
 """
 
 import argparse
@@ -12,7 +17,7 @@ import statistics
 import sys
 from pathlib import Path
 
-MODES = ("rein", "kacheln")
+MODES = ("rein", "app", "kacheln")
 MIN_ROWS = 5
 
 
@@ -51,7 +56,7 @@ def read(path, fps):
 
 def main():
     default = Path(__file__).resolve().parent.parent / "messung.csv"
-    parser = argparse.ArgumentParser(description="Mehrlatenz der Kachelansicht aus messung.csv")
+    parser = argparse.ArgumentParser(description="Mehrlatenz der Freihand der App aus messung.csv")
     parser.add_argument("datei", nargs="?", type=Path, default=default)
     parser.add_argument("--fps", type=float, default=240, help="Bilder je Sekunde der Zeitlupe")
     args = parser.parse_args()
@@ -70,7 +75,8 @@ def main():
     for mode in MODES:
         latencies = values[mode]
         if not latencies:
-            print(f"{mode}: keine Werte")
+            if mode != "kacheln":
+                print(f"{mode}: keine Werte")
             continue
         medians[mode] = statistics.median(latencies)
         print(
@@ -79,10 +85,11 @@ def main():
         )
         if len(latencies) < MIN_ROWS:
             print(f"Warnung: {mode} hat weniger als {MIN_ROWS} Werte", file=sys.stderr)
-    if len(medians) == len(MODES):
-        print(f"Mehrlatenz (Median kacheln - rein): {medians['kacheln'] - medians['rein']:.1f} ms")
+    compared = "app" if "app" in medians else "kacheln"
+    if "rein" in medians and compared in medians:
+        print(f"Mehrlatenz (Median {compared} - rein): {medians[compared] - medians['rein']:.1f} ms")
     else:
-        print("Mehrlatenz: offen, es fehlen Werte eines Modus")
+        print("Mehrlatenz: offen, es fehlen Werte von rein oder app")
     return 0
 
 

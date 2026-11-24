@@ -1,7 +1,8 @@
 //! Markups on text: highlighting, underlining and striking out a selection, in a color
 //! with a meaning and with a note in Markdown (concept, section 6.2; data concept, sections
 //! 3, 5.1 to 5.3; `docs/app.md`, section „Markierungen“). Notes, text boxes and shapes
-//! are markups as well, placed by a geometry instead of an anchor (`shapes`).
+//! are markups as well, placed by a geometry instead of an anchor (`shapes`), and so is
+//! ink, placed by its strokes (`ink`).
 //!
 //! [`Annotator`] holds the id of this device, one for the app. [`Annotator::open_library`]
 //! opens the store of one library as [`LibraryMarkups`]; the companion folder
@@ -22,9 +23,9 @@ use annotate_anchor::{AnchorError, Resolution, mark, resolve};
 use annotate_engine::{EngineError, PDFIUM_VERSION, PageText};
 use annotate_model::library::COLORS;
 use annotate_model::{
-    Anchor, Annotation, Body, ColorMeaning, Creator, DeviceId, Hlc, LibrarySettings, Motivation,
-    ObjectId, ObjectStatus, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style, StyleKind, Target,
-    default_context,
+    Anchor, Annotation, Body, ColorMeaning, Creator, DeviceId, Hlc, InkTool, LibrarySettings,
+    Motivation, ObjectId, ObjectStatus, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style,
+    StyleKind, Target, default_context,
 };
 use annotate_store::{
     Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryStore, Recognition,
@@ -37,8 +38,11 @@ use crate::documents::DocumentError;
 use crate::library::{FileError, LibraryFiles};
 use crate::session::{Document, Session};
 
+mod ink;
 mod shapes;
 
+pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
+use ink::{ink_opacity, ink_top};
 use shapes::{Class, class_of};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
 
@@ -322,6 +326,10 @@ pub struct Markup {
     pub line_width: Option<f64>,
     /// Font size of a text box in PDF points.
     pub font_size: Option<f64>,
+    /// Strokes of an ink annotation on the displayed page; `None` for any other markup.
+    pub ink: Option<Vec<InkStroke>>,
+    /// Kind of pencil of an ink annotation, a pen without one in the style.
+    pub tool: Option<InkTool>,
 }
 
 /// Another version of a note ("Andere Fassung", data concept 6.3).
@@ -486,8 +494,8 @@ impl LibraryMarkups {
     ///
     /// The anchor of the local file version applies where it still quotes the text;
     /// else the quote is looked for on the page of the anchor or of the annotation. A
-    /// markup whose quote is not on its page is left out, as is a note, text box or shape
-    /// on a page the file does not have. Ink, stamps and kinds of a newer version are not
+    /// markup whose quote is not on its page is left out, as is a note, text box, shape or
+    /// ink on a page the file does not have. Stamps and kinds of a newer version are not
     /// shown yet. Nothing is written. Ordered by page and upper edge.
     ///
     /// # Errors
@@ -524,13 +532,17 @@ impl LibraryMarkups {
                 .find(|anchor| anchor.annotation == annotation.id);
             let placed = self
                 .place(&state, &annotation, anchor, document, device)
-                .or_else(|| Self::place_shape(&state, &annotation, document, device));
+                .or_else(|| Self::place_shape(&state, &annotation, document, device))
+                .or_else(|| Self::place_ink(&state, &annotation, document, device));
             if let Some(markup) = placed {
                 markups.push(markup);
             }
         }
         markups.sort_by(|a, b| {
             let top = |m: &Markup| {
+                if let Some(strokes) = &m.ink {
+                    return ink_top(strokes);
+                }
                 m.geometry
                     .as_ref()
                     .map_or_else(|| m.quads.first().map_or(0.0, |q| q[1]), ShapeGeometry::top)
@@ -610,6 +622,8 @@ impl LibraryMarkups {
             geometry: None,
             line_width: None,
             font_size: None,
+            ink: None,
+            tool: None,
         })
     }
 
@@ -652,6 +666,7 @@ impl LibraryMarkups {
             opacity: Some(opacity_of(&kind)),
             width: None,
             font_size: None,
+            tool: None,
             extra: Map::new(),
         };
         let annotation = Annotation {
@@ -679,6 +694,7 @@ impl LibraryMarkups {
             },
             style,
             geometry: None,
+            ink: None,
             pdf: Some(PdfRef {
                 nm: pdf_nm(id),
                 origin: PdfOrigin::App,
@@ -725,6 +741,8 @@ impl LibraryMarkups {
             geometry: None,
             line_width: None,
             font_size: None,
+            ink: None,
+            tool: None,
         };
         Ok(Created {
             markup,
@@ -788,8 +806,8 @@ impl LibraryMarkups {
 
     /// Gives the markup `id` the kind `kind` and the color `color`. The kind changes only
     /// within its class: among the markups on text, between rectangle and ellipse, between
-    /// line and arrow. Line width, font size and fields of a newer version in its style
-    /// stay.
+    /// line and arrow. Line width, font size, the pencil of ink and fields of a newer
+    /// version in its style stay; ink keeps the opacity of its pencil.
     ///
     /// # Errors
     ///
@@ -815,12 +833,18 @@ impl LibraryMarkups {
                 kind.as_str()
             )));
         }
+        let opacity = if kind == StyleKind::Ink {
+            ink_opacity(annotation.style.tool.as_ref())
+        } else {
+            opacity_of(&kind)
+        };
         let style = Style {
-            opacity: Some(opacity_of(&kind)),
+            opacity: Some(opacity),
             kind,
             color: Some(color.to_owned()),
             width: annotation.style.width,
             font_size: annotation.style.font_size,
+            tool: annotation.style.tool,
             extra: annotation.style.extra,
         };
         let mut data = Map::new();

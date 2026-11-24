@@ -193,8 +193,9 @@ in `schema/v1/annotation.schema.json` (Abschnitt 16).
 | `body` | nein | Liste, Notiz als `TextualBody` in Markdown, höchstens 100.000 Zeichen je `value` |
 | `aa:tags` | nein | Liste ohne leere Einträge und ohne Doppelte |
 | `target` | ja | `source` (Dokument-Kennung, gleich `doc` der Logzeile) und `selector` als Liste: `FragmentSelector` mit `page=<n>` ab 1, `TextQuoteSelector` mit `exact` (nicht leer), `prefix`, `suffix` |
-| `aa:style` | ja | `kind` (5.3), `color` als `#RRGGBB`, `opacity` von 0 bis 1, bei Formen `width` (Linienbreite in PDF-Punkten, über 0 bis 100), beim Textfeld `fontSize` (Schriftgröße in PDF-Punkten, über 0 bis 400). Ein Feld beim Zusammenführen (6.3) |
+| `aa:style` | ja | `kind` (5.3), `color` als `#RRGGBB`, `opacity` von 0 bis 1, bei Formen `width` (Linienbreite in PDF-Punkten, über 0 bis 100), beim Textfeld `fontSize` (Schriftgröße in PDF-Punkten, über 0 bis 400), bei Freihand `tool` (`pen`, `marker`, `fountain` oder ein Wert einer neueren Version, ohne `tool` ein Stift). Ein Feld beim Zusammenführen (6.3) |
 | `aa:geometry` | nein | Lage von Notiz, Textfeld und Form auf der Seite des `FragmentSelector`, in PDF-Punkten wie die Vierecke eines Ankers (5.2, Ursprung unten links, ohne Seitendrehung, auf 1/100 gerundet): `point` `[x, y]` (die Stelle einer Notiz, die Mitte ihres Symbols, damit sie nicht von der Seitendrehung abhängt), `rect` `[x1, y1, x2, y2]` mit `x1 ≤ x2` und `y1 ≤ y2` oder `line` `[x1, y1, x2, y2]` von Anfang zu Ende, höchstens eins davon. Ein eigenes Feld beim Zusammenführen (6.3) |
+| `aa:ink` | nein | Striche der Freihand: `strokes`, 1 bis 1000 Striche, je Strich `points`, `width`, wo nötig `height` und `tilt` (5.3). Ein eigenes Feld beim Zusammenführen (6.3) |
 | `aa:pdf` | nein | `nm` (Wert für `/NM`) und `origin` (`app` oder `pdf`) |
 | `generator` | nein | Anbieter oder Agent und Modell eines angenommenen Vorschlags (W3C) |
 
@@ -203,13 +204,13 @@ Version nimmt die App an und schreibt sie unverändert weiter (Abschnitt 16).
 Optionale Felder fehlen oder haben einen Wert; `null` steht nur in `patch`
 (6.2) und in `generator`, das jeden Wert annimmt. Ganze Zahlen dürfen auch als Kommazahl geschrieben sein (`1.0`), wie
 JSON Schema sie zählt; die App schreibt sie ohne.
-Die Geometrie von Freihand und Stempel kommt als neue optionale Felder hinzu (#29),
-ohne neue Formatversion.
+Freihand steht im optionalen Feld `aa:ink` (#29), die Geometrie des Stempels kommt als
+neues optionales Feld hinzu, beides ohne neue Formatversion.
 
 - **Quellen-Kennung** ist die Dokument-Kennung aus Abschnitt 4.
 - **Tags** stehen in `aa:tags` als Menge, nicht als einzelne Einträge im `body`. Im W3C-Export werden sie zu `TextualBody` mit `purpose: tagging`.
 - **Notizen** sind Markdown. Beim Einbetten wird daraus Klartext (`/Contents`) und Rich Text (`/RC`). Der Text eines Textfelds steht im `body` als `text/plain`, weil er auf der Seite so aussehen soll wie später im PDF.
-- **Lage und Aussehen getrennt:** Weil `aa:geometry` ein eigenes Feld ist, bleiben beide Änderungen erhalten, wenn ein Gerät eine Form verschiebt und ein anderes sie umfärbt. Notiz, Textfeld und Formen haben kein Zitat: Ändert ein anderes Programm die Datei so, dass sich Seiten verschieben, bleiben sie an derselben Seitennummer und Stelle.
+- **Lage und Aussehen getrennt:** Weil `aa:geometry` und `aa:ink` eigene Felder sind, bleiben beide Änderungen erhalten, wenn ein Gerät eine Form oder einen Strich verschiebt und ein anderes sie umfärbt. Notiz, Textfeld, Formen und Freihand haben kein Zitat: Ändert ein anderes Programm die Datei so, dass sich Seiten verschieben, bleiben sie an derselben Seitennummer und Stelle.
 
 Beispiel einer Form (Rechteck, nur die Felder, die sich von 5.1 unterscheiden):
 
@@ -237,6 +238,41 @@ Beispiel einer Form (Rechteck, nur die Felder, die sich von 5.1 unterscheiden):
   }
 }
 ```
+
+Beispiel eines Strichs mit dem Füller (nur die Felder, die sich von 5.1 unterscheiden; die
+Punkte wie in 5.3 beschrieben):
+
+```json
+{
+  "motivation": "commenting",
+  "target": {
+    "source": "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b",
+    "selector": [
+      {
+        "type": "FragmentSelector",
+        "conformsTo": "http://tools.ietf.org/rfc/rfc3778",
+        "value": "page=3"
+      }
+    ]
+  },
+  "aa:style": {
+    "kind": "ink",
+    "color": "#0A84FF",
+    "opacity": 1.0,
+    "tool": "fountain"
+  },
+  "aa:ink": {
+    "strokes": [
+      {
+        "points": [12000, 60000, 300, 0, 40, -40, 120, 8, 45, -38, 90, 8],
+        "width": 3.0,
+        "tilt": [785, 1100, 4, -12, 3, -9]
+      }
+    ]
+  }
+}
+```
+
 - **Herkunft:** Ist eine Annotation aus einem angenommenen Vorschlag entstanden, trägt sie `generator` (W3C) mit Anbieter oder Agent und Modell. Der Markdown-Export und das Einbetten kennzeichnen sie als KI-erzeugt.
 
 ### 5.2 Anker
@@ -292,7 +328,7 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | `highlight`, `underline`, `strikeout`, `squiggly` | highlighting | Text | `/Highlight`, `/Underline`, `/StrikeOut`, `/Squiggly` mit `/QuadPoints` |
 | `note` | commenting | Punkt (`aa:geometry.point`, Mitte des Symbols), Notiz in Markdown | `/Text` |
 | `textbox` | commenting | Rechteck (`aa:geometry.rect`), Text als `text/plain`, `fontSize` | `/FreeText` |
-| `ink` | commenting | Striche (`aa:ink`: Punkte mit Druck und Zeit, Delta-kodiert, dazu eine Breite je Strich in PDF-Punkten) | `/Ink` mit `/InkList` und Erscheinungsbild |
+| `ink` | commenting | Striche (`aa:ink`: Punkte mit Lage, Druck und Zeit, Delta-kodiert, dazu eine Breite je Strich in PDF-Punkten, bei Marker und Füller die Neigung), Stiftart in `aa:style.tool` | `/Ink` mit `/InkList` und Erscheinungsbild |
 | `line`, `arrow` | commenting | Strecke (`aa:geometry.line`), Pfeilspitze am Ende, `width` | `/Line` (Pfeil mit `/LE`) |
 | `rect`, `ellipse` | commenting | Rechteck (`aa:geometry.rect`), `width` | `/Square`, `/Circle` |
 | `polygon`, `cloud` | commenting | Geometrie (folgt) | `/Polygon` (Wolke über `/BE`) |
@@ -300,15 +336,36 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | `bookmark` | bookmarking | Seite | Gliederungseintrag nur auf Wunsch |
 | `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |
 
-Freihand wird auf dem iPad mit PencilKit gezeichnet und als Punktfolge mit
-Druck und einer Breite je Strich gespeichert, nicht als `PKDrawing`. Für den
-Stift reicht das nach dem Stift-Spike (`docs/spikes/stift.md`): Dort sahen Striche
-mit gemittelter Größe der Spitze nach dem Laden gleich aus. Die Freihand (#29)
-bestätigt das im endgültigen Format und legt fest, ob Marker und Füller zusätzlich
-Neigung, Breite oder Deckkraft je Punkt brauchen. So bleibt sie auf allen Plattformen
-les- und bearbeitbar. Es gibt nur Stiftarten, die sich auf allen Plattformen
-und beim Einbetten gleich darstellen lassen: Stift, Marker, Füller. Texturen wie
-Bleistift oder Wasserfarbe gibt es nicht.
+Freihand wird auf dem iPad mit PencilKit gezeichnet, auf dem Mac mit Maus oder
+Trackpad, und als Punktfolge gespeichert, nicht als `PKDrawing`. So bleibt sie auf allen
+Plattformen les- und bearbeitbar. Jeder Strich ist eine eigene Annotation mit einem
+Strich in `aa:ink.strokes`; ein Format mit mehreren Strichen je Annotation lesen alle
+Geräte, andere Programme dürfen so schreiben. Es gibt nur Stiftarten, die sich auf allen
+Plattformen und beim Einbetten gleich darstellen lassen: Stift (`pen`), Marker
+(`marker`, Deckkraft 0,4) und Füller (`fountain`). Texturen wie Bleistift oder
+Wasserfarbe gibt es nicht.
+
+Ein Strich in `aa:ink.strokes`:
+
+| Feld | Pflicht | Inhalt |
+|---|---|---|
+| `points` | ja | ganze Zahlen, vier je Punkt, 1 bis 10.000 Punkte: `x`, `y` in 1/100 PDF-Punkt im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung, wie `aa:geometry`), Druck von 0 bis 1000 und Zeit in Millisekunden seit Beginn des ersten Strichs der Annotation, im Strich nicht fallend, höchstens 4 · 10^12. Der erste Punkt steht als Wert da, jeder weitere als Differenz zum Punkt davor; jede Zahl liegt höchstens 2^53 - 1 von 0 entfernt. Nach dem Aufsummieren liegen die Koordinaten höchstens 10^8 von 0 entfernt |
+| `width` | ja | größte Breite der Spitze im Strich in PDF-Punkten, über 0 bis 100 |
+| `height` | nein | größte Höhe der Spitze, nur wo sie um mehr als 1/100 Punkt von `width` abweicht |
+| `tilt` | nein | zwei ganze Zahlen je Punkt, gleich kodiert: Azimut von 0 bis 6283 (1/1000 rad, gegen den Uhrzeigersinn von der x-Achse der Seite) und Höhe von 0 (flach) bis 1571 (senkrecht). Ohne `tilt` gilt der Stift als senkrecht |
+
+Der **Druck** ist der Anteil der Breite des Strichs an diesem Punkt: Die Spitze ist dort
+`width × Druck / 1000` breit und `height × Druck / 1000` hoch. Maus und Trackpad haben
+keinen Druck und schreiben 1000. Das hat ein Bildvergleich in der Freihand (#29) ergeben
+(`InkCodecTests`, Nachtrag in `docs/spikes/stift.md`): PencilKit malt einen gespeicherten
+Strich nur nach Lage und Größe der Spitze je Punkt, beim Marker und beim Füller auch nach
+der Neigung; Kraft und Zeit ändern das Bild nicht. Mit einer gemittelten Breite je Strich
+weicht das Bild ab, sobald die Größe der Spitze im Strich wechselt. Mit dem Druck als
+Anteil der Breite, auf das Format gerundet, weichen bei jeder Stiftart höchstens 1 % der
+Pixel mit Tinte ab; ohne Neigung bleibt nur der Stift darunter. Deshalb speichern Marker
+und Füller `tilt`, der Stift nicht. Eine Breite oder Deckkraft je Punkt kommt nicht dazu.
+Die Zeit bleibt für die Wiedergabe und andere Plattformen, die nach Geschwindigkeit
+zeichnen.
 
 ### 5.4 Einbetten und Einlesen
 
