@@ -1516,6 +1516,7 @@ pub enum MarkupKind {
     Ellipse,
     Line,
     Arrow,
+    Ink,
     /// A kind of a newer version or of another tool, kept as written.
     Other {
         name: String,
@@ -1536,6 +1537,7 @@ impl From<annotate_core::StyleKind> for MarkupKind {
             K::Ellipse => Self::Ellipse,
             K::Line => Self::Line,
             K::Arrow => Self::Arrow,
+            K::Ink => Self::Ink,
             other => Self::Other {
                 name: other.as_str().to_owned(),
             },
@@ -1556,6 +1558,7 @@ impl From<MarkupKind> for annotate_core::StyleKind {
             MarkupKind::Ellipse => Self::Ellipse,
             MarkupKind::Line => Self::Line,
             MarkupKind::Arrow => Self::Arrow,
+            MarkupKind::Ink => Self::Ink,
             MarkupKind::Other { name } => Self::parse(&name),
         }
     }
@@ -1681,6 +1684,128 @@ impl From<MarkupGeometry> for annotate_core::ShapeGeometry {
     }
 }
 
+/// Kind of pencil of an ink annotation, mirrors `annotate_model::InkTool`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum InkTool {
+    Pen,
+    Marker,
+    Fountain,
+    /// A pencil of a newer version, kept as written.
+    Other {
+        name: String,
+    },
+}
+
+impl From<annotate_core::InkTool> for InkTool {
+    fn from(tool: annotate_core::InkTool) -> Self {
+        use annotate_core::InkTool as T;
+        match tool {
+            T::Pen => Self::Pen,
+            T::Marker => Self::Marker,
+            T::Fountain => Self::Fountain,
+            T::Other(name) => Self::Other { name },
+        }
+    }
+}
+
+impl From<InkTool> for annotate_core::InkTool {
+    fn from(tool: InkTool) -> Self {
+        match tool {
+            InkTool::Pen => Self::Pen,
+            InkTool::Marker => Self::Marker,
+            InkTool::Fountain => Self::Fountain,
+            InkTool::Other { name } => Self::parse(&name),
+        }
+    }
+}
+
+/// One point of a stroke in points of the displayed page, mirrors
+/// `annotate_core::InkPoint`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct InkPoint {
+    pub x: f32,
+    pub y: f32,
+    /// From 0 to 1.
+    pub pressure: f32,
+    /// Milliseconds since the start of the first stroke.
+    pub time_ms: f64,
+    /// From 0 to 2π, from the x axis towards the y axis of the displayed page.
+    pub azimuth: f32,
+    /// From 0 (flat) to π/2 (upright).
+    pub altitude: f32,
+}
+
+impl From<annotate_core::InkPoint> for InkPoint {
+    fn from(point: annotate_core::InkPoint) -> Self {
+        let annotate_core::InkPoint {
+            x,
+            y,
+            pressure,
+            time_ms,
+            azimuth,
+            altitude,
+        } = point;
+        Self {
+            x,
+            y,
+            pressure,
+            time_ms,
+            azimuth,
+            altitude,
+        }
+    }
+}
+
+impl From<InkPoint> for annotate_core::InkPoint {
+    fn from(point: InkPoint) -> Self {
+        let InkPoint {
+            x,
+            y,
+            pressure,
+            time_ms,
+            azimuth,
+            altitude,
+        } = point;
+        Self {
+            x,
+            y,
+            pressure,
+            time_ms,
+            azimuth,
+            altitude,
+        }
+    }
+}
+
+/// One stroke in points of the displayed page with the size of its tip, mirrors
+/// `annotate_core::InkStroke`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct InkStroke {
+    pub points: Vec<InkPoint>,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl From<annotate_core::InkStroke> for InkStroke {
+    fn from(stroke: annotate_core::InkStroke) -> Self {
+        Self {
+            points: stroke.points.into_iter().map(Into::into).collect(),
+            width: stroke.width,
+            height: stroke.height,
+        }
+    }
+}
+
+impl From<InkStroke> for annotate_core::InkStroke {
+    fn from(stroke: InkStroke) -> Self {
+        Self {
+            points: stroke.points.into_iter().map(Into::into).collect(),
+            width: stroke.width,
+            height: stroke.height,
+        }
+    }
+}
+
 /// Another version of a note, mirrors `annotate_core::OtherNote`; `version` is handed back
 /// to drop it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1719,6 +1844,10 @@ pub struct Markup {
     pub line_width: Option<f64>,
     /// Font size of a text box in PDF points.
     pub font_size: Option<f64>,
+    /// Strokes of an ink annotation; `None` for any other markup.
+    pub ink: Option<Vec<InkStroke>>,
+    /// Kind of pencil of an ink annotation.
+    pub ink_tool: Option<InkTool>,
 }
 
 impl From<annotate_core::Markup> for Markup {
@@ -1748,6 +1877,10 @@ impl From<annotate_core::Markup> for Markup {
             geometry: markup.geometry.map(Into::into),
             line_width: markup.line_width,
             font_size: markup.font_size,
+            ink: markup
+                .ink
+                .map(|strokes| strokes.into_iter().map(Into::into).collect()),
+            ink_tool: markup.tool.map(Into::into),
         }
     }
 }
@@ -1950,6 +2083,54 @@ impl AnnotateLibraryMarkups {
             markup: created.markup.into(),
             device_changed: created.written.device_changed,
         })
+    }
+
+    /// Creates an ink annotation with `strokes` on `page`, drawn with `tool` in `color`.
+    pub fn create_ink(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        page: u32,
+        tool: InkTool,
+        color: String,
+        strokes: Vec<InkStroke>,
+    ) -> Result<CreatedMarkup, MarkupError> {
+        let strokes: Vec<annotate_core::InkStroke> = strokes.into_iter().map(Into::into).collect();
+        let created = self.inner.create_ink(
+            &handle.inner,
+            &document.inner,
+            page,
+            tool.into(),
+            &color,
+            &strokes,
+        )?;
+        Ok(CreatedMarkup {
+            markup: created.markup.into(),
+            device_changed: created.written.device_changed,
+        })
+    }
+
+    /// Moves the ink annotation `id` by `dx`, `dy` points, kept on the page; true if the
+    /// device id changed.
+    pub fn move_ink(
+        &self,
+        id: String,
+        document: Arc<AnnotateDocument>,
+        dx: f32,
+        dy: f32,
+    ) -> Result<bool, MarkupError> {
+        Ok(self
+            .inner
+            .move_ink(markup_id(&id)?, &document.inner, dx, dy)?
+            .device_changed)
+    }
+
+    /// Draws the ink annotation `id` with `tool`; true if the device id changed.
+    pub fn set_ink_tool(&self, id: String, tool: InkTool) -> Result<bool, MarkupError> {
+        Ok(self
+            .inner
+            .set_ink_tool(markup_id(&id)?, tool.into())?
+            .device_changed)
     }
 
     /// Moves or resizes the note, text box or shape `id`; true if the device id changed.
