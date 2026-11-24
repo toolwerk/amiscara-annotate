@@ -13,7 +13,7 @@ Zitat und Kontext entstehen aus dem Seitentext mit vereinheitlichtem Leerraum (`
 - Andere Steuerzeichen unter U+0020 entfallen.
 - Sonst ändert sich nichts, auch keine Unicode-Normalform. Ein Zeichen ohne Unicode-Wert bleibt U+FFFD.
 
-Dieselbe Regel gilt für Zeichenketten, etwa beim Vergleich eines gespeicherten Zitats. So bleibt das Zitat im Export lesbar, und ein Zeilenumbruch an anderer Stelle einer neuen Fassung stört das Wiederfinden nicht.
+Dieselbe Regel gilt für Zeichenketten, etwa beim Vergleich eines gespeicherten Zitats. So bleibt das Zitat im Export lesbar, und ein Zeilenumbruch zwischen zwei Wörtern an anderer Stelle einer neuen Fassung stört das Wiederfinden nicht. Ein am Zeilenende getrenntes Wort bleibt dagegen getrennt (`com-pile`, PDFium fügt nach U+0002 keinen Umbruch ein); steht es in einer neuen Fassung ungetrennt da, findet es erst die unscharfe Suche aus #37.
 
 ## Markieren
 
@@ -32,7 +32,7 @@ Zurück kommen Anker, Seitenselektor (`page=<page + 1>`, `conformsTo` `http://to
 `resolve(text, page, quote, stored)` sucht eine Annotation auf einer Seite derselben Fassung:
 
 - `Exact`: Der gespeicherte Anker gilt noch, wenn seine Seite die Seite ist, sein Bereich im Text liegt und dort vereinheitlicht `exact` steht. Seine Vierecke gelten unverändert.
-- `Found`: sonst findet `find_quote` das Zitat auf der Seite. Gesucht werden alle Stellen, an denen das vereinheitlichte `exact` steht. Jede Stelle bekommt Punkte: wie viele Zeichen vor ihr wie das Ende von `prefix` lauten, plus wie viele nach ihr wie der Anfang von `suffix`. Die Stelle mit den meisten Punkten gewinnt, bei Gleichstand die erste. Die Vierecke werden neu berechnet.
+- `Found`: sonst findet `find_quote` das Zitat auf der Seite. Gesucht werden alle Stellen, an denen das vereinheitlichte `exact` ohne Leerraum am Rand steht (Leerraum am Rand zählt zum Kontext). Jede Stelle bekommt Punkte: wie viele Zeichen vor ihr wie das Ende von `prefix` lauten, plus wie viele nach ihr wie der Anfang von `suffix`. Die Stelle mit den meisten Punkten gewinnt, bei Gleichstand die erste. Die Vierecke werden neu berechnet.
 - `NotFound`: Das Zitat steht nicht auf der Seite.
 
 `resolve` prüft `sha256` nicht: Den Anker der lokalen Fassung wählt der Aufrufer. Nur exakte Treffer zählen.

@@ -23,4 +23,5 @@ Am Ende steht ein Fingerprint über das XCFramework. Zwei Läufe mit demselben L
 
 1. Neuen Release-Tag wählen, in `vendor/pdfium.lock` Tag und Prüfsummen ersetzen. Die Summen stehen im Feld `digest` der Release-Dateien (`gh api repos/bblanchon/pdfium-binaries/releases/tags/<tag>`) und werden dort gegengeprüft.
 2. `scripts/fetch-pdfium.sh` starten. Weichen die Lizenztexte ab, bricht es ab: `LICENSE` und `licenses/` aus `vendor/pdfium-mac-univ/` hierher kopieren, Änderungen im Review ansehen.
-3. Lock, Lizenztexte und `CHANGELOG.md` gemeinsam committen.
+3. `PDFIUM_VERSION` in `crates/annotate-engine/src/lib.rs` auf den neuen Tag setzen (ein Test vergleicht sie mit dem Lock), dann `scripts/check.sh`. Wird „Anker-Korpus“ rot, berechnet die neue Version andere Anker: `tests/corpus/anchors.json` mit `AMISCARA_CORPUS_BLESS=1 cargo test -p annotate-anchor --test corpus -- --ignored` neu schreiben und den Unterschied im PR nennen (`docs/anker.md`, `tests/corpus/README.md`).
+4. Lock, `PDFIUM_VERSION`, Lizenztexte, gegebenenfalls `anchors.json` und `CHANGELOG.md` gemeinsam committen.
