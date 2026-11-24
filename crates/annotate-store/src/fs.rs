@@ -102,6 +102,19 @@ impl LibraryFiles for FsFiles {
         }
     }
 
+    /// Walks only `folder`. A path that leaves the library is an error, a missing folder
+    /// yields no files.
+    fn list_folder(&self, folder: &str) -> Result<Vec<FileEntry>, FileError> {
+        let full = self.full(folder.trim_end_matches('/'))?;
+        let prefix = format!("{}/", folder.trim_end_matches('/'));
+        let mut out = Vec::new();
+        match self.walk(&full, &prefix, &mut out) {
+            Ok(()) => Ok(out),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(FileError::Io(format!("{folder}: {err}"))),
+        }
+    }
+
     fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
         let full = self.full(path)?;
         let mut file = fs::File::open(full).map_err(io_error(path))?;
@@ -189,6 +202,84 @@ mod tests {
                 .all(|e| e.state == FileState::Local && e.modified > 0)
         );
         assert_eq!(files.start_download("d.txt"), Ok(()));
+    }
+
+    #[test]
+    fn lists_one_folder() {
+        let folder = Folder::new("fs-folder");
+        let files = FsFiles::new(folder.path());
+        files.append("log/a/1.jsonl", b"eins\n").expect("append");
+        files.append("log/b.jsonl", b"zwei").expect("append");
+        files.append("logbuch.txt", b"x").expect("append");
+        files.append("buch.pdf", b"x").expect("append");
+        let mut listed = files.list_folder("log/").expect("list folder");
+        listed.sort_by(|a, b| a.path.cmp(&b.path));
+        let paths: Vec<(&str, u64)> = listed.iter().map(|e| (e.path.as_str(), e.size)).collect();
+        assert_eq!(paths, [("log/a/1.jsonl", 5), ("log/b.jsonl", 4)]);
+        let nested: Vec<String> = files
+            .list_folder("log/a/")
+            .expect("nested")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(nested, ["log/a/1.jsonl"]);
+        // A missing folder is empty, not an error, as for a library without logs yet.
+        assert_eq!(files.list_folder("fehlt/"), Ok(Vec::new()));
+        // A file instead of a folder cannot be walked.
+        assert!(matches!(
+            files.list_folder("buch.pdf/"),
+            Err(FileError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn listed_folders_stay_inside_the_library() {
+        let folder = Folder::new("fs-folder-inside");
+        let files = FsFiles::new(folder.path());
+        files.append("a/b.txt", b"x").expect("append");
+        for path in ["", "/", "../", "a/../../", "/etc/", "./a/"] {
+            assert!(
+                matches!(files.list_folder(path), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
+    }
+
+    /// Has only the required methods, so `list_folder` is the default of the trait.
+    struct ListOnly(crate::testing::FakeFiles);
+
+    impl LibraryFiles for ListOnly {
+        fn list(&self) -> Result<Vec<FileEntry>, FileError> {
+            self.0.list()
+        }
+
+        fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+            self.0.read_from(path, offset)
+        }
+
+        fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+            self.0.append(path, data)
+        }
+
+        fn start_download(&self, path: &str) -> Result<(), FileError> {
+            self.0.start_download(path)
+        }
+    }
+
+    #[test]
+    fn the_default_filters_the_listing() {
+        let files = ListOnly(crate::testing::FakeFiles::default());
+        files.0.put("Amiscara Annotate/log/x/2026-11.jsonl", b"a");
+        files.0.put("Amiscara Annotate/logbuch", b"b");
+        files.0.put("buch.pdf", b"c");
+        let listed: Vec<String> = files
+            .list_folder(crate::files::LOG_FOLDER)
+            .expect("list folder")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(listed, ["Amiscara Annotate/log/x/2026-11.jsonl"]);
+        assert_eq!(files.0.with(|fake| fake.lists), 1);
     }
 
     #[test]

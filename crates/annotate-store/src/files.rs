@@ -77,6 +77,21 @@ pub trait LibraryFiles: Send + Sync {
     /// All files of the library, folders walked recursively, folders themselves left out.
     fn list(&self) -> Result<Vec<FileEntry>, FileError>;
 
+    /// The files below `folder`, walked recursively like [`LibraryFiles::list`], paths
+    /// relative to the root of the library. `folder` is relative to the root and ends in
+    /// `/`; a folder that does not exist yields no files. The store lists only its logs
+    /// this way, so a change in a large library does not walk every PDF (#35).
+    ///
+    /// The default filters [`LibraryFiles::list`]; an implementation that can walk one
+    /// folder alone should do that instead.
+    fn list_folder(&self, folder: &str) -> Result<Vec<FileEntry>, FileError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|entry| entry.path.starts_with(folder))
+            .collect())
+    }
+
     /// Reads the file from `offset` to its end. An `offset` at or past the end yields no bytes.
     fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError>;
 

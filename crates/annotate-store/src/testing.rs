@@ -89,6 +89,8 @@ pub(crate) struct FakeState {
     pub(crate) downloads: Vec<String>,
     /// Number of `append` calls, failed ones included.
     pub(crate) appends: usize,
+    /// Number of `list` calls: the store lists only the folder of the logs (#35).
+    pub(crate) lists: usize,
 }
 
 /// A library in memory.
@@ -155,23 +157,35 @@ impl FakeFiles {
     }
 }
 
+impl FakeFiles {
+    fn entries(fake: &FakeState, folder: &str) -> Vec<FileEntry> {
+        fake.files
+            .iter()
+            .filter(|(path, _)| path.starts_with(folder))
+            .map(|(path, (bytes, state))| FileEntry {
+                path: path.clone(),
+                size: if *state == FileState::Local {
+                    bytes.len() as u64
+                } else {
+                    0
+                },
+                modified: 0,
+                state: *state,
+            })
+            .collect()
+    }
+}
+
 impl LibraryFiles for FakeFiles {
     fn list(&self) -> Result<Vec<FileEntry>, FileError> {
         Ok(self.with(|fake| {
-            fake.files
-                .iter()
-                .map(|(path, (bytes, state))| FileEntry {
-                    path: path.clone(),
-                    size: if *state == FileState::Local {
-                        bytes.len() as u64
-                    } else {
-                        0
-                    },
-                    modified: 0,
-                    state: *state,
-                })
-                .collect()
+            fake.lists += 1;
+            Self::entries(fake, "")
         }))
+    }
+
+    fn list_folder(&self, folder: &str) -> Result<Vec<FileEntry>, FileError> {
+        Ok(self.with(|fake| Self::entries(fake, folder)))
     }
 
     fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {

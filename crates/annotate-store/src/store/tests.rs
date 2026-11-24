@@ -652,3 +652,27 @@ fn a_restart_or_an_older_copy_keeps_the_id() {
     assert_eq!(written.appended.line.seq, 3);
     assert_eq!(written.appended.line.hlc.device, device);
 }
+
+#[test]
+fn opening_and_refreshing_list_only_the_logs() {
+    let setup = Setup::new("store-list-folder");
+    setup.files.put("Bücher/Lehrbuch.pdf", b"%PDF-1.7");
+    setup.files.put("Skript.pdf", b"%PDF-1.7");
+    let mut other = Writer::new(9);
+    other.write(&*setup.files, put(annotation(1), Some("fremd")), NOV - DAY);
+    let store = setup.open();
+    store.write(put(annotation(2), None)).expect("write");
+    let refreshed = store.refresh().expect("refresh");
+    assert_eq!(refreshed.changed, 0);
+    assert!(
+        store
+            .object(&ObjectType::Annotation, annotation(1))
+            .expect("object")
+            .is_some()
+    );
+    other.write(&*setup.files, put(annotation(3), None), NOV);
+    assert_eq!(store.refresh().expect("refresh").changed, 1);
+    // Neither opening nor writing nor refreshing walks the whole library, only the folder
+    // of the logs (#35).
+    assert_eq!(setup.files.with(|fake| fake.lists), 0);
+}

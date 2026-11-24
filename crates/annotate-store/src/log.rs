@@ -299,7 +299,7 @@ enum Scan {
 fn scan_own(files: &dyn LibraryFiles, device: DeviceId, now: u64) -> Result<Scan, StoreError> {
     let prefix = format!("{LOG_FOLDER}{device}/");
     let mut own: Vec<((u64, u64), String, FileState)> = files
-        .list()?
+        .list_folder(&prefix)?
         .into_iter()
         .filter_map(|entry| {
             let month = month_key(entry.path.strip_prefix(&prefix)?)?;
