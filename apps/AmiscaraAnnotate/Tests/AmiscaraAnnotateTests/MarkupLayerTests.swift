@@ -76,6 +76,89 @@ final class MarkupLayerTests: XCTestCase {
         XCTAssertEqual(shapes[2].path?.boundingBoxOfPath, selection[0])
     }
 
+    private func shape(_ type: MarkupType, _ geometry: ShapeGeometry, note: String? = nil) -> MarkupItem {
+        MarkupItem(
+            id: "s", type: type, color: "#0A84FF", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",
+            note: note, time: nil, author: nil, own: true, geometry: geometry, lineWidth: type == .textbox ? nil : 2,
+            fontSize: type == .textbox ? 12 : nil)
+    }
+
+    /// Rechteck, Ellipse, Linie und Pfeil als Strich in der Linienbreite; der Pfeil hat die
+    /// offene Spitze am Ende, 4 Breiten und 4 Punkte lang, 30 Grad zur Linie.
+    func testShapePathsAndArrowHead() {
+        let box = CGRect(x: 100, y: 100, width: 72, height: 48)
+        XCTAssertEqual(MarkupLayer.shapePath(type: .rect, geometry: .rect(box), lineWidth: 2).boundingBoxOfPath, box)
+        XCTAssertEqual(MarkupLayer.shapePath(type: .ellipse, geometry: .rect(box), lineWidth: 2).boundingBoxOfPath, box)
+        let head = MarkupLayer.arrowHead(from: CGPoint(x: 0, y: 50), to: CGPoint(x: 100, y: 50), lineWidth: 2)
+        XCTAssertEqual(head?.left.x ?? 0, 100 - 12 * cos(.pi / 6), accuracy: 0.001)
+        XCTAssertEqual(abs((head?.left.y ?? 0) - 50), 6, accuracy: 0.001)
+        XCTAssertEqual((head?.left.y ?? 0) + (head?.right.y ?? 0), 100, accuracy: 0.001)
+        XCTAssertNil(MarkupLayer.arrowHead(from: .zero, to: .zero, lineWidth: 2))
+        let arrow = MarkupLayer.shapePath(
+            type: .arrow, geometry: .line(from: CGPoint(x: 0, y: 50), to: CGPoint(x: 100, y: 50)), lineWidth: 2)
+        XCTAssertEqual(arrow.boundingBoxOfPath.height, 12, accuracy: 0.001)
+        XCTAssertFalse(MarkupLayer.fills(.rect))
+        XCTAssertTrue(MarkupLayer.fills(.textbox))
+    }
+
+    /// Treffer: Formen am Strich, ausgewählt auch innen; Notizsymbol und Textfeld ganz.
+    func testHitsOfShapes() {
+        let rect = shape(.rect, .rect(CGRect(x: 100, y: 100, width: 72, height: 48)))
+        XCTAssertTrue(rect.contains(CGPoint(x: 101, y: 120)))
+        XCTAssertFalse(rect.contains(CGPoint(x: 130, y: 120)))
+        XCTAssertTrue(rect.contains(CGPoint(x: 130, y: 120), selected: true))
+        let ellipse = shape(.ellipse, .rect(CGRect(x: 100, y: 100, width: 72, height: 48)))
+        XCTAssertFalse(ellipse.contains(CGPoint(x: 101, y: 101)), "die Ecke liegt neben der Ellipse")
+        XCTAssertTrue(ellipse.contains(CGPoint(x: 100, y: 124)))
+        let line = shape(.line, .line(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 100, y: 100)))
+        XCTAssertTrue(line.contains(CGPoint(x: 50, y: 52), tolerance: 2))
+        XCTAssertFalse(line.contains(CGPoint(x: 50, y: 60), tolerance: 2))
+        let note = shape(.note, .point(CGPoint(x: 10, y: 10)))
+        XCTAssertTrue(note.contains(CGPoint(x: 25, y: 25)))
+        XCTAssertFalse(note.contains(CGPoint(x: 27, y: 27)))
+        let text = shape(.textbox, .rect(CGRect(x: 0, y: 0, width: 180, height: 36)), note: "Text")
+        XCTAssertTrue(text.contains(CGPoint(x: 90, y: 18)))
+        // Anfasser: Ecken, Enden, eine Ecke gegen die gegenüberliegende gezogen.
+        let geometry = ShapeGeometry.rect(CGRect(x: 0, y: 0, width: 10, height: 10))
+        XCTAssertEqual(geometry.handles.count, 4)
+        XCTAssertEqual(geometry.dragging(handle: 0, to: CGPoint(x: 20, y: 20)), .rect(CGRect(x: 10, y: 10, width: 10, height: 10)))
+        XCTAssertEqual(ShapeGeometry.point(.zero).handles, [])
+    }
+
+    /// Das Textfeld zeichnet seinen Text als Glyphen in seiner Breite, umbrochen und von
+    /// oben; seine Höhe wächst mit dem Text.
+    func testTextBoxGlyphsWrapAndGrow() {
+        let rect = CGRect(x: 72, y: 100, width: 180, height: 36)
+        let short = TextBoxLayout.path(text: "Klausur", in: rect, fontSize: 12).boundingBoxOfPath
+        XCTAssertGreaterThan(short.width, 10)
+        XCTAssertGreaterThanOrEqual(short.minX, rect.minX)
+        XCTAssertGreaterThanOrEqual(short.minY, rect.minY)
+        XCTAssertLessThan(short.maxY, rect.minY + 20, "die erste Zeile steht oben")
+        let long = String(repeating: "Kapitel drei bis fünf ", count: 6)
+        let wrapped = TextBoxLayout.path(text: long, in: rect, fontSize: 12).boundingBoxOfPath
+        XCTAssertLessThanOrEqual(wrapped.maxX, rect.maxX + 0.5, "umbrochen an der Breite")
+        XCTAssertGreaterThan(wrapped.height, 30)
+        XCTAssertEqual(TextBoxLayout.height(text: "", width: 180, fontSize: 12), 36)
+        XCTAssertGreaterThan(TextBoxLayout.height(text: long, width: 180, fontSize: 12), 36)
+        XCTAssertTrue(TextBoxLayout.path(text: "", in: rect, fontSize: 12).isEmpty)
+    }
+
+    /// Die ausgewählte Form bekommt Rahmen und Anfasser in der Kante der Auswahl.
+    func testSelectedShapeHasFrameAndHandles() throws {
+        let rect = shape(.rect, .rect(CGRect(x: 100, y: 100, width: 72, height: 48)))
+        let plain = try XCTUnwrap(MarkupLayer.layer(markups: [rect], selection: [], size: CGSize(width: 612, height: 792)))
+        XCTAssertEqual(plain.sublayers?.count, 1)
+        let layer = try XCTUnwrap(
+            MarkupLayer.layer(
+                markups: [rect], selection: [], size: CGSize(width: 612, height: 792),
+                selected: ShapeSelectionMark(id: "s", handleSize: 4)))
+        let shapes = (layer.sublayers ?? []).compactMap { $0 as? CAShapeLayer }
+        XCTAssertEqual(shapes.count, 3, "Form, Rahmen, Anfasser")
+        XCTAssertEqual(shapes[0].lineWidth, 2)
+        XCTAssertNil(shapes[0].fillColor)
+        XCTAssertEqual(shapes[2].path?.boundingBoxOfPath, CGRect(x: 98, y: 98, width: 76, height: 52))
+    }
+
     /// Die Markierungen liegen über den Kacheln ihrer Seite und unter der Markierung eines
     /// Treffers, auch nach neuer Skala und neuem Stil; sie hängen an einer Seite, deren Ebene
     /// später entsteht, und gehen mit einem neuen Dokument.

@@ -1,6 +1,7 @@
-// Menü an einer Auswahl oder Markierung, Hinweis für Kopien und mehrdeutige Dateien und
-// das Fenster der Notiz, als Überlagerung der Kachelansicht (docs/app.md, Abschnitt
-// „Markierungen“).
+// Menü an einer Auswahl, Markierung, Notiz, einem Textfeld oder einer Form, Hinweis für
+// Kopien und mehrdeutige Dateien, das Fenster der Notiz und das Feld zum Tippen eines
+// Textfelds, als Überlagerung der Kachelansicht (docs/app.md, Abschnitte „Markierungen“
+// und „Notizen, Textfelder und Formen“).
 import SwiftUI
 
 /// Alles, was über der Kachelansicht einer Hälfte zu den Markierungen steht.
@@ -19,6 +20,9 @@ struct MarkupOverlay: View {
                 if let note = model.note {
                     NotePopover(model: model, editor: note)
                         .modifier(Placed(at: note.location, in: proxy.size, above: false))
+                }
+                if let editor = model.textBox {
+                    TextBoxEditorView(model: model, editor: editor)
                 }
             }
         }
@@ -110,18 +114,36 @@ struct MarkupMenu: View {
                 HStack(spacing: 6) {
                     ForEach(model.colors) { color in colorButton(color) }
                 }
-                Divider().frame(height: 22)
-                HStack(spacing: 2) {
-                    ForEach(MarkupType.choices, id: \.self) { type in typeButton(type) }
+                switch current?.type.shapeClass {
+                case .area, .stroke:
+                    // Rechteck und Ellipse, Linie und Pfeil wechseln untereinander.
+                    Divider().frame(height: 22)
+                    HStack(spacing: 2) {
+                        ForEach(current?.type.siblings ?? [], id: \.self) { type in typeButton(type) }
+                    }
+                    Divider().frame(height: 22)
+                    Button("Notiz") { Task { await model.openNote() } }
+                case .textbox:
+                    Divider().frame(height: 22)
+                    Button("Text bearbeiten") { model.editTextBox() }
+                case .point:
+                    EmptyView()
+                case nil:
+                    Divider().frame(height: 22)
+                    HStack(spacing: 2) {
+                        ForEach(MarkupType.choices, id: \.self) { type in typeButton(type) }
+                    }
+                    Divider().frame(height: 22)
+                    Button("Notiz") { Task { await model.openNote() } }
                 }
-                Divider().frame(height: 22)
-                Button("Notiz") { Task { await model.openNote() } }
             } else {
                 Text(hint)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            Button("Kopieren") { Task { await model.copy() } }
+            if current?.type.isShape != true {
+                Button("Kopieren") { Task { await model.copy() } }
+            }
             if model.menuMarkup != nil {
                 Button("Löschen", role: .destructive) { Task { await model.deleteMarkup() } }
             }
@@ -184,13 +206,7 @@ struct MarkupMenu: View {
 
     private func typeButton(_ type: MarkupType) -> some View {
         let chosen = current?.type == type
-        let (title, symbol): (String, String) =
-            switch type {
-            case .highlight: (String(localized: "Hervorheben"), "highlighter")
-            case .underline: (String(localized: "Unterstreichen"), "underline")
-            case .strikeout: (String(localized: "Durchstreichen"), "strikethrough")
-            case .squiggly, .other: ("", "")
-            }
+        let (title, symbol) = Self.label(of: type)
         return Button {
             Task { await model.choose(type: type) }
         } label: {
@@ -200,5 +216,21 @@ struct MarkupMenu: View {
         }
         .help(title)
         .accessibilityLabel(title)
+    }
+
+    /// Name und Symbol einer Art, für Menü und Werkzeugleiste.
+    static func label(of type: MarkupType) -> (String, String) {
+        switch type {
+        case .highlight: (String(localized: "Hervorheben"), "highlighter")
+        case .underline: (String(localized: "Unterstreichen"), "underline")
+        case .strikeout: (String(localized: "Durchstreichen"), "strikethrough")
+        case .note: (String(localized: "Notiz"), "note.text")
+        case .textbox: (String(localized: "Textfeld"), "character.textbox")
+        case .rect: (String(localized: "Rechteck"), "rectangle")
+        case .ellipse: (String(localized: "Ellipse"), "circle")
+        case .line: (String(localized: "Linie"), "line.diagonal")
+        case .arrow: (String(localized: "Pfeil"), "arrow.up.right")
+        case .squiggly, .other: ("", "")
+        }
     }
 }

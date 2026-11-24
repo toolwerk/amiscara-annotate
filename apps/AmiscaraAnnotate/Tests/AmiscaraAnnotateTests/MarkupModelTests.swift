@@ -160,6 +160,59 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         lock.withLock { items.removeAll { $0.id == id } }
     }
 
+    /// Wie eine Lage im Log steht: Punkte gerundet auf ganze Zahlen.
+    static func describe(_ geometry: ShapeGeometry) -> String {
+        switch geometry {
+        case .point(let p): "point \(Int(p.x.rounded())),\(Int(p.y.rounded()))"
+        case .rect(let r):
+            "rect \(Int(r.minX.rounded())),\(Int(r.minY.rounded())) \(Int(r.width.rounded()))x\(Int(r.height.rounded()))"
+        case .line(let a, let b):
+            "line \(Int(a.x.rounded())),\(Int(a.y.rounded()))-\(Int(b.x.rounded())),\(Int(b.y.rounded()))"
+        }
+    }
+
+    func createShape(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
+        geometry: ShapeGeometry, color: String, text: String?
+    ) async throws(MarkupFailure) -> MarkupItem {
+        try record("shape \(page) \(type) \(Self.describe(geometry)) \(color) \(text ?? "-")")
+        let item = lock.withLock { () -> MarkupItem in
+            next += 1
+            let item = MarkupItem(
+                id: "s\(next)", type: type, color: color, opacity: type.opacity, page: page, corners: [], chars: 0..<0,
+                quote: "", note: text, time: Date(), author: nil, own: true, geometry: geometry,
+                lineWidth: type.shapeClass == .area || type.shapeClass == .stroke ? 2 : nil,
+                fontSize: type == .textbox ? 12 : nil)
+            items.append(item)
+            return item
+        }
+        (ref as? FakeMarkupDocument)?.state = .document
+        return item
+    }
+
+    func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure) {
+        try record("geometry \(id) \(Self.describe(geometry))")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].geometry = geometry
+        }
+    }
+
+    func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
+        async throws(MarkupFailure)
+    {
+        try record("text \(id) \(text) \(geometry.map(Self.describe) ?? "-")")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].note = text
+            if let geometry { items[index].geometry = geometry }
+        }
+    }
+
+    func setTextNow(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?) {
+        _ = try? record("textNow \(id) \(text)")
+    }
+
     func colors() async -> [MarkupColor] { lock.withLock { stored } }
 
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
@@ -686,6 +739,199 @@ final class MarkupModelTests: XCTestCase {
         libraries.store.releaseMarkups()
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(model.markups.isEmpty)
+    }
+
+    // MARK: Notizen, Textfelder und Formen
+
+    private func ready(_ libraries: FakeLibraries) async -> MarkupModel {
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        return model
+    }
+
+    /// Ziehen mit dem Werkzeug legt eine Form an: eine Änderung beim Loslassen, danach ist
+    /// die Auswahl wieder aktiv und die Form ausgewählt.
+    func testDraggingWithAToolCreatesOneShape() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .shape(.rect)
+        XCTAssertTrue(model.claimsDrag(page: 1, point: CGPoint(x: 100, y: 100), tolerance: 1, zoom: 1, anyShape: false))
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 150, y: 130))
+        model.moveShapeDrag(to: CGPoint(x: 200, y: 160))
+        XCTAssertEqual(model.displayed.last?.geometry, .rect(CGRect(x: 100, y: 100, width: 100, height: 60)))
+        XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("shape") }, "nichts vor dem Loslassen")
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }, ["shape 1 rect rect 100,100 100x60 #FFD60A -"])
+        XCTAssertNil(model.tool, "danach wieder die Auswahl")
+        XCTAssertEqual(model.selectedShape, model.markups.first?.id)
+        XCTAssertNotNil(model.selectionMark(zoom: 2))
+        XCTAssertEqual(model.selectionMark(zoom: 2)?.handleSize, 4)
+    }
+
+    /// Ein Klick mit dem Werkzeug setzt die Standardgröße, auf der Seite gehalten.
+    func testClickWithAToolPlacesTheDefaultSize() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .shape(.arrow)
+        XCTAssertTrue(model.claimsTap(page: 0, point: CGPoint(x: 580, y: 50), tolerance: 1))
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 580, y: 50), tolerance: 1, location: .zero))
+        await eventually(libraries.store.calls.contains { $0.hasPrefix("shape") })
+        XCTAssertEqual(libraries.store.calls.last, "shape 0 arrow line 540,50-612,50 #FFD60A -")
+        XCTAssertNil(model.tool)
+
+        // Ein kurzes Ziehen gilt als Klick.
+        model.tool = .shape(.ellipse)
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 10, y: 10), tolerance: 1, location: .zero, zoom: 2)
+        model.moveShapeDrag(to: CGPoint(x: 11, y: 10))
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.last, "shape 0 ellipse rect 10,10 72x48 #FFD60A -")
+    }
+
+    /// Verschieben und Größe ändern schreiben je eine Änderung beim Loslassen; ohne
+    /// Auswahl zieht ein Finger (iPad) keine Form, die Maus (Mac) schon.
+    func testMovingAndResizingWriteOnceEach() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .shape(.rect)
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 200, y: 160))
+        await model.endShapeDrag()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Form") }
+        model.cancelShapes()
+        XCTAssertNil(model.selectedShape)
+        // Am Strich, nicht innen, solange sie nicht ausgewählt ist.
+        XCTAssertFalse(model.claimsDrag(page: 1, point: CGPoint(x: 150, y: 130), tolerance: 1, zoom: 1, anyShape: true))
+        XCTAssertFalse(model.claimsDrag(page: 1, point: CGPoint(x: 100, y: 130), tolerance: 1, zoom: 1, anyShape: false))
+        XCTAssertTrue(model.claimsDrag(page: 1, point: CGPoint(x: 100, y: 130), tolerance: 1, zoom: 1, anyShape: true))
+
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 100, y: 130), tolerance: 1, location: .zero, zoom: 1)
+        XCTAssertEqual(model.selectedShape, id)
+        model.moveShapeDrag(to: CGPoint(x: 120, y: 140))
+        model.moveShapeDrag(to: CGPoint(x: 130, y: 150))
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("geometry") }, ["geometry \(id) rect 130,120 100x60"])
+        // Ausgewählt zählt auch innen, und der Anfasser unten rechts ändert die Größe.
+        XCTAssertTrue(model.claimsDrag(page: 1, point: CGPoint(x: 180, y: 150), tolerance: 1, zoom: 1, anyShape: false))
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 231, y: 181), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 260, y: 200))
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.last, "geometry \(id) rect 130,120 130x80")
+        XCTAssertEqual(model.markups.first?.geometry, .rect(CGRect(x: 130, y: 120, width: 130, height: 80)))
+        // Über den Rand gezogen bleibt sie auf der Seite.
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 180, y: 150), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: -500, y: 150))
+        await model.endShapeDrag()
+        XCTAssertEqual(libraries.store.calls.last, "geometry \(id) rect 0,120 130x80")
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("geometry") }.count, 3)
+    }
+
+    /// Menü einer Form: Farbe, die Art ihrer Klasse, Löschen auch mit der Taste.
+    func testShapeMenuChangesColorKindAndDeletes() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .shape(.line)
+        XCTAssertTrue(model.tapped(page: 2, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero))
+        await eventually(model.markups.count == 1)
+        guard let id = model.markups.first?.id else { return XCTFail("keine Linie") }
+        XCTAssertTrue(model.tapped(page: 2, point: CGPoint(x: 130, y: 101), tolerance: 2, location: .zero))
+        XCTAssertEqual(model.menuMarkup?.id, id)
+        XCTAssertEqual(model.menuMarkup?.type.siblings, [.line, .arrow])
+        await model.choose(type: .arrow)
+        await model.choose(color: MarkupColor.defaults[1])
+        XCTAssertEqual(model.markups.first?.type, .arrow)
+        XCTAssertEqual(libraries.store.calls.suffix(2), ["style \(id) arrow #FFD60A", "style \(id) arrow #30D158"])
+        // Die Art einer Form wird nicht die nächste Art für Text.
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(libraries.store.calls.last, "create 1 2..<6 highlight #FFD60A")
+
+        model.clearSelection()
+        XCTAssertTrue(model.openMenu(page: 2, point: CGPoint(x: 130, y: 101), tolerance: 2, location: .zero))
+        model.menu = nil
+        XCTAssertTrue(model.deleteSelectedShape())
+        await eventually(libraries.store.calls.last == "delete \(id)")
+        XCTAssertFalse(model.markups.contains { $0.id == id })
+        XCTAssertFalse(model.deleteSelectedShape(), "nichts mehr ausgewählt")
+    }
+
+    /// Eine Pop-up-Notiz entsteht erst mit dem ersten Zeichen; leer geschlossen bleibt nichts.
+    func testPopupNoteNeedsAFirstCharacter() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .note
+        XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: CGPoint(x: 5, y: 6)))
+        await eventually(model.note != nil)
+        XCTAssertEqual(model.note?.place, MarkupModel.NotePlace(page: 1, point: CGPoint(x: 292, y: 192), color: "#FFD60A"))
+        XCTAssertEqual(model.displayed.last?.type, .note, "das Symbol steht schon")
+        model.closeNote()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(libraries.store.calls.isEmpty, "leer geschlossen schreibt nichts")
+        XCTAssertTrue(model.displayed.isEmpty)
+        XCTAssertEqual(libraries.opened, [false], "kein Begleitordner für eine leere Notiz")
+
+        model.tool = .note
+        model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero)
+        await eventually(model.note != nil)
+        model.editNote("H")
+        await eventually(libraries.store.calls.contains("shape 1 note point 292,192 #FFD60A H"))
+        guard let id = model.markups.first?.id else { return XCTFail("keine Notiz") }
+        XCTAssertEqual(model.note?.markup, id)
+        model.editNote("Hier **nachrechnen**")
+        model.closeNote()
+        await eventually(libraries.store.calls.last == "note \(id) Hier **nachrechnen** []")
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }.count, 1)
+
+        // Ein Klick öffnet ihren Text und ihr Menü; geleert geht sie in den Papierkorb.
+        XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero))
+        XCTAssertEqual(model.note?.markup, id)
+        XCTAssertEqual(model.menuMarkup?.id, id)
+        model.editNote("")
+        model.closeNote()
+        await eventually(libraries.store.calls.last == "delete \(id)")
+        XCTAssertTrue(model.markups.isEmpty)
+    }
+
+    /// Ein Textfeld entsteht mit dem ersten Zeichen, wächst mit dem Text und schreibt nach
+    /// der Pause und beim Schließen; geleert geht es in den Papierkorb.
+    func testTextBoxIsCreatedWithItsFirstCharacterAndGrows() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: CGPoint(x: 200, y: 300), zoom: 2)
+        await eventually(model.textBox != nil)
+        XCTAssertEqual(model.textBox?.rect, CGRect(x: 72, y: 100, width: 180, height: 36))
+        XCTAssertEqual(model.textBox?.origin, CGPoint(x: 200, y: 300))
+        model.closeTextBox()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(libraries.store.calls.isEmpty, "leer geschlossen schreibt nichts")
+
+        model.tool = .textbox
+        model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero)
+        await eventually(model.textBox != nil)
+        model.editText("K")
+        await eventually(libraries.store.calls.contains("shape 0 textbox rect 72,100 180x36 #FFD60A K"))
+        guard let id = model.markups.first?.id else { return XCTFail("kein Textfeld") }
+        XCTAssertEqual(model.textBox?.markup, id)
+        XCTAssertFalse(model.displayed.contains { $0.id == id }, "das Feld zum Tippen steht darüber")
+        let long = String(repeating: "Klausur Kapitel drei bis fünf ", count: 4)
+        model.editText(long)
+        let height = model.textBox?.rect.height ?? 0
+        XCTAssertGreaterThan(height, 36, "es wächst mit dem Text")
+        model.closeTextBox()
+        await eventually(libraries.store.calls.last?.hasPrefix("text \(id) \(long)") == true)
+        XCTAssertEqual(model.markups.first?.geometry?.bounds().height ?? 0, height, accuracy: 0.001)
+
+        // Menü: „Text bearbeiten“ öffnet es wieder; geleert geht es in den Papierkorb.
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 100, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        XCTAssertEqual(model.textBox?.markup, id)
+        XCTAssertEqual(model.textBox?.text, long)
+        model.editText("")
+        model.viewMoved()
+        XCTAssertNil(model.textBox, "Scrollen schließt das Feld")
+        await eventually(libraries.store.calls.last == "delete \(id)")
     }
 }
 

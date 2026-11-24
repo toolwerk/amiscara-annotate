@@ -309,6 +309,11 @@ private struct WindowView: View {
             }
         }
         #endif
+        if let model, model.document != nil {
+            ToolbarItemGroup(placement: .primaryAction) {
+                AnnotationToolButtons(markups: model.markups)
+            }
+        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 SplitMenuItems(actions: windowActions)
@@ -497,5 +502,48 @@ struct ViewMenuItems: View {
 
     private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
         shortcuts ? KeyboardShortcut(key) : nil
+    }
+}
+
+/// Notiz, Textfeld und Formen in der Werkzeugleiste: wählt das Werkzeug der aktiven Hälfte;
+/// nach jeder angelegten Annotation ist wieder die Auswahl aktiv (docs/app.md, Abschnitt
+/// „Notizen, Textfelder und Formen“).
+private struct AnnotationToolButtons: View {
+    let markups: MarkupModel
+
+    var body: some View {
+        toggle(.note)
+        toggle(.textbox)
+        Menu {
+            ForEach(MarkupType.shapes, id: \.self) { type in
+                let (title, symbol) = MarkupMenu.label(of: type)
+                Button {
+                    markups.tool = .shape(type)
+                } label: {
+                    Label(title, systemImage: symbol)
+                }
+            }
+        } label: {
+            Label("Formen", systemImage: shapeSymbol)
+        }
+        .help("Formen: Rechteck, Ellipse, Linie, Pfeil")
+        .disabled(!markups.canMark)
+    }
+
+    /// Symbol der gewählten Form, sonst das des Rechtecks.
+    private var shapeSymbol: String {
+        if case .shape(let type) = markups.tool { return MarkupMenu.label(of: type).1 }
+        return "square.on.circle"
+    }
+
+    private func toggle(_ tool: MarkupModel.Tool) -> some View {
+        let (title, symbol) = MarkupMenu.label(of: tool.type)
+        return Toggle(
+            isOn: Binding(get: { markups.tool == tool }, set: { markups.tool = $0 ? tool : nil })
+        ) {
+            Label(title, systemImage: symbol)
+        }
+        .help(title)
+        .disabled(!markups.canMark)
     }
 }

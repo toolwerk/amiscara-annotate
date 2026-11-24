@@ -1,6 +1,7 @@
 // Markierungen einer Hälfte: was die offene Datei für die Bibliothek ist, ihre
 // Markierungen, die Auswahl im Text, das Menü und die Notiz (docs/app.md, Abschnitt
-// „Markierungen“). Ohne die Typen des Kerns, die Tests geben eine Attrappe des Stores.
+// „Markierungen“), dazu Werkzeug, Notizen, Textfelder und Formen (Abschnitt „Notizen,
+// Textfelder und Formen“). Ohne die Typen des Kerns, die Tests geben eine Attrappe des Stores.
 import CoreGraphics
 import Foundation
 import Observation
@@ -44,14 +45,76 @@ final class MarkupModel {
         let location: CGPoint
     }
 
-    /// Die offene Notiz einer Markierung.
+    /// Wo eine Pop-up-Notiz entsteht, bevor ihr erstes Zeichen sie anlegt.
+    struct NotePlace: Equatable {
+        let page: Int
+        /// Obere linke Ecke des Symbols, Punkte der Seite.
+        let point: CGPoint
+        let color: String
+    }
+
+    /// Die offene Notiz einer Markierung, Form oder Pop-up-Notiz.
     struct NoteEditor: Equatable {
-        let markup: String
+        /// Kennung der Annotation; bei einer neuen Pop-up-Notiz ein Platzhalter bis zum
+        /// ersten Zeichen (`place`).
+        var markup: String
         var text: String
         /// Wo das Fenster der Notiz steht (Punkte der Kachelansicht).
         let location: CGPoint
         /// Ob gerade getippt wird (Klartext) oder die Notiz gezeigt (Markdown).
         var editing: Bool
+        /// Gesetzt für eine neue Pop-up-Notiz, die noch nicht angelegt ist.
+        var place: NotePlace? = nil
+    }
+
+    /// Werkzeug der Werkzeugleiste; ohne Werkzeug gilt die Auswahl.
+    enum Tool: Equatable {
+        case note
+        case textbox
+        /// Rechteck, Ellipse, Linie oder Pfeil.
+        case shape(MarkupType)
+
+        var type: MarkupType {
+            switch self {
+            case .note: .note
+            case .textbox: .textbox
+            case .shape(let type): type
+            }
+        }
+    }
+
+    /// Das offene Textfeld: ein Feld zum Tippen über seiner Stelle auf der Seite.
+    struct TextBoxEditor: Equatable {
+        /// Nummer des geöffneten Felds; bleibt, wenn das erste Zeichen es anlegt.
+        let key: Int
+        /// Kennung der Annotation; nil, bis das erste Zeichen das Textfeld anlegt.
+        var markup: String?
+        let page: Int
+        /// Lage auf der Seite; die Höhe wächst mit dem Text.
+        var rect: CGRect
+        var text: String
+        let fontSize: CGFloat
+        let color: String
+        /// Wo die obere linke Ecke des Felds in der Kachelansicht steht, und der Zoom dabei.
+        let origin: CGPoint
+        let zoom: CGFloat
+    }
+
+    /// Ein laufendes Ziehen: anlegen mit dem Werkzeug, verschieben oder an einem Anfasser
+    /// die Größe ändern.
+    private struct ShapeDrag {
+        enum Kind {
+            case create(MarkupType)
+            case move(id: String, original: ShapeGeometry)
+            case resize(id: String, handle: Int, original: ShapeGeometry)
+        }
+        let kind: Kind
+        let page: Int
+        let start: CGPoint
+        let location: CGPoint
+        let zoom: CGFloat
+        var geometry: ShapeGeometry
+        var current: CGPoint
     }
 
     private(set) var availability: Availability = .none
@@ -65,12 +128,34 @@ final class MarkupModel {
     /// Art und Farbe für die nächste Markierung: die zuletzt gewählten.
     private(set) var lastType: MarkupType = .highlight
     private(set) var lastColor = MarkupColor.defaults[0].hex
+    /// Werkzeug der Werkzeugleiste; nach jeder angelegten Annotation wieder nil (Auswahl).
+    var tool: Tool? {
+        didSet {
+            guard tool != oldValue else { return }
+            shapeDrag = nil
+            if tool != nil {
+                clearSelection()
+                selectedShape = nil
+            }
+        }
+    }
+    /// Kennung der ausgewählten Notiz, des Textfelds oder der Form, mit Rahmen und Anfassern.
+    private(set) var selectedShape: String?
+    /// Das offene Textfeld.
+    private(set) var textBox: TextBoxEditor?
+    /// Laufendes Ziehen; die Lage ändert sich nur hier, bis es endet.
+    private var shapeDrag: ShapeDrag?
 
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
 
     /// Pause nach dem letzten Tippen, bevor die Notiz geschrieben wird.
     static let noteDelay: Duration = .seconds(2)
+    /// Weg in Bildschirmpunkten, unter dem ein Ziehen mit Werkzeug als Klick gilt.
+    static let clickDistance: CGFloat = 4
+    /// Größen eines neuen Rechtecks und einer neuen Ellipse, Länge einer neuen Linie.
+    static let defaultArea = CGSize(width: 72, height: 48)
+    static let defaultLength: CGFloat = 72
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "markups")
 
     @ObservationIgnored private let libraries: (any MarkupLibraries)?
@@ -116,6 +201,20 @@ final class MarkupModel {
     @ObservationIgnored private var localChanges = 0
     /// Ob gerade eine Kopie übernommen wird; ein zweiter Klick übernimmt nicht noch einmal.
     @ObservationIgnored private var adopting = false
+    /// Neue Pop-up-Notizen, die ihr erstes Zeichen schon angelegt hat: Platzhalter zu Kennung.
+    @ObservationIgnored private var createdNotes: [String: String] = [:]
+    @ObservationIgnored private var nextDraft = 0
+    /// Neue Pop-up-Notizen, deren Anlegen gerade läuft.
+    @ObservationIgnored private var creatingNotes: Set<String> = []
+    /// Klick oder Tippen, mit dem das Menü zuletzt aufging: für „Text bearbeiten“.
+    @ObservationIgnored private var menuTap: (page: Int, point: CGPoint, location: CGPoint, zoom: CGFloat)?
+    /// Schreiben des Textfelds, nacheinander wie bei der Notiz.
+    @ObservationIgnored private var textWrites: Task<Void, Never>?
+    @ObservationIgnored private var textTask: Task<Void, Never>?
+    /// Ob das Textfeld Getipptes hat, das noch nicht im Log steht.
+    @ObservationIgnored private var textDirty = false
+    /// Ob gerade eine Form entsteht; ein zweiter Klick legt keine zweite an.
+    @ObservationIgnored private var creatingShape = false
 
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
     /// `copyText` legt Text in die Zwischenablage.
@@ -142,7 +241,8 @@ final class MarkupModel {
     /// Ein anderes Dokument (oder keins) in der Hälfte: eine offene Notiz wird geschrieben,
     /// alles andere verworfen, dann die neue Datei erkannt.
     func setDocument(_ document: (any OpenedDocument)?, url: URL?) {
-        saveNoteNow()
+        saveNoteNow(closing: true)
+        closeTextBox()
         generation += 1
         self.document = document
         store = nil
@@ -150,6 +250,10 @@ final class MarkupModel {
         markups = []
         clearSelection()
         note = nil
+        tool = nil
+        selectedShape = nil
+        shapeDrag = nil
+        createdNotes = [:]
         message = nil
         colors = MarkupColor.defaults
         self.url = url
@@ -343,31 +447,75 @@ final class MarkupModel {
         menu = nil
     }
 
-    /// Die Ansicht hat sich bewegt: das Menü passt nicht mehr zur Stelle.
+    /// Die Ansicht hat sich bewegt: das Menü und das offene Textfeld passen nicht mehr zur
+    /// Stelle; das Textfeld schließt und schreibt.
     func viewMoved() {
         if menu != nil { menu = nil }
+        if textBox != nil { closeTextBox() }
     }
 
-    /// Klick oder Tippen ohne Link an `point` der Seite `page`: eine offene Auswahl oder ein
-    /// offenes Menü schließt, sonst öffnet eine Markierung dort ihr Menü. true, wenn der
-    /// Klick etwas bewirkt hat.
+    /// Ob ein Klick an `point` der Seite `page` vor einem Link den Markierungen gilt: mit
+    /// Werkzeug und auf einer Notiz, einem Textfeld oder einer Form.
+    func claimsTap(page: Int, point: CGPoint, tolerance: CGFloat) -> Bool {
+        tool != nil || shapeHit(page: page, point: point, tolerance: tolerance) != nil
+    }
+
+    /// Klick oder Tippen ohne Link an `point` der Seite `page`: mit Werkzeug entsteht dort
+    /// eine Annotation in Standardgröße; sonst schließt eine offene Auswahl, ein offenes Menü
+    /// oder Textfeld, oder eine Markierung dort öffnet ihr Menü, eine Pop-up-Notiz dazu ihren
+    /// Text. true, wenn der Klick etwas bewirkt hat.
     @discardableResult
-    func tapped(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint) -> Bool {
-        if selection != nil || menu != nil {
-            clearSelection()
+    func tapped(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat = 1) -> Bool {
+        if let tool {
+            Task { await place(tool: tool, page: page, at: point, location: location, zoom: zoom) }
             return true
         }
-        return openMenu(page: page, point: point, tolerance: tolerance, location: location)
+        if textBox != nil {
+            closeTextBox()
+            return true
+        }
+        if selection != nil || menu != nil {
+            clearSelection()
+            if let selectedShape, shapeHit(page: page, point: point, tolerance: tolerance)?.id != selectedShape {
+                self.selectedShape = nil
+            }
+            return true
+        }
+        let opened = openMenu(page: page, point: point, tolerance: tolerance, location: location, zoom: zoom)
+        if !opened, selectedShape != nil {
+            selectedShape = nil
+            return true
+        }
+        if opened, let item = menuMarkup, item.type == .note {
+            openNote(for: item.id, at: location, keepingMenu: true)
+        }
+        return opened
     }
 
-    /// Rechtsklick (Mac) an `point`: öffnet das Menü der Markierung dort.
+    /// Rechtsklick (Mac) an `point`: öffnet das Menü der Markierung dort; eine Notiz, ein
+    /// Textfeld oder eine Form wird dabei ausgewählt.
     @discardableResult
-    func openMenu(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint) -> Bool {
-        let hit = markups.last { $0.page == page && $0.contains(point, tolerance: tolerance) }
-        guard let hit else { return false }
+    func openMenu(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat = 1) -> Bool {
+        let hit =
+            shapeHit(page: page, point: point, tolerance: tolerance)
+            ?? markups.last { $0.page == page && $0.geometry == nil && $0.contains(point, tolerance: tolerance) }
+        guard let hit else {
+            return false
+        }
         selection = nil
+        selectedShape = hit.geometry != nil ? hit.id : nil
+        menuTap = (page, point, location, zoom)
         menu = Menu(target: .markup(hit.id), location: location)
         return true
+    }
+
+    /// Die oberste Notiz, das oberste Textfeld oder die oberste Form an `point`; die
+    /// ausgewählte zählt auch innen.
+    private func shapeHit(page: Int, point: CGPoint, tolerance: CGFloat) -> MarkupItem? {
+        markups.last {
+            $0.page == page && $0.geometry != nil
+                && $0.contains(point, tolerance: tolerance, selected: $0.id == selectedShape)
+        }
     }
 
     /// Die Markierung, für die das Menü steht; nil für eine Auswahl.
@@ -391,7 +539,7 @@ final class MarkupModel {
 
     /// Art gewählt: wie bei der Farbe.
     func choose(type: MarkupType) async {
-        lastType = type
+        if !type.isShape { lastType = type }
         switch menu?.target {
         case .selection: _ = await create(type: type, color: lastColor)
         case .markup(let id): await restyle(id, type: type, color: nil)
@@ -412,11 +560,12 @@ final class MarkupModel {
         openNote(for: id, at: menu.location)
     }
 
-    /// Öffnet die Notiz der Markierung `id` an `location`.
-    func openNote(for id: String, at location: CGPoint) {
+    /// Öffnet die Notiz der Markierung `id` an `location`; `keepingMenu` lässt das Menü
+    /// darüber stehen (Pop-up-Notiz).
+    func openNote(for id: String, at location: CGPoint, keepingMenu: Bool = false) {
         guard let item = markups.first(where: { $0.id == id }) else { return }
-        saveNoteNow()
-        menu = nil
+        saveNoteNow(closing: true)
+        if !keepingMenu { menu = nil }
         note = NoteEditor(markup: id, text: item.note ?? "", location: location, editing: item.note == nil)
     }
 
@@ -435,49 +584,81 @@ final class MarkupModel {
 
     /// „Löschen“ im Menü einer Markierung: sie geht in den Papierkorb.
     func deleteMarkup() async {
-        guard let item = menuMarkup, let store else { return }
+        guard let item = menuMarkup else { return }
+        await delete(item.id)
+    }
+
+    /// Rückschritt oder Entf (Mac): die ausgewählte Notiz, das Textfeld oder die Form geht in
+    /// den Papierkorb. false ohne Auswahl.
+    @discardableResult
+    func deleteSelectedShape() -> Bool {
+        guard let id = selectedShape, textBox == nil, note == nil else { return false }
+        Task { await delete(id) }
+        return true
+    }
+
+    private func delete(_ id: String) async {
+        guard let store else { return }
         menu = nil
-        if note?.markup == item.id {
+        if note?.markup == id {
             noteTask?.cancel()
+            noteTask = nil
             note = nil
         }
+        if textBox?.markup == id {
+            textTask?.cancel()
+            textTask = nil
+            textDirty = false
+            textBox = nil
+        }
+        if selectedShape == id { selectedShape = nil }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.delete(item.id)
+            try await store.delete(id)
             localChanges += 1
-            markups.removeAll { $0.id == item.id }
+            markups.removeAll { $0.id == id }
         } catch {
             message = error.message
         }
     }
 
+    /// Store und Datei zum Schreiben; die erste Annotation der Bibliothek legt den
+    /// Begleitordner an. nil, wenn das Dokument dazwischen wechselte oder die Datei keine
+    /// Markierungen bekommen kann.
+    private func writableTarget() async throws(MarkupFailure) -> (store: any MarkupStore, ref: any MarkupDocumentRef)? {
+        guard let place, let libraries, canMark else { return nil }
+        let generation = generation
+        if store == nil {
+            let opened = try await libraries.markupStore(library: place.library, create: true)
+            guard generation == self.generation else { return nil }
+            if store == nil { store = opened }
+        }
+        guard let store, generation == self.generation else { return nil }
+        if ref == nil {
+            let identified = try await store.identify(path: place.path)
+            guard generation == self.generation else { return nil }
+            if ref == nil { ref = identified }
+        }
+        guard let ref, generation == self.generation else { return nil }
+        guard ref.state == .document || ref.state == .unknown else {
+            availability = Self.availability(of: ref.state)
+            menu = nil
+            return nil
+        }
+        return (store, ref)
+    }
+
     /// Schreibt die Auswahl als Markierung und misst die Zeit bis zum Eintrag im Log.
     private func create(type: MarkupType, color: String) async -> MarkupItem? {
-        guard let selection, !selection.isEmpty, let document, let place, let libraries, canMark, !creating else {
+        guard let selection, !selection.isEmpty, let document, canMark, !creating else {
             return nil
         }
         creating = true
         defer { creating = false }
         let generation = generation
         do throws(MarkupFailure) {
-            if store == nil {
-                // Die erste Markierung der Bibliothek legt den Begleitordner an.
-                let opened = try await libraries.markupStore(library: place.library, create: true)
-                guard generation == self.generation else { return nil }
-                if store == nil { store = opened }
-            }
-            guard let store, generation == self.generation else { return nil }
-            if ref == nil {
-                let identified = try await store.identify(path: place.path)
-                guard generation == self.generation else { return nil }
-                if ref == nil { ref = identified }
-            }
-            guard let ref, generation == self.generation else { return nil }
-            guard ref.state == .document || ref.state == .unknown else {
-                availability = Self.availability(of: ref.state)
-                menu = nil
-                return nil
-            }
+            guard let target = try await writableTarget() else { return nil }
+            let (store, ref) = target
             let start = ContinuousClock.now
             localChanges += 1
             let item = try await store.create(
@@ -488,8 +669,7 @@ final class MarkupModel {
             let milliseconds = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
             Self.logger.info("Markierung im Log nach \(milliseconds, format: .fixed(precision: 1)) ms")
             guard generation == self.generation else { return nil }
-            markups.append(item)
-            markups.sort { ($0.page, $0.corners.first?.topLeft.y ?? 0) < ($1.page, $1.corners.first?.topLeft.y ?? 0) }
+            insert(item)
             self.selection = nil
             menu = nil
             return item
@@ -498,6 +678,16 @@ final class MarkupModel {
             message = error.message
             return nil
         }
+    }
+
+    /// Nimmt eine neue Annotation auf, nach Seite und oberer Kante geordnet wie im Kern.
+    private func insert(_ item: MarkupItem) {
+        markups.append(item)
+        markups.sort { ($0.page, Self.top(of: $0)) < ($1.page, Self.top(of: $1)) }
+    }
+
+    private static func top(of item: MarkupItem) -> CGFloat {
+        item.geometry?.bounds().minY ?? item.corners.first?.topLeft.y ?? 0
     }
 
     private func restyle(_ id: String, type: MarkupType?, color: String?) async {
@@ -522,12 +712,20 @@ final class MarkupModel {
 
     // MARK: Notiz
 
-    /// Getippt: geschrieben wird `noteDelay` nach dem letzten Tippen und beim Schließen.
+    /// Getippt: geschrieben wird `noteDelay` nach dem letzten Tippen und beim Schließen. Eine
+    /// neue Pop-up-Notiz entsteht mit dem ersten Zeichen.
     func editNote(_ text: String) {
         guard let current = note, current.text != text else { return }
         note?.text = text
         note?.editing = true
         noteVersion += 1
+        if current.place != nil, createdNotes[current.markup] == nil, Self.noteText(text) != nil,
+            !creatingNotes.contains(current.markup)
+        {
+            creatingNotes.insert(current.markup)
+            let draft = note
+            Task { await self.saveNote(draft, store: self.store) }
+        }
         if let store { unwritten = (current.markup, Self.noteText(text), noteVersion, store) }
         noteTask?.cancel()
         noteTask = Task { [weak self] in
@@ -551,11 +749,16 @@ final class MarkupModel {
         noteTask?.cancel()
         noteTask = nil
         // Auch eine geschlossene Notiz, deren Schreiben noch in der Reihe steht.
+        flushTextBox()
         guard let pending = unwritten, pending.version > writtenVersion else { return }
-        pending.store.setNoteNow(pending.markup, text: pending.text)
+        // Eine Pop-up-Notiz, die ihr erstes Zeichen noch nicht angelegt hat, und eine geleerte
+        // bleiben, wie sie sind.
+        guard let id = createdNotes[pending.markup] ?? (note?.place == nil ? pending.markup : nil) else { return }
+        if pending.text == nil, markups.first(where: { $0.id == id })?.type == .note { return }
+        pending.store.setNoteNow(id, text: pending.text)
         writtenVersion = pending.version
         unwritten = nil
-        if let index = markups.firstIndex(where: { $0.id == pending.markup }) { markups[index].note = pending.text }
+        if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].note = pending.text }
     }
 
     /// Der Text, wie er geschrieben wird: nur Leerraum ist keine Notiz.
@@ -563,10 +766,21 @@ final class MarkupModel {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
-    /// Schließt die Notiz und schreibt, was noch nicht geschrieben ist.
+    /// Schließt die Notiz und schreibt, was noch nicht geschrieben ist; eine leere
+    /// Pop-up-Notiz geht in den Papierkorb, eine leere neue entsteht nicht.
     func closeNote() {
-        saveNoteNow()
+        saveNoteNow(closing: true)
         note = nil
+        if menu.map({ if case .markup(let id) = $0.target { markups.first { $0.id == id }?.type == .note } else { false } })
+            == true
+        {
+            menu = nil
+        }
+    }
+
+    /// Ob `editor` eine Pop-up-Notiz ist (auch eine neue).
+    private func isPopupNote(_ editor: NoteEditor) -> Bool {
+        editor.place != nil || markups.first { $0.id == (createdNotes[editor.markup] ?? editor.markup) }?.type == .note
     }
 
     /// „Übernehmen“: die andere Fassung gilt, sie steht nicht mehr als andere da.
@@ -587,37 +801,57 @@ final class MarkupModel {
     }
 
     /// Schreibt eine Notiz, deren Tippen noch nicht geschrieben ist, gleich; mit Notiz und
-    /// Store von jetzt, damit ein Wechsel des Dokuments sie nicht verliert.
-    private func saveNoteNow() {
-        guard noteTask != nil else { return }
+    /// Store von jetzt, damit ein Wechsel des Dokuments sie nicht verliert. Mit `closing`
+    /// geht eine geleerte Pop-up-Notiz in den Papierkorb.
+    private func saveNoteNow(closing: Bool = false) {
+        guard let current = note else { return }
+        let emptied = closing && Self.noteText(current.text) == nil && isPopupNote(current)
+        guard noteTask != nil || emptied else { return }
         noteTask?.cancel()
         noteTask = nil
-        let pending = note
         let store = store
         let version = noteVersion
-        Task { await self.saveNote(pending, store: store, version: version) }
+        Task { await self.saveNote(current, store: store, version: version, closing: closing) }
     }
 
     /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben.
     private func saveNote(
-        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil,
+        closing: Bool = false
     ) async {
         let previous = noteWrites
         let version = version ?? noteVersion
         let write = Task { [weak self] in
             await previous?.value
-            await self?.writeNote(note, store: store, dropping: dropping, version: version)
+            await self?.writeNote(note, store: store, dropping: dropping, version: version, closing: closing)
         }
         noteWrites = write
         await write.value
     }
 
-    private func writeNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String], version: Int) async {
-        guard let note, let store else { return }
+    private func writeNote(
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String], version: Int, closing: Bool = false
+    ) async {
+        guard let note, let store else {
+            // Die erste Pop-up-Notiz der Bibliothek hat noch keinen Store.
+            if let note, note.place != nil { await createNote(note, version: version) }
+            return
+        }
+        if note.place != nil, createdNotes[note.markup] == nil {
+            await createNote(note, version: version)
+            return
+        }
+        let id = createdNotes[note.markup] ?? note.markup
         // Ein neuerer Text ist schon geschrieben (etwa beim Beenden): dieser ist veraltet.
-        guard version > writtenVersion || !dropping.isEmpty else { return }
+        guard version > writtenVersion || !dropping.isEmpty || closing else { return }
         let text = Self.noteText(note.text)
-        let shown = markups.first { $0.id == note.markup }
+        let shown = markups.first { $0.id == id }
+        if shown?.type == .note, text == nil {
+            // Eine geleerte Pop-up-Notiz geht beim Schließen in den Papierkorb, nicht vorher.
+            if closing { await delete(id) }
+            return
+        }
+        guard version > writtenVersion || !dropping.isEmpty else { return }
         // Unverändert ist nichts zu schreiben; eine Notiz eines anderen Dokuments schreibt
         // immer, weil ihr alter Text nicht mehr hier steht.
         if let shown, text == shown.note, dropping.isEmpty {
@@ -627,11 +861,11 @@ final class MarkupModel {
         }
         localChanges += 1
         do throws(MarkupFailure) {
-            try await store.setNote(note.markup, text: text, dropping: dropping)
+            try await store.setNote(id, text: text, dropping: dropping)
             localChanges += 1
             writtenVersion = max(writtenVersion, version)
             if let pending = unwritten, pending.version <= version { unwritten = nil }
-            guard let index = markups.firstIndex(where: { $0.id == note.markup }) else { return }
+            guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
             markups[index].note = text
             markups[index].otherNotes.removeAll { dropping.contains($0.version) }
             markups[index].time = Date()
@@ -639,6 +873,403 @@ final class MarkupModel {
             message = error.message
         }
     }
+
+    /// Legt die neue Pop-up-Notiz `note` mit ihrem Text an; ein leerer Entwurf schreibt nichts.
+    private func createNote(_ note: NoteEditor, version: Int) async {
+        defer { creatingNotes.remove(note.markup) }
+        guard let place = note.place, createdNotes[note.markup] == nil, let text = Self.noteText(note.text) else {
+            return
+        }
+        guard
+            let item = await createShape(
+                page: place.page, type: .note, geometry: .point(place.point), color: place.color, text: text)
+        else { return }
+        createdNotes[note.markup] = item.id
+        writtenVersion = max(writtenVersion, version)
+        if self.note?.markup == note.markup {
+            self.note?.markup = item.id
+            self.note?.place = nil
+        }
+        if let pending = unwritten, pending.markup == note.markup, pending.version <= version { unwritten = nil }
+    }
+
+    // MARK: Notizen, Textfelder und Formen
+
+    /// Die Markierungen, wie die Seite sie gerade zeigt: beim Ziehen mit der Lage des
+    /// Ziehens, eine neue Pop-up-Notiz schon mit ihrem Symbol, ohne das offene Textfeld
+    /// (das Feld zum Tippen steht darüber).
+    var displayed: [MarkupItem] {
+        var items = markups
+        if let drag = shapeDrag {
+            switch drag.kind {
+            case .create(let type):
+                items.append(draftItem(id: "draft-drag", page: drag.page, type: type, geometry: drag.geometry))
+            case .move(let id, _), .resize(let id, _, _):
+                if let index = items.firstIndex(where: { $0.id == id }) { items[index].geometry = drag.geometry }
+            }
+        }
+        if let note, let place = note.place, createdNotes[note.markup] == nil {
+            var item = draftItem(id: note.markup, page: place.page, type: .note, geometry: .point(place.point))
+            item.color = place.color
+            items.append(item)
+        }
+        if let id = textBox?.markup { items.removeAll { $0.id == id } }
+        return items
+    }
+
+    /// Rahmen und Anfasser der ausgewählten Form beim Zoom `zoom`.
+    func selectionMark(zoom: CGFloat) -> ShapeSelectionMark? {
+        guard let selectedShape, textBox?.markup != selectedShape else { return nil }
+        return ShapeSelectionMark(id: selectedShape, handleSize: MarkupLayer.handleScreenSize / max(zoom, 0.01))
+    }
+
+    private func draftItem(id: String, page: Int, type: MarkupType, geometry: ShapeGeometry) -> MarkupItem {
+        MarkupItem(
+            id: id, type: type, color: lastColor, opacity: type.opacity, page: page, corners: [], chars: 0..<0,
+            quote: "", note: nil, time: nil, author: nil, own: true, geometry: geometry,
+            lineWidth: type.shapeClass == .area || type.shapeClass == .stroke ? 2 : nil,
+            fontSize: type == .textbox ? 12 : nil)
+    }
+
+    /// Ob ein Ziehen an `point` den Formen gilt und nicht der Auswahl im Text: mit Werkzeug,
+    /// an der ausgewählten Form und ihren Anfassern, mit `anyShape` (Mac) an jeder.
+    func claimsDrag(page: Int, point: CGPoint, tolerance: CGFloat, zoom: CGFloat, anyShape: Bool) -> Bool {
+        guard canMark || tool == nil else { return false }
+        if tool != nil { return true }
+        if handleHit(page: page, point: point, tolerance: tolerance, zoom: zoom) != nil { return true }
+        guard let hit = shapeHit(page: page, point: point, tolerance: tolerance) else { return false }
+        return anyShape || hit.id == selectedShape
+    }
+
+    /// Der Anfasser der ausgewählten Form an `point`.
+    private func handleHit(page: Int, point: CGPoint, tolerance: CGFloat, zoom: CGFloat) -> (MarkupItem, Int)? {
+        guard let selectedShape, let item = markups.first(where: { $0.id == selectedShape }), item.page == page,
+            let geometry = item.geometry
+        else { return nil }
+        let reach = MarkupLayer.handleScreenSize / max(zoom, 0.01) / 2 + tolerance
+        guard let index = geometry.handles.lastIndex(where: { hypot($0.x - point.x, $0.y - point.y) <= reach }) else {
+            return nil
+        }
+        return (item, index)
+    }
+
+    /// Ziehen beginnt an `point` der Seite `page`: mit Werkzeug entsteht eine Annotation,
+    /// an einem Anfasser ändert sich die Größe, auf einer Form wird sie verschoben.
+    func beginShapeDrag(page: Int, point: CGPoint, tolerance: CGFloat, location: CGPoint, zoom: CGFloat) {
+        menu = nil
+        if textBox != nil { closeTextBox() }
+        if let tool {
+            guard canMark else { return }
+            let geometry: ShapeGeometry =
+                switch tool.type.shapeClass {
+                case .point: .point(CGPoint(x: point.x - MarkupLayer.noteSymbolSize / 2, y: point.y - MarkupLayer.noteSymbolSize / 2))
+                case .stroke: .line(from: point, to: point)
+                default: .rect(CGRect(origin: point, size: .zero))
+                }
+            shapeDrag = ShapeDrag(
+                kind: .create(tool.type), page: page, start: point, location: location, zoom: zoom, geometry: geometry,
+                current: point)
+            return
+        }
+        if let (item, handle) = handleHit(page: page, point: point, tolerance: tolerance, zoom: zoom),
+            let geometry = item.geometry
+        {
+            shapeDrag = ShapeDrag(
+                kind: .resize(id: item.id, handle: handle, original: geometry), page: page, start: point,
+                location: location, zoom: zoom, geometry: geometry, current: point)
+            return
+        }
+        guard let hit = shapeHit(page: page, point: point, tolerance: tolerance), let geometry = hit.geometry else {
+            return
+        }
+        clearSelection()
+        selectedShape = hit.id
+        shapeDrag = ShapeDrag(
+            kind: .move(id: hit.id, original: geometry), page: page, start: point, location: location, zoom: zoom,
+            geometry: geometry, current: point)
+    }
+
+    /// Das Ziehen ist an `point` der Seite, auf der es begann; die Lage bleibt auf der Seite.
+    func moveShapeDrag(to point: CGPoint) {
+        guard var drag = shapeDrag else { return }
+        let size = pageSize(drag.page)
+        let point = CGPoint(x: min(max(point.x, 0), size.width), y: min(max(point.y, 0), size.height))
+        drag.current = point
+        switch drag.kind {
+        case .create(let type):
+            switch type.shapeClass {
+            case .point:
+                drag.geometry = .point(
+                    CGPoint(x: point.x - MarkupLayer.noteSymbolSize / 2, y: point.y - MarkupLayer.noteSymbolSize / 2))
+            case .stroke: drag.geometry = .line(from: drag.start, to: point)
+            default:
+                drag.geometry = .rect(
+                    CGRect(
+                        x: min(drag.start.x, point.x), y: min(drag.start.y, point.y), width: abs(point.x - drag.start.x),
+                        height: abs(point.y - drag.start.y)))
+            }
+        case .move(_, let original):
+            let bounds = original.bounds()
+            // Ganz auf der Seite: der Weg endet an ihrem Rand.
+            let dx = min(max(point.x - drag.start.x, -bounds.minX), size.width - bounds.maxX)
+            let dy = min(max(point.y - drag.start.y, -bounds.minY), size.height - bounds.maxY)
+            drag.geometry = original.moved(by: CGSize(width: dx, height: dy))
+        case .resize(_, let handle, let original):
+            drag.geometry = original.dragging(handle: handle, to: point)
+        }
+        shapeDrag = drag
+    }
+
+    /// Losgelassen: eine Geste schreibt genau eine Änderung. Unter `clickDistance` Weg gilt
+    /// ein Ziehen mit Werkzeug als Klick und legt die Standardgröße an.
+    func endShapeDrag() async {
+        guard let drag = shapeDrag else { return }
+        shapeDrag = nil
+        let distance = hypot(drag.current.x - drag.start.x, drag.current.y - drag.start.y) * drag.zoom
+        switch drag.kind {
+        case .create(let type):
+            tool = nil
+            let geometry =
+                distance < Self.clickDistance ? defaultGeometry(type, at: drag.start, page: drag.page) : drag.geometry
+            await start(type, page: drag.page, geometry: geometry, at: drag.start, location: drag.location, zoom: drag.zoom)
+        case .move(let id, let original), .resize(let id, _, let original):
+            guard distance >= 1, drag.geometry != original else { return }
+            await move(id, to: drag.geometry, from: original)
+        }
+    }
+
+    /// Escape oder abgebrochene Geste: Ziehen, Werkzeug und ausgewählte Form weg.
+    func cancelShapes() {
+        shapeDrag = nil
+        tool = nil
+        selectedShape = nil
+        if textBox != nil { closeTextBox() }
+    }
+
+    /// Klick mit Werkzeug: eine Annotation in Standardgröße an `point`.
+    private func place(tool: Tool, page: Int, at point: CGPoint, location: CGPoint, zoom: CGFloat) async {
+        guard canMark else { return }
+        self.tool = nil
+        clearSelection()
+        await start(tool.type, page: page, geometry: defaultGeometry(tool.type, at: point, page: page), at: point,
+            location: location, zoom: zoom)
+    }
+
+    /// Eine neue Form schreibt sofort; eine Pop-up-Notiz und ein Textfeld öffnen zum Tippen
+    /// und entstehen mit dem ersten Zeichen.
+    private func start(
+        _ type: MarkupType, page: Int, geometry: ShapeGeometry, at point: CGPoint, location: CGPoint, zoom: CGFloat
+    ) async {
+        switch type {
+        case .note:
+            guard case .point(let corner) = geometry else { return }
+            saveNoteNow(closing: true)
+            nextDraft += 1
+            note = NoteEditor(
+                markup: "draft-note-\(nextDraft)", text: "", location: location, editing: true,
+                place: NotePlace(page: page, point: corner, color: lastColor))
+        case .textbox:
+            guard case .rect(var rect) = geometry else { return }
+            rect.size.height = max(rect.height, TextBoxLayout.defaultSize.height)
+            rect.size.width = max(rect.width, 24)
+            nextDraft += 1
+            textBox = TextBoxEditor(
+                key: nextDraft, markup: nil, page: page, rect: rect, text: "", fontSize: 12, color: lastColor,
+                origin: CGPoint(x: location.x - (point.x - rect.minX) * zoom, y: location.y - (point.y - rect.minY) * zoom),
+                zoom: zoom)
+        default:
+            guard
+                let item = await createShape(page: page, type: type, geometry: geometry, color: lastColor, text: nil)
+            else { return }
+            selectedShape = item.id
+        }
+    }
+
+    /// Lage einer Annotation in Standardgröße an `point`, ganz auf der Seite.
+    private func defaultGeometry(_ type: MarkupType, at point: CGPoint, page: Int) -> ShapeGeometry {
+        let size = pageSize(page)
+        func inside(_ rect: CGRect) -> CGRect {
+            CGRect(
+                x: min(max(rect.minX, 0), max(0, size.width - rect.width)),
+                y: min(max(rect.minY, 0), max(0, size.height - rect.height)), width: min(rect.width, size.width),
+                height: min(rect.height, size.height))
+        }
+        switch type.shapeClass {
+        case .point:
+            let side = MarkupLayer.noteSymbolSize
+            return .point(inside(CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side)).origin)
+        case .textbox: return .rect(inside(CGRect(origin: point, size: TextBoxLayout.defaultSize)))
+        case .stroke:
+            let line = inside(CGRect(x: point.x, y: point.y, width: Self.defaultLength, height: 0))
+            return .line(from: line.origin, to: CGPoint(x: line.maxX, y: line.minY))
+        default: return .rect(inside(CGRect(origin: point, size: Self.defaultArea)))
+        }
+    }
+
+    private func pageSize(_ page: Int) -> CGSize {
+        guard let document, document.pageSizes.indices.contains(page) else {
+            return CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        }
+        return document.pageSizes[page]
+    }
+
+    /// Legt eine Notiz, ein Textfeld oder eine Form an; der erste Eintrag der Bibliothek legt
+    /// den Begleitordner an.
+    private func createShape(page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?)
+        async -> MarkupItem?
+    {
+        guard let document, !creatingShape else { return nil }
+        creatingShape = true
+        defer { creatingShape = false }
+        let generation = generation
+        do throws(MarkupFailure) {
+            guard let target = try await writableTarget() else { return nil }
+            localChanges += 1
+            let item = try await target.store.createShape(
+                in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text)
+            localChanges += 1
+            guard generation == self.generation else { return nil }
+            insert(item)
+            return item
+        } catch {
+            guard generation == self.generation else { return nil }
+            message = error.message
+            return nil
+        }
+    }
+
+    /// Schreibt die neue Lage nach einem Ziehen; scheitert es, gilt die alte wieder.
+    private func move(_ id: String, to geometry: ShapeGeometry, from original: ShapeGeometry) async {
+        guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
+        markups[index].geometry = geometry
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.setGeometry(id, document: document, geometry: geometry)
+            localChanges += 1
+            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
+        } catch {
+            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].geometry = original }
+            message = error.message
+        }
+    }
+
+    // MARK: Textfeld
+
+    /// „Text bearbeiten“ im Menü eines Textfelds: das Feld zum Tippen öffnet über ihm.
+    func editTextBox() {
+        guard let item = menuMarkup, item.type == .textbox, case .rect(let rect) = item.geometry else { return }
+        let tap = menuTap
+        menu = nil
+        let zoom = tap?.zoom ?? 1
+        let origin =
+            tap.map { CGPoint(x: $0.location.x - ($0.point.x - rect.minX) * zoom, y: $0.location.y - ($0.point.y - rect.minY) * zoom) }
+            ?? .zero
+        selectedShape = nil
+        nextDraft += 1
+        textBox = TextBoxEditor(
+            key: nextDraft, markup: item.id, page: item.page, rect: rect, text: item.note ?? "", fontSize: item.fontSize ?? 12,
+            color: item.color, origin: origin, zoom: zoom)
+    }
+
+    /// Getippt im Textfeld: es wächst mit dem Text, entsteht mit dem ersten Zeichen und
+    /// schreibt `noteDelay` nach dem letzten Tippen und beim Schließen.
+    func editText(_ text: String) {
+        guard var editor = textBox, editor.text != text else { return }
+        editor.text = text
+        editor.rect.size.height = TextBoxLayout.height(text: text, width: editor.rect.width, fontSize: editor.fontSize)
+        textBox = editor
+        textDirty = true
+        textTask?.cancel()
+        textTask = nil
+        if editor.markup == nil, !creatingTextBoxes.contains(editor.key) {
+            guard Self.noteText(text) != nil else { return }
+            creatingTextBoxes.insert(editor.key)
+            queueTextWrite(editor, closing: false)
+            return
+        }
+        textTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.noteDelay)
+            guard !Task.isCancelled, let self, let editor = self.textBox else { return }
+            self.textTask = nil
+            self.queueTextWrite(editor, closing: false)
+        }
+    }
+
+    /// Schließt das Textfeld und schreibt; leer geht es in den Papierkorb, ein leeres neues
+    /// entsteht nicht.
+    func closeTextBox() {
+        guard let editor = textBox else { return }
+        textTask?.cancel()
+        textTask = nil
+        textBox = nil
+        queueTextWrite(editor, closing: true)
+    }
+
+    /// Beim Beenden: was getippt ist, sofort ins Log.
+    private func flushTextBox() {
+        textTask?.cancel()
+        textTask = nil
+        guard textDirty, let editor = textBox, let id = editor.markup ?? createdTextBoxes[editor.key], let store,
+            let document, Self.noteText(editor.text) != nil
+        else { return }
+        store.setTextNow(id, document: document, text: editor.text, geometry: .rect(editor.rect))
+        textDirty = false
+    }
+
+    private func queueTextWrite(_ editor: TextBoxEditor, closing: Bool) {
+        let previous = textWrites
+        textWrites = Task { [weak self] in
+            await previous?.value
+            await self?.writeText(editor, closing: closing)
+        }
+    }
+
+    /// Schreibt den Stand `editor` des Textfelds: legt es mit dem ersten Zeichen an, setzt
+    /// danach Text und Lage, geleert beim Schließen in den Papierkorb.
+    private func writeText(_ editor: TextBoxEditor, closing: Bool) async {
+        let text = Self.noteText(editor.text)
+        guard let id = editor.markup ?? createdTextBoxes[editor.key] else {
+            defer { creatingTextBoxes.remove(editor.key) }
+            guard let text else { return }
+            guard
+                let item = await createShape(
+                    page: editor.page, type: .textbox, geometry: .rect(editor.rect), color: editor.color, text: text)
+            else { return }
+            createdTextBoxes[editor.key] = item.id
+            if textBox?.key == editor.key {
+                textBox?.markup = item.id
+                if textBox?.text == editor.text { textDirty = false }
+            }
+            return
+        }
+        guard let store, let document else { return }
+        guard let text else {
+            if closing { await delete(id) }
+            return
+        }
+        let shown = markups.first { $0.id == id }
+        guard shown?.note != text || shown?.geometry != .rect(editor.rect) else {
+            if textBox?.key == editor.key, textBox?.text == editor.text { textDirty = false }
+            return
+        }
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.setText(id, document: document, text: text, geometry: .rect(editor.rect))
+            localChanges += 1
+            if textBox?.key == editor.key, textBox?.text == editor.text { textDirty = false }
+            guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
+            markups[index].note = text
+            markups[index].geometry = .rect(editor.rect)
+            markups[index].time = Date()
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung), und
+    /// solche, deren Anlegen gerade läuft.
+    @ObservationIgnored private var createdTextBoxes: [Int: String] = [:]
+    @ObservationIgnored private var creatingTextBoxes: Set<Int> = []
 
     // MARK: Bibliothek
 

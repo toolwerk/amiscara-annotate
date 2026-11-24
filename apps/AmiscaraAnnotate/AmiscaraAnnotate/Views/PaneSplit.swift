@@ -160,15 +160,23 @@ private struct PaneView: View {
                 onUserZoom: { zoom in model.userZoomed(zoom) },
                 onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
                 onTap: { tap in
-                    // Ein Link geht vor, sonst gilt der Klick für Auswahl und Markierungen.
+                    // Werkzeug, Notiz, Textfeld und Form gehen vor einem Link, ein Link vor
+                    // Auswahl und Markierungen.
+                    let markups = model.markups
+                    if markups.claimsTap(page: tap.page, point: tap.point, tolerance: tap.markupTolerance) {
+                        markups.tapped(
+                            page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
+                            zoom: tap.zoom)
+                        return
+                    }
                     Task {
                         let link = await model.linkTapped(
                             page: tap.page, point: tap.point, tolerance: tap.linkTolerance,
                             generation: tap.generation)
                         if !link {
-                            model.markups.tapped(
+                            markups.tapped(
                                 page: tap.page, point: tap.point, tolerance: tap.markupTolerance,
-                                location: tap.location)
+                                location: tap.location, zoom: tap.zoom)
                         }
                     }
                 },
@@ -181,8 +189,10 @@ private struct PaneView: View {
                 onPositionChange: { page, offset in
                     model.positionChanged(page: page, offset: offset, from: document)
                 },
-                markups: model.markups.markups,
+                markups: model.markups.displayed,
                 selection: model.markups.selection,
+                selectedShape: model.markups.selectionMark(zoom: model.zoom),
+                toolActive: model.markups.tool != nil,
                 onSelect: { event in
                     let markups = model.markups
                     switch event {
@@ -194,11 +204,30 @@ private struct PaneView: View {
                         markups.endSelection(at: location)
                     case .cancelled:
                         markups.clearSelection()
+                        markups.cancelShapes()
                     }
                 },
+                claimsShapeDrag: { page, point, tolerance, zoom, anyShape in
+                    model.markups.claimsDrag(page: page, point: point, tolerance: tolerance, zoom: zoom, anyShape: anyShape)
+                },
+                onShape: { event in
+                    let markups = model.markups
+                    switch event {
+                    case .began(let page, let point, let tolerance, let location, let zoom):
+                        markups.beginShapeDrag(page: page, point: point, tolerance: tolerance, location: location, zoom: zoom)
+                    case .moved(let point):
+                        markups.moveShapeDrag(to: point)
+                    case .ended:
+                        Task { await markups.endShapeDrag() }
+                    case .cancelled:
+                        markups.cancelShapes()
+                    }
+                },
+                onDeleteKey: { model.markups.deleteSelectedShape() },
                 onSecondaryClick: { tap in
                     model.markups.openMenu(
-                        page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location)
+                        page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
+                        zoom: tap.zoom)
                 },
                 onScroll: { model.markups.viewMoved() },
                 onCopy: { Task { await model.markups.copy() } }
