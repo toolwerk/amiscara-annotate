@@ -143,7 +143,8 @@ pub struct ToolSettings {
 
 impl ToolSettings {
     /// The settings without a `[tools]` section: every width medium, a yellow marker and a
-    /// red pen as favorites.
+    /// red pen as favorites. The favorites hold as long as the file names none, so setting a
+    /// width keeps them; an empty list means none.
     #[must_use]
     pub fn defaults() -> Self {
         Self {
@@ -275,11 +276,10 @@ fn settings_of(table: &Table) -> (ToolSettings, bool) {
                 .collect()
         })
         .unwrap_or_default();
-    let favorites = tools
-        .get("favorites")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(favorite).collect())
-        .unwrap_or_default();
+    let favorites = match tools.get("favorites").and_then(Value::as_array) {
+        Some(list) => list.iter().filter_map(favorite).collect(),
+        None => ToolSettings::defaults().favorites,
+    };
     (ToolSettings { widths, favorites }, newer)
 }
 
@@ -504,10 +504,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tools_section_without_favorites_has_none() {
+    fn favorites_hold_until_the_file_names_its_own() -> Result<(), ToolError> {
         let dir = TempDir::new("empty");
-        dir.write("[tools]\nversion = 1\n");
+        // Setting a width writes `[tools]` without favorites: those from the start stay.
+        ToolStore::open(&dir.0).set_width(Tool::Pen, ToolWidth::Thick)?;
+        let store = ToolStore::open(&dir.0);
+        assert_eq!(
+            store.settings().favorites,
+            ToolSettings::defaults().favorites
+        );
+        // Removing all of them is a list of none.
+        store.set_favorites(&[])?;
         assert!(ToolStore::open(&dir.0).settings().favorites.is_empty());
+        Ok(())
     }
 
     #[test]
