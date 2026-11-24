@@ -111,6 +111,7 @@ name = "annotate-store"
 version = "0.1.0"
 dependencies = [
  "annotate-model",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

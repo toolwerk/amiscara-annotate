@@ -16,8 +16,8 @@ use crate::clock::WallClock;
 use crate::device::DeviceIdentity;
 use crate::files::{FileError, LibraryFiles};
 use crate::library::{LIBRARY_FILE, read_library_id};
-use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted};
-use crate::state::{LocalState, Refresh, Refreshed, TrashEntry};
+use crate::log::{Appended, Change, LogStore, StoreError, evicted};
+use crate::state::{LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
 
 /// Days an object lies in the trash before every device deletes it for good (data
 /// concept, section 15).
@@ -112,9 +112,10 @@ impl LibraryStore {
     /// joined (`alias` to the smaller id, [`Refreshed::joined`]), and every object of the types with a trash that lies
     /// there for [`TRASH_DAYS`] is deleted for good (`purge`). Every device does that,
     /// so the time limit does not hang on the device that deleted. Joining and deleting
-    /// for good wait while a log is evicted or cannot be read ([`Refreshed::evicted`],
-    /// [`Refreshed::unreadable`]): a `restore` of another device in it would otherwise be
-    /// overtaken by a `purge` that cannot be taken back.
+    /// for good wait while a log is evicted, cannot be read or waits at a line in transfer
+    /// ([`Refreshed::evicted`], [`Refreshed::unreadable`], [`Refreshed::waiting`]): a
+    /// `restore` of another device in it would otherwise be overtaken by a `purge` that
+    /// cannot be taken back.
     ///
     /// # Errors
     ///
@@ -122,16 +123,17 @@ impl LibraryStore {
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
-        let horizon = self.clock.now_ms().saturating_add(MAX_AHEAD_MS);
-        let mut pass = Refresh::new(self.log.device().ok(), horizon);
+        let mut pass = Refresh::new(self.log.device().ok(), self.clock.now_ms());
         while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
         let mut result = pass.result;
         for latest in result.latest.values() {
             self.log.observe(latest)?;
         }
-        // Like deleting for good, joining waits while a log is missing: a `patch` of the
-        // path in it could part two documents, and an `alias` cannot be taken back.
-        if !result.evicted.is_empty() || !result.unreadable.is_empty() {
+        // Like deleting for good, joining waits while a log is missing or waits at a line
+        // in transfer: a `patch` of the path in it could part two documents, and an
+        // `alias` cannot be taken back.
+        if !result.evicted.is_empty() || !result.unreadable.is_empty() || !result.waiting.is_empty()
+        {
             return Ok(result);
         }
         let (joined, join_error) = self.join_documents();
@@ -310,6 +312,15 @@ impl LibraryStore {
     /// [`StoreError::Cache`].
     pub fn trash(&self, doc: Option<ObjectId>) -> Result<Vec<TrashEntry>, StoreError> {
         self.lock()?.trash(doc)
+    }
+
+    /// See [`LocalState::quarantine`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn quarantine(&self) -> Result<Vec<QuarantineEntry>, StoreError> {
+        self.lock()?.quarantine()
     }
 
     /// See [`LocalState::find_by_pdf_nm`].

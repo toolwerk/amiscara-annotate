@@ -169,7 +169,9 @@ fn reopening_continues_seq_and_clock_also_with_the_clock_set_back() {
     let last = store.append(change()).expect("two").line.hlc;
     drop(store);
 
-    setup.clock.set(NOV - 3 * DAY);
+    // Set back by less than a day; more takes a new id
+    // (`own_lines_far_ahead_renew_the_id_on_open`).
+    setup.clock.set(NOV - 20 * HOUR);
     let store = setup.open();
     let next = store.append(change()).expect("three");
     assert_eq!(next.line.seq, 3);
@@ -197,6 +199,9 @@ fn a_new_month_starts_a_new_file_and_never_goes_back() {
     assert_eq!(back.path, december.path);
     drop(store);
 
+    // Reopened with the wall clock in December again (more than a day back, the own
+    // lines would count as ahead and take a new id).
+    setup.clock.set(DEC);
     let store = setup.open();
     assert_eq!(store.append(change()).expect("reopen").line.seq, 4);
     assert_eq!(seqs(&setup.files, &setup.log("2026-11")), [1]);
@@ -711,23 +716,60 @@ fn month_keys() {
 }
 
 #[test]
-fn log_devices() {
+fn log_files_and_conflict_copies() {
     let device = "01937b00-0000-7000-8000-00000000000a";
+    let id: DeviceId = device.parse().expect("device");
     assert_eq!(
-        log_device(&format!("{LOG_FOLDER}{device}/2026-11.jsonl")),
-        Some(device.parse().expect("device"))
+        log_file(&format!("{LOG_FOLDER}{device}/2026-11.jsonl")),
+        Some((id, LogKind::Month))
     );
+    for name in [
+        "2026-11 (Konflikt).jsonl",
+        "2026-11.sync-conflict-20261120-140705-ABCDEFG.jsonl",
+        "2026-1.jsonl",
+        "kopie.jsonl",
+    ] {
+        let path = format!("{LOG_FOLDER}{device}/{name}");
+        assert_eq!(log_file(&path), Some((id, LogKind::Copy)), "{name}");
+    }
     for path in [
-        format!("{LOG_FOLDER}{device}/2026-11 (Konflikt).jsonl"),
-        format!("{LOG_FOLDER}{device}/2026-1.jsonl"),
+        format!("{LOG_FOLDER}{device}/.2026-11.jsonl"),
+        format!("{LOG_FOLDER}{device}/.jsonl"),
+        format!("{LOG_FOLDER}{device}/2026-11.jsonl.tmp"),
         format!("{LOG_FOLDER}{device}/sub/2026-11.jsonl"),
         format!("{LOG_FOLDER}{}/2026-11.jsonl", device.to_uppercase()),
         format!("{LOG_FOLDER}urn:uuid:{device}/2026-11.jsonl"),
         format!("{LOG_FOLDER}2026-11.jsonl"),
         format!("{DEVICES_FOLDER}{device}.json"),
     ] {
-        assert_eq!(log_device(&path), None, "{path}");
+        assert_eq!(log_file(&path), None, "{path}");
     }
+}
+
+#[test]
+fn own_lines_far_ahead_renew_the_id_on_open() {
+    let setup = Setup::new("own-future");
+    let store = setup.open();
+    // Written while the wall clock stood two days ahead.
+    setup.clock.set(NOV + 2 * DAY);
+    let ahead = store.append(change()).expect("ahead");
+    drop(store);
+    let old = setup.device();
+
+    // A day ahead is still the own clock, more is not.
+    setup.clock.set(NOV + DAY);
+    drop(setup.open());
+    assert_eq!(setup.device(), old);
+    setup.clock.set(NOV + DAY - 1);
+    let store = setup.open();
+    let new = setup.device();
+    assert_ne!(new, old);
+    assert!(setup.files.exists(&device_entry_path(new)));
+    let next = store.append(change()).expect("append");
+    assert_eq!(next.line.seq, 1);
+    assert_eq!(next.line.hlc.millis, NOV + DAY - 1);
+    assert!(next.line.hlc < ahead.line.hlc);
+    assert_eq!(next.path, log_path(new, "2026-11"));
 }
 
 #[test]

@@ -33,5 +33,8 @@ pub use library::{
     LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_id,
 };
 pub use log::{Appended, Change, LogStore, StoreError, device_entry_path, log_path};
-pub use state::{DocumentRow, LocalState, Refreshed, STATE_FILE, STATE_SCHEMA, TrashEntry};
+pub use state::{
+    DocumentRow, LocalState, QuarantineEntry, QuarantineReason, Refreshed, STATE_FILE,
+    STATE_SCHEMA, TrashEntry,
+};
 pub use store::{LibraryStore, TRASH_DAYS, Written};
