@@ -125,6 +125,16 @@ impl LibraryFiles for FakeFiles {
         }))
     }
 
+    /// Puts the content whole, also over an evicted file.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.with(|fake| {
+            fake.files
+                .insert(path.to_owned(), (data.to_vec(), FileState::Local));
+            *fake.writes.entry(path.to_owned()).or_default() += 1;
+        });
+        Ok(())
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         let mut fake = self.state.lock().expect("fake lock");
         if fake.download_errors.contains(path) {
@@ -132,6 +142,46 @@ impl LibraryFiles for FakeFiles {
         }
         fake.downloads.push(path.to_owned());
         Ok(())
+    }
+}
+
+/// A folder of its own in the temp folder, removed again when dropped.
+pub(crate) struct TempFolder(PathBuf);
+
+impl TempFolder {
+    pub(crate) fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "amiscara-annotate-core-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Names in the folder, sorted.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

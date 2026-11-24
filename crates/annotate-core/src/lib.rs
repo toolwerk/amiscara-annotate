@@ -4,10 +4,12 @@
 
 pub mod catalog;
 pub mod documents;
+pub mod errorlog;
 pub mod index;
 pub mod library;
 pub mod markups;
 pub mod reading;
+pub mod removed_devices;
 pub mod session;
 pub mod shelf;
 pub mod style;
@@ -19,8 +21,13 @@ pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
 pub use annotate_model::{ColorMeaning, InkTool, ObjectId, StyleKind};
+pub use annotate_store::{
+    DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,
+    SyncStatus,
+};
 pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
 pub use documents::{DocumentError, DocumentPresence, document_facts, reconcile};
+pub use errorlog::{ERROR_LOG_DAYS, ERROR_LOG_FILE, ErrorEntry, ErrorLevel, ErrorLog};
 pub use index::{
     CharRange, DocumentHits, IndexError, IndexStatus, LibraryIndex, LibrarySearchResult, PageHit,
 };
@@ -43,6 +50,7 @@ pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,
 };
+pub use removed_devices::{REMOVED_DEVICES_FILE, RemovedDevice, RemovedDevices};
 pub use session::{Document, PagePreview, Session};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
