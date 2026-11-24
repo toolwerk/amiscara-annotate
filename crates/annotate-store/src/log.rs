@@ -566,7 +566,8 @@ impl LogStore {
     /// line, or does the own file no longer end where this store left it, a sync service
     /// brought back an older version of the own log: the store takes a new device id at
     /// once, as after a restored backup, so it never writes a number or a time twice.
-    /// A line of a failed append that landed in the file counts as written.
+    /// A failed append is settled first, as before the next append; a line of it that
+    /// landed in the file counts as written.
     ///
     /// Does nothing if the store no longer writes under `device` or another store of
     /// this device has renewed the id (the next append switches), and leaves out the
@@ -587,6 +588,18 @@ impl LogStore {
         if state.device != device || self.identity.id() != state.device {
             return Ok(false);
         }
+        let now = self.clock.now_ms();
+        // First find out what a failed append left, as the next append would: a restart
+        // before it would forget the try, and with it a cut file behind it. While the
+        // file cannot be read, the try stays and the check of the file waits.
+        match self.settle(&mut state, now) {
+            Ok(()) => {}
+            Err(StoreError::NotDownloaded(_) | StoreError::File(_)) => {}
+            Err(err) => return Err(err),
+        }
+        if state.device != device {
+            return Ok(true);
+        }
         let written = state
             .pending
             .as_ref()
@@ -606,7 +619,6 @@ impl LogStore {
         if !behind && !cut {
             return Ok(false);
         }
-        let now = self.clock.now_ms();
         let renewed = self.identity.renew(state.device)?;
         self.switch(&mut state, renewed, now)?;
         Ok(true)

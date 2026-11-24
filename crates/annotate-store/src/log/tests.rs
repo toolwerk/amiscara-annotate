@@ -804,7 +804,7 @@ fn a_higher_known_number_takes_a_new_id_at_once() {
     let setup = Setup::new("verify-behind");
     let store = setup.open();
     let old = setup.device();
-    let last = store.append(change()).expect("one").line.hlc;
+    let kept = store.append(change()).expect("one").line.hlc;
     store.append(change()).expect("two");
     // The service brought back the version with the first line: this store goes on from
     // there after a restart, while the local state knows the second line.
@@ -826,7 +826,9 @@ fn a_higher_known_number_takes_a_new_id_at_once() {
     let next = store.append(change()).expect("next");
     assert_eq!(next.line.seq, 1);
     assert_eq!(next.line.hlc.device, renewed);
-    assert!(next.line.hlc > last);
+    // The time of the lost line is not known here: the clock goes on after the line
+    // that is still in the file (`docs/store.md`, "Grenzen").
+    assert!(next.line.hlc > kept);
     // The old id is no longer the one this store writes under: a late check does nothing.
     assert!(!store.verify(old, Some(5)).expect("late"));
 }
@@ -891,4 +893,29 @@ fn an_evicted_own_file_is_left_out_of_the_check() {
         .set_state(&setup.log("2026-11"), FileState::NotDownloaded);
     assert_eq!(store.verify(device, Some(1)), Ok(false));
     assert_eq!(store.device().expect("device"), device);
+}
+
+#[test]
+fn a_failed_append_before_a_cut_file_is_settled_in_the_check() {
+    let setup = Setup::new("verify-pending-cut");
+    let store = setup.open();
+    let old = setup.device();
+    store.append(change()).expect("one");
+    store.append(change()).expect("two");
+    setup.files.fail_next(0, FileError::Io("disk full".into()));
+    assert!(store.append(change()).is_err());
+    // The service brings back the version with the first line before the next append.
+    let path = setup.log("2026-11");
+    let first = setup.files.content(&path);
+    let first = first.lines().next().expect("first line").to_owned();
+    setup.files.put(&path, format!("{first}\n").as_bytes());
+    // The local state knows only the second line: the failed try must not hide the cut.
+    assert!(store.verify(old, Some(2)).expect("verify"));
+    let renewed = store.device().expect("device");
+    assert_ne!(renewed, old);
+    drop(store);
+    // After a restart the store stays with the new id.
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), renewed);
+    assert_eq!(store.append(change()).expect("next").line.seq, 1);
 }

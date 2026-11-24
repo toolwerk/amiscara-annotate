@@ -490,16 +490,19 @@ fn recording_a_change_takes_less_than_10_ms() {
     assert!(median < Duration::from_millis(10), "{median:?}");
 }
 
-/// Writes the notes "Eins" and "Zwei" to annotation 1, then lets the sync service bring
-/// back the version of the own log with only the first line, with or without the newer
-/// version as a conflict copy beside it (#188). Returns the old id and the time of the
-/// lost line.
+/// Writes the notes "Eins" and "Zwei" to annotation 1, "Zwei" a second later, then lets
+/// the sync service bring back the version of the own log with only the first line,
+/// with or without the newer version as a conflict copy beside it (#188). The wall
+/// clock then stands between the two, so only the time of the lost line puts the next
+/// one after it. Returns the old id and the time of the lost line.
 fn bring_back_own_log(setup: &Setup, copy: bool) -> (DeviceId, Hlc) {
     let store = setup.open();
     let a = annotation(1);
     store.write(put(a, Some("Eins"))).expect("put");
+    setup.clock.set(NOV + 1000);
     let lost = store.write(note(a, "Zwei", None)).expect("note");
     drop(store);
+    setup.clock.set(NOV + 500);
     let path = setup.own_log();
     let content = setup.files.content(&path);
     let first = content.lines().next().expect("first line");
@@ -564,6 +567,9 @@ fn a_log_brought_back_without_a_copy_takes_a_new_id_on_reopen() {
     let store = setup.open();
     let renewed = store.device().expect("device");
     assert_ne!(renewed, old);
+    // Without the copy the time of the lost line is gone; the wall clock stands before
+    // it (`docs/store.md`, "Grenzen"). The lost line is in no log, so nothing is merged
+    // against it.
     let written = store
         .write(note(annotation(1), "Drei", None))
         .expect("note");
