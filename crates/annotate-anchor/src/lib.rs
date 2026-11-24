@@ -168,8 +168,10 @@ fn non_empty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Finds the quote on the page: every place where the normalised `exact` stands in the
-/// normalised page text, the one whose surroundings agree most with the context. The
+/// Finds the quote on the page: every place where the normalised `exact`, without white
+/// space at its edges, stands in the normalised page text, the one whose surroundings
+/// agree most with the context. White space at the edges of `exact` counts as the end of
+/// `prefix` and the start of `suffix`. The
 /// score of a place is the number of characters that end it like `prefix` plus those that
 /// follow it like `suffix`; on a tie the first place wins. Returns the character range in
 /// [`PageText::chars`], end exclusive, or `None` if `exact` is empty or not on the page.
