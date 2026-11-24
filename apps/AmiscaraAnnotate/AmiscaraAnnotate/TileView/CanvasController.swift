@@ -115,6 +115,8 @@ final class CanvasController {
     private(set) var history = NavigationHistory()
     /// Id des zuletzt ausgeführten oder übergangenen Auftrags.
     private var lastNavigation: Int?
+    /// Zuletzt gesehener Stand der übernommenen Annotationen (`setPDFRevision`).
+    private var pdfRevision = 0
     /// Zählt, wie oft sich der Ausschnitt bewegt hat (Ursprung, nicht Größe).
     private(set) var viewGeneration = 0
 
@@ -198,6 +200,15 @@ final class CanvasController {
         guard style != tiled.style else { return false }
         tiled.setStyle(style)
         return true
+    }
+
+    /// Stand der übernommenen Annotationen aus dem Modell (`MarkupModel.pdfRevision`): Hat er
+    /// sich geändert, blendet die Engine Annotationen des PDFs aus, und alle Kacheln werden
+    /// neu gerendert; Layout und Ausschnitt bleiben.
+    func setPDFRevision(_ revision: Int) {
+        guard revision != pdfRevision else { return }
+        pdfRevision = revision
+        tiled.renderAgain()
     }
 
     /// Markierte Stelle aus dem Modell, etwa ein Treffer der Suche; `nil` entfernt sie.

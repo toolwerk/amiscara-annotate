@@ -684,6 +684,12 @@ protocol MarkupStore: AnyObject, Sendable {
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
     /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)
+    /// Übernimmt die Annotationen, die schon im PDF stehen, und blendet ihre Originale in
+    /// `document` aus, nur im Speicher (Datenkonzept 5.4, docs/app.md, Abschnitt „Annotationen
+    /// aus dem PDF“). Eine unbekannte Datei wird nur angemeldet, wenn etwas übernommen wird; die
+    /// Datei selbst bleibt unverändert. Gibt zurück, wie viele Originale jetzt ausgeblendet sind.
+    func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
     /// Die Lesezeichen der Datei `ref`, nach Seite.
     func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem]
     /// Setzt ein Lesezeichen namens `name` (nicht leer) auf die Seite `page`.

@@ -1297,6 +1297,20 @@ final class CoreMarkupStore: MarkupStore {
         _ = try await run { try $0.adoptCopy(handle: handle) }
     }
 
+    func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else { return 0 }
+        let handle = ref.handle
+        let opened = document.document
+        let result = try await run { try $0.importPdf(handle: handle, document: opened) }
+        if result.added > 0 {
+            Self.logger.info(
+                "Aus dem PDF übernommen: \(result.added) neu, \(result.known) bekannt, \(result.skipped) bleiben im PDF")
+        }
+        return Int(result.hidden)
+    }
+
     /// Liest neue Zeilen aller Geräte; ein Fehler steht nur im Log.
     func refresh() async {
         do throws(MarkupFailure) {

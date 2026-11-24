@@ -163,6 +163,10 @@ final class MarkupModel {
 
     private(set) var availability: Availability = .none
     private(set) var markups: [MarkupItem] = []
+    /// Zählt hoch, wenn die PDF-Engine Annotationen des PDFs ausgeblendet hat, weil sie als
+    /// Markierungen übernommen sind: Die Ansicht rendert dann alle Kacheln neu (docs/app.md,
+    /// Abschnitt „Annotationen aus dem PDF“). Nur wachsend, über alle Dokumente der Hälfte.
+    private(set) var pdfRevision = 0
     /// Lesezeichen der Datei, nach Seite.
     private(set) var bookmarks: [BookmarkItem] = []
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
@@ -266,6 +270,9 @@ final class MarkupModel {
     /// Ob gerade geladen wird; ein Einlesen der Bibliothek währenddessen lädt danach neu.
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var reloadQueued = false
+    /// Ob die Annotationen des PDFs für das offene Dokument schon übernommen sind: einmal je
+    /// geöffnetem Dokument.
+    @ObservationIgnored private var imported = false
     /// Zählt eigene Änderungen an den Markierungen, vor und nach dem Schreiben; ein Laden,
     /// das davor oder währenddessen begann, überschreibt sie nicht, sondern lädt danach neu.
     @ObservationIgnored private var localChanges = 0
@@ -351,6 +358,7 @@ final class MarkupModel {
         createdNotes = [:]
         writtenInk = [:]
         message = nil
+        imported = false
         colors = MarkupColor.defaults
         self.url = url
         guard document != nil, let url else {
@@ -421,6 +429,8 @@ final class MarkupModel {
                 if ref == nil || (ref?.state != .document && identified.state != .unknown) { ref = identified }
             }
             guard let ref else { return }
+            await importPDF(store: store, ref: ref, document: document, generation: generation)
+            guard generation == self.generation else { return }
             let shown = try await store.markups(of: ref, in: document)
             let marks = try await store.bookmarks(of: ref)
             let colors = await store.colors()
@@ -441,6 +451,25 @@ final class MarkupModel {
             case .notDownloaded: availability = .loading
             default: availability = .failed(error.message)
             }
+        }
+    }
+
+    /// Übernimmt die Annotationen des PDFs einmal je geöffnetem Dokument, nur in einer
+    /// Bibliothek, die schon Begleitdaten hat (der Store ist dann da), und nur für ein
+    /// Dokument oder eine unbekannte Datei; eine Kopie und eine mehrdeutige Datei lesen
+    /// nichts. Ein Fehler steht im Log, die Markierungen erscheinen trotzdem; das nächste
+    /// Öffnen holt den Rest nach.
+    private func importPDF(
+        store: any MarkupStore, ref: any MarkupDocumentRef, document: any OpenedDocument, generation: Int
+    ) async {
+        guard !imported, ref.state == .document || ref.state == .unknown else { return }
+        imported = true
+        do throws(MarkupFailure) {
+            let hidden = try await store.importPDF(of: ref, in: document)
+            guard generation == self.generation, hidden > 0 else { return }
+            pdfRevision += 1
+        } catch {
+            Self.logger.notice("Annotationen des PDFs nicht übernommen: \(error.message, privacy: .public)")
         }
     }
 

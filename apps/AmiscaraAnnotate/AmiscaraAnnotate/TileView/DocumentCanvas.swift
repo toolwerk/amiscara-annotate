@@ -37,6 +37,8 @@ struct DocumentCanvas: NSViewRepresentable {
     var selection: TextSelection? = nil
     /// Ausgewählte Notiz, Textfeld oder Form mit Anfassern.
     var selectedShape: ShapeSelectionMark? = nil
+    /// Zählt hoch, wenn die Engine Annotationen des PDFs ausgeblendet hat: alle Kacheln neu.
+    var pdfRevision = 0
     /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
     var toolActive = false
     /// Stiftart und Farbe, solange die Freihand das Werkzeug ist (docs/app.md, Abschnitt „Freihand“).
@@ -98,7 +100,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
-            navigation: navigation)
+            pdfRevision: pdfRevision, navigation: navigation)
     }
 }
 
@@ -247,12 +249,13 @@ final class CanvasScrollView: NSScrollView {
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
         markups: [MarkupItem] = [], selection: TextSelection? = nil, selectedShape: ShapeSelectionMark? = nil,
-        navigation: CanvasNavigation?
+        pdfRevision: Int = 0, navigation: CanvasNavigation?
     ) {
         // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
         defer {
             controller.setHighlight(highlight)
             controller.setMarkups(markups, selection: selection, selected: selectedShape)
+            controller.setPDFRevision(pdfRevision)
         }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
@@ -993,6 +996,8 @@ struct DocumentCanvas: UIViewRepresentable {
     var selection: TextSelection? = nil
     /// Ausgewählte Notiz, Textfeld oder Form mit Anfassern.
     var selectedShape: ShapeSelectionMark? = nil
+    /// Zählt hoch, wenn die Engine Annotationen des PDFs ausgeblendet hat: alle Kacheln neu.
+    var pdfRevision = 0
     /// Ob ein Werkzeug der Werkzeugleiste aktiv ist (Fadenkreuz auf dem Mac).
     var toolActive = false
     /// Stiftart und Farbe, solange die Freihand das Werkzeug ist (docs/app.md, Abschnitt „Freihand“).
@@ -1054,7 +1059,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
-            navigation: navigation)
+            pdfRevision: pdfRevision, navigation: navigation)
     }
 }
 
@@ -1232,12 +1237,13 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
         markups: [MarkupItem] = [], selection: TextSelection? = nil, selectedShape: ShapeSelectionMark? = nil,
-        navigation: CanvasNavigation?
+        pdfRevision: Int = 0, navigation: CanvasNavigation?
     ) {
         // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
         defer {
             controller.setHighlight(highlight)
             controller.setMarkups(markups, selection: selection, selected: selectedShape)
+            controller.setPDFRevision(pdfRevision)
         }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground

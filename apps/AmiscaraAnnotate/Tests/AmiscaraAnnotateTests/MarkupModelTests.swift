@@ -371,6 +371,28 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         (ref as? FakeMarkupDocument)?.state = .document
     }
 
+    private var importLog: [MarkupDocumentState] = []
+    private var hiding = 0
+
+    /// Zustände der Datei bei jedem Übernehmen aus dem PDF; nicht in `calls`, damit die
+    /// anderen Tests ihre Aufrufe weiter genau prüfen.
+    var imports: [MarkupDocumentState] { lock.withLock { importLog } }
+
+    /// Wie viele Originale das Übernehmen ausblendet.
+    var hiddenOnImport: Int {
+        get { lock.withLock { hiding } }
+        set { lock.withLock { hiding = newValue } }
+    }
+
+    func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
+    {
+        lock.withLock {
+            importLog.append(ref.state)
+            return hiding
+        }
+    }
+
     func refresh() async {}
 
     func setRoot(_ root: URL) {}
@@ -750,6 +772,39 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertFalse(outside.canMark)
         await outside.copy()
         XCTAssertEqual(copied, ["Zeichen 2 bis 6"])
+    }
+
+    /// Die Annotationen des PDFs werden einmal je geöffnetem Dokument übernommen, nur mit
+    /// Begleitordner und nicht für eine Kopie; blendet die Engine dabei Originale aus,
+    /// rendert die Ansicht neu.
+    func testAnnotationsOfThePDFAreTakenOverOncePerDocument() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.store.imports, [], "ohne Begleitordner nichts")
+
+        libraries.exists = true
+        libraries.store.hiddenOnImport = 2
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.pdfRevision == 1)
+        XCTAssertEqual(libraries.store.imports, [.unknown])
+        model.reload()
+        await eventually(libraries.store.calls.filter { $0.hasPrefix("identify") }.count == 2)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.store.imports, [.unknown], "einmal je Dokument")
+
+        libraries.store.hiddenOnImport = 0
+        libraries.store.state = .document
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(libraries.store.imports.count == 2)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(model.pdfRevision, 1, "nichts ausgeblendet, nichts neu")
+
+        libraries.store.state = .copy
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .copy)
+        XCTAssertEqual(libraries.store.imports, [.unknown, .document], "eine Kopie liest nichts")
     }
 
     /// Scheitert das Schreiben, steht eine Meldung da und nichts ist markiert; eine noch nicht
