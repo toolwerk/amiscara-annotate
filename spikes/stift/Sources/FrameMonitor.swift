@@ -2,15 +2,7 @@
 import Observation
 import QuartzCore
 
-/// Die beiden Modi der Versuchs-App.
-enum SpikeMode: String, CaseIterable, Identifiable, Sendable {
-    case plain = "Rein"
-    case tiles = "Kacheln"
-
-    var id: String { rawValue }
-}
-
-/// Bilder und verpasste Bilder eines Modus.
+/// Bilder und verpasste Bilder.
 struct FrameStats: Equatable, Sendable {
     var frames = 0
     var missed = 0
@@ -19,19 +11,19 @@ struct FrameStats: Equatable, Sendable {
 @MainActor
 @Observable
 final class FrameMonitor {
-    /// Stand je Modus, nach jedem Strich nachgezogen (nicht je Bild, damit SwiftUI
-    /// beim Zeichnen nichts neu aufbaut).
-    private(set) var stats: [SpikeMode: FrameStats] = [:]
+    /// Stand, nach jedem Strich nachgezogen (nicht je Bild, damit SwiftUI beim Zeichnen
+    /// nichts neu aufbaut).
+    private(set) var stats = FrameStats()
 
-    @ObservationIgnored private var running: [SpikeMode: FrameStats] = [:]
-    @ObservationIgnored private var mode: SpikeMode?
+    @ObservationIgnored private var running = FrameStats()
+    @ObservationIgnored private var counting = false
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var last: CFTimeInterval?
 
     /// Stift setzt auf: Zählen beginnt.
-    func begin(_ mode: SpikeMode) {
+    func begin() {
         end()
-        self.mode = mode
+        counting = true
         last = nil
         let proxy = DisplayLinkProxy(monitor: self)
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
@@ -44,26 +36,26 @@ final class FrameMonitor {
     func end() {
         link?.invalidate()
         link = nil
-        if let mode { stats[mode] = running[mode] }
-        mode = nil
+        if counting { stats = running }
+        counting = false
         last = nil
     }
 
-    func reset(_ mode: SpikeMode) {
-        running[mode] = nil
-        stats[mode] = nil
+    func reset() {
+        running = FrameStats()
+        stats = FrameStats()
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
-        guard let mode else { return }
-        var current = running[mode] ?? FrameStats()
+        guard counting else { return }
+        var current = running
         current.frames += 1
         let interval = link.targetTimestamp - link.timestamp
         if let last, interval > 0 {
             current.missed += FrameGap.missed(gap: link.timestamp - last, interval: interval)
         }
         last = link.timestamp
-        running[mode] = current
+        running = current
     }
 }
 
