@@ -444,3 +444,52 @@ fn page_and_nm_of_a_new_annotation() {
         .expect("id");
     assert_eq!(pdf_nm(id), "aa-01937c1e7a2b");
 }
+
+#[test]
+fn unknown_fields_of_colors_and_notes_stay() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    // A newer version gave blue an icon.
+    let mut newer = defaults();
+    newer[2].extra.insert("aa:icon".into(), Value::from("?"));
+    markups.set_colors(&newer)?;
+    // This version knows no icons and changes the meaning of yellow.
+    let mut changed = defaults();
+    changed[0].meaning = Some("Sehr wichtig".into());
+    markups.set_colors(&changed)?;
+    let stored = markups.colors()?;
+    assert_eq!(stored[0].meaning.as_deref(), Some("Sehr wichtig"));
+    assert_eq!(stored[2].extra.get("aa:icon"), Some(&Value::from("?")));
+
+    // A note beside a body of another program: only the note changes.
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = markups
+        .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
+        .markup
+        .id;
+    let (_, doc) = markups.annotation(id)?;
+    let mut data = Map::new();
+    data.insert(
+        "body".into(),
+        serde_json::json!([
+            {"type": "SpecificResource", "purpose": "tagging", "aa:other": 1},
+            {"type": "TextualBody", "format": "text/markdown", "value": "alt", "aa:lang": "de"}
+        ]),
+    );
+    markups.patch(id, doc, data, None)?;
+    markups.set_note(id, Some("neu"), &[])?;
+    let (annotation, _) = markups.annotation(id)?;
+    let bodies = annotation.body.ok_or("no body")?;
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].extra.get("aa:other"), Some(&Value::from(1)));
+    assert_eq!(bodies[1].value.as_deref(), Some("neu"));
+    assert_eq!(bodies[1].extra.get("aa:lang"), Some(&Value::from("de")));
+    // Removing the note keeps the other body.
+    markups.set_note(id, None, &[])?;
+    let (annotation, _) = markups.annotation(id)?;
+    assert_eq!(annotation.body.map(|bodies| bodies.len()), Some(1));
+    assert_eq!(markups.markups(&handle, &document)?[0].note, None);
+    Ok(())
+}

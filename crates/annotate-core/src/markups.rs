@@ -780,8 +780,10 @@ impl LibraryMarkups {
     }
 
     /// Sets the note of the markup `id` to `text` (Markdown); empty or only white space
-    /// removes it. `dropped` are other versions the user discards (data concept 6.3); the
-    /// store adds the versions this change replaces.
+    /// removes it. The note is the first body with a text, as [`Markup::note`] shows it:
+    /// its other fields stay, and other bodies (of another program or a newer version)
+    /// stay as they are. `dropped` are other versions the user discards (data concept 6.3);
+    /// the store adds the versions this change replaces.
     ///
     /// # Errors
     ///
@@ -792,16 +794,27 @@ impl LibraryMarkups {
         text: Option<&str>,
         dropped: &[Hlc],
     ) -> Result<Written, MarkupError> {
-        let (_, doc) = self.annotation(id)?;
-        let body = match text.filter(|text| !text.trim().is_empty()) {
-            Some(text) => Value::Array(vec![Value::Object(to_map(&Body {
+        let (annotation, doc) = self.annotation(id)?;
+        let mut bodies = annotation.body.unwrap_or_default();
+        let at = bodies.iter().position(|body| body.value.is_some());
+        match (text.filter(|text| !text.trim().is_empty()), at) {
+            (Some(text), Some(at)) => bodies[at].value = Some(text.to_owned()),
+            (Some(text), None) => bodies.push(Body {
                 kind: Some("TextualBody".into()),
                 format: Some("text/markdown".into()),
                 purpose: Some("commenting".into()),
                 value: Some(text.to_owned()),
                 extra: Map::new(),
-            })?)]),
-            None => Value::Null,
+            }),
+            (None, Some(at)) => {
+                bodies.remove(at);
+            }
+            (None, None) => {}
+        }
+        let body = if bodies.is_empty() {
+            Value::Null
+        } else {
+            serde_json::to_value(&bodies).map_err(|err| MarkupError::Invalid(err.to_string()))?
         };
         let mut data = Map::new();
         data.insert("body".into(), body);
@@ -853,9 +866,30 @@ impl LibraryMarkups {
     pub fn set_colors(&self, colors: &[ColorMeaning]) -> Result<Written, MarkupError> {
         let id = self.library.ok_or(MarkupError::NoLibraryId)?;
         let before = self.identity.id();
-        if self.store.object(&ObjectType::Library, id)?.is_some() {
+        if let Some(state) = self.store.object(&ObjectType::Library, id)? {
+            // Fields of a newer version in a color stay with that color, also when the
+            // caller does not know them.
+            let stored: Vec<ColorMeaning> = state
+                .fields()
+                .and_then(|mut fields| fields.shift_remove(COLORS))
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            let colors = colors
+                .iter()
+                .map(|color| {
+                    let mut color = color.clone();
+                    if color.extra.is_empty()
+                        && let Some(known) = stored
+                            .iter()
+                            .find(|known| known.color.eq_ignore_ascii_case(&color.color))
+                    {
+                        color.extra.clone_from(&known.extra);
+                    }
+                    color
+                })
+                .collect();
             let settings = LibrarySettings {
-                colors: Some(colors.to_vec()),
+                colors: Some(colors),
                 extra: Map::new(),
             };
             settings

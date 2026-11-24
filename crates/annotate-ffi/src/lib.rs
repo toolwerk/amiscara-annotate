@@ -1725,6 +1725,13 @@ impl AnnotateAnnotator {
         self.inner.device_file().to_string_lossy().into_owned()
     }
 
+    /// The current id of this device. It changes when a store finds lines in its own log
+    /// it did not write (also while opening or reading); then `device.json` is a new file
+    /// to exclude from backups again.
+    pub fn device_id(&self) -> String {
+        self.inner.device().to_string()
+    }
+
     /// Opens the markups of the library behind `files`, the local state in `cache_dir`
     /// (full path, one folder per library). Without companion data `None` unless `create`;
     /// with `create` the device that creates the companion folder writes `colors`.
