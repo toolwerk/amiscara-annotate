@@ -1498,3 +1498,50 @@ fn line_widths_of_shapes_are_checked() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn an_own_change_that_is_no_step_does_not_stop_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = markups
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Textbox,
+            RECT,
+            "#FF453A",
+            Some("Klausur"),
+            None,
+        )?
+        .markup
+        .id;
+    let moved = ShapeGeometry::Rect {
+        left: 20.0,
+        top: 30.0,
+        right: 92.0,
+        bottom: 78.0,
+    };
+    let step = markups.set_geometry(box_id, &document, moved)?;
+    // Typing lets the box grow: the same field, written by this device, as no step.
+    let grown = ShapeGeometry::Rect {
+        left: 20.0,
+        top: 30.0,
+        right: 92.0,
+        bottom: 98.0,
+    };
+    assert_eq!(
+        markups
+            .set_text(box_id, &document, "Klausur\nKapitel 3", Some(grown))?
+            .undo,
+        None
+    );
+    undo(&markups, step.undo)?;
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown[0].geometry, Some(RECT));
+    assert_eq!(shown[0].note.as_deref(), Some("Klausur\nKapitel 3"));
+    Ok(())
+}

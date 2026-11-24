@@ -399,6 +399,17 @@ impl ObjectState {
         )
     }
 
+    /// Time of the line that set or removed the field `key` last; `None` for a field no
+    /// line named (also the set and `alias`) and after `purge`. Tells which device changed
+    /// a field last.
+    #[must_use]
+    pub fn field_time(&self, key: &str) -> Option<Hlc> {
+        if self.purged.is_some() {
+            return None;
+        }
+        self.fields.get(key).map(|register| register.hlc)
+    }
+
     /// Tags of an annotation or known versions of a document, ordered by the time each
     /// was first added.
     #[must_use]

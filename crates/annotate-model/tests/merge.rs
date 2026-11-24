@@ -205,6 +205,27 @@ fn patch_wins_per_field_and_null_removes() {
 }
 
 #[test]
+fn field_time_names_the_line_that_set_a_field_last() {
+    let state = merged(&[
+        put(at(10, 1), annotation("#FFD60A", &[], None)),
+        patch(at(20, 2), json!({ "aa:style": style("#34C759") })),
+        patch(
+            at(15, 3),
+            json!({ "aa:style": style("#FF453A"), "body": null }),
+        ),
+    ]);
+    assert_eq!(state.field_time("aa:style"), Some(at(20, 2)));
+    // A removed field still has its time; a field no line named has none.
+    assert_eq!(state.field_time("body"), Some(at(15, 3)));
+    assert_eq!(state.field_time("aa:geometry"), None);
+    let mut purged = state.clone();
+    purged
+        .apply(&op(Op::Purge, at(30, 1)))
+        .expect("purge applies");
+    assert_eq!(purged.field_time("aa:style"), None);
+}
+
+#[test]
 fn style_is_one_field() {
     // Color on one device, opacity on the other: one change wins as a whole.
     let state = merged(&[

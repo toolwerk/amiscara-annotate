@@ -6,7 +6,9 @@
 //!
 //! The history itself is the shell's: the core only computes the step and its counterpart.
 //! A step whose field another device has changed since is not applied
-//! ([`Applied::Outdated`]): overwriting it would undo the work of that device.
+//! ([`Applied::Outdated`]): overwriting it would undo the work of that device. A change of
+//! this device that is no step of its own (the text box growing with its text, another
+//! window) does not stop it.
 
 use annotate_model::{ObjectId, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
@@ -21,7 +23,8 @@ enum Action {
     /// Takes the annotation back from the trash: undoes deleting it.
     Restore,
     /// Sets `fields` again, provided every field still holds its value from `expect`
-    /// (`Null` for a missing field). `modified` is never part of either.
+    /// (`Null` for a missing field) or was changed last by this device. `modified` is
+    /// never part of either.
     Patch {
         fields: Map<String, Value>,
         expect: Map<String, Value>,
@@ -144,9 +147,9 @@ fn field(fields: &Map<String, Value>, key: &str) -> Value {
 impl LibraryMarkups {
     /// Applies `step`: first checks every revert against the current state, then writes
     /// them in order, a `patch` with the time of now as `modified`. If one revert no longer
-    /// fits (the annotation is not where the step expects it, a field of a `patch` holds
-    /// another value than after the change, or a deleted annotation is purged), nothing is
-    /// written and the result is [`Applied::Outdated`].
+    /// fits (the annotation is not where the step expects it, another device set a field of
+    /// a `patch` to another value than after the change, or a deleted annotation is
+    /// purged), nothing is written and the result is [`Applied::Outdated`].
     ///
     /// # Errors
     ///
@@ -190,9 +193,11 @@ impl LibraryMarkups {
             (Action::Restore, ObjectStatus::Deleted { .. }) => true,
             (Action::Patch { expect, .. }, ObjectStatus::Live) => {
                 let current = state.fields().unwrap_or_default();
-                expect
-                    .iter()
-                    .all(|(key, value)| field(&current, key) == *value)
+                let own = self.identity.id();
+                expect.iter().all(|(key, value)| {
+                    field(&current, key) == *value
+                        || state.field_time(key).is_some_and(|time| time.device == own)
+                })
             }
             _ => false,
         })
