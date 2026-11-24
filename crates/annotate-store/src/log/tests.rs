@@ -167,13 +167,49 @@ fn a_half_evicted_or_other_entry_is_written_again() {
         setup.open();
         assert_eq!(setup.files.content(&path), entry_text(NOV, None), "{name}");
     }
-    // An evicted entry is not fetched, it is written over.
+    // An evicted entry without a known predecessor is fetched first: it may name one.
     setup.files.set_state(&path, FileState::NotDownloaded);
     let before = replaces(&setup);
-    setup.open();
-    assert_eq!(replaces(&setup), before + 1);
+    let store = setup.open();
+    assert_eq!(replaces(&setup), before);
+    assert_eq!(
+        setup.files.with(|fake| fake.downloads.clone()),
+        [path.clone()]
+    );
+    setup.files.set_state(&path, FileState::Local);
+    store.touch().expect("touch");
     assert_eq!(setup.files.content(&path), entry_text(NOV, None));
-    assert!(setup.files.with(|fake| fake.downloads.is_empty()));
+}
+
+#[test]
+fn an_evicted_entry_keeps_its_predecessor_over_a_restart() {
+    let setup = Setup::new("entry-evicted-replaces");
+    let old = setup.device();
+    let lines = [line_text(1, NOV, 0, old), line_text(3, NOV, 1, old)];
+    let content: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    setup.files.put(&setup.log("2026-11"), content.as_bytes());
+    drop(setup.open());
+    let entry = device_entry_path(setup.device());
+    assert_eq!(setup.files.content(&entry), entry_text(NOV, Some(old)));
+    // The service evicts the entry; the next start a day later must not lose `replaces`.
+    setup.files.set_state(&entry, FileState::NotDownloaded);
+    setup.clock.set(NOV + DAY);
+    let store = setup.open();
+    assert_eq!(store.touch(), Err(StoreError::NotDownloaded(entry.clone())));
+    setup.files.set_state(&entry, FileState::Local);
+    store.touch().expect("touch");
+    assert_eq!(
+        setup.files.content(&entry),
+        entry_text(NOV + DAY, Some(old))
+    );
+    // With the predecessor in memory, an evicted entry is written over at once.
+    setup.files.set_state(&entry, FileState::NotDownloaded);
+    setup.clock.set(NOV + 2 * DAY);
+    store.touch().expect("touch");
+    assert_eq!(
+        setup.files.content(&entry),
+        entry_text(NOV + 2 * DAY, Some(old))
+    );
 }
 
 #[test]

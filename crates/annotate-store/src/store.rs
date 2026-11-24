@@ -154,7 +154,12 @@ impl LibraryStore {
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
-        let entry_error = self.log.touch().err();
+        // An evicted entry waits for its download, which is no error.
+        let entry_error = self
+            .log
+            .touch()
+            .err()
+            .filter(|err| !matches!(err, StoreError::NotDownloaded(_)));
         // Before reading, the local state may still know numbers of the own log that a
         // sync service took back; after a new id the pass reads with that id as its own.
         self.verify_own()?;

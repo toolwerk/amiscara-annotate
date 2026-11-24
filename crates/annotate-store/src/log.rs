@@ -330,10 +330,14 @@ pub(crate) fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
 }
 
 /// Brings `devices/<device>.json` up to date (data concept, sections 3 and 6.6): reads it
-/// and replaces it whole if it is missing, cannot be read or parsed, is evicted, names
-/// another platform, format or predecessor, or another day than today in UTC. Writes
-/// nothing if it is up to date. `replaces` is the id the device wrote under before; without
-/// one, the one in the file stays. Returns the predecessor the entry names now.
+/// and replaces it whole if it is missing, cannot be read or parsed, names another
+/// platform, format or predecessor, or another day than today in UTC. Writes nothing if it
+/// is up to date. `replaces` is the id the device wrote under before; without one, the one
+/// in the file stays. Returns the predecessor the entry names now.
+///
+/// An evicted entry is written over only with a known predecessor. Without one it may
+/// still name one, which the store forgets on a restart: its download is asked for, and
+/// [`StoreError::NotDownloaded`] says to try again once it is there.
 fn ensure_entry(
     files: &dyn LibraryFiles,
     device: DeviceId,
@@ -341,11 +345,13 @@ fn ensure_entry(
     now: u64,
 ) -> Result<Option<DeviceId>, StoreError> {
     let path = device_entry_path(device);
-    // Any failure to read means the entry is written fresh: only this device writes it.
-    let found = files
-        .read_from(&path, 0)
-        .ok()
-        .and_then(|bytes| DeviceEntry::parse(&bytes));
+    let found = match files.read_from(&path, 0) {
+        Ok(bytes) => DeviceEntry::parse(&bytes),
+        Err(FileError::NotDownloaded) if replaces.is_none() => return Err(evicted(files, &path)),
+        // Missing, evicted with a known predecessor, or not readable: written fresh, only
+        // this device writes it.
+        Err(_) => None,
+    };
     let replaces = replaces.or_else(|| found.as_ref().and_then(|entry| entry.replaces));
     let wanted = DeviceEntry {
         platform: std::env::consts::OS.to_owned(),
