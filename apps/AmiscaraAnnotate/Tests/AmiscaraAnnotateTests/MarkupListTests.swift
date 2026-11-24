@@ -125,6 +125,17 @@ final class MarkupListTests: XCTestCase {
         await undo.settle()
         XCTAssertEqual(libraries.store.currentBookmarks.map(\.id), [id])
 
+        // Ein zweites auf derselben Seite (von einem anderen Gerät, früher angelegt) steht vorn,
+        // auch nachdem das eigene umbenannt wurde: ⌘D trifft immer dasselbe.
+        libraries.store.add(
+            BookmarkItem(
+                id: "fremd", page: 2, name: "Älter", time: Date(), author: nil, own: false,
+                created: Date(timeIntervalSince1970: 0)))
+        model.reload()
+        await eventually(model.bookmarks.count == 2)
+        XCTAssertEqual(model.bookmarks.map(\.id), ["fremd", id])
+        XCTAssertEqual(model.bookmark(onPage: 2)?.id, "fremd")
+
         // Ein anderes Dokument hat keins.
         model.setDocument(nil, url: nil)
         XCTAssertTrue(model.bookmarks.isEmpty)

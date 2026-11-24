@@ -1421,7 +1421,7 @@ final class CoreMarkupStore: MarkupStore {
         BookmarkItem(
             id: bookmark.id, page: Int(bookmark.page), name: bookmark.name,
             time: try? Date(bookmark.time, strategy: .iso8601), author: bookmark.author, own: bookmark.own,
-            tags: bookmark.tags)
+            tags: bookmark.tags, created: try? Date(bookmark.created, strategy: .iso8601))
     }
 
     // MARK: Liste, Tags und Lesezeichen

@@ -940,7 +940,8 @@ final class MarkupModel {
             register(created.undo, String(localized: "Lesezeichen setzen"), store: target.store)
             guard generation == self.generation else { return nil }
             bookmarks.append(created.item)
-            bookmarks.sort { ($0.page, $0.time ?? .distantPast) < ($1.page, $1.time ?? .distantPast) }
+            // Wie der Kern: nach Seite, dann nach dem Anlegen.
+            bookmarks.sort { ($0.page, $0.created ?? .distantPast) < ($1.page, $1.created ?? .distantPast) }
             return created.item
         } catch {
             guard generation == self.generation else { return nil }

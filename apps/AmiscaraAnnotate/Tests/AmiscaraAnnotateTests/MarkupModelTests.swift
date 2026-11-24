@@ -384,7 +384,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func add(_ bookmark: BookmarkItem) { lock.withLock { marks.append(bookmark) } }
 
     func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem] {
-        lock.withLock { marks.sorted { $0.page < $1.page } }
+        lock.withLock { marks.sorted { ($0.page, $0.created ?? .distantPast) < ($1.page, $1.created ?? .distantPast) } }
     }
 
     func createBookmark(in ref: any MarkupDocumentRef, page: Int, name: String) async throws(MarkupFailure)
@@ -393,7 +393,9 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         try record("bookmark \(page) \(name)")
         let item = lock.withLock { () -> BookmarkItem in
             next += 1
-            let item = BookmarkItem(id: "b\(next)", page: page, name: name, time: Date(), author: nil, own: true)
+            let now = Date()
+            let item = BookmarkItem(
+                id: "b\(next)", page: page, name: name, time: now, author: nil, own: true, created: now)
             marks.append(item)
             return item
         }

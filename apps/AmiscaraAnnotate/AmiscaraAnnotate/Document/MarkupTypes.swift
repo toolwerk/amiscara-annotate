@@ -364,6 +364,9 @@ struct BookmarkItem: Equatable, Identifiable, Sendable {
     let author: String?
     let own: Bool
     var tags: [String] = []
+    /// Zeit des Anlegens: ordnet mehrere Lesezeichen einer Seite wie der Kern, auch nach
+    /// einem Umbenennen.
+    var created: Date? = nil
 
     /// Der Name, wie die App ihn zeigt: ohne Namen „Seite N“.
     var title: String {
