@@ -34,6 +34,10 @@ pub use markups::{
     TEXTBOX_FONT_SIZE, Written, parse_version, stores_tilt,
 };
 pub use markups::{Applied, UndoStep};
+pub use markups::{
+    AuthorKey, Bookmark, CreatedBookmark, Facet, Facets, KindGroup, ListFilter, ListItem,
+    ListResult, filter_list, normalize_tag,
+};
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,

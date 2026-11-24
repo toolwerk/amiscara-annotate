@@ -2029,6 +2029,8 @@ pub struct Markup {
     pub ink: Option<Vec<MarkupInkStroke>>,
     /// Kind of pencil of an ink annotation.
     pub ink_tool: Option<MarkupInkTool>,
+    /// Tags, ordered by the time each was first added.
+    pub tags: Vec<String>,
 }
 
 impl From<annotate_core::Markup> for Markup {
@@ -2062,8 +2064,288 @@ impl From<annotate_core::Markup> for Markup {
                 .ink
                 .map(|strokes| strokes.into_iter().map(Into::into).collect()),
             ink_tool: markup.tool.map(Into::into),
+            tags: markup.tags,
         }
     }
+}
+
+/// A bookmark of a whole page, mirrors `annotate_core::Bookmark`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentBookmark {
+    /// Id of the annotation as `urn:uuid:`.
+    pub id: String,
+    /// Page index from 0.
+    pub page: u32,
+    /// The name; empty if the annotation has none (the shell shows the page then).
+    pub name: String,
+    /// Time of creation, `yyyy-mm-ddThh:mm:ssZ`.
+    pub created: String,
+    /// Time of the last change, else of creation.
+    pub time: String,
+    pub author: Option<String>,
+    /// Whether this device created it.
+    pub own: bool,
+    pub tags: Vec<String>,
+}
+
+impl From<annotate_core::Bookmark> for DocumentBookmark {
+    fn from(bookmark: annotate_core::Bookmark) -> Self {
+        Self {
+            id: bookmark.id.to_string(),
+            page: bookmark.page,
+            name: bookmark.name,
+            created: bookmark.created,
+            time: bookmark.time,
+            author: bookmark.author,
+            own: bookmark.own,
+            tags: bookmark.tags,
+        }
+    }
+}
+
+/// A bookmark just set, mirrors `annotate_core::CreatedBookmark`.
+#[derive(Clone, uniffi::Record)]
+pub struct CreatedBookmark {
+    pub bookmark: DocumentBookmark,
+    /// The device id changed while writing: exclude `device.json` from backups again.
+    pub device_changed: bool,
+    /// What removes it again.
+    pub undo: Option<Arc<AnnotateUndoStep>>,
+}
+
+impl From<annotate_core::CreatedBookmark> for CreatedBookmark {
+    fn from(created: annotate_core::CreatedBookmark) -> Self {
+        Self {
+            bookmark: created.bookmark.into(),
+            device_changed: created.written.device_changed,
+            undo: undo_step(created.written.undo),
+        }
+    }
+}
+
+/// Kind of an annotation as the list groups it, mirrors `annotate_core::KindGroup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum MarkupListKind {
+    Highlight,
+    Underline,
+    Strikeout,
+    Squiggly,
+    Note,
+    Textbox,
+    /// Rectangle, ellipse, line, arrow, polygon and cloud.
+    Shape,
+    Ink,
+    Bookmark,
+    /// Stamps, images, links and kinds of a newer version.
+    Other,
+}
+
+impl From<annotate_core::KindGroup> for MarkupListKind {
+    fn from(group: annotate_core::KindGroup) -> Self {
+        use annotate_core::KindGroup as G;
+        match group {
+            G::Highlight => Self::Highlight,
+            G::Underline => Self::Underline,
+            G::Strikeout => Self::Strikeout,
+            G::Squiggly => Self::Squiggly,
+            G::Note => Self::Note,
+            G::Textbox => Self::Textbox,
+            G::Shape => Self::Shape,
+            G::Ink => Self::Ink,
+            G::Bookmark => Self::Bookmark,
+            G::Other => Self::Other,
+        }
+    }
+}
+
+impl From<MarkupListKind> for annotate_core::KindGroup {
+    fn from(kind: MarkupListKind) -> Self {
+        match kind {
+            MarkupListKind::Highlight => Self::Highlight,
+            MarkupListKind::Underline => Self::Underline,
+            MarkupListKind::Strikeout => Self::Strikeout,
+            MarkupListKind::Squiggly => Self::Squiggly,
+            MarkupListKind::Note => Self::Note,
+            MarkupListKind::Textbox => Self::Textbox,
+            MarkupListKind::Shape => Self::Shape,
+            MarkupListKind::Ink => Self::Ink,
+            MarkupListKind::Bookmark => Self::Bookmark,
+            MarkupListKind::Other => Self::Other,
+        }
+    }
+}
+
+/// The group of a markup of `kind` in the list.
+#[uniffi::export]
+pub fn markup_list_kind(kind: MarkupKind) -> MarkupListKind {
+    annotate_core::KindGroup::of(&kind.into()).into()
+}
+
+/// Author of an annotation as the list names it, mirrors `annotate_core::AuthorKey`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum MarkupListAuthor {
+    /// Created on this device.
+    Own,
+    /// Created on another device with this author name.
+    Named { name: String },
+    /// Created on another device without an author name.
+    Unnamed,
+}
+
+impl From<annotate_core::AuthorKey> for MarkupListAuthor {
+    fn from(author: annotate_core::AuthorKey) -> Self {
+        use annotate_core::AuthorKey as A;
+        match author {
+            A::Own => Self::Own,
+            A::Named(name) => Self::Named { name },
+            A::Unnamed => Self::Unnamed,
+        }
+    }
+}
+
+impl From<MarkupListAuthor> for annotate_core::AuthorKey {
+    fn from(author: MarkupListAuthor) -> Self {
+        match author {
+            MarkupListAuthor::Own => Self::Own,
+            MarkupListAuthor::Named { name } => Self::Named(name),
+            MarkupListAuthor::Unnamed => Self::Unnamed,
+        }
+    }
+}
+
+/// The author of an annotation: own if this device created it, else its name.
+#[uniffi::export]
+pub fn markup_list_author(own: bool, name: Option<String>) -> MarkupListAuthor {
+    annotate_core::AuthorKey::of(own, name.as_deref()).into()
+}
+
+/// One annotation in the list, mirrors `annotate_core::ListItem`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupListItem {
+    /// Id of the annotation as `urn:uuid:`.
+    pub id: String,
+    pub kind: MarkupListKind,
+    /// `#RRGGBB`; `None` for a bookmark.
+    pub color: Option<String>,
+    pub tags: Vec<String>,
+    pub author: MarkupListAuthor,
+}
+
+/// The chosen values of every filter, mirrors `annotate_core::ListFilter`; an empty list
+/// does not narrow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupListFilter {
+    pub kinds: Vec<MarkupListKind>,
+    /// `#RRGGBB` in any case.
+    pub colors: Vec<String>,
+    pub tags: Vec<String>,
+    pub authors: Vec<MarkupListAuthor>,
+}
+
+/// A kind and the number of annotations of it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupKindCount {
+    pub kind: MarkupListKind,
+    pub count: u32,
+}
+
+/// A color or tag and the number of annotations with it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupValueCount {
+    pub value: String,
+    pub count: u32,
+}
+
+/// An author and the number of annotations by it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupAuthorCount {
+    pub author: MarkupListAuthor,
+    pub count: u32,
+}
+
+/// What `filter_markup_list` found, mirrors `annotate_core::ListResult`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MarkupListResult {
+    /// Ids of the visible annotations, in the order handed in.
+    pub visible: Vec<String>,
+    /// The values of every filter that occur, counted over all annotations.
+    pub kinds: Vec<MarkupKindCount>,
+    /// Colors in upper case, those of the palette first in its order.
+    pub colors: Vec<MarkupValueCount>,
+    pub tags: Vec<MarkupValueCount>,
+    pub authors: Vec<MarkupAuthorCount>,
+}
+
+/// Filters `items` by `filter` (values of one filter with „or“, filters with „and“) and
+/// counts the values of every filter over all; `palette` orders the colors.
+///
+/// # Errors
+///
+/// [`MarkupError::Invalid`] if an id is no `urn:uuid:`.
+#[uniffi::export]
+pub fn filter_markup_list(
+    items: Vec<MarkupListItem>,
+    filter: MarkupListFilter,
+    palette: Vec<String>,
+) -> Result<MarkupListResult, MarkupError> {
+    let items = items
+        .into_iter()
+        .map(|item| {
+            Ok(annotate_core::ListItem {
+                id: markup_id(&item.id)?,
+                group: item.kind.into(),
+                color: item.color,
+                tags: item.tags,
+                author: item.author.into(),
+            })
+        })
+        .collect::<Result<Vec<_>, MarkupError>>()?;
+    let filter = annotate_core::ListFilter {
+        groups: filter.kinds.into_iter().map(Into::into).collect(),
+        colors: filter.colors,
+        tags: filter.tags,
+        authors: filter.authors.into_iter().map(Into::into).collect(),
+    };
+    let result = annotate_core::filter_list(&items, &filter, &palette);
+    let values = |facets: Vec<annotate_core::Facet<String>>| {
+        facets
+            .into_iter()
+            .map(|facet| MarkupValueCount {
+                value: facet.value,
+                count: facet.count,
+            })
+            .collect()
+    };
+    Ok(MarkupListResult {
+        visible: result.visible.iter().map(ToString::to_string).collect(),
+        kinds: result
+            .facets
+            .groups
+            .into_iter()
+            .map(|facet| MarkupKindCount {
+                kind: facet.value.into(),
+                count: facet.count,
+            })
+            .collect(),
+        colors: values(result.facets.colors),
+        tags: values(result.facets.tags),
+        authors: result
+            .facets
+            .authors
+            .into_iter()
+            .map(|facet| MarkupAuthorCount {
+                author: facet.value.into(),
+                count: facet.count,
+            })
+            .collect(),
+    })
+}
+
+/// `input` as a tag: without white space at the edges and leading `#`, in the spelling of
+/// a tag in `known` that differs only in case; `None` if nothing is left.
+#[uniffi::export]
+pub fn normalize_tag(input: String, known: Vec<String>) -> Option<String> {
+    annotate_core::normalize_tag(&input, &known)
 }
 
 /// What takes one change back, wraps `annotate_core::UndoStep`; the shell keeps it in its
@@ -2445,6 +2727,49 @@ impl AnnotateLibraryMarkups {
     /// Moves the markup `id` to the trash.
     pub fn delete(&self, id: String) -> Result<MarkupWritten, MarkupError> {
         Ok(self.inner.delete(markup_id(&id)?)?.into())
+    }
+
+    /// Gives the markup or bookmark `id` the tag `tag`, written as `normalize_tag` leaves
+    /// it; no step if it has the tag already.
+    pub fn add_tag(&self, id: String, tag: String) -> Result<MarkupWritten, MarkupError> {
+        Ok(self.inner.add_tag(markup_id(&id)?, &tag)?.into())
+    }
+
+    /// Takes the tag `tag` from the markup or bookmark `id`; no step without it.
+    pub fn remove_tag(&self, id: String, tag: String) -> Result<MarkupWritten, MarkupError> {
+        Ok(self.inner.remove_tag(markup_id(&id)?, &tag)?.into())
+    }
+
+    /// The bookmarks of the file of `handle`, by page; never writes.
+    pub fn bookmarks(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+    ) -> Result<Vec<DocumentBookmark>, MarkupError> {
+        Ok(self
+            .inner
+            .bookmarks(&handle.inner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Sets a bookmark named `name` (not empty) on `page` (from 0) of the file of
+    /// `handle`.
+    pub fn create_bookmark(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        page: u32,
+        name: String,
+    ) -> Result<CreatedBookmark, MarkupError> {
+        Ok(self
+            .inner
+            .create_bookmark(&handle.inner, page, &name)?
+            .into())
+    }
+
+    /// Names the bookmark `id` `name` (not empty); no step for the same name.
+    pub fn rename_bookmark(&self, id: String, name: String) -> Result<MarkupWritten, MarkupError> {
+        Ok(self.inner.rename_bookmark(markup_id(&id)?, &name)?.into())
     }
 
     /// Moves the live markups among `ids` to the trash, as one step (an eraser stroke);
