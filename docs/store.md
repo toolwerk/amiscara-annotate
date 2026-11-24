@@ -251,6 +251,17 @@ Dieselben `LibraryMarkups` schreiben Striche der Freihand (`markups/ink.rs`, `do
 - `move_ink(id, dokument, dx, dy)` schreibt `patch` nur mit `aa:ink` (und `modified`): nur der erste Punkt jedes Strichs steht als Wert da, er wandert um den Weg in 1/100 PDF-Punkt, so gekürzt, dass alle Punkte auf der Seite bleiben; Druck, Zeit, Neigung und Felder einer neueren Version bleiben. `set_ink_tool(id, stiftart)` schreibt `patch` mit `aa:style` samt Deckkraft der Stiftart, `set_style` behält `tool` und die Deckkraft der Stiftart. `set_geometry` und `create_shape` lehnen Freihand ab, `move_ink` und `set_ink_tool` alles andere.
 - `markups` gibt Freihand mit ihren Strichen in Punkten der angezeigten Seite zurück (`Markup::ink`, `tool`, ohne Stiftart im Format ein Stift; ohne gespeicherte Neigung Azimut 0 und Höhe π/2), geordnet nach dem obersten Punkt. Weil `aa:ink` ein eigenes Feld ist, bleiben Verschieben auf einem Gerät und Umfärben auf einem anderen beide erhalten.
 
+## Annotationen aus dem PDF
+
+`import_pdf(handle, dokument)` (`markups/import.rs`) übernimmt die Annotationen, die schon im PDF stehen, nach Datenkonzept 5.4: Es liest die Annotationen aller Seiten (`Document::pdf_annotations`, die Engine je Seite gesperrt), rechnet Schlüssel und Kennung (`ObjectId::of_pdf_annotation`, `fallback_key`), überspringt Bekanntes (`object` in jedem Zustand, `find_by_pdf_nm`, eigene mit `aa-` in einer Datei mit der eingebetteten Kennung der Gruppe) und schreibt jede neue als `put` mit `aa:pdf` `{nm: schlüssel, origin: pdf}`:
+
+- Markierungen an Text bekommen die Zeichen, deren Box mit der Mitte in einem Viereck liegt (vom ersten bis zum letzten), und einen Anker wie bei `create`; ohne Zeichen keine Markierung.
+- Notizen liegen in der Mitte von `/Rect`, Textfelder in `/Rect` (Schrift aus `/DA`, sonst 12 pt, Farbe die Textfarbe aus `/DA`, sonst `/C`), Rechtecke und Ellipsen um die halbe Linienbreite nach innen, damit die Linie in `/Rect` bleibt, Linien auf `/L`; Breite ohne Angabe 1 pt (`PDF_LINE_WIDTH`). Alles bleibt auf der Seite und ist auf 1/100 Punkt gerundet wie beim Anlegen.
+- Freihand, Vielecke (geschlossen) und Linienzüge werden Striche eines Stifts mit Druck 1000 und Zeit 0.
+- Deckkraft aus `/CA`, sonst wie beim Anlegen; Farbe aus der Engine, sonst die Standardfarbe.
+
+Danach blendet es die Originale der neuen und bekannten in der offenen Datei aus (`Document::hide_annotations`). `PdfImport` zählt `added`, `known`, `skipped` und `hidden`. Eine Kopie und eine mehrdeutige Datei lesen nichts; eine unbekannte Datei wird erst angemeldet (`document_for_writing`), wenn etwas übernommen wird. Scheitert das Schreiben, bleibt das Geschriebene stehen und ausgeblendet, der Fehler geht an die App, und das nächste Öffnen holt den Rest nach. Die PDF-Datei wird nie geschrieben; die Tests prüfen das an der Prüfsumme.
+
 ## Tags und Lesezeichen
 
 Tags und Lesezeichen schreiben dieselben `LibraryMarkups` (`markups/tags.rs`, `markups/bookmarks.rs`, `docs/app.md`, Abschnitt „Annotationsliste und Lesezeichen“):
