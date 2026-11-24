@@ -333,7 +333,7 @@ Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 | `rect`, `ellipse` | commenting | Rechteck (`aa:geometry.rect`), `width` | `/Square`, `/Circle` |
 | `polygon`, `cloud` | commenting | Geometrie (folgt) | `/Polygon` (Wolke über `/BE`) |
 | `stamp`, `image` | commenting | Rechteck, Bild in `assets/` | `/Stamp` mit Erscheinungsbild |
-| `bookmark` | bookmarking | Seite | Gliederungseintrag nur auf Wunsch |
+| `bookmark` | bookmarking | Seite (nur der `FragmentSelector`), Name als `TextualBody` in `text/plain` mit `purpose: describing`, `aa:style` nur mit `kind` | Gliederungseintrag nur auf Wunsch |
 | `link` | linking | Annotation zu Annotation (Rücklink) | keins, nur Begleitdaten |
 
 Freihand wird auf dem iPad mit PencilKit gezeichnet, auf dem Mac mit Maus oder

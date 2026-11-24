@@ -251,6 +251,18 @@ Dieselben `LibraryMarkups` schreiben Striche der Freihand (`markups/ink.rs`, `do
 - `move_ink(id, dokument, dx, dy)` schreibt `patch` nur mit `aa:ink` (und `modified`): nur der erste Punkt jedes Strichs steht als Wert da, er wandert um den Weg in 1/100 PDF-Punkt, so gekürzt, dass alle Punkte auf der Seite bleiben; Druck, Zeit, Neigung und Felder einer neueren Version bleiben. `set_ink_tool(id, stiftart)` schreibt `patch` mit `aa:style` samt Deckkraft der Stiftart, `set_style` behält `tool` und die Deckkraft der Stiftart. `set_geometry` und `create_shape` lehnen Freihand ab, `move_ink` und `set_ink_tool` alles andere.
 - `markups` gibt Freihand mit ihren Strichen in Punkten der angezeigten Seite zurück (`Markup::ink`, `tool`, ohne Stiftart im Format ein Stift; ohne gespeicherte Neigung Azimut 0 und Höhe π/2), geordnet nach dem obersten Punkt. Weil `aa:ink` ein eigenes Feld ist, bleiben Verschieben auf einem Gerät und Umfärben auf einem anderen beide erhalten.
 
+## Tags und Lesezeichen
+
+Tags und Lesezeichen schreiben dieselben `LibraryMarkups` (`markups/tags.rs`, `markups/bookmarks.rs`, `docs/app.md`, Abschnitt „Annotationsliste und Lesezeichen“):
+
+- `add_tag(id, tag)` schreibt eine Zeile `add` mit `{"value": tag}` auf die Annotation, nie `aa:tags` als Ganzes, damit zwei Geräte, die gleichzeitig Tags setzen, keinen verlieren (Datenkonzept 6.3). Der Tag muss so geschrieben sein, wie `normalize_tag` ihn lässt (ohne Leerraum am Rand und führendes #), sonst `MarkupError::Invalid`. Hat die Annotation den Tag schon, schreibt es nichts. `modified` bleibt: Ein Tag ändert keinen Inhalt.
+- `remove_tag(id, tag)` schreibt `remove` mit `adds`, den Zeiten aller lebenden Hinzufügungen des Tags, die dieses Gerät gesehen hat (`ObjectState::tag_adds`). Eine Hinzufügung eines anderen Geräts, die noch nicht eingelesen ist, bleibt; ohne Hinzufügung schreibt es nichts.
+- `normalize_tag(eingabe, bekannte)`: Leerraum am Rand und führende # fallen weg, ein bekannter Tag, der nur in Groß- und Kleinschreibung abweicht, gibt seine Schreibung vor; leer ist kein Tag.
+- `create_bookmark(handle, seite, name)` schreibt ein `put`: Motivation `bookmarking`, nur der Seiten-Selektor, `aa:style` nur mit `kind` `bookmark`, der Name als `TextualBody` in `text/plain` mit `purpose: describing` (Datenkonzept 5.3), `aa:pdf.nm`. Ein leerer Name und eine Seite, die die Datei nicht hat, gehen nicht; eine Datei, die noch kein Dokument ist, wird eins.
+- `rename_bookmark(id, name)` schreibt `patch` von `body` (der Name ersetzt den ersten Text, andere Bodies bleiben), mit Rückgängig; der gleiche Name schreibt nichts. Löschen geht über `delete`.
+- `bookmarks(handle)` liest die Lesezeichen der Datei nach Seite und Zeit des Anlegens, ohne die auf Seiten, die die Datei nicht hat. `markups` liefert Lesezeichen nicht: Sie haben auf der Seite nichts zu zeichnen. `Markup::tags` und `Bookmark::tags` tragen die Tags in der Reihenfolge, in der sie zuerst gesetzt wurden.
+- `filter_list(einträge, filter, palette)` filtert die Liste ohne Store (Abschnitt „Annotationsliste und Lesezeichen“ in `docs/app.md`); in `annotate-ffi` als `filter_markup_list`.
+
 ## Rückgängig
 
 Jede Änderung, die die App als eigenen Schritt zurücknimmt, gibt in `Written::undo` einen `UndoStep` zurück (`markups/undo.rs`, `docs/app.md`, Abschnitt „Werkzeugleiste, Palette und Rückgängig“). Den Verlauf führt die Hülle; der Kern rechnet nur Schritt und Gegenschritt. Ein Schritt ist eine Liste von Reverts je Annotation:
@@ -259,10 +271,14 @@ Jede Änderung, die die App als eigenen Schritt zurücknimmt, gibt in `Written::
 |---|---|---|
 | `create`, `create_shape`, `create_ink` | `del` | lebt |
 | `delete`, `delete_many` | `restore` | im Papierkorb, nicht endgültig gelöscht |
-| `set_style`, `set_ink_tool`, `set_geometry`, `move_ink`, `set_width` | `patch` mit den Feldern von vorher (fehlende als `null`), ohne `modified` | lebt, jedes Feld des Schritts hat noch den Wert nach der Änderung |
+| `set_style`, `set_ink_tool`, `set_geometry`, `move_ink`, `set_width`, `rename_bookmark` | `patch` mit den Feldern von vorher (fehlende als `null`), ohne `modified` | lebt, jedes Feld des Schritts hat noch den Wert nach der Änderung |
+| `create_bookmark` | `del` | lebt |
+| `add_tag` | `remove` des Tags mit der Zeit der gerade geschriebenen `add`-Zeile in `adds` | lebt, und diese Hinzufügung ist noch nicht entfernt |
+| `remove_tag` | `add` des Tags | lebt |
 
 - Die Werte von vorher kommen aus derselben Lesung wie die Annotation (`ObjectState::fields`), die Werte danach aus dem Stand nach dem Schreiben. `set_note`, `set_text`, `set_colors` und `adopt_copy` geben keinen Schritt: Der Text einer Notiz oder eines Textfelds ist kein eigener Schritt, und `body` mit seinen Fassungen (`base`, Datenkonzept 6.3) bleibt so außen vor.
 - `apply(schritt)` prüft erst jeden Revert gegen den Stand. Passt einer nicht (ein Feld des Schritts hat einen anderen Wert, die Annotation ist gelöscht oder endgültig gelöscht), schreibt es nichts und meldet `Applied::Outdated`; `here` sagt, ob nur Felder im Weg stehen, die dieses Gerät zuletzt schrieb (`ObjectState::field_time`), damit die Hülle die Meldung richtig fasst. Die Prüfung bleibt auch dann streng: Ein eigenes Widerrufen kann den Wert eines anderen Geräts zurückschreiben, wer ein Feld zuletzt schrieb, sagt also nicht, wessen Arbeit darin steht. Sonst schreibt es der Reihe nach, einen `patch` mit `modified` von jetzt, und gibt in `Applied::Done` den Gegenschritt (Felder und Erwartung getauscht, `del` und `restore` getauscht, in umgekehrter Reihenfolge). Ein Fehler mittendrin kommt zurück, Geschriebenes bleibt. Ein anderes Feld, das ein anderes Gerät geändert hat, stört nicht.
+- Den Gegenschritt baut `apply` erst nach dem Schreiben, für jede Art gleich: Widerrufen eines Hinzufügens nennt die Zeit genau der Zeile, die das Hinzufügen schrieb, und erst nach dem Schreiben eines `add` steht diese Zeit fest. Ein Tag hat kein Feld zum Vergleichen; ein `remove` passt, solange eine der genannten Hinzufügungen noch lebt (`ObjectState::tag_adds`), sonst ist der Schritt veraltet (`here` ist dann immer `false`).
 - `delete_many(ids)` legt die lebenden unter `ids` in den Papierkorb, jede einmal, als einen Schritt mit einem `restore` je Annotation (ein Zug des Radierers); ohne lebende schreibt es nichts und gibt keinen Schritt.
 - Das Format der Logzeile wächst dafür nicht: Ein Schritt ist eine gewöhnliche Änderung des Geräts, das widerruft, und kommt so auf alle Geräte. `annotate-ffi` reicht den Schritt als undurchsichtiges `AnnotateUndoStep` durch (`MarkupWritten`, `CreatedMarkup.undo`, `apply_undo` mit `UndoApplied`).
 
