@@ -352,6 +352,8 @@ final class CanvasScrollView: NSScrollView {
     /// Maus oder Trackpad setzt mit der Freihand auf: ein Strich beginnt, die Kacheln
     /// pausieren bis zum Loslassen. Maus und Trackpad haben keinen Druck: volle Breite.
     private func inkBegan(at point: CGPoint, time: TimeInterval) {
+        // Ein zweites Aufsetzen ohne Loslassen (etwa nach einem Dialog) beginnt neu.
+        cancelInk()
         guard let style = inkStyle, let hit = controller.layout?.page(at: point) else { return }
         inkSerial += 1
         ink = (hit.page, style, [InkPoint(location: hit.point, pressure: 1, time: 0)], time)
@@ -451,6 +453,8 @@ final class CanvasScrollView: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Ohne Fenster endet ein laufender Strich, sonst bliebe die Warteschlange pausiert.
+        if window == nil { cancelInk() }
         // Ohne Fokus kommen die Tasten zum Blättern nicht an.
         if isActive { window?.makeFirstResponder(self) }
         refresh()
@@ -1247,6 +1251,8 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        // Ohne Fenster gehen die Zeichenflächen, sonst bliebe die Warteschlange pausiert.
+        if window == nil { inkCapture.removeAll() }
         // Ohne Fokus kommen die Tasten zum Blättern nicht an.
         if isActive, window != nil { becomeFirstResponder() }
     }

@@ -90,7 +90,9 @@ final class InkCapture: NSObject, PKCanvasViewDelegate {
         canvas.removeFromSuperview()
     }
 
-    private func removeAll() {
+    /// Nimmt alle Flächen weg; ein laufender Strich endet. Die nächste Aktualisierung legt sie
+    /// mit Werkzeug neu an.
+    func removeAll() {
         for page in Array(canvases.keys) { remove(page) }
     }
 

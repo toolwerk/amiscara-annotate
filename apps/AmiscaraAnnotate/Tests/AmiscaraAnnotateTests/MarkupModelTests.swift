@@ -1174,4 +1174,28 @@ final class MarkupModelTests: XCTestCase {
                 "delete x1",
             ])
     }
+
+    /// Was einen Strich schon vor dem Schreiben meint (Menü, Auswahl), meint danach seine
+    /// Kennung aus dem Kern; Löschen in der Zeit wartet auf das Schreiben.
+    func testDraftActionsFollowTheWrittenStroke() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .ink(.pen)
+        libraries.store.holdInk()
+        model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: 100)))
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let draft = model.selectedShape
+        XCTAssertEqual(draft.map { $0.hasPrefix(MarkupItem.inkDraftPrefix) }, true)
+        await eventually(libraries.store.inkWaitingCount == 1)
+        libraries.store.releaseInk()
+        await eventually(model.selectedShape?.hasPrefix("i") == true)
+        XCTAssertEqual(model.menuMarkup?.id, model.selectedShape)
+        await model.deleteMarkup()
+        XCTAssertTrue(model.markups.isEmpty)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("delete") }, ["delete i1"])
+    }
 }

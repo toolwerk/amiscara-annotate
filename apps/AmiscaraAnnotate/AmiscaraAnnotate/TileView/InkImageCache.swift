@@ -18,6 +18,8 @@ final class InkImageCache {
     private struct Entry {
         let content: Content
         let image: InkImage
+        /// Die angefragte Skala; das Bild selbst kann kleiner sein (`InkCodec.maximumPixels`).
+        let scale: CGFloat
         var lastUse: Int
     }
 
@@ -55,23 +57,53 @@ final class InkImageCache {
         if var entry = entries[markup.id], entry.content == content {
             entry.lastUse = uses
             entries[markup.id] = entry
-            if entry.image.scale == scale || pending.contains(markup.id) { return entry.image }
+            if entry.scale == scale || pending.contains(markup.id) { return entry.image }
             render(markup, content: content, scale: scale, now: now)
             return entries[markup.id]?.image ?? entry.image
         }
-        if let match = recent.last(where: { $0.content == content && $0.image.scale == scale }) {
-            store(match.image, content: content, id: markup.id)
+        if let match = recent.last(where: { $0.content == content && $0.scale == scale }) {
+            store(match.image, content: content, id: markup.id, scale: scale)
             return match.image
+        }
+        // Nur verschoben (Ziehen, gerundet vom Kern zurück): dasselbe Bild an der neuen Stelle.
+        if let entry = entries[markup.id], entry.scale == scale, let shift = Self.shift(from: entry.content, to: content) {
+            let image = InkImage(
+                image: entry.image.image, frame: entry.image.frame.offsetBy(dx: shift.width, dy: shift.height),
+                scale: entry.image.scale)
+            store(image, content: content, id: markup.id, scale: scale)
+            return image
         }
         render(markup, content: content, scale: scale, now: now)
         return entries[markup.id].flatMap { $0.content == content ? $0.image : nil }
+    }
+
+    /// Um wie viel `new` gegenüber `old` nur verschoben ist, bis 1/50 Punkt genau; nil, wenn
+    /// sich mehr geändert hat.
+    static func shift(from old: Content, to new: Content) -> CGSize? {
+        guard old.tool == new.tool, old.color == new.color, old.strokes.count == new.strokes.count,
+            let a = old.strokes.first?.points.first, let b = new.strokes.first?.points.first
+        else { return nil }
+        let dx = b.location.x - a.location.x
+        let dy = b.location.y - a.location.y
+        for (before, after) in zip(old.strokes, new.strokes) {
+            guard before.points.count == after.points.count, abs(before.width - after.width) <= 0.02,
+                abs(before.height - after.height) <= 0.02
+            else { return nil }
+            for (p, q) in zip(before.points, after.points) {
+                guard abs(q.location.x - p.location.x - dx) <= 0.02, abs(q.location.y - p.location.y - dy) <= 0.02,
+                    abs(q.pressure - p.pressure) <= 0.002, abs(q.azimuth - p.azimuth) <= 0.002,
+                    abs(q.altitude - p.altitude) <= 0.002
+                else { return nil }
+            }
+        }
+        return CGSize(width: dx, height: dy)
     }
 
     private func render(_ markup: MarkupItem, content: Content, scale: CGFloat, now: Bool) {
         let id = markup.id
         let page = markup.page
         if now {
-            if let image = renderer(content, scale) { store(image, content: content, id: id) }
+            if let image = renderer(content, scale) { store(image, content: content, id: id, scale: scale) }
             return
         }
         guard !pending.contains(id) else { return }
@@ -81,14 +113,14 @@ final class InkImageCache {
             let image = await Task.detached(priority: .userInitiated) { renderer(content, scale) }.value
             self.pending.remove(id)
             guard let image else { return }
-            self.store(image, content: content, id: id)
+            self.store(image, content: content, id: id, scale: scale)
             self.onReady(page)
         }
     }
 
-    private func store(_ image: InkImage, content: Content, id: String) {
+    private func store(_ image: InkImage, content: Content, id: String, scale: CGFloat) {
         uses += 1
-        let entry = Entry(content: content, image: image, lastUse: uses)
+        let entry = Entry(content: content, image: image, scale: scale, lastUse: uses)
         entries[id] = entry
         recent.append(entry)
         if recent.count > 8 { recent.removeFirst() }

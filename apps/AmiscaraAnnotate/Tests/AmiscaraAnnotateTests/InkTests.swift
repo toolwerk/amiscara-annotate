@@ -138,7 +138,32 @@ final class InkCodecTests: XCTestCase {
             width: 3, height: 3)
         let large = try XCTUnwrap(InkCodec.image(of: [wide], tool: .pen, color: "#000000", scale: 8))
         XCTAssertLessThanOrEqual(CGFloat(large.image.width * large.image.height), InkCodec.maximumPixels * 1.01)
+        XCTAssertLessThan(large.scale, 8)
         XCTAssertNil(InkCodec.image(of: [], tool: .pen, color: "#000000", scale: 2))
+    }
+
+    /// Die erste Zeile des Bilds ist die obere Kante der Seite, wie bei den Kacheln: ein
+    /// Strich oben quer und rechts hinunter hat oben mehr Tinte als unten.
+    func testImageRowsStartAtTheTop() throws {
+        let points = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100)].enumerated().map {
+            InkPoint(location: $0.element, pressure: 1, time: Double($0.offset) * 50)
+        }
+        let image = try XCTUnwrap(
+            InkCodec.image(of: [InkStroke(points: points, width: 4, height: 4)], tool: .pen, color: "#000000", scale: 1))
+        let width = image.image.width
+        let height = image.image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image.image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // Im Speicher des Kontexts steht die erste Zeile oben.
+        func ink(row: Int) -> Int { (0..<width).filter { data[(row * width + $0) * 4 + 3] > 0 }.count }
+        let top = (0..<height / 4).map(ink).reduce(0, +)
+        let bottom = (height * 3 / 4..<height).map(ink).reduce(0, +)
+        XCTAssertGreaterThan(top, bottom * 3)
     }
 }
 
@@ -216,15 +241,49 @@ final class InkLayerTests: XCTestCase {
 
         // Anderer Inhalt sofort; andere Skala zeigt bis dahin das alte Bild.
         var moved = item
-        moved.ink = item.ink?.map { $0.moved(by: CGSize(width: 5, height: 0)) }
+        moved.color = "#FF453A"
         let now = cache.image(for: moved, scale: 2, now: true)
-        XCTAssertEqual(now?.frame.minX, 104)
+        XCTAssertEqual(now?.frame.minX, item.inkBounds.map { floor($0.minX) })
         XCTAssertEqual(counter.value, 2)
         XCTAssertEqual(cache.image(for: moved, scale: 4)?.scale, 2)
         await eventually(cache.image(for: moved, scale: 4)?.scale == 4)
 
         cache.trim(keeping: ["x", "y"])
         XCTAssertEqual(cache.cachedIDs, ["x", "y"], "unter der Grenze bleibt alles")
+
+        // Nur verschoben: dasselbe Bild an der neuen Stelle, ohne neues Rendern.
+        let before = counter.value
+        var shifted = moved
+        shifted.ink = moved.ink?.map { $0.moved(by: CGSize(width: 0, height: 40)) }
+        let image = cache.image(for: shifted, scale: 4)
+        XCTAssertEqual(image?.frame.minY, (cache.image(for: moved, scale: 4)?.frame.minY ?? 0) + 40)
+        XCTAssertEqual(counter.value, before)
+    }
+
+    /// Ein Bild, dessen Skala die Grenze der Pixel senkt, gilt trotzdem als fertig: kein
+    /// neues Rendern bei jedem Zeichnen der Seite.
+    func testCappedImageIsNotRenderedAgainAndAgain() async {
+        let counter = Counter()
+        let cache = InkImageCache { content, scale in
+            counter.add()
+            return InkCodec.image(of: content.strokes, tool: content.tool, color: content.color, scale: scale)
+        }
+        var ready = 0
+        cache.onReady = { _ in ready += 1 }
+        var item = ink("big")
+        item.ink = [
+            InkStroke(
+                points: [
+                    InkPoint(location: .zero, pressure: 1, time: 0),
+                    InkPoint(location: CGPoint(x: 600, y: 800), pressure: 1, time: 8),
+                ], width: 3, height: 3)
+        ]
+        _ = cache.image(for: item, scale: 16)
+        await eventually(ready == 1)
+        for _ in 0..<5 { XCTAssertNotNil(cache.image(for: item, scale: 16)) }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertFalse(cache.isRendering)
     }
 
     /// Ein neuer Strich (Entwurf des Modells) steht sofort als Bild in der Ebene, gespeicherte

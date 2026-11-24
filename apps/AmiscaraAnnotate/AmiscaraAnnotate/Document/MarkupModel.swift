@@ -241,6 +241,8 @@ final class MarkupModel {
     /// Strich eine neue Datei als Dokument an.
     @ObservationIgnored private var inkWrites: Task<Void, Never>?
     @ObservationIgnored private var nextInk = 0
+    /// Geschriebene Striche: Kennung des Entwurfs zu der aus dem Kern.
+    @ObservationIgnored private var writtenInk: [String: String] = [:]
 
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
     /// `copyText` legt Text in die Zwischenablage.
@@ -280,6 +282,7 @@ final class MarkupModel {
         selectedShape = nil
         shapeDrag = nil
         createdNotes = [:]
+        writtenInk = [:]
         message = nil
         colors = MarkupColor.defaults
         self.url = url
@@ -634,6 +637,7 @@ final class MarkupModel {
     }
 
     private func delete(_ id: String) async {
+        let id = await written(id)
         guard let store else { return }
         await delete(id, in: store)
     }
@@ -733,6 +737,7 @@ final class MarkupModel {
     }
 
     private func restyle(_ id: String, type: MarkupType?, color: String?) async {
+        let id = await written(id)
         guard let store, let index = markups.firstIndex(where: { $0.id == id }) else { return }
         let item = markups[index]
         let type = type ?? item.type
@@ -1277,12 +1282,22 @@ final class MarkupModel {
                 in: target.ref, document: document, page: draft.page, tool: tool, color: draft.color, strokes: strokes)
             guard generation == self.generation else { return }
             // Der Strich bleibt, wo er ist; nur die Kennung und die Werte des Kerns kommen dazu.
+            writtenInk[draft.id] = item.id
             if let index = markups.firstIndex(where: { $0.id == draft.id }) {
                 markups[index] = item
             } else {
                 insert(item)
             }
+            // Was den Entwurf schon meint (Auswahl, Menü, Ziehen, Notiz), meint jetzt den Strich.
             if selectedShape == draft.id { selectedShape = item.id }
+            if let menu, menu.target == .markup(draft.id) { self.menu = Menu(target: .markup(item.id), location: menu.location) }
+            if note?.markup == draft.id { note?.markup = item.id }
+            if let drag = shapeDrag, case .moveInk(draft.id, let original, let bounds) = drag.kind {
+                shapeDrag = ShapeDrag(
+                    kind: .moveInk(id: item.id, original: original, bounds: bounds), page: drag.page, start: drag.start,
+                    location: drag.location, zoom: drag.zoom, geometry: drag.geometry, current: drag.current,
+                    delta: drag.delta)
+            }
         } catch {
             guard generation == self.generation else { return }
             markups.removeAll { $0.id == draft.id }
@@ -1291,10 +1306,19 @@ final class MarkupModel {
         }
     }
 
+    /// Die Kennung, unter der der Kern einen Strich kennt: ein Entwurf wartet, bis er
+    /// geschrieben ist.
+    private func written(_ id: String) async -> String {
+        guard id.hasPrefix(MarkupItem.inkDraftPrefix) else { return id }
+        await inkWrites?.value
+        return writtenInk[id] ?? id
+    }
+
     /// Stiftart im Menü einer Freihand gewählt.
     func choose(inkTool: InkTool) async {
-        guard let store, let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
-        let id = item.id
+        guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
+        let id = await written(item.id)
+        guard let store else { return }
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setInkTool(id, tool: inkTool)
@@ -1310,6 +1334,7 @@ final class MarkupModel {
 
     /// Schreibt den Weg nach dem Verschieben einer Freihand; scheitert es, gilt die alte Lage.
     private func moveInk(_ id: String, by delta: CGSize, from original: [InkStroke]) async {
+        let id = await written(id)
         guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
         markups[index].ink = original.map { $0.moved(by: delta) }
         localChanges += 1

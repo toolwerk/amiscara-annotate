@@ -28,6 +28,10 @@ use super::{
 };
 use crate::session::Document;
 
+/// Latest time of a point in milliseconds since the start of the stroke: about 140 years,
+/// far below the largest number of the format.
+const MAX_TIME_MS: f64 = 4.0e12;
+
 /// Opacity of a marker; pen and fountain pen are drawn opaque.
 pub const MARKER_OPACITY: f64 = 0.4;
 
@@ -151,7 +155,7 @@ fn encode(stroke: &InkStroke, frame: &PageFrame, tilt: bool) -> StoredStroke {
         .iter()
         .map(|point| {
             let (x, y) = frame.to_pdf(keep(point.x, width), keep(point.y, height));
-            let time = whole(point.time_ms.max(0.0)).max(last_time);
+            let time = whole(point.time_ms.clamp(0.0, MAX_TIME_MS)).max(last_time);
             last_time = time;
             let tilt = tilt.then(|| {
                 let (dx, dy) = direction_to_pdf(frame, point.azimuth.cos(), point.azimuth.sin());

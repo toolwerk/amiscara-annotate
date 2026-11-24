@@ -35,6 +35,10 @@ pub const MAX_INK_AZIMUTH: i64 = 6283;
 /// Largest altitude in 1/1000 rad (π/2 rounded), the pencil upright.
 pub const MAX_INK_ALTITUDE: i64 = 1571;
 
+/// Largest number in `points` and `tilt` in either direction, as every JSON reader reads it
+/// exactly (2^53 - 1).
+const MAX_INK_NUMBER: i64 = (1 << 53) - 1;
+
 /// Numbers per point in [`InkStroke::points`].
 const POINT_NUMBERS: usize = 4;
 
@@ -160,6 +164,13 @@ impl InkStroke {
     ///
     /// As [`InkStroke::validate`].
     pub fn decode(&self) -> Result<Vec<InkSample>, InvalidAnnotation> {
+        let numbers = self.points.iter().chain(self.tilt.iter().flatten());
+        if let Some(number) = numbers
+            .copied()
+            .find(|number| number.unsigned_abs() > MAX_INK_NUMBER.unsigned_abs())
+        {
+            return Err(invalid(format!("aa:ink number {number} beyond 2^53 - 1")));
+        }
         let count = self.points.len() / POINT_NUMBERS;
         if !self.points.len().is_multiple_of(POINT_NUMBERS) || count == 0 || count > MAX_INK_POINTS
         {
@@ -349,6 +360,7 @@ mod tests {
             stroke(vec![0, 0, 0, 0], None, 0.0),
             stroke(vec![0, 0, 0, 0], None, MAX_LINE_WIDTH + 1.0),
             stroke(vec![0; 4 * (MAX_INK_POINTS + 1)], None, 1.0),
+            stroke(vec![0, 0, 0, MAX_INK_NUMBER + 1], None, 1.0),
         ];
         for (index, stroke) in bad.iter().enumerate() {
             assert!(stroke.validate().is_err(), "case {index}");
