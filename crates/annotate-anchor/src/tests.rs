@@ -291,3 +291,70 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn position_at_takes_the_half_of_the_box() {
+    // "ab" on the first line from x 10 to 30, "cd" on the second; each box 10 x 12.
+    let text = page(&["ab", "cd"]);
+    assert_eq!(
+        position_at(&text, 11.0, 15.0, 0.0),
+        Some(0),
+        "left half of a"
+    );
+    assert_eq!(
+        position_at(&text, 19.0, 15.0, 0.0),
+        Some(1),
+        "right half of a"
+    );
+    assert_eq!(
+        position_at(&text, 21.0, 15.0, 0.0),
+        Some(1),
+        "left half of b"
+    );
+    assert_eq!(
+        position_at(&text, 29.0, 15.0, 0.0),
+        Some(2),
+        "right half of b"
+    );
+    // The second line starts after the generated line break (index 2 and 3).
+    assert_eq!(
+        position_at(&text, 11.0, 35.0, 0.0),
+        Some(4),
+        "left half of c"
+    );
+    assert_eq!(
+        position_at(&text, 29.0, 35.0, 0.0),
+        Some(6),
+        "after d, the end"
+    );
+}
+
+#[test]
+fn position_at_looks_near_up_to_the_tolerance() {
+    let text = page(&["ab"]);
+    // 3 points right of b: only with a tolerance of 3.
+    assert_eq!(position_at(&text, 33.0, 15.0, 0.0), None);
+    assert_eq!(position_at(&text, 33.0, 15.0, 3.0), Some(2));
+    // 2 points left of a counts as before it.
+    assert_eq!(position_at(&text, 8.0, 15.0, 3.0), Some(0));
+    // Below the line, the nearer box wins.
+    assert_eq!(position_at(&text, 12.0, 24.0, 3.0), Some(0));
+    assert_eq!(position_at(&text, 12.0, 30.0, 3.0), None);
+    assert_eq!(position_at(&text, f32::NAN, 15.0, 3.0), None);
+    assert_eq!(
+        position_at(&text, 33.0, 15.0, -1.0),
+        None,
+        "negative tolerance is 0"
+    );
+    assert_eq!(position_at(&PageText::default(), 0.0, 0.0, 100.0), None);
+}
+
+#[test]
+fn a_selection_from_two_positions_marks_the_words_between() -> Result<(), AnchorError> {
+    let text = page(&["Die Varianz misst"]);
+    let start = position_at(&text, 52.0, 15.0, 0.0).expect("start in V");
+    let end = position_at(&text, 118.0, 15.0, 0.0).expect("end in z");
+    assert_eq!((start, end), (4, 11));
+    assert_eq!(mark_range(&text, start, end)?.quote.exact, "Varianz");
+    Ok(())
+}

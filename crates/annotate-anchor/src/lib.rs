@@ -219,6 +219,52 @@ pub fn find_quote(text: &PageText, quote: &TextQuoteSelector) -> Option<[u32; 2]
     Some([u32::try_from(start).ok()?, u32::try_from(end).ok()?])
 }
 
+/// The boundary between two characters of `text` at the point `x`, `y` in points of the
+/// displayed page, for a selection: from 0 (before the first character) to the number of
+/// characters (after the last).
+///
+/// A character whose box contains the point decides, the first in the order of the page:
+/// in the left half of the box the boundary before it, in the right half the one after it.
+/// Else the character whose box is nearest decides the same way by the middle of its box,
+/// if it is at most `tolerance` points away; a negative or invalid tolerance counts as 0.
+/// Characters without a box (generated ones) never decide. `None` without such a
+/// character, also for invalid coordinates.
+#[must_use]
+pub fn position_at(text: &PageText, x: f32, y: f32, tolerance: f32) -> Option<u32> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let tolerance = if tolerance.is_finite() && tolerance > 0.0 {
+        tolerance
+    } else {
+        0.0
+    };
+    let boxed = text
+        .chars
+        .iter()
+        .enumerate()
+        .filter_map(|(index, c)| c.bounds.map(|bounds| (index, bounds)));
+    let inside = boxed
+        .clone()
+        .find(|(_, bounds)| distance(bounds, x, y) == 0.0);
+    let (index, bounds) = inside.or_else(|| {
+        boxed
+            .map(|(index, bounds)| (distance(&bounds, x, y), index, bounds))
+            .filter(|(d, _, _)| *d <= tolerance)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, index, bounds)| (index, bounds))
+    })?;
+    let after = x >= f32::midpoint(bounds.left, bounds.right);
+    u32::try_from(index + usize::from(after)).ok()
+}
+
+/// Distance in points from the point `x`, `y` to `rect`, 0 inside it and on its edge.
+fn distance(rect: &annotate_engine::Rect, x: f32, y: f32) -> f32 {
+    let dx = (rect.left - x).max(x - rect.right).max(0.0);
+    let dy = (rect.top - y).max(y - rect.bottom).max(0.0);
+    dx.hypot(dy)
+}
+
 /// Where an annotation lies on a page of the same file version.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
