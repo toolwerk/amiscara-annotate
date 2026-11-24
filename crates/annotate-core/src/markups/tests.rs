@@ -2149,6 +2149,9 @@ fn own_annotations_written_into_the_file_stay_out() -> TestResult {
         (1, 0, 0, 1)
     );
     let doc = doc_of(&handle)?;
+    // Without /C as PDFium draws it: black.
+    let shown = markups.markups(&handle, &fixture.document("Notizen.pdf")?)?;
+    assert_eq!(shown[0].color, PDF_LINE_COLOR);
     // The file of this document with an annotation the app wrote into it.
     let own = "<< /Type /Annot /Subtype /Square /NM (aa-ba9876543210) /Rect [100 20 160 60] >>";
     fs::write(
@@ -2309,5 +2312,27 @@ fn two_halves_with_the_same_new_file_register_it_once() -> TestResult {
     assert_eq!(right.status(), left.status());
     assert_eq!(markups.store.documents()?.len(), 1);
     assert_eq!(markups.markups(&right, &other)?.len(), 10);
+    Ok(())
+}
+
+#[test]
+fn a_copy_taken_over_in_two_halves_becomes_one_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#30D158")?;
+    fs::copy(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kopie.pdf"),
+    )?;
+    let left = markups.identify(&fixture.session, "Kopie.pdf")?;
+    let right = markups.identify(&fixture.session, "Kopie.pdf")?;
+    assert!(matches!(right.status(), DocumentStatus::Copy { .. }));
+    markups.adopt_copy(&left)?;
+    markups.adopt_copy(&right)?;
+    assert_eq!(right.status(), left.status());
+    assert_eq!(markups.store.documents()?.len(), 2);
     Ok(())
 }

@@ -34,9 +34,9 @@ const MAX_IMAGE_BOXES: usize = 1024;
 const MAX_OUTLINE_ENTRIES: usize = 10_000;
 /// Deepest outline level read; deeper entries are left out.
 const MAX_OUTLINE_DEPTH: u32 = 64;
-/// Most annotations and points (see [`PdfiumEngine::annotations_of`]) a document keeps from
-/// before its pages were first drawn.
-const MAX_KEPT_ANNOTATIONS: usize = 1_000_000;
+/// Most bytes of annotations ([`PdfAnnotation::weight`]) a document keeps from before its
+/// pages were first drawn (see [`PdfiumEngine::annotations_of`]).
+const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// Most link annotations read per page. Each target page with a point to place is loaded
 /// once per call to read its frame.
 const MAX_PAGE_LINKS: usize = 1024;
@@ -68,12 +68,13 @@ pub struct PdfiumEngine {
     originals: Mutex<Originals>,
 }
 
-/// The annotations kept per page ([`PdfiumEngine::originals`]) and how much each document
-/// keeps, in annotations and points.
+/// The annotations kept per page ([`PdfiumEngine::originals`]), how much each document
+/// keeps in bytes ([`PdfAnnotation::weight`]) and the pages drawn already.
 #[derive(Default)]
 struct Originals {
     pages: HashMap<(DocumentId, u32), Arc<Vec<PdfAnnotation>>>,
     kept: HashMap<DocumentId, usize>,
+    drawn: BTreeSet<(DocumentId, u32)>,
 }
 
 impl PdfiumEngine {
@@ -119,35 +120,42 @@ impl PdfiumEngine {
 
     /// The annotations of `page` (index `index`) as they were before PDFium first drew it:
     /// kept from the first call, read now if none are kept. A document keeps at most
-    /// [`MAX_KEPT_ANNOTATIONS`] annotations and points; pages beyond are read each time.
+    /// [`MAX_KEPT_BYTES`]; a page beyond is read each time, after its first tile with what
+    /// drawing changed.
     fn annotations_of(
         &self,
         document: DocumentId,
         index: u32,
         page: &PdfPage,
     ) -> Arc<Vec<PdfAnnotation>> {
-        let mut originals = self
-            .originals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut originals = self.lock_originals();
         if let Some(kept) = originals.pages.get(&(document, index)) {
             return Arc::clone(kept);
         }
         let list = Arc::new(crate::raw::annotations(page));
-        let weight: usize = list
-            .iter()
-            .map(|a| {
-                1 + a.quads.len() * 4
-                    + a.strokes.iter().map(Vec::len).sum::<usize>()
-                    + a.vertices.len()
-            })
-            .sum();
+        let weight: usize = list.iter().map(PdfAnnotation::weight).sum();
         let kept = originals.kept.entry(document).or_default();
-        if *kept + weight <= MAX_KEPT_ANNOTATIONS {
+        if *kept + weight <= MAX_KEPT_BYTES {
             *kept += weight;
             originals.pages.insert((document, index), Arc::clone(&list));
         }
         list
+    }
+
+    /// Keeps the annotations of `page` before PDFium draws it for the first time; once per
+    /// page, so a page beyond [`MAX_KEPT_BYTES`] is not read again for every tile.
+    fn before_drawing(&self, document: DocumentId, index: u32, page: &PdfPage) {
+        if self.lock_originals().drawn.contains(&(document, index)) {
+            return;
+        }
+        self.annotations_of(document, index, page);
+        self.lock_originals().drawn.insert((document, index));
+    }
+
+    fn lock_originals(&self) -> std::sync::MutexGuard<'_, Originals> {
+        self.originals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn document(&self, document: DocumentId) -> Result<&PdfDocument<'static>, EngineError> {
@@ -275,11 +283,9 @@ impl PdfEngine for PdfiumEngine {
 
     fn close(&mut self, document: DocumentId) -> Result<(), EngineError> {
         self.hidden.retain(|(doc, _), _| *doc != document);
-        let mut originals = self
-            .originals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut originals = self.lock_originals();
         originals.pages.retain(|(doc, _), _| *doc != document);
+        originals.drawn.retain(|(doc, _)| *doc != document);
         originals.kept.remove(&document);
         drop(originals);
         self.documents
@@ -351,7 +357,7 @@ impl PdfEngine for PdfiumEngine {
         check_tile(request)?;
         let page = self.page(document, request.page)?;
         // Before PDFium draws the page for the first time and changes its annotations.
-        self.annotations_of(document, request.page, &page);
+        self.before_drawing(document, request.page, &page);
         let (width, height) = (request.width, request.height);
         let mut tile = Tile {
             width,

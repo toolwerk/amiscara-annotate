@@ -124,12 +124,16 @@ const MAX_APPEARANCE_BYTES: usize = 1024 * 1024;
 const PAGE_QUADS: usize = 10_000;
 const PAGE_POINTS: usize = 100_000;
 const PAGE_APPEARANCE_BYTES: usize = 4 * 1024 * 1024;
+/// What one page may read of texts (`/NM`, `/Contents`, `/T`, `/M`, `/DA`) in bytes of
+/// UTF-16; once used up, later annotations get no texts.
+const PAGE_TEXT_BYTES: usize = 1024 * 1024;
 
 /// What is left of the page limits while reading the annotations of a page.
 struct Budget {
     quads: usize,
     points: usize,
     appearance_bytes: usize,
+    text_bytes: usize,
 }
 
 impl Budget {
@@ -138,6 +142,7 @@ impl Budget {
             quads: PAGE_QUADS,
             points: PAGE_POINTS,
             appearance_bytes: PAGE_APPEARANCE_BYTES,
+            text_bytes: PAGE_TEXT_BYTES,
         }
     }
 }
@@ -166,16 +171,17 @@ impl<'a> Annot<'a> {
         (!handle.is_null()).then_some(Self { bindings, handle })
     }
 
-    /// A text value of the annotation dictionary, `None` if it is missing, empty or longer
-    /// than [`MAX_BYTES`].
-    fn text(&self, key: &str) -> Option<String> {
+    /// A text value of the annotation dictionary, `None` if it is missing, empty, longer
+    /// than [`MAX_BYTES`] or beyond the budget.
+    fn text(&self, key: &str, budget: &mut Budget) -> Option<String> {
         // SAFETY: `handle` is open until `drop`. A null buffer of length 0 only asks for the
         // length in bytes (UTF-16LE plus two zero bytes).
         let len = unsafe {
             self.bindings
                 .FPDFAnnot_GetStringValue(self.handle, key, ptr::null_mut(), 0)
         };
-        let units = utf16_units(len, MAX_BYTES)?;
+        let units = utf16_units(len, MAX_BYTES.min(budget.text_bytes))?;
+        budget.text_bytes -= units * 2;
         let mut buffer = vec![0u16; units];
         // SAFETY: as above; `buffer` is owned here and holds exactly `len` bytes.
         let written = unsafe {
@@ -496,16 +502,16 @@ fn read(annot: &Annot<'_>, index: u32, budget: &mut Budget) -> PdfAnnotation {
     } else {
         drawn.stroke.or(drawn.fill)
     };
-    let da = annot.text("DA").map(|da| appearance(&da));
+    let da = annot.text("DA", budget).map(|da| appearance(&da));
     let is = |kinds: &[AnnotationSubtype]| kinds.contains(&subtype);
     use AnnotationSubtype as S;
     PdfAnnotation {
         index,
         subtype,
-        nm: annot.text("NM").map(|nm| nm.trim().to_owned()),
-        contents: annot.text("Contents"),
-        author: annot.text("T").map(|t| t.trim().to_owned()),
-        modified: annot.text("M").map(|m| m.trim().to_owned()),
+        nm: annot.text("NM", budget).map(|nm| nm.trim().to_owned()),
+        contents: annot.text("Contents", budget),
+        author: annot.text("T", budget).map(|t| t.trim().to_owned()),
+        modified: annot.text("M", budget).map(|m| m.trim().to_owned()),
         hidden: flags & (FLAG_HIDDEN | FLAG_NOVIEW) != 0,
         rect: annot.rect(),
         color: annot.color().or(drawn_color),

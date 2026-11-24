@@ -29,7 +29,7 @@ use annotate_model::{
 };
 use annotate_store::{
     Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryStore, Recognition,
-    StoreError, SystemClock, WallClock, read_library_id, time_of,
+    StoreError, SystemClock, WallClock, normalize_path, read_library_id, time_of,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -47,7 +47,7 @@ mod tags;
 mod undo;
 
 pub use bookmarks::{Bookmark, CreatedBookmark};
-pub use import::{PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
+pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
 pub use list::{
@@ -778,10 +778,10 @@ impl LibraryMarkups {
     }
 
     /// The document id to write under: the document of `handle`, or a new one for a file
-    /// that is none yet. Another handle of this library may have made the file a document
-    /// in the meantime (the same file in two halves, also when opening takes over the
-    /// annotations of the PDF): the file is recognized again first, under a lock, and
-    /// `handle` takes what it is now.
+    /// that is none yet. Another handle of this library may have made the same file a
+    /// document in the meantime (the file in two halves, also when opening takes over the
+    /// annotations of the PDF): under a lock, a document with this path and version is
+    /// taken instead of registering a second one.
     fn document_for_writing(&self, handle: &DocumentHandle) -> Result<ObjectId, MarkupError> {
         let mut status = handle.lock();
         match &*status {
@@ -791,20 +791,9 @@ impl LibraryMarkups {
                     .registering
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                let listing = self.files.list().map_err(DocumentError::File)?;
-                let doc = match self.store.recognize(&handle.facts, &listing)? {
-                    Recognition::Known { doc }
-                    | Recognition::Moved { doc, .. }
-                    | Recognition::NewVersion { doc } => doc,
-                    Recognition::Unknown => self.store.register(&handle.facts)?,
-                    Recognition::Copy { original } => {
-                        *status = DocumentStatus::Copy { original };
-                        return Err(MarkupError::NotMarkable);
-                    }
-                    Recognition::Ambiguous { candidates } => {
-                        *status = DocumentStatus::Ambiguous { candidates };
-                        return Err(MarkupError::NotMarkable);
-                    }
+                let doc = match self.registered(&handle.facts)? {
+                    Some(doc) => doc,
+                    None => self.store.register(&handle.facts)?,
                 };
                 *status = DocumentStatus::Document(doc);
                 Ok(doc)
@@ -813,6 +802,18 @@ impl LibraryMarkups {
                 Err(MarkupError::NotMarkable)
             }
         }
+    }
+
+    /// The document that counts for a document with the path and version of `facts`, if
+    /// there is one: the file registered or taken over through another handle.
+    fn registered(&self, facts: &DocumentFacts) -> Result<Option<ObjectId>, MarkupError> {
+        let here = normalize_path(&facts.path);
+        let row = self
+            .store
+            .documents()?
+            .into_iter()
+            .find(|row| row.path_nfc == here && row.knows(&facts.sha256));
+        Ok(row.map(|row| self.store.canonical(row.id)).transpose()?)
     }
 
     /// The live annotation `id`, its document and its fields, all from one reading.
@@ -1080,6 +1081,18 @@ impl LibraryMarkups {
         let DocumentStatus::Copy { original } = &*status else {
             return Err(MarkupError::NotMarkable);
         };
+        let _registering = self
+            .registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Taken over through another handle of the same file in the meantime.
+        if let Some(doc) = self.registered(&handle.facts)? {
+            *status = DocumentStatus::Document(doc);
+            return Ok(Written {
+                device_changed: false,
+                undo: None,
+            });
+        }
         let before = self.identity.id();
         let doc = self.store.adopt_copy(*original, &handle.facts)?;
         *status = DocumentStatus::Document(doc);

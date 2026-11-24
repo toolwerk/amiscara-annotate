@@ -198,6 +198,27 @@ pub struct OutlineTarget {
     pub top: Option<f32>,
 }
 
+impl PdfAnnotation {
+    /// About how many bytes the annotation takes in memory, with its texts and points; for
+    /// limits on what is kept.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let text = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+        size_of::<Self>()
+            + text(&self.nm)
+            + text(&self.contents)
+            + text(&self.author)
+            + text(&self.modified)
+            + self.quads.len() * size_of::<[f32; 8]>()
+            + self
+                .strokes
+                .iter()
+                .map(|s| size_of::<Vec<[f32; 2]>>() + s.len() * size_of::<[f32; 2]>())
+                .sum::<usize>()
+            + self.vertices.len() * size_of::<[f32; 2]>()
+    }
+}
+
 /// Kind of an annotation in the PDF, from its `/Subtype`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AnnotationSubtype {

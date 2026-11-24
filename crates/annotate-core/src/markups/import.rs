@@ -32,6 +32,14 @@ use crate::session::Document;
 /// Line width of a shape or ink taken over from a PDF that names none, in points.
 pub const PDF_LINE_WIDTH: f64 = 1.0;
 
+/// Color of lines, shapes, ink and the text of a text box taken over from a PDF without a
+/// color: black, as PDFium draws them.
+pub const PDF_LINE_COLOR: &str = "#000000";
+
+/// Most bytes of annotations ([`PdfAnnotation::weight`]) one call reads; the pages after
+/// keep their annotations as part of the PDF.
+const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
+
 /// What [`LibraryMarkups::import_pdf`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PdfImport {
@@ -88,9 +96,15 @@ impl LibraryMarkups {
             DocumentStatus::Copy { .. } | DocumentStatus::Ambiguous { .. } => return Ok(result),
         };
         let mut all = Vec::new();
+        let mut weight = 0;
         for page in 0..document.page_count() {
-            // A page the engine cannot read keeps its annotations as part of the PDF.
+            // A page the engine cannot read keeps its annotations as part of the PDF, as do
+            // the pages after the limit.
             if let Ok(list) = document.pdf_annotations(page) {
+                weight += list.iter().map(PdfAnnotation::weight).sum::<usize>();
+                if weight > MAX_IMPORT_BYTES {
+                    break;
+                }
                 all.extend(list.into_iter().map(|pdf| (page, pdf)));
             }
         }
@@ -112,15 +126,7 @@ impl LibraryMarkups {
                 result.skipped += count(items.len());
                 return Ok(result);
             }
-            match self.document_for_writing(handle) {
-                Ok(doc) => doc,
-                // Another handle made it a copy or ambiguous in the meantime.
-                Err(MarkupError::NotMarkable) => {
-                    result.skipped += count(items.len());
-                    return Ok(result);
-                }
-                Err(err) => return Err(err),
-            }
+            self.document_for_writing(handle)?
         };
         let mut hide: Vec<(u32, u32)> = Vec::new();
         let written = self.take_over(&items, doc, handle, document, &mut result, &mut hide);
@@ -519,6 +525,22 @@ fn convert(
         .opacity
         .map(|o| f64::from(o).clamp(0.0, 1.0))
         .unwrap_or_else(|| opacity_of(&kind));
+    // Without a color as PDFium draws them: markups on text and notes in the color of a
+    // markup, lines, shapes, ink and text in black.
+    let color = color.unwrap_or_else(|| {
+        if matches!(
+            kind,
+            StyleKind::Highlight
+                | StyleKind::Underline
+                | StyleKind::Squiggly
+                | StyleKind::Strikeout
+                | StyleKind::Note
+        ) {
+            DEFAULT_COLOR.to_owned()
+        } else {
+            PDF_LINE_COLOR.to_owned()
+        }
+    });
     let annotation = Annotation {
         context: default_context(),
         id,
@@ -541,7 +563,7 @@ fn convert(
         },
         style: Style {
             kind,
-            color: Some(color.unwrap_or_else(|| DEFAULT_COLOR.to_owned())),
+            color: Some(color),
             opacity: Some(opacity),
             width: line_width,
             font_size,
