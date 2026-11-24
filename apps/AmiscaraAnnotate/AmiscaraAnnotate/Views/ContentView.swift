@@ -21,7 +21,7 @@ struct ContentView: View {
                     .onAppear {
                         let model = WindowModel(
                             stored: stored, initialTab: initialTab, session: CoreSession.opener,
-                            readingStore: CoreReadingStore.shared)
+                            readingStore: CoreReadingStore.shared, markupLibraries: LibraryModel.shared)
                         let library = LibraryModel.shared
                         model.onOpened = { url in library.noteOpened(file: url) }
                         window = model

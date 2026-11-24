@@ -110,7 +110,9 @@ targets:
     # geöffnet von Attrappen (TileRenderer, DocumentOpener), dazu die Ablage gemerkter
     # Passwörter im Schlüsselbund, das Einlesen eines Bibliotheksordners, Bookmarks, der
     # Dateibeobachter, das Modell der Bibliothek, die Suche darin und die Titelseiten
-    # (Regal, Katalog, Index und Rendern als Attrappen).
+    # (Regal, Katalog, Index und Rendern als Attrappen), dazu Markierungen, Auswahl und
+    # Notiz mit einem Store als Attrappe, das Anhängen an Dateien der Bibliothek und der
+    # Ausschluss von Sicherungen.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -137,6 +139,11 @@ targets:
       - path: AmiscaraAnnotate/Library/LibraryModel.swift
       - path: AmiscaraAnnotate/Library/LibrarySearchModel.swift
       - path: AmiscaraAnnotate/Library/ThumbnailCache.swift
+      - path: AmiscaraAnnotate/Library/LibraryFileWriter.swift
+      - path: AmiscaraAnnotate/Library/BackupExclusion.swift
+      - path: AmiscaraAnnotate/Document/MarkupTypes.swift
+      - path: AmiscaraAnnotate/Document/MarkupModel.swift
+      - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

@@ -62,7 +62,7 @@ struct CatalogItem: Identifiable, Hashable {
 
 @MainActor
 @Observable
-final class LibraryModel {
+final class LibraryModel: MarkupLibraries {
     /// Zustand einer Bibliothek.
     enum Status: Equatable {
         case loading
@@ -137,6 +137,18 @@ final class LibraryModel {
     @ObservationIgnored private var indexes: [String: any LibrarySearchIndex] = [:]
     /// Im Hintergrund (iPad) startet kein Beobachter, auch nicht über eine verspätete Meldung.
     @ObservationIgnored private var watchingSuspended = false
+    /// Öffnet die Markierungen einer Bibliothek (Kennung, Ordner, Begleitordner anlegen);
+    /// nil ohne Begleitordner. Läuft außerhalb des Main Actors.
+    @ObservationIgnored private let openMarkups:
+        @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)?
+    /// Markierungen je Bibliothek, eine je Bibliothek und Prozess (docs/store.md).
+    @ObservationIgnored private var markupStores: [String: any MarkupStore] = [:]
+    /// Laufendes Öffnen je Bibliothek; ein zweites wartet darauf.
+    @ObservationIgnored private var markupOpening:
+        [String: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>] = [:]
+    /// Steigt nach jedem Einlesen einer Bibliothek; offene Dokumente zeigen danach ihre
+    /// Markierungen neu, auch die anderer Geräte.
+    private(set) var markupRevision = 0
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "library")
 
     /// `shelf` ist das Regal oder die Meldung, warum es sich nicht lesen lässt. `watch`
@@ -149,9 +161,13 @@ final class LibraryModel {
             FolderWatcher(url: $0, onChange: $1)
         },
         downloads: any DownloadControl = SystemDownloads(),
+        openMarkups: @escaping @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)? = {
+            _, _, _ in nil
+        },
         openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil }
     ) {
         self.openIndex = openIndex
+        self.openMarkups = openMarkups
         self.defaults = defaults
         self.catalog = catalog
         self.watch = watch
@@ -301,6 +317,7 @@ final class LibraryModel {
         } else if let index = openIndex(id, url) {
             indexes[id] = index
         }
+        markupStores[id]?.setRoot(url)
         scan(id)
     }
 
@@ -377,6 +394,7 @@ final class LibraryModel {
                 libraries[index].folders = folders
                 libraries[index].status = .ready
                 indexes[id]?.update(documents)
+                refreshMarkups(id)
                 // Was jetzt lokal ist, wartet nicht mehr; was nach dem Nachsehen da sein
                 // sollte, aber fehlt oder nicht lokal ist, auch nicht.
                 if let waiting = pending[id] {
@@ -561,6 +579,7 @@ final class LibraryModel {
             return
         }
         releaseAccess(id)
+        markupStores[id] = nil
         if let index = indexes.removeValue(forKey: id) {
             // Freigeben wartet auf den Thread des Index, also nicht auf dem Main Actor.
             Task.detached(priority: .utility) { index.remove() }
@@ -595,6 +614,21 @@ final class LibraryModel {
     @discardableResult
     func downloadAll(in libraries: [String]) -> Int {
         notDownloaded(in: libraries).reduce(0) { count, item in download(item) ? count + 1 : count }
+    }
+
+    // MARK: Markierungen
+
+    /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die
+    /// offenen Dokumente sie neu.
+    private func refreshMarkups(_ id: String) {
+        guard let store = markupStores[id] else {
+            markupRevision += 1
+            return
+        }
+        Task {
+            await store.refresh()
+            markupRevision += 1
+        }
     }
 
     // MARK: Favoriten und Zuletzt
@@ -673,6 +707,46 @@ final class LibraryModel {
             return (entry.id, file.dropFirst(root.count).joined(separator: "/"))
         }
         return nil
+    }
+
+    /// Wo `url` für die Markierungen liegt: Bibliothek und Pfad darin.
+    func markupPlace(of url: URL) -> (library: String, path: String)? {
+        place(of: url).map { (library: $0.0, path: $0.1) }
+    }
+
+    /// Die Markierungen der Bibliothek `id`, geöffnet beim ersten Bedarf; ohne Begleitordner
+    /// nil, außer mit `create`. Ein Store je Bibliothek: Öffnet gerade einer, wartet dieser
+    /// Aufruf darauf. Ein gescheitertes Öffnen (etwa eine noch nicht geladene Datei) bleibt
+    /// nicht gemerkt, der nächste Aufruf versucht es erneut.
+    func markupStore(library id: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        if let store = markupStores[id] { return store }
+        if let running = markupOpening[id] {
+            let result = await running.value
+            if let store = markupStores[id] { return store }
+            if case .success(let store?) = result { return store }
+            if !create { return try result.get() }
+            if markupOpening[id] != nil { return try await markupStore(library: id, create: create) }
+        }
+        guard let root = entry(id)?.url else {
+            throw .failed(String(localized: "Die Bibliothek ist nicht erreichbar."))
+        }
+        let open = openMarkups
+        let task = Task.detached(priority: .userInitiated) { () -> Result<(any MarkupStore)?, MarkupFailure> in
+            do throws(MarkupFailure) {
+                return .success(try open(id, root, create))
+            } catch {
+                return .failure(error)
+            }
+        }
+        markupOpening[id] = task
+        let result = await task.value
+        markupOpening[id] = nil
+        if case .success(let store?) = result, entry(id) != nil {
+            markupStores[id] = store
+            // Inzwischen umgezogen: der Store folgt.
+            if let url = entry(id)?.url, url != root { store.setRoot(url) }
+        }
+        return try result.get()
     }
 
     /// Pfad ohne Symlinks (`/var` wird `/private/var`), damit derselbe Ordner beim

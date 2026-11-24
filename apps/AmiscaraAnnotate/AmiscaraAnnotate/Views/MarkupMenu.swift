@@ -1,0 +1,204 @@
+// Menü an einer Auswahl oder Markierung, Hinweis für Kopien und mehrdeutige Dateien und
+// das Fenster der Notiz, als Überlagerung der Kachelansicht (docs/app.md, Abschnitt
+// „Markierungen“).
+import SwiftUI
+
+/// Alles, was über der Kachelansicht einer Hälfte zu den Markierungen steht.
+struct MarkupOverlay: View {
+    let model: MarkupModel
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                if let menu = model.menu {
+                    MarkupMenu(model: model)
+                        .fixedSize()
+                        .modifier(Placed(at: menu.location, in: proxy.size, above: true))
+                }
+                if let note = model.note {
+                    NotePopover(model: model, editor: note)
+                        .modifier(Placed(at: note.location, in: proxy.size, above: false))
+                }
+            }
+        }
+        .overlay(alignment: .top) { notice }
+        .alert(
+            "Markierung", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
+        ) {
+            Button("OK", role: .cancel) { model.message = nil }
+        } message: {
+            Text(model.message ?? "")
+        }
+    }
+
+    /// Hinweis für eine Kopie und eine mehrdeutige Datei.
+    @ViewBuilder private var notice: some View {
+        switch model.availability {
+        case .copy:
+            HStack(spacing: 10) {
+                Text("Diese Datei ist eine Kopie eines Dokuments der Bibliothek.")
+                Button("Als eigenes Dokument übernehmen") { Task { await model.adoptCopy() } }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .modifier(NoticeStyle())
+        case .ambiguous:
+            Text("Diese Datei passt zu mehreren Dokumenten der Bibliothek. Markieren geht hier noch nicht.")
+                .modifier(NoticeStyle())
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// Setzt eine Überlagerung an `location`, über oder unter ihr, in den Grenzen der Ansicht.
+private struct Placed: ViewModifier {
+    let at: CGPoint
+    let size: CGSize
+    let above: Bool
+    @State private var measured: CGSize = .zero
+
+    init(at: CGPoint, in size: CGSize, above: Bool) {
+        self.at = at
+        self.size = size
+        self.above = above
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { measured = $0 }
+            .offset(x: x, y: y)
+    }
+
+    private var x: CGFloat {
+        min(max(8, at.x - measured.width / 2), max(8, size.width - measured.width - 8))
+    }
+
+    private var y: CGFloat {
+        let gap: CGFloat = 12
+        let wanted = above ? at.y - measured.height - gap : at.y + gap
+        // Passt es oben nicht hin, steht es darunter, und umgekehrt.
+        let flipped = above ? at.y + gap : at.y - measured.height - gap
+        let fits = wanted >= 8 && wanted + measured.height <= size.height - 8
+        return min(max(8, fits ? wanted : flipped), max(8, size.height - measured.height - 8))
+    }
+}
+
+private struct NoticeStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(radius: 3, y: 1)
+            .padding(.top, 10)
+    }
+}
+
+/// Farben, Arten, Notiz, Kopieren und (an einer Markierung) Löschen.
+struct MarkupMenu: View {
+    let model: MarkupModel
+    /// Farbe, deren Bedeutung gerade geändert wird.
+    @State private var editing: MarkupColor?
+    @State private var meaning = ""
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.canMark {
+                HStack(spacing: 6) {
+                    ForEach(model.colors) { color in colorButton(color) }
+                }
+                Divider().frame(height: 22)
+                HStack(spacing: 2) {
+                    ForEach(MarkupType.choices, id: \.self) { type in typeButton(type) }
+                }
+                Divider().frame(height: 22)
+                Button("Notiz") { Task { await model.openNote() } }
+            } else {
+                Text(hint)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Kopieren") { Task { await model.copy() } }
+            if model.menuMarkup != nil {
+                Button("Löschen", role: .destructive) { Task { await model.deleteMarkup() } }
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(radius: 6, y: 2)
+        .alert(
+            editing.map { String(localized: "Bedeutung von \($0.name)") } ?? "",
+            isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })
+        ) {
+            TextField("Bedeutung", text: $meaning)
+            Button("Sichern") {
+                if let color = editing { Task { await model.setMeaning(meaning, for: color) } }
+                editing = nil
+            }
+            Button("Abbrechen", role: .cancel) { editing = nil }
+        } message: {
+            Text("Gilt für alle Geräte dieser Bibliothek. Leer entfernt die Bedeutung.")
+        }
+    }
+
+    /// Warum es hier nichts zu markieren gibt.
+    private var hint: String {
+        switch model.availability {
+        case .outsideLibrary: String(localized: "Markieren geht nur in Dokumenten einer Bibliothek.")
+        case .loading: String(localized: "Die Datei wird noch erkannt.")
+        case .copy: String(localized: "Erst als eigenes Dokument übernehmen.")
+        case .ambiguous: String(localized: "Diese Datei passt zu mehreren Dokumenten.")
+        case .failed(let message): message
+        case .none, .ready: ""
+        }
+    }
+
+    private var current: MarkupItem? { model.menuMarkup }
+
+    private func colorButton(_ color: MarkupColor) -> some View {
+        let chosen = current.map { $0.color.uppercased() == color.id } ?? false
+        let label = color.meaning.map { "\(color.name): \($0)" } ?? color.name
+        return Button {
+            Task { await model.choose(color: color) }
+        } label: {
+            Circle()
+                .fill(Color(cgColor: color.cgColor))
+                .frame(width: 20, height: 20)
+                .overlay(Circle().strokeBorder(.primary.opacity(chosen ? 0.9 : 0.15), lineWidth: chosen ? 2 : 1))
+                .contentShape(Circle())
+        }
+        .help(label)
+        .accessibilityLabel(label)
+        .contextMenu {
+            Button("Bedeutung ändern…") {
+                meaning = color.meaning ?? ""
+                editing = color
+            }
+        }
+    }
+
+    private func typeButton(_ type: MarkupType) -> some View {
+        let chosen = current?.type == type
+        let (title, symbol): (String, String) =
+            switch type {
+            case .highlight: (String(localized: "Hervorheben"), "highlighter")
+            case .underline: (String(localized: "Unterstreichen"), "underline")
+            case .strikeout: (String(localized: "Durchstreichen"), "strikethrough")
+            case .squiggly, .other: ("", "")
+            }
+        return Button {
+            Task { await model.choose(type: type) }
+        } label: {
+            Image(systemName: symbol)
+                .frame(width: 26, height: 22)
+                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}

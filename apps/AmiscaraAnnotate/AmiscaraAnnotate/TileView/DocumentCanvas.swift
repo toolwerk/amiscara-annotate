@@ -20,9 +20,8 @@ struct DocumentCanvas: NSViewRepresentable {
     let onUserZoom: (CGFloat) -> Void
     /// Ob es Ziele für Zurück und Vorwärts gibt.
     let onHistoryChange: (Bool, Bool) -> Void
-    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
-    /// `CanvasController.viewGeneration` beim Klick.
-    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
+    /// Klick oder Tippen in eine Seite: erst für einen Link, dann für eine Markierung.
+    let onTap: (CanvasTap) -> Void
     /// Klick oder Tippen in die Ansicht, macht die Hälfte zur aktiven.
     var onActivate: () -> Void = {}
     /// Warteschlange der Hälfte, geteilt mit den Miniaturen.
@@ -33,6 +32,17 @@ struct DocumentCanvas: NSViewRepresentable {
     var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
+    /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
+    var markups: [MarkupItem] = []
+    var selection: TextSelection? = nil
+    /// Auswahl im Text durch Ziehen.
+    var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
+    var onSecondaryClick: (CanvasTap) -> Void = { _ in }
+    /// Die Ansicht hat sich bewegt (Scrollen, Zoom, Blättern).
+    var onScroll: () -> Void = {}
+    /// Kopieren (⌘C) aus der Ansicht.
+    var onCopy: () -> Void = {}
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -49,10 +59,14 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange
-        view.onLinkTap = onLinkTap
+        view.onTap = onTap
+        view.onSelect = onSelect
+        view.onSecondaryClick = onSecondaryClick
+        view.onScroll = onScroll
+        view.onCopy = onCopy
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            highlight: highlight, navigation: navigation)
+            highlight: highlight, markups: markups, selection: selection, navigation: navigation)
     }
 }
 
@@ -93,7 +107,15 @@ final class CanvasScrollView: NSScrollView {
     private var hoverQuery = 0
     /// Prüft den Zeiger erst, wenn das Scrollen 150 ms ruht.
     private var cursorCheck: Task<Void, Never>?
-    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
+    var onTap: (CanvasTap) -> Void = { _ in }
+    var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    var onSecondaryClick: (CanvasTap) -> Void = { _ in }
+    var onScroll: () -> Void = {}
+    var onCopy: () -> Void = {}
+    /// Seite, auf der die laufende Auswahl begann.
+    private var selectionPage: Int?
+    /// Wie weit neben Text das Ziehen noch eine Auswahl beginnt, in Bildschirmpunkten.
+    private static let selectionTolerance: CGFloat = 3
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -125,6 +147,10 @@ final class CanvasScrollView: NSScrollView {
         canvas.onBackingChange = { [weak self] in self?.refresh() }
         canvas.onClick = { [weak self] point in self?.clicked(at: point) }
         canvas.onHover = { [weak self] point in self?.hovered(at: point) }
+        canvas.onDragBegan = { [weak self] point in self?.dragBegan(at: point) }
+        canvas.onDragMoved = { [weak self] point in self?.dragMoved(to: point) }
+        canvas.onDragEnded = { [weak self] point in self?.dragEnded(at: point) }
+        canvas.onSecondaryClick = { [weak self] point in self?.secondaryClicked(at: point) ?? false }
     }
 
     @available(*, unavailable)
@@ -135,16 +161,20 @@ final class CanvasScrollView: NSScrollView {
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
-        navigation: CanvasNavigation?
+        markups: [MarkupItem] = [], selection: TextSelection? = nil, navigation: CanvasNavigation?
     ) {
-        // Nach einem neuen Dokument, das die Markierung der Ebenen verwirft.
-        defer { controller.setHighlight(highlight) }
+        // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
+        defer {
+            controller.setHighlight(highlight)
+            controller.setMarkups(markups, selection: selection)
+        }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.flatMap(NSColor.init(cgColor:)) ?? .underPageBackgroundColor
         }
         if controller.setDocument(document, settings: settings, page: startPage, start: start) {
             self.document = document
-            canvas.showsLink = false
+            canvas.cursor = .arrow
+            selectionPage = nil
             controller.skip(navigation)
             relayout(anchor: controller.startAnchor)
             if isActive { window?.makeFirstResponder(self) }
@@ -177,24 +207,81 @@ final class CanvasScrollView: NSScrollView {
 
     // MARK: Links
 
-    /// Ein einfacher Klick in eine Seite fragt nach einem Link genau an dieser Stelle.
+    /// Ein einfacher Klick in eine Seite fragt nach einem Link genau an dieser Stelle,
+    /// sonst nach einer Markierung dort.
     private func clicked(at point: CGPoint) {
-        guard let hit = controller.layout?.page(at: point) else { return }
-        onLinkTap(hit.page, hit.point, 0, controller.viewGeneration)
+        guard let tap = tap(at: point) else {
+            // Daneben: eine Auswahl schließt.
+            onSelect(.cancelled)
+            return
+        }
+        onTap(tap)
     }
 
-    /// Hand über einem Link, sonst Pfeil, nach der jüngsten Abfrage.
+    /// Rechtsklick: das Menü einer Markierung dort; false ohne Seite.
+    private func secondaryClicked(at point: CGPoint) -> Bool {
+        guard let tap = tap(at: point) else { return false }
+        onSecondaryClick(tap)
+        return true
+    }
+
+    private func tap(at point: CGPoint) -> CanvasTap? {
+        guard let hit = controller.layout?.page(at: point) else { return nil }
+        return CanvasTap(
+            page: hit.page, point: hit.point, linkTolerance: 0, markupTolerance: 2 / max(magnification, 0.01),
+            generation: controller.viewGeneration, location: location(of: point))
+    }
+
+    /// Punkt in der Kachelansicht (oben links 0) zu einem Punkt des Dokuments.
+    private func location(of documentPoint: CGPoint) -> CGPoint {
+        let point = convert(documentPoint, from: canvas)
+        return CGPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y)
+    }
+
+    // MARK: Auswahl
+
+    private func dragBegan(at point: CGPoint) {
+        guard let hit = controller.layout?.page(at: point) else {
+            selectionPage = nil
+            return
+        }
+        selectionPage = hit.page
+        onSelect(.began(page: hit.page, point: hit.point, tolerance: Self.selectionTolerance / max(magnification, 0.01)))
+    }
+
+    private func dragMoved(to point: CGPoint) {
+        guard let page = selectionPage, let frame = controller.layout?.pageFrames[page] else { return }
+        onSelect(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+    }
+
+    private func dragEnded(at point: CGPoint) {
+        guard selectionPage != nil else { return }
+        selectionPage = nil
+        onSelect(.ended(location: location(of: point)))
+    }
+
+    @objc func copy(_ sender: Any?) {
+        onCopy()
+    }
+
+    /// Hand über einem Link, I-Balken über Text, sonst Pfeil, nach der jüngsten Abfrage.
     private func hovered(at point: CGPoint) {
         hoverQuery += 1
         let query = hoverQuery
         guard let document, let hit = controller.layout?.page(at: point) else {
-            canvas.showsLink = false
+            canvas.cursor = .arrow
             return
         }
         Task { [weak self] in
             let link = await document.documentLink(page: hit.page, at: hit.point, tolerance: 0)
+            var cursor: CanvasCursor = link != nil ? .link : .arrow
+            if link == nil, let text = document as? TextSelecting,
+                await text.textPosition(page: hit.page, at: hit.point, tolerance: 0) != nil
+            {
+                cursor = .text
+            }
             guard let self, query == self.hoverQuery, document === self.document else { return }
-            self.canvas.showsLink = link != nil
+            self.canvas.cursor = cursor
         }
     }
 
@@ -213,6 +300,7 @@ final class CanvasScrollView: NSScrollView {
 
     @objc private func viewportDidChange(_ note: Notification) {
         refresh()
+        onScroll()
         // Scrollen oder ein Sprung schiebt anderes unter den Zeiger: Zeiger neu bestimmen,
         // aber erst, wenn das Scrollen ruht, damit die Abfragen nicht mit den Kacheln
         // um die Engine konkurrieren.
@@ -355,6 +443,11 @@ final class CanvasScrollView: NSScrollView {
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
+        // Escape schließt Auswahl und Menü.
+        if event.keyCode == 53 {
+            onSelect(.cancelled)
+            return
+        }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
         guard controller.isPaged, modifiers.isEmpty else { return super.keyDown(with: event) }
         switch event.specialKey {
@@ -463,6 +556,21 @@ final class CenteringClipView: NSClipView {
     }
 }
 
+/// Zeiger über der Seite.
+enum CanvasCursor: Equatable {
+    case arrow
+    case link
+    case text
+
+    var nsCursor: NSCursor {
+        switch self {
+        case .arrow: .arrow
+        case .link: .pointingHand
+        case .text: .iBeam
+        }
+    }
+}
+
 /// Gekippte Fläche des Dokuments: y wächst nach unten wie in TileLayout.
 final class CanvasDocumentView: NSView {
     /// Weg in Punkten, ab dem ein Klick als Ziehen gilt und keinem Link folgt.
@@ -474,14 +582,22 @@ final class CanvasDocumentView: NSView {
     var onClick: (CGPoint) -> Void = { _ in }
     /// Der Zeiger bewegt sich über dem Dokument, Punkt im Dokument.
     var onHover: (CGPoint) -> Void = { _ in }
-    /// Ob der Zeiger über einem Link steht: dann eine Hand.
-    var showsLink = false {
+    /// Ziehen ab dem Punkt des Klicks, weiter und zu Ende, Punkte im Dokument.
+    var onDragBegan: (CGPoint) -> Void = { _ in }
+    var onDragMoved: (CGPoint) -> Void = { _ in }
+    var onDragEnded: (CGPoint) -> Void = { _ in }
+    /// Rechtsklick, Punkt im Dokument; false, wenn er nichts bewirkt.
+    var onSecondaryClick: (CGPoint) -> Bool = { _ in false }
+    /// Zeiger über der Seite: Hand über einem Link, I-Balken über Text, sonst Pfeil.
+    var cursor: CanvasCursor = .arrow {
         didSet {
-            guard showsLink != oldValue else { return }
-            (showsLink ? NSCursor.pointingHand : NSCursor.arrow).set()
+            guard cursor != oldValue else { return }
+            cursor.nsCursor.set()
         }
     }
     private var mouseDownPoint: CGPoint?
+    /// Ob gerade gezogen wird (Auswahl im Text).
+    private var dragging = false
 
     init(root: CALayer) {
         self.root = root
@@ -528,13 +644,14 @@ final class CanvasDocumentView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        (showsLink ? NSCursor.pointingHand : NSCursor.arrow).set()
+        cursor.nsCursor.set()
     }
 
     /// Ein Klick in die Seite gibt der Scroll-Ansicht den Fokus zurück, für die Tasten
     /// zum Blättern.
     override func mouseDown(with event: NSEvent) {
         let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        dragging = false
         mouseDownPoint = event.clickCount == 1 && plain ? convert(event.locationInWindow, from: nil) : nil
         if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
         // Ein einfacher Klick bleibt hier, damit kein Responder darüber das Loslassen
@@ -543,9 +660,33 @@ final class CanvasDocumentView: NSView {
         super.mouseDown(with: event)
     }
 
+    /// Ziehen ab einem einfachen Klick wählt Text aus, sobald es die Schwelle überschreitet.
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownPoint else { return super.mouseDragged(with: event) }
+        let point = convert(event.locationInWindow, from: nil)
+        if !dragging {
+            let zoom = enclosingScrollView?.magnification ?? 1
+            guard hypot(point.x - start.x, point.y - start.y) * zoom >= Self.clickSlop else { return }
+            dragging = true
+            onDragBegan(start)
+        }
+        autoscroll(with: event)
+        onDragMoved(convert(event.locationInWindow, from: nil))
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if !onSecondaryClick(convert(event.locationInWindow, from: nil)) { super.rightMouseDown(with: event) }
+    }
+
     /// Ein einfacher Klick ohne Ziehen folgt dem Link an der Stelle.
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
+        if dragging {
+            dragging = false
+            mouseDownPoint = nil
+            onDragEnded(convert(event.locationInWindow, from: nil))
+            return
+        }
         guard let start = mouseDownPoint, event.clickCount == 1 else { return }
         mouseDownPoint = nil
         let point = convert(event.locationInWindow, from: nil)
@@ -573,9 +714,8 @@ struct DocumentCanvas: UIViewRepresentable {
     let onUserZoom: (CGFloat) -> Void
     /// Ob es Ziele für Zurück und Vorwärts gibt.
     let onHistoryChange: (Bool, Bool) -> Void
-    /// Klick oder Tippen in eine Seite: Seite, Punkt in ihr, Toleranz in Punkten und
-    /// `CanvasController.viewGeneration` beim Klick.
-    let onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void
+    /// Klick oder Tippen in eine Seite: erst für einen Link, dann für eine Markierung.
+    let onTap: (CanvasTap) -> Void
     /// Klick oder Tippen in die Ansicht, macht die Hälfte zur aktiven.
     var onActivate: () -> Void = {}
     /// Warteschlange der Hälfte, geteilt mit den Miniaturen.
@@ -586,6 +726,17 @@ struct DocumentCanvas: UIViewRepresentable {
     var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
+    /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
+    var markups: [MarkupItem] = []
+    var selection: TextSelection? = nil
+    /// Auswahl im Text durch Ziehen.
+    var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
+    var onSecondaryClick: (CanvasTap) -> Void = { _ in }
+    /// Die Ansicht hat sich bewegt (Scrollen, Zoom, Blättern).
+    var onScroll: () -> Void = {}
+    /// Kopieren (⌘C) aus der Ansicht.
+    var onCopy: () -> Void = {}
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -602,10 +753,14 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange
-        view.onLinkTap = onLinkTap
+        view.onTap = onTap
+        view.onSelect = onSelect
+        view.onSecondaryClick = onSecondaryClick
+        view.onScroll = onScroll
+        view.onCopy = onCopy
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
-            highlight: highlight, navigation: navigation)
+            highlight: highlight, markups: markups, selection: selection, navigation: navigation)
     }
 }
 
@@ -631,8 +786,16 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             }
         }
     }
-    /// Tippen in eine Seite: Seite, Punkt in ihr und Toleranz in Punkten.
-    var onLinkTap: (Int, CGPoint, CGFloat, Int) -> Void = { _, _, _, _ in }
+    /// Tippen in eine Seite: erst für einen Link, dann für eine Markierung.
+    var onTap: (CanvasTap) -> Void = { _ in }
+    var onSelect: (CanvasSelectionEvent) -> Void = { _ in }
+    var onSecondaryClick: (CanvasTap) -> Void = { _ in }
+    var onScroll: () -> Void = {}
+    var onCopy: () -> Void = {}
+    /// Seite, auf der die laufende Auswahl begann.
+    private var selectionPage: Int?
+    /// Tippen und Auswahl suchen bis 6 Bildschirmpunkte daneben.
+    private static let touchTolerance: CGFloat = 6
 
     init(controller: CanvasController) {
         self.controller = controller
@@ -660,6 +823,10 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         }
         tap.delegate = tapGate
         canvas.addGestureRecognizer(tap)
+        // Langes Drücken und Ziehen wählt Text aus, ohne Anfasser.
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
+        press.minimumPressDuration = 0.3
+        canvas.addGestureRecognizer(press)
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: CanvasScrollView, _) in
             view.setNeedsLayout()
         }
@@ -679,10 +846,13 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     func show(
         _ document: any OpenedDocument, settings: ViewSettings, style: TileStyle, startPage: Int,
         start: (page: Int, offset: CGFloat)? = nil, highlight: PageHighlight? = nil,
-        navigation: CanvasNavigation?
+        markups: [MarkupItem] = [], selection: TextSelection? = nil, navigation: CanvasNavigation?
     ) {
-        // Nach einem neuen Dokument, das die Markierung der Ebenen verwirft.
-        defer { controller.setHighlight(highlight) }
+        // Nach einem neuen Dokument, das die Markierungen der Ebenen verwirft.
+        defer {
+            controller.setHighlight(highlight)
+            controller.setMarkups(markups, selection: selection)
+        }
         if controller.setStyle(style) {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
@@ -705,12 +875,51 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     /// Tippen in eine Seite fragt nach einem Link in der Nähe: 6 Bildschirmpunkte, in
-    /// Punkte des Dokuments umgerechnet.
+    /// Punkte des Dokuments umgerechnet; ohne Link nach einer Markierung dort.
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended,
-            let hit = controller.layout?.page(at: recognizer.location(in: canvas))
-        else { return }
-        onLinkTap(hit.page, hit.point, 6 / zoomScale, controller.viewGeneration)
+        guard recognizer.state == .ended else { return }
+        guard let hit = controller.layout?.page(at: recognizer.location(in: canvas)) else {
+            onSelect(.cancelled)
+            return
+        }
+        let tolerance = Self.touchTolerance / zoomScale
+        onTap(
+            CanvasTap(
+                page: hit.page, point: hit.point, linkTolerance: tolerance, markupTolerance: tolerance,
+                generation: controller.viewGeneration, location: visibleLocation(recognizer)))
+    }
+
+    /// Punkt der Geste in der Kachelansicht, oben links 0.
+    private func visibleLocation(_ recognizer: UIGestureRecognizer) -> CGPoint {
+        let point = recognizer.location(in: self)
+        return CGPoint(x: point.x - bounds.minX, y: point.y - bounds.minY)
+    }
+
+    @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
+        let point = recognizer.location(in: canvas)
+        switch recognizer.state {
+        case .began:
+            guard let hit = controller.layout?.page(at: point) else { return }
+            selectionPage = hit.page
+            onSelect(.began(page: hit.page, point: hit.point, tolerance: Self.touchTolerance / zoomScale))
+        case .changed:
+            guard let page = selectionPage, let frame = controller.layout?.pageFrames[page] else { return }
+            onSelect(.moved(point: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)))
+        case .ended:
+            guard selectionPage != nil else { return }
+            selectionPage = nil
+            onSelect(.ended(location: visibleLocation(recognizer)))
+        case .cancelled, .failed:
+            guard selectionPage != nil else { return }
+            selectionPage = nil
+            onSelect(.cancelled)
+        default:
+            break
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        onCopy()
     }
 
     override func didMoveToWindow() {
@@ -728,9 +937,15 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { refresh() }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        refresh()
+        onScroll()
+    }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { refresh() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        refresh()
+        onScroll()
+    }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         liveZoom = true

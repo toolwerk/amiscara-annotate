@@ -2,6 +2,33 @@
 // damit die Tests sie ohne App prüfen können (docs/app.md).
 import CoreGraphics
 
+/// Klick oder Tippen in eine Seite.
+struct CanvasTap: Equatable {
+    let page: Int
+    /// Punkt in der Seite, oben links 0.
+    let point: CGPoint
+    /// Wie weit daneben ein Link noch zählt, in Punkten der Seite.
+    let linkTolerance: CGFloat
+    /// Wie weit daneben eine Markierung noch zählt, in Punkten der Seite.
+    let markupTolerance: CGFloat
+    /// `CanvasController.viewGeneration` beim Klick.
+    let generation: Int
+    /// Punkt in der Kachelansicht, oben links 0, für das Menü.
+    let location: CGPoint
+}
+
+/// Auswahl im Text durch Ziehen (Mac) oder langes Drücken und Ziehen (iPad).
+enum CanvasSelectionEvent: Equatable {
+    /// Beginn an `point` der Seite `page`; nur über Text, bis `tolerance` daneben.
+    case began(page: Int, point: CGPoint, tolerance: CGFloat)
+    /// Weiter an `point`, in Punkten der Seite, an der die Auswahl begann.
+    case moved(point: CGPoint)
+    /// Ende an `location` in der Kachelansicht (oben links 0), für das Menü.
+    case ended(location: CGPoint)
+    /// Abgebrochen, etwa mit Escape.
+    case cancelled
+}
+
 /// Verbindet Scroll-Ansicht und Ebenen, unabhängig von der Plattform: Ansicht,
 /// aktuelle Zeile, Layout und Blättern.
 @MainActor
@@ -142,6 +169,11 @@ final class CanvasController {
     /// Markierte Stelle aus dem Modell, etwa ein Treffer der Suche; `nil` entfernt sie.
     func setHighlight(_ highlight: PageHighlight?) {
         tiled.setHighlight(highlight)
+    }
+
+    /// Markierungen und Auswahl aus dem Modell.
+    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?) {
+        tiled.setMarkups(markups, selection: selection)
     }
 
     /// Übernimmt Einstellungen aus dem Modell.
