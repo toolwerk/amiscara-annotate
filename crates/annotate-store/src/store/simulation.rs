@@ -37,6 +37,7 @@ use crate::files::{DATA_FOLDER, LOG_FOLDER};
 use crate::library::{LIBRARY_FILE, read_library_id};
 use crate::state::QuarantineReason;
 use crate::state::tests::{Row, rows};
+use crate::store::sync::EntryState;
 use crate::testing::lines::{
     SHA, SHA2, anchor_data, annotation, annotation_data, body, change, doc, object,
 };
@@ -457,6 +458,23 @@ impl Sim {
                 );
             }
         }
+        // The sync check (#36): every device wrote its entry today, under the id it writes
+        // under, and sees no silent device and no missing changes.
+        for (n, device) in self.devices.iter().enumerate() {
+            let store = device.store.as_ref().expect("store");
+            let status = store.sync_status().expect("sync status");
+            let this = &status.devices[0];
+            assert!(
+                this.this && this.entry == EntryState::Ok && this.inactive_days == Some(0),
+                "device {n}: {this:?}"
+            );
+            for other in &status.devices {
+                assert!(
+                    !other.silent && other.gaps.is_empty(),
+                    "device {n}: {other:?}"
+                );
+            }
+        }
         let cloud: BTreeSet<Vec<u8>> = self
             .world
             .cloud(LOG_FOLDER)
@@ -489,6 +507,7 @@ impl Sim {
 
 /// A pass over the logs must neither fail nor stop deleting or joining.
 fn check(refreshed: &Refreshed) {
+    assert_eq!(refreshed.entry_error, None);
     assert_eq!(refreshed.purge_error, None);
     assert_eq!(refreshed.join_error, None);
     assert_eq!(refreshed.purged, 0);

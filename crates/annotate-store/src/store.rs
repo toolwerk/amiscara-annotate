@@ -127,6 +127,10 @@ impl LibraryStore {
     /// state knows of it: if a sync service brought back an older version, the store
     /// takes a new device id at once ([`LogStore::verify`], #188).
     ///
+    /// First of all the device entry is brought up to date once a day
+    /// ([`LogStore::touch`], #36); if that fails, [`Refreshed::entry_error`] says why and
+    /// the pass goes on.
+    ///
     /// # Errors
     ///
     /// The error of reading the logs, of the local state, of the clock or of renewing
@@ -134,6 +138,7 @@ impl LibraryStore {
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        let entry_error = self.log.touch().err();
         // Before reading, the local state may still know numbers of the own log that a
         // sync service took back; after a new id the pass reads with that id as its own.
         self.verify_own()?;
@@ -143,6 +148,7 @@ impl LibraryStore {
         // clock takes over the times read, so a new id orders after the old one.
         self.verify_own()?;
         let mut result = pass.result;
+        result.entry_error = entry_error;
         for latest in result.latest.values() {
             self.log.observe(latest)?;
         }
@@ -374,5 +380,6 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 mod recognize;
 #[cfg(test)]
 mod simulation;
+pub mod sync;
 #[cfg(test)]
 mod tests;
