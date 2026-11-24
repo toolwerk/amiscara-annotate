@@ -13,7 +13,7 @@
 //! last does not tell whose work it holds; `here` in [`Applied::Outdated`] only tells the
 //! shell how to word the message.
 
-use annotate_model::{Hlc, ObjectId, ObjectStatus, ObjectType};
+use annotate_model::{Hlc, ObjectId, ObjectState, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
 
 use super::{LibraryMarkups, MarkupError, Written};
@@ -33,8 +33,10 @@ enum Action {
     },
     /// Adds `tag` again: undoes removing it.
     AddTag { tag: String },
-    /// Removes the additions `adds` of `tag`, provided one of them is still live: undoes
-    /// adding it.
+    /// Removes the additions `adds` of `tag` and the later additions of this device, provided
+    /// one of them is still live: undoes adding it. The later own additions are a redo of
+    /// this step or of a step after it: undoing a removal adds the tag again under a new
+    /// time, which a step further back in the history cannot know.
     RemoveTag { tag: String, adds: Vec<Hlc> },
 }
 
@@ -205,7 +207,13 @@ impl LibraryMarkups {
                     }
                 }
                 Action::RemoveTag { tag, adds } => {
-                    self.write_remove(id, doc, tag, adds)?;
+                    let targets = self
+                        .store
+                        .object(&ObjectType::Annotation, id)?
+                        .map(|state| self.tag_targets(&state, tag, adds))
+                        .filter(|targets| !targets.is_empty())
+                        .unwrap_or_else(|| adds.clone());
+                    self.write_remove(id, doc, tag, &targets)?;
                     Action::AddTag { tag: tag.clone() }
                 }
             };
@@ -228,10 +236,10 @@ impl LibraryMarkups {
         Ok(match (&revert.action, state.status()) {
             (Action::Delete | Action::AddTag { .. }, ObjectStatus::Live)
             | (Action::Restore, ObjectStatus::Deleted { .. }) => None,
-            (Action::RemoveTag { tag, adds }, ObjectStatus::Live) => {
-                let live = state.tag_adds(tag);
-                (!adds.iter().any(|add| live.contains(add))).then_some(false)
-            }
+            (Action::RemoveTag { tag, adds }, ObjectStatus::Live) => self
+                .tag_targets(&state, tag, adds)
+                .is_empty()
+                .then_some(false),
             (Action::Patch { expect, .. }, ObjectStatus::Live) => {
                 let current = state.fields().unwrap_or_default();
                 let own = self.identity.id();
@@ -248,6 +256,21 @@ impl LibraryMarkups {
             }
             _ => Some(false),
         })
+    }
+
+    /// The live additions of `tag` that a [`Action::RemoveTag`] with `adds` removes: those it
+    /// names and those this device wrote after the earliest of them. An addition of another
+    /// device stays, as with [`LibraryMarkups::remove_tag`].
+    fn tag_targets(&self, state: &ObjectState, tag: &str, adds: &[Hlc]) -> Vec<Hlc> {
+        let own = self.identity.id();
+        let since = adds.iter().min();
+        state
+            .tag_adds(tag)
+            .into_iter()
+            .filter(|add| {
+                adds.contains(add) || (add.device == own && since.is_some_and(|since| add > since))
+            })
+            .collect()
     }
 
     /// Moves the live annotations among `ids` to the trash, as one step: an eraser stroke

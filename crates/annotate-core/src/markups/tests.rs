@@ -1655,6 +1655,20 @@ fn tags_are_added_removed_and_undone() -> TestResult {
     undo(&first, Some(redo))?;
     assert_eq!(tags(&first)?, ["klausur"]);
 
+    // Two steps on the same tag go back one after the other: adding, then removing; undoing
+    // the removal adds it under a new time, and undoing the addition still takes it away.
+    let added = first.add_tag(id, "kette")?;
+    let removed = first.remove_tag(id, "kette")?;
+    let redo_remove = undo(&first, removed.undo)?;
+    assert_eq!(tags(&first)?, ["klausur", "kette"]);
+    let redo_add = undo(&first, added.undo)?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+    // And forward again in order.
+    undo(&first, Some(redo_add))?;
+    assert_eq!(tags(&first)?, ["klausur", "kette"]);
+    undo(&first, Some(redo_remove))?;
+    assert_eq!(tags(&first)?, ["klausur"]);
+
     // A tag sits beside a note change: undoing the style keeps the tags.
     let styled = first.set_style(id, StyleKind::Underline, "#FF453A")?;
     first.add_tag(id, "neu")?;

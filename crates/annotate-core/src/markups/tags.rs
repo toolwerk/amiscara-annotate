@@ -17,20 +17,32 @@ use super::{LibraryMarkups, MarkupError, UndoStep, Written};
 /// left.
 #[must_use]
 pub fn normalize_tag(input: &str, known: &[String]) -> Option<String> {
-    let tag = input.trim().trim_start_matches('#').trim();
+    let tag = bare(input);
     if tag.is_empty() {
         return None;
     }
-    if let Some(same) = known.iter().find(|known| known.as_str() == tag) {
-        return Some(same.clone());
-    }
+    // A known tag counts only as written by the app: another program may have written one
+    // with a leading `#`, which `add_tag` would refuse.
+    let known = known.iter().filter(|known| bare(known) == known.as_str());
     let lower = tag.to_lowercase();
-    Some(
-        known
-            .iter()
-            .find(|known| known.to_lowercase() == lower)
-            .map_or_else(|| tag.to_owned(), Clone::clone),
-    )
+    let mut same_case = None;
+    for known in known {
+        if known == tag {
+            return Some(known.clone());
+        }
+        if same_case.is_none() && known.to_lowercase() == lower {
+            same_case = Some(known.clone());
+        }
+    }
+    Some(same_case.unwrap_or_else(|| tag.to_owned()))
+}
+
+/// `input` without white space at the edges and without any `#` and white space in front,
+/// so that normalizing twice changes nothing.
+fn bare(input: &str) -> &str {
+    input
+        .trim_start_matches(|c: char| c == '#' || c.is_whitespace())
+        .trim_end()
 }
 
 /// `tag` if it is written as [`normalize_tag`] leaves it.
@@ -162,6 +174,8 @@ mod tests {
             ("", None),
             ("  # ", None),
             ("#", None),
+            ("# #x", Some("x")),
+            (" #\t#neu", Some("neu")),
         ];
         for (input, expected) in cases {
             assert_eq!(
@@ -175,6 +189,22 @@ mod tests {
         // An exact match wins over another spelling.
         let both = vec!["Klausur".to_owned(), "klausur".to_owned()];
         assert_eq!(normalize_tag("klausur", &both).as_deref(), Some("klausur"));
+        // A known tag with a leading # (of another program) gives no spelling.
+        let foreign = vec!["#Klausur".to_owned()];
+        assert_eq!(
+            normalize_tag("klausur", &foreign).as_deref(),
+            Some("klausur")
+        );
+        // Normalizing twice changes nothing.
+        for input in ["# #x", " c# kurs ", "##Neu", "dsgvo"] {
+            let once = normalize_tag(input, &known);
+            assert_eq!(
+                once.as_deref().and_then(|tag| normalize_tag(tag, &known)),
+                once,
+                "{input:?}"
+            );
+            assert!(once.as_deref().is_none_or(|tag| checked(tag).is_ok()));
+        }
     }
 
     #[test]
