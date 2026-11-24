@@ -93,6 +93,37 @@ fn sync_folders(folders: &[PathBuf]) {
     let _ = folders;
 }
 
+/// The folders that hold a new entry once `full` is written: the folder of a new file and
+/// the folder above each folder created for it. Empty if the file is there already.
+fn new_entries(full: &Path) -> Vec<PathBuf> {
+    let mut changed: Vec<PathBuf> = Vec::new();
+    if !full.exists() {
+        let mut entry = full;
+        while let Some(above) = entry.parent() {
+            // A relative root ends in an empty path, which stands for the current folder.
+            let above = if above.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                above
+            };
+            changed.push(above.to_owned());
+            if above.exists() {
+                break;
+            }
+            entry = above;
+        }
+    }
+    changed
+}
+
+/// Creates the folder of `full` and the folders above it.
+fn create_folder(full: &Path, path: &str) -> Result<(), FileError> {
+    let folder = full
+        .parent()
+        .ok_or_else(|| FileError::Io(format!("{path}: no folder")))?;
+    fs::create_dir_all(folder).map_err(io_error(path))
+}
+
 impl LibraryFiles for FsFiles {
     fn list(&self) -> Result<Vec<FileEntry>, FileError> {
         let mut out = Vec::new();
@@ -137,29 +168,8 @@ impl LibraryFiles for FsFiles {
     /// for it the folder above, so its name survives a power loss as well.
     fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let full = self.full(path)?;
-        let folder = full
-            .parent()
-            .ok_or_else(|| FileError::Io(format!("{path}: no folder")))?;
-        // The folders that hold a new entry after this call: the folder of a new file and
-        // the folder above each folder created for it.
-        let mut changed: Vec<PathBuf> = Vec::new();
-        if !full.exists() {
-            let mut entry = full.as_path();
-            while let Some(above) = entry.parent() {
-                // A relative root ends in an empty path, which stands for the current folder.
-                let above = if above.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    above
-                };
-                changed.push(above.to_owned());
-                if above.exists() {
-                    break;
-                }
-                entry = above;
-            }
-        }
-        fs::create_dir_all(folder).map_err(io_error(path))?;
+        let changed = new_entries(&full);
+        create_folder(&full, path)?;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -169,6 +179,27 @@ impl LibraryFiles for FsFiles {
         file.sync_all().map_err(io_error(path))?;
         sync_folders(&changed);
         Ok(())
+    }
+
+    /// Opens with `create_new` (`O_CREAT | O_EXCL`), so the file system decides which of
+    /// two callers creates the file. Written and flushed like a new file in `append`.
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        let full = self.full(path)?;
+        let changed = new_entries(&full);
+        create_folder(&full, path)?;
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&full)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) => return Err(io_error(path)(err)),
+        };
+        file.write_all(data).map_err(io_error(path))?;
+        file.sync_all().map_err(io_error(path))?;
+        sync_folders(&changed);
+        Ok(true)
     }
 
     fn start_download(&self, _path: &str) -> Result<(), FileError> {
@@ -207,6 +238,28 @@ mod tests {
                 .all(|e| e.state == FileState::Local && e.modified > 0)
         );
         assert_eq!(files.start_download("d.txt"), Ok(()));
+    }
+
+    #[test]
+    fn creates_a_new_file_only_once() {
+        let folder = Folder::new("fs-create");
+        let files = FsFiles::new(folder.path());
+        assert_eq!(files.create_new("a/b/c.json", b"eins\n"), Ok(true));
+        assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"eins\n");
+        // A second call writes nothing, with the same content or another.
+        assert_eq!(files.create_new("a/b/c.json", b"eins\n"), Ok(false));
+        assert_eq!(files.create_new("a/b/c.json", b"zwei\n"), Ok(false));
+        assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"eins\n");
+        // A file appended to before counts as there.
+        files.append("d.txt", b"x").expect("append");
+        assert_eq!(files.create_new("d.txt", b"y"), Ok(false));
+        assert_eq!(files.read_from("d.txt", 0).expect("read"), b"x");
+        for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
+            assert!(
+                matches!(files.create_new(path, b"x"), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -264,6 +317,10 @@ mod tests {
 
         fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
             self.0.append(path, data)
+        }
+
+        fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+            self.0.create_new(path, data)
         }
 
         fn start_download(&self, path: &str) -> Result<(), FileError> {

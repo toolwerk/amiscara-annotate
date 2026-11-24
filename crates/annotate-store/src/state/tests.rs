@@ -173,6 +173,10 @@ impl LibraryFiles for Reversed<'_> {
         self.0.append(path, data)
     }
 
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.0.create_new(path, data)
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         self.0.start_download(path)
     }

@@ -100,6 +100,19 @@ pub trait LibraryFiles: Send + Sync {
     /// The bytes are on the disk when the call returns (`docs/datenkonzept.md`, section 6.4).
     fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError>;
 
+    /// Creates the file with `data`, and its folders if needed, but only if nothing lies
+    /// at `path`, an evicted file included (#157).
+    ///
+    /// `Ok(true)` if this call created the file; the bytes are on the disk then, as after
+    /// [`LibraryFiles::append`]. `Ok(false)` if something was there already; nothing has
+    /// been written. Of two calls at the same time on this device exactly one gets
+    /// `Ok(true)`. Across devices no sync service can promise that: two devices that create
+    /// the same file before the service has brought the other one's both get `Ok(true)`.
+    ///
+    /// There is no default: checking first and appending then would open the gap between
+    /// the two again.
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError>;
+
     /// Asks the system to fetch the content of an evicted file. Returns as soon as the
     /// request is placed, not when the file has arrived.
     fn start_download(&self, path: &str) -> Result<(), FileError>;

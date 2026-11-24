@@ -6,9 +6,14 @@
 //! A run is a random list of actions: changes to annotations (note text, colour, tags,
 //! anchors, trash, restore, delete for good), transfers, devices going offline and online,
 //! reading the logs, restarts of the app and time going on (minutes, a day, a week; clocks
-//! of the devices up to five minutes apart). At the end every device syncs, and then:
+//! of the devices up to five minutes apart). The library is created by the first device
+//! alone, or by every device at once before the sync service has brought any file (#157).
+//! At the end every device syncs, and then:
 //!
 //! - every copy of the library equals the cloud;
+//! - every device reads the id of the `library.json` the cloud kept; conflict copies of it
+//!   exist only if the devices created the library at once, with at most one version per
+//!   device that lost;
 //! - every device has the same local state, and it equals a state built from every line a
 //!   store confirmed;
 //! - every confirmed line stands word for word in a log of the cloud, and no two of them
@@ -27,7 +32,8 @@ use proptest::test_runner::FileFailurePersistence;
 use serde_json::json;
 
 use super::*;
-use crate::files::LOG_FOLDER;
+use crate::files::{DATA_FOLDER, LOG_FOLDER};
+use crate::library::{LIBRARY_FILE, read_library_id};
 use crate::state::QuarantineReason;
 use crate::state::tests::{Row, rows};
 use crate::testing::lines::{
@@ -155,10 +161,15 @@ struct Sim {
     time: u64,
     /// Every line a store confirmed.
     written: Vec<Appended>,
+    /// Whether every device created the library at once.
+    together: bool,
 }
 
 impl Sim {
-    fn new(count: usize, skews: &[u64]) -> Self {
+    /// `count` devices with their clocks `skews` apart. With `together` every device
+    /// creates the library before the sync service has brought any file of another
+    /// device, so each writes its own `library.json` and the service keeps one.
+    fn new(count: usize, skews: &[u64], together: bool) -> Self {
         let world = SyncWorld::new(count);
         let devices = (0..count)
             .map(|n| {
@@ -181,12 +192,26 @@ impl Sim {
             devices,
             time: 0,
             written: Vec::new(),
+            together,
         };
-        // The first device creates the library, the others find it.
-        sim.devices[0].store().expect("first device");
-        sim.world.settle();
-        for device in &mut sim.devices[1..] {
-            device.store().expect("open");
+        if together {
+            for device in &mut sim.devices {
+                device.store().expect("create at once");
+            }
+            sim.world.settle();
+            // The devices that lost read the id of the library anew; no line is written
+            // before that, so every local state starts with the id that is valid.
+            for device in &mut sim.devices {
+                device.store = None;
+                device.store().expect("open after sync");
+            }
+        } else {
+            // The first device creates the library, the others find it.
+            sim.devices[0].store().expect("first device");
+            sim.world.settle();
+            for device in &mut sim.devices[1..] {
+                device.store().expect("open");
+            }
         }
         sim.world.settle();
         sim
@@ -359,6 +384,39 @@ impl Sim {
 
     fn check_end(&self) {
         assert!(self.world.even(), "copies differ from the cloud");
+        let data = self.world.cloud(DATA_FOLDER);
+        let kept = data.get(LIBRARY_FILE).expect("library.json in the cloud");
+        assert_eq!(
+            kept.iter().filter(|byte| **byte == b'\n').count(),
+            1,
+            "library.json has one line"
+        );
+        // The service may copy one lost version more than once (in the cloud and on the
+        // device), so the versions count, not the files.
+        let lost: BTreeSet<&Vec<u8>> = data
+            .iter()
+            .filter(|(path, _)| path.starts_with("Amiscara Annotate/library (Konflikt"))
+            .map(|(_, bytes)| bytes)
+            .collect();
+        let most = if self.together {
+            self.devices.len() - 1
+        } else {
+            0
+        };
+        assert!(
+            lost.len() <= most && !lost.contains(kept),
+            "{} lost versions of library.json",
+            lost.len()
+        );
+        let id = read_library_id(&*self.devices[0].files).expect("id");
+        assert!(id.is_some());
+        for (n, device) in self.devices.iter().enumerate() {
+            assert_eq!(
+                read_library_id(&*device.files).expect("id"),
+                id,
+                "device {n}"
+            );
+        }
         let reference = self.reference();
         for (n, device) in self.devices.iter().enumerate() {
             let store = device.store.as_ref().expect("store");
@@ -426,8 +484,8 @@ fn check(refreshed: &Refreshed) {
     assert_eq!(refreshed.purged, 0);
 }
 
-fn run(count: usize, skews: &[u64], actions: &[Action]) {
-    let mut sim = Sim::new(count, skews);
+fn run(count: usize, skews: &[u64], actions: &[Action], together: bool) {
+    let mut sim = Sim::new(count, skews, together);
     for action in actions {
         sim.act(action);
     }
@@ -452,8 +510,10 @@ proptest! {
         count in 2..=4_usize,
         skews in vec(0..=MAX_SKEW, 4),
         actions in actions(),
+        // Last, so the saved seeds still give the same devices, clocks and actions.
+        together in any::<bool>(),
     ) {
-        run(count, &skews, &actions);
+        run(count, &skews, &actions, together);
     }
 }
 
@@ -467,7 +527,9 @@ proptest! {
         count in 2..=4_usize,
         skews in vec(0..=MAX_SKEW, 4),
         actions in actions(),
+        // Last, so the saved seeds still give the same devices, clocks and actions.
+        together in any::<bool>(),
     ) {
-        run(count, &skews, &actions);
+        run(count, &skews, &actions, together);
     }
 }
