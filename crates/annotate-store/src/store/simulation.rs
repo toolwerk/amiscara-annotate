@@ -11,7 +11,8 @@
 //! - every copy of the library equals the cloud;
 //! - every device has the same local state, and it equals a state built from every line a
 //!   store confirmed;
-//! - every confirmed line stands word for word in a log of the cloud;
+//! - every confirmed line stands word for word in a log of the cloud, and no two of them
+//!   share a time (device and HLC);
 //! - only broken pieces are in quarantine (`rest`, `damaged`).
 //!
 //! 256 runs in the normal test (`PROPTEST_CASES` sets more), 10 000 in the long one, which
@@ -27,6 +28,7 @@ use serde_json::json;
 
 use super::*;
 use crate::files::LOG_FOLDER;
+use crate::log::{LogKind, log_file};
 use crate::state::QuarantineReason;
 use crate::state::tests::{Row, rows};
 use crate::testing::lines::{
@@ -130,8 +132,23 @@ struct Device {
 
 impl Device {
     /// The store, opened if it is not. `None` while a file it needs is evicted.
+    ///
+    /// Left out until #188: lies a conflict copy in the log folder of the current id (the
+    /// service brought back an older version of the own log), the device takes a new id
+    /// before it opens, as the store should itself. Otherwise it would go on under the
+    /// same id with the same numbers and times as the lines in the copy.
     fn store(&mut self) -> Option<&LibraryStore> {
         if self.store.is_none() {
+            let id = self.identity.id();
+            let copied = self
+                .files
+                .list()
+                .expect("list")
+                .iter()
+                .any(|entry| log_file(&entry.path) == Some((id, LogKind::Copy)));
+            if copied {
+                self.identity.renew(id).expect("renew");
+            }
             match LibraryStore::open(
                 Arc::clone(&self.files) as Arc<dyn LibraryFiles>,
                 Arc::clone(&self.identity),
@@ -387,8 +404,17 @@ impl Sim {
                     .collect::<Vec<_>>()
             })
             .collect();
+        // Two lines of one device with the same time would be merged by their text, not
+        // by their order (#188).
+        let mut times = std::collections::BTreeMap::new();
         for appended in &self.written {
             let text = appended.line.encode();
+            if let Some(other) = times.insert(appended.line.hlc, text.clone()) {
+                assert!(
+                    other == text,
+                    "two lines with the same time: {other} and {text}"
+                );
+            }
             assert!(
                 cloud.contains(text.as_bytes()),
                 "line missing in the cloud: {text}"
