@@ -1,5 +1,5 @@
 //! Helpers of the tests: a folder of their own, a library in memory that can fail on
-//! purpose, and a clock that is set by hand.
+//! purpose, a clock that is set by hand and a sync service for several devices ([`sync`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::WallClock;
 use crate::files::{FileEntry, FileError, FileState, LibraryFiles};
+
+pub(crate) mod sync;
 
 /// A folder of its own in the temp folder, removed again when dropped.
 pub(crate) struct Folder(PathBuf);

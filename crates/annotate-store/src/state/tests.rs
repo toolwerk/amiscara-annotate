@@ -17,7 +17,7 @@ use crate::testing::{FakeFiles, Folder};
 const NOV: u64 = 1_795_183_625_000;
 const LIB: &str = "01937b00-0000-7000-8000-0000000000aa";
 
-pub(super) type Row = (
+pub(crate) type Row = (
     String,
     String,
     Option<String>,
@@ -29,7 +29,7 @@ pub(super) type Row = (
 );
 
 /// Every row of the local state, ordered, with the state read back.
-pub(super) fn rows(state: &LocalState) -> Vec<Row> {
+pub(crate) fn rows(state: &LocalState) -> Vec<Row> {
     let mut stmt = state
         .conn
         .prepare(
