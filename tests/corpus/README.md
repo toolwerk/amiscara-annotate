@@ -21,7 +21,7 @@ Quellen: ISO 32000-1 (Adobe), ein gescanntes Buch (Internet Archive), eine Karte
 ## Ablauf
 
 - `scripts/fetch-corpus.sh` lädt fehlende oder abweichende Dateien (rund 80 MB beim ersten Lauf), bricht bei falscher Prüfsumme mit Exit 1 ab und erzeugt auf dem Mac die zwei Dateien in `generated/`.
-- `scripts/check.sh` ruft es auf und führt danach `cargo test -p annotate-engine --test corpus -- --ignored` und `cargo test -p annotate-anchor --test corpus -- --ignored` (Schritt „Anker-Korpus“, `docs/anker.md`) aus. Ein einfaches `cargo test` und `scripts/test-linux.sh` lassen die Korpustests aus (`#[ignore]`) und bleiben offline.
+- `scripts/check.sh` ruft es auf und führt danach `cargo test -p annotate-engine --test corpus -- --ignored` und `cargo test -p annotate-anchor --test corpus -- --ignored` (Schritt „Anker-Korpus“, `docs/anker.md`) aus, dazu im Schritt „Korpus einlesen“ den Test `corpus_annotations_are_taken_over` in `annotate-core`, der die Annotationen jeder Datei aus `annots/` und `generated/annots_many.pdf` übernimmt (Datenkonzept 5.4). Ein einfaches `cargo test` und `scripts/test-linux.sh` lassen die Korpustests aus (`#[ignore]`) und bleiben offline.
 - Bildvergleich: höchstens 0,05 % der Pixel dürfen um mehr als 48 je Farbkanal abweichen. Bei einer Abweichung liegen die gerenderte Seite und ein Diff-Bild (Unterschiede rot) in `target/corpus-diff/`.
 
 ## Referenzbilder neu schreiben

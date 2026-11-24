@@ -2182,3 +2182,93 @@ fn own_annotations_written_into_the_file_stay_out() -> TestResult {
     assert_eq!(markups.markups(&handle, &document)?.len(), 2);
     Ok(())
 }
+
+/// Taking over the annotations of the corpus (`tests/corpus/pdf/annots/` and
+/// `generated/annots_many.pdf`): per file the number taken over and left in the PDF, and the
+/// kinds taken over. Every kind of the corpus with a counterpart in the app is taken over;
+/// stamps, carets, files, links, form fields and pop-ups stay. Runs in `scripts/check.sh`.
+#[test]
+#[ignore = "needs the corpus: run scripts/check.sh"]
+fn corpus_annotations_are_taken_over() -> TestResult {
+    const EXPECTED: [(&str, u32, u32, &str); 17] = [
+        ("annots/annotation-button-widget.pdf", 0, 9, ""),
+        ("annots/annotation-caret-ink.pdf", 1, 3, "ink"),
+        ("annots/annotation-choice-widget.pdf", 0, 5, ""),
+        ("annots/annotation-fileattachment.pdf", 0, 1, ""),
+        // The second text box has no text.
+        ("annots/annotation-freetext.pdf", 1, 1, "textbox"),
+        ("annots/annotation-highlight.pdf", 1, 1, "highlight"),
+        (
+            "annots/annotation-ink-without-appearance.pdf",
+            6,
+            0,
+            "ink,ink,ink,ink,ink,ink",
+        ),
+        ("annots/annotation-line.pdf", 1, 1, "line"),
+        ("annots/annotation-link-text-popup.pdf", 1, 2, "note"),
+        ("annots/annotation-polyline-polygon.pdf", 2, 2, "ink,ink"),
+        ("annots/annotation-square-circle.pdf", 2, 2, "ellipse,rect"),
+        ("annots/annotation-squiggly.pdf", 1, 1, "squiggly"),
+        ("annots/annotation-stamp.pdf", 0, 2, ""),
+        ("annots/annotation-strikeout.pdf", 1, 1, "strikeout"),
+        ("annots/annotation-text-widget.pdf", 0, 7, ""),
+        ("annots/annotation-underline.pdf", 1, 1, "underline"),
+        (
+            "generated/annots_many.pdf",
+            9,
+            16,
+            "ellipse,highlight,ink,line,note,rect,strikeout,textbox,underline",
+        ),
+    ];
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/pdf");
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let mut problems = Vec::new();
+    for (index, (file, added, skipped, kinds)) in EXPECTED.iter().enumerate() {
+        let source = corpus.join(file);
+        if !source.is_file() {
+            if file.starts_with("generated/") && !cfg!(target_os = "macos") {
+                continue;
+            }
+            return Err(format!(
+                "{} is missing: run scripts/fetch-corpus.sh",
+                source.display()
+            )
+            .into());
+        }
+        let bytes = fs::read(&source)?;
+        let name = format!("korpus-{index}.pdf");
+        fs::write(fixture.root.join(&name), &bytes)?;
+        let handle = markups.identify(&fixture.session, &name)?;
+        let document = fixture.document(&name)?;
+        let import = markups.import_pdf(&handle, &document)?;
+        let mut shown: Vec<String> = markups
+            .markups(&handle, &document)?
+            .iter()
+            .map(|m| m.kind.as_str().to_owned())
+            .collect();
+        shown.sort();
+        let got = (import.added, import.skipped, shown.join(","));
+        if got != (*added, *skipped, (*kinds).to_owned()) {
+            problems.push(format!("{file}: got {got:?}"));
+        }
+        if import.hidden != import.added {
+            problems.push(format!(
+                "{file}: hidden {} of {}",
+                import.hidden, import.added
+            ));
+        }
+        if fs::read(fixture.root.join(&name))? != bytes {
+            problems.push(format!("{file}: file changed"));
+        }
+        let again = markups.import_pdf(&handle, &fixture.document(&name)?)?;
+        if again.added != 0 || again.known != *added {
+            problems.push(format!("{file}: second reading {again:?}"));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n").into());
+    }
+    Ok(())
+}

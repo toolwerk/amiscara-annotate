@@ -97,6 +97,8 @@ step "test" cargo test --workspace --locked
 # Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
 step "Korpus laden" scripts/fetch-corpus.sh
 step "Korpus" cargo test -p annotate-engine --test corpus --locked -- --ignored
+# Einlesen der Annotationen der Korpus-PDFs (Datenkonzept 5.4, docs/store.md).
+step "Korpus einlesen" cargo test -p annotate-core --lib --locked corpus_annotations -- --ignored
 # Anker auf Korpusseiten gegen feste Werte (tests/corpus/anchors.json, docs/anker.md).
 step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ignored
 # Messtest des Index: 500 erzeugte Dokumente, jede Suche unter 200 ms (docs/index.md).
