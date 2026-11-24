@@ -7,8 +7,13 @@
 //! and makes conflict copies. It never throws bytes away: if two versions of a file meet and neither is the
 //! start of the other, both stay, one of them as a conflict copy
 //! `<name> (Konflikt <device>-<n>).<ending>` in the same folder.
+//!
+//! A file that a device writes whole ([`LibraryFiles::replace`], such as its entry in
+//! `devices/`) is a file of one writer: the service takes the newer version of that device
+//! over the older one and brings it to the others whole, as real services do with a file
+//! changed on one device only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::files::{FileEntry, FileError, FileState, LibraryFiles};
@@ -33,12 +38,16 @@ struct Transfer {
     snapshot: Vec<u8>,
     /// Bytes of a download that are on the device already.
     delivered: usize,
+    /// An upload of a file the device has written whole and not uploaded yet.
+    replace: bool,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Replica {
     files: BTreeMap<String, (Vec<u8>, FileState)>,
     online: bool,
+    /// Files this device has written whole and not uploaded since.
+    pending: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -50,6 +59,8 @@ struct World {
     transfers: Vec<Transfer>,
     /// Number of the last conflict copy.
     copies: u64,
+    /// Files some device has written whole: one writer, the newer version wins.
+    whole: BTreeSet<String>,
 }
 
 /// Whether `start` is the start of `bytes` and shorter.
@@ -86,6 +97,17 @@ impl World {
 
     fn upload(&mut self, transfer: &Transfer) {
         let snapshot = &transfer.snapshot;
+        if self.whole.contains(&transfer.path) {
+            // Only a version the device wrote itself goes up; any other copy is older.
+            if transfer.replace {
+                self.put(transfer.path.clone(), snapshot.clone());
+                let replica = &mut self.devices[transfer.device];
+                if replica.files.get(&transfer.path).map(|(bytes, _)| bytes) == Some(snapshot) {
+                    replica.pending.remove(&transfer.path);
+                }
+            }
+            return;
+        }
         match self.cloud.get(&transfer.path) {
             None => self.put(transfer.path.clone(), snapshot.clone()),
             Some(cloud) if snapshot.starts_with(cloud) => {
@@ -105,6 +127,20 @@ impl World {
     fn download(&mut self, transfer: &mut Transfer, piece: usize) -> bool {
         let device = transfer.device;
         let path = transfer.path.clone();
+        if self.whole.contains(&path) {
+            // A whole file comes whole, unless the device has a newer one of its own.
+            if !self.devices[device].pending.contains(&path) {
+                let bytes = if transfer.kind == Kind::Revert {
+                    transfer.snapshot.clone()
+                } else {
+                    self.cloud.get(&path).cloned().unwrap_or_default()
+                };
+                self.devices[device]
+                    .files
+                    .insert(path, (bytes, FileState::Local));
+            }
+            return true;
+        }
         let current = self.devices[device].files.get(&path).cloned();
         // A new or local file is written from the front to the back, an evicted one
         // arrives whole and as the cloud has it now.
@@ -165,13 +201,20 @@ impl World {
     }
 
     fn start(&mut self, device: usize, path: &str, kind: Kind, snapshot: Vec<u8>) {
+        let replace = kind == Kind::Upload && self.devices[device].pending.contains(path);
         self.transfers.push(Transfer {
             device,
             path: path.to_owned(),
             kind,
             snapshot,
             delivered: 0,
+            replace,
         });
+    }
+
+    /// Whether `path` on `device` is a whole file that holds nothing new for the cloud.
+    fn stale(&self, device: usize, path: &str) -> bool {
+        self.whole.contains(path) && !self.devices[device].pending.contains(path)
     }
 
     /// Asks for the download of an evicted file.
@@ -212,6 +255,7 @@ impl SyncWorld {
                 Replica {
                     files: BTreeMap::new(),
                     online: true,
+                    pending: BTreeSet::new(),
                 };
                 devices
             ],
@@ -247,7 +291,9 @@ impl SyncWorld {
             .files
             .iter()
             .filter(|(path, (bytes, state))| {
-                *state == FileState::Local && world.cloud.get(*path) != Some(bytes)
+                *state == FileState::Local
+                    && world.cloud.get(*path) != Some(bytes)
+                    && !world.stale(device, path)
             })
             .map(|(path, (bytes, _))| (path.clone(), bytes.clone()))
             .collect();
@@ -371,6 +417,14 @@ impl SyncWorld {
                     let cloud = world.cloud.get(&path).cloned();
                     if state != FileState::Local {
                         world.request(device, &path);
+                    } else if world.whole.contains(&path) {
+                        if world.devices[device].pending.contains(&path) {
+                            world.start(device, &path, Kind::Upload, bytes);
+                        } else if let Some(cloud) = cloud
+                            && cloud != bytes
+                        {
+                            world.start(device, &path, Kind::Download, cloud);
+                        }
                     } else if cloud
                         .as_ref()
                         .is_none_or(|cloud| proper_start(cloud, &bytes))
@@ -495,6 +549,18 @@ impl LibraryFiles for DeviceFiles {
         }
         files.insert(path.to_owned(), (data.to_vec(), FileState::Local));
         Ok(true)
+    }
+
+    /// A new version of the device, the newer one wins in the cloud.
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        let mut world = self.world.lock();
+        world.whole.insert(path.to_owned());
+        let replica = &mut world.devices[self.device];
+        replica
+            .files
+            .insert(path.to_owned(), (data.to_vec(), FileState::Local));
+        replica.pending.insert(path.to_owned());
+        Ok(())
     }
 
     fn start_download(&self, path: &str) -> Result<(), FileError> {
