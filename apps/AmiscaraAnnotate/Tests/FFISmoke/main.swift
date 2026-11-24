@@ -531,7 +531,8 @@ do {
     // Form anlegen, verschieben, lesen; Textfeld ohne Text wird abgelehnt.
     let rect = MarkupGeometry.rect(left: 20, top: 10, right: 92, bottom: 58)
     let shape = try library.createShape(
-        handle: handle, document: document, page: 0, kind: .rect, geometry: rect, color: "#FF453A", text: nil)
+        handle: handle, document: document, page: 0, kind: .rect, geometry: rect, color: "#FF453A", text: nil,
+        width: nil)
     guard shape.markup.geometry == rect, shape.markup.lineWidth == 2 else { fail("Form \(shape.markup)") }
     let moved = MarkupGeometry.rect(left: 30, top: 20, right: 102, bottom: 68)
     _ = try library.setGeometry(id: shape.markup.id, document: document, geometry: moved)
@@ -540,7 +541,8 @@ do {
     else { fail("Form nicht verschoben") }
     do {
         _ = try library.createShape(
-            handle: handle, document: document, page: 0, kind: .textbox, geometry: rect, color: "#FF453A", text: "")
+            handle: handle, document: document, page: 0, kind: .textbox, geometry: rect, color: "#FF453A", text: "",
+            width: nil)
         fail("leeres Textfeld angelegt")
     } catch MarkupError.Failed {}
 
@@ -556,8 +558,16 @@ do {
     guard ink.markup.kind == .ink, ink.markup.inkTool == .fountain,
           ink.markup.ink?.first?.points.count == 5
     else { fail("Freihand \(ink.markup)") }
-    _ = try library.moveInk(id: ink.markup.id, document: document, dx: 10, dy: 5)
+    let shifted = try library.moveInk(id: ink.markup.id, document: document, dx: 10, dy: 5)
     _ = try library.setInkTool(id: ink.markup.id, tool: .marker)
+    // Rückgängig und wieder vor: ein Schritt als neue Zeile im Log.
+    guard let back = shifted.undo else { fail("Verschieben ohne Rückgängig") }
+    let undone = try library.applyUndo(step: back)
+    guard !undone.outdated, let redo = undone.redo,
+        try library.markups(handle: handle, document: document).first(where: { $0.id == ink.markup.id })?
+            .ink?.first?.points.first?.x == 40
+    else { fail("Rückgängig wirkt nicht") }
+    _ = try library.applyUndo(step: redo)
     guard let inkAfter = try library.markups(handle: handle, document: document)
         .first(where: { $0.id == ink.markup.id }),
         inkAfter.ink?.first?.points.first?.x == 50, inkAfter.inkTool == .marker,
@@ -577,6 +587,22 @@ do {
     if median >= 50 { fail(String(format: "Median %.1f ms, erlaubt unter 50 ms", median)) }
 } catch {
     fail("Markierungen: \(error)")
+}
+
+// Werkzeuge in settings.toml: Breite und Favoriten bleiben über einen neuen Store.
+do {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "amiscara-ffi-tools-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let tools = AnnotateToolStore(dataFolder: folder.path)
+    guard tools.settings().favorites.count == 2 else { fail("Favoriten ab Werk \(tools.settings())") }
+    try tools.setWidth(tool: .pen, width: .thick)
+    try tools.setFavorites(favorites: [ToolFavorite(tool: .rect, color: "#0A84FF", width: .thin)])
+    let again = AnnotateToolStore(dataFolder: folder.path).settings()
+    guard again.widths.contains(ToolWidthEntry(tool: .pen, width: .thick)),
+        again.favorites == [ToolFavorite(tool: .rect, color: "#0A84FF", width: .thin)]
+    else { fail("Werkzeuge nicht gespeichert: \(again)") }
+} catch {
+    fail("Werkzeuge: \(error)")
 }
 
 print("annotate-ffi ok: \(version)")
