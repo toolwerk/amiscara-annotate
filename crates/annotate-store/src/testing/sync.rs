@@ -1,9 +1,10 @@
-//! A sync service in memory for several devices (#34): a cloud and one copy of the library
-//! per device, with transfers that the test delivers late, in any order and in pieces.
+//! A sync service in memory for several devices (#34): a cloud with the versions it has
+//! held and one copy of the library per device, with transfers that the test delivers
+//! late, in any order and in pieces.
 //!
 //! The service changes files the way real services do: it evicts files, brings back an
-//! older version of a file, writes a download from the front to the back and makes conflict
-//! copies. It never throws bytes away: if two versions of a file meet and neither is the
+//! older version of a file from its history, writes a download from the front to the back
+//! and makes conflict copies. It never throws bytes away: if two versions of a file meet and neither is the
 //! start of the other, both stay, one of them as a conflict copy
 //! `<name> (Konflikt <device>-<n>).<ending>` in the same folder.
 
@@ -43,6 +44,8 @@ struct Replica {
 #[derive(Debug, Default)]
 struct World {
     cloud: BTreeMap<String, Vec<u8>>,
+    /// Every version the cloud has held, per path, oldest first.
+    history: BTreeMap<String, Vec<Vec<u8>>>,
     devices: Vec<Replica>,
     transfers: Vec<Transfer>,
     /// Number of the last conflict copy.
@@ -55,6 +58,15 @@ fn proper_start(start: &[u8], bytes: &[u8]) -> bool {
 }
 
 impl World {
+    /// Puts a version into the cloud and its history.
+    fn put(&mut self, path: String, bytes: Vec<u8>) {
+        self.history
+            .entry(path.clone())
+            .or_default()
+            .push(bytes.clone());
+        self.cloud.insert(path, bytes);
+    }
+
     /// Path of a new conflict copy of `path`, made on `device`.
     fn copy_path(&mut self, path: &str, device: usize) -> String {
         self.copies += 1;
@@ -75,17 +87,15 @@ impl World {
     fn upload(&mut self, transfer: &Transfer) {
         let snapshot = &transfer.snapshot;
         match self.cloud.get(&transfer.path) {
-            None => {
-                self.cloud.insert(transfer.path.clone(), snapshot.clone());
-            }
+            None => self.put(transfer.path.clone(), snapshot.clone()),
             Some(cloud) if snapshot.starts_with(cloud) => {
-                self.cloud.insert(transfer.path.clone(), snapshot.clone());
+                self.put(transfer.path.clone(), snapshot.clone());
             }
             // An older version than the cloud has: nothing new in it.
             Some(cloud) if cloud.starts_with(snapshot) => {}
             Some(_) => {
                 let copy = self.copy_path(&transfer.path, transfer.device);
-                self.cloud.insert(copy, snapshot.clone());
+                self.put(copy, snapshot.clone());
             }
         }
     }
@@ -95,13 +105,16 @@ impl World {
     fn download(&mut self, transfer: &mut Transfer, piece: usize) -> bool {
         let device = transfer.device;
         let path = transfer.path.clone();
-        let snapshot = transfer.snapshot.clone();
         let current = self.devices[device].files.get(&path).cloned();
         // A new or local file is written from the front to the back, an evicted one
-        // arrives whole.
+        // arrives whole and as the cloud has it now.
         let piecewise = current
             .as_ref()
             .is_none_or(|(_, state)| *state == FileState::Local);
+        if !piecewise && let Some(cloud) = self.cloud.get(&path) {
+            transfer.snapshot.clone_from(cloud);
+        }
+        let snapshot = transfer.snapshot.clone();
         if let Some((bytes, state)) = &current
             && *state == FileState::Local
         {
@@ -267,8 +280,9 @@ impl SyncWorld {
         }
     }
 
-    /// Starts bringing back the older version of the cloud over a file of `device` that
-    /// has more than the cloud, the `pick`-th of them.
+    /// Starts bringing back a version from the history of the cloud over a file of
+    /// `device` that has more, the `pick`-th of them: an own file whose changes are not
+    /// uploaded yet, or any file the cloud held in a shorter version before.
     pub(crate) fn revert(&self, device: usize, pick: usize) {
         let mut world = self.lock();
         if !world.devices[device].online {
@@ -277,10 +291,15 @@ impl SyncWorld {
         let candidates: Vec<(String, Vec<u8>)> = world.devices[device]
             .files
             .iter()
-            .filter_map(|(path, (bytes, state))| {
-                let cloud = world.cloud.get(path)?;
-                (*state == FileState::Local && proper_start(cloud, bytes))
-                    .then(|| (path.clone(), cloud.clone()))
+            .filter(|(_, (_, state))| *state == FileState::Local)
+            .flat_map(|(path, (bytes, _))| {
+                world
+                    .history
+                    .get(path)
+                    .into_iter()
+                    .flatten()
+                    .filter(|older| proper_start(older, bytes))
+                    .map(|older| (path.clone(), older.clone()))
             })
             .collect();
         if let Some((path, bytes)) = pick_one(&candidates, pick) {

@@ -299,12 +299,19 @@ impl Sim {
         }
     }
 
-    /// Syncs everything and reads the logs on every device until nothing changes any
-    /// more. Clocks go on by 25 hours first, and again while a log waits at a line in
-    /// transfer, so that a piece of a line in a conflict copy goes into quarantine.
+    /// Syncs everything, lets every device write once more (no store may stay stuck after
+    /// a sync) and reads the logs on every device until nothing changes any more. Clocks
+    /// go on by 25 hours first, and again while a log waits at a line in transfer, so that
+    /// a piece of a line in a conflict copy goes into quarantine.
     fn finish(&mut self) {
         let mut time = self.time + 25 * HOUR;
         self.set_clocks(time);
+        self.world.settle();
+        for n in 0..self.devices.len() {
+            let before = self.written.len();
+            self.write(n, 2, 1, u8::try_from(n).expect("device"));
+            assert_eq!(self.written.len(), before + 1, "device {n} cannot write");
+        }
         for _ in 0..6 {
             self.world.settle();
             let before = self.world.fingerprint();
