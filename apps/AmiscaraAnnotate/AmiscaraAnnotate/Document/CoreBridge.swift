@@ -662,6 +662,17 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    /// Ersetzt den Geräteeintrag ganz (nur für die Markierungen, `writes`), koordiniert über
+    /// eine temporäre Datei (#36).
+    func replace(path: String, data: Data) throws {
+        guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        do throws(LibraryWriteError) {
+            try LibraryFileWriter.replace(url: url(of: path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
     /// Stößt das Laden einer ausgelagerten Datei aus iCloud an (nur für die Markierungen);
     /// der Index lädt nichts.
     func startDownload(path: String) throws {
@@ -795,6 +806,7 @@ extension LibraryModel {
                 case .failure(let error): throw error
                 }
             },
+            errorLog: (try? CoreAnnotator.shared.get())?.errorLog,
             openIndex: { id, root in
                 switch CoreSession.shared {
                 case .success(let session):
@@ -942,6 +954,10 @@ final class CoreAnnotator: Sendable {
                 "Gerätekennung nicht von Sicherungen ausgeschlossen: \(String(describing: error), privacy: .public)")
         }
     }
+
+    /// Das Fehlerprotokoll `errors.jsonl` im Datenordner (#36); es gibt es erst mit dem ersten
+    /// Eintrag.
+    var errorLog: URL { URL(fileURLWithPath: annotator.errorLog()) }
 
     /// Öffnet die Markierungen der Bibliothek `id` im Ordner `root`; ohne Begleitordner nil,
     /// außer mit `create`. Liest die Logs, also nicht auf dem Main Actor aufrufen.
@@ -1349,6 +1365,47 @@ final class CoreMarkupStore: MarkupStore {
         } catch {
             Self.logger.notice("Markierungen nicht neu eingelesen: \(String(describing: error), privacy: .public)")
             return nil
+        }
+    }
+
+    func syncStatus() async throws(MarkupFailure) -> SyncSnapshot {
+        let status = try await run { try $0.syncStatus() }
+        return SyncSnapshot(
+            devices: status.devices.map { device in
+                SyncDevice(
+                    id: device.device, isThisDevice: device.isThisDevice, entry: Self.entry(device.entry),
+                    platform: device.platform, active: device.active, inactiveDays: device.inactiveDays.map(Int.init),
+                    latestMs: device.latestMs, bytes: device.bytes, evicted: Int(device.evicted),
+                    waiting: Int(device.waiting), gaps: device.gaps.map { SyncGap(after: $0.after, before: $0.before) },
+                    silent: device.silent)
+            },
+            quarantine: status.quarantine.map { line in
+                SyncQuarantineLine(
+                    path: line.path, device: line.device, offset: line.offset, reason: Self.reason(line.reason),
+                    sinceMs: line.sinceMs)
+            })
+    }
+
+    func removeDevice(_ device: String) async throws(MarkupFailure) {
+        try await run { try $0.removeDevice(device: device) }
+    }
+
+    private static func entry(_ state: AnnotateEntryState) -> SyncEntryState {
+        switch state {
+        case .ok: .ok
+        case .missing: .missing
+        case .evicted: .evicted
+        case .unreadable: .unreadable
+        }
+    }
+
+    private static func reason(_ reason: AnnotateQuarantineReason) -> SyncQuarantineReason {
+        switch reason {
+        case .rest: .rest
+        case .damaged: .damaged
+        case .format: .format
+        case .newer: .newer
+        case .future: .future
         }
     }
 

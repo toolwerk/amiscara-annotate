@@ -693,6 +693,58 @@ final class LibraryModelTests: XCTestCase {
         await eventually("Takt nach der Rückkehr") { store.refreshCount >= paused + 2 }
     }
 
+    // MARK: Sync-Prüfung (#36)
+
+    private func device(_ id: String, silent: Bool = false, this: Bool = false) -> SyncDevice {
+        SyncDevice(
+            id: id, isThisDevice: this, entry: .ok, platform: this ? "macos" : "ios", active: "2026-11-20",
+            inactiveDays: silent ? 9 : 0, latestMs: nil, bytes: 0, evicted: 0, waiting: 0, gaps: [],
+            silent: silent)
+    }
+
+    /// Der Stand kommt nach einem Abgleich und beim Öffnen der Ansicht, ein Takt ohne Änderung
+    /// fragt nicht; ein entferntes Gerät verschwindet, ohne Begleitordner zeigt die Wolke das.
+    func testSyncStatusFollowsTheRefreshes() async throws {
+        let (model, id, _, store) = try await liveModel()
+        XCTAssertEqual(model.syncState(id), .synced, "noch nichts gelesen")
+        store.sync = SyncSnapshot(
+            devices: [device("mac", this: true), device("ipad", silent: true)], quarantine: [])
+        try XCTUnwrap(watchers.last).onChange(companionOnly: true)
+        await eventually("Stand gelesen") { model.syncSnapshots[id] != nil }
+        XCTAssertEqual(model.syncState(id), .attention)
+
+        await model.removeDevice(library: id, device: "ipad")
+        XCTAssertEqual(store.removed, ["ipad"])
+        XCTAssertEqual(model.syncSnapshots[id]?.devices.map(\.id), ["mac"])
+        XCTAssertEqual(model.syncState(id), .synced)
+
+        let before = store.syncCount
+        await model.loadSync(id)
+        XCTAssertEqual(store.syncCount, before + 1)
+    }
+
+    /// Ein Takt ohne Änderung liest den Stand nicht neu.
+    func testATickWithoutChangeLeavesTheSyncStatus() async throws {
+        let (model, _, _, store) = try await liveModel(tick: .milliseconds(40))
+        await eventually("Takt") { store.refreshCount >= 3 }
+        XCTAssertEqual(store.syncCount, 0)
+        withExtendedLifetime(model) {}
+    }
+
+    /// Ohne Begleitordner zeigt die Ansicht keine Geräte, sondern dass es noch keine gibt.
+    func testSyncWithoutCompanionFolder() async throws {
+        try put("a.pdf")
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: CountingCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, tick: nil)
+        let id = try await addedLibrary(model)
+        await model.loadSync(id)
+        XCTAssertEqual(model.syncState(id), .noData)
+        XCTAssertNil(model.syncSnapshots[id])
+        XCTAssertEqual(model.syncState("unbekannt"), .unreachable)
+    }
+
     /// Ohne Store gibt es nichts abzugleichen; eine Meldung im Begleitordner zeichnet neu,
     /// denn vielleicht gibt es jetzt einen Begleitordner.
     func testCompanionChangeWithoutStoreRedraws() async throws {

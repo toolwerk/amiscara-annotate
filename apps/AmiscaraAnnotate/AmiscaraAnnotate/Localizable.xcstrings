@@ -744,6 +744,147 @@
     },
     "Das hat sich inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen." : {
 
+    },
+    "Rest eines abgebrochenen Schreibens, es fehlt nichts" : {
+
+    },
+    "Beschädigte Zeile" : {
+
+    },
+    "Zeile gegen das Format" : {
+
+    },
+    "Zeile einer neueren Version, wird nach einem Update gelesen" : {
+
+    },
+    "Zeile mit einer Zeit in der Zukunft, wird zu ihrer Zeit gelesen" : {
+
+    },
+    "Abgeglichen" : {
+
+    },
+    "Lädt" : {
+
+    },
+    "Wartet auf Übertragung" : {
+
+    },
+    "Hinweis" : {
+
+    },
+    "Ordner nicht erreichbar" : {
+
+    },
+    "Keine Begleitdaten" : {
+
+    },
+    "Gerät" : {
+
+    },
+    "Mac" : {
+
+    },
+    "iPad" : {
+
+    },
+    "Windows-PC" : {
+
+    },
+    "Linux-Rechner" : {
+
+    },
+    "Android-Gerät" : {
+
+    },
+    "Vom %@ kam seit %lld Tagen nichts an. Prüfen Sie, ob der Ordner „Amiscara Annotate“ dort synchronisiert wird." : {
+
+    },
+    "Vom %@ fehlen Änderungen zwischen %@ und %@." : {
+
+    },
+    "1 Datei wird noch geladen" : {
+
+    },
+    "%lld Dateien werden noch geladen" : {
+
+    },
+    "1 Datei wartet auf Übertragung" : {
+
+    },
+    "%lld Dateien warten auf Übertragung" : {
+
+    },
+    "ohne Geräteeintrag" : {
+
+    },
+    "Eintrag wird geladen" : {
+
+    },
+    "Eintrag nicht lesbar" : {
+
+    },
+    "ohne Datum" : {
+
+    },
+    "aktiv heute" : {
+
+    },
+    "aktiv gestern" : {
+
+    },
+    "aktiv vor %lld Tagen" : {
+
+    },
+    "Der Ordner der Bibliothek ist nicht erreichbar." : {
+
+    },
+    "Noch keine Begleitdaten. Sie entstehen mit der ersten Markierung." : {
+
+    },
+    "Gerät entfernen" : {
+
+    },
+    "Es erscheint wieder, sobald es etwas liefert. Seine Änderungen bleiben in der Bibliothek." : {
+
+    },
+    "%@ aus der Ansicht entfernen?" : {
+
+    },
+    "Geräte" : {
+
+    },
+    "dieses Gerät" : {
+
+    },
+    "Änderungen %@" : {
+
+    },
+    "geändert %@" : {
+
+    },
+    "Quarantäne" : {
+
+    },
+    "%@ · %@ · seit %@" : {
+
+    },
+    "Jedes Gerät schreibt nur seine eigene Änderungsdatei." : {
+
+    },
+    "Fehlerprotokoll" : {
+
+    },
+    "Das Fehlerprotokoll im Finder zeigen" : {
+
+    },
+    "heute %@" : {
+
+    },
+    "gestern %@" : {
+
+    },
+    "Sync: %@" : {
+
     }
   },
   "version" : "1.0"

@@ -60,6 +60,21 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var refreshResults: [MarkupRefreshResult?] = []
     private var refreshes = 0
     private var refreshPause: Duration = .zero
+    private var syncSnapshot = SyncSnapshot.empty
+    private var syncs = 0
+    private var removedDevices: [String] = []
+
+    /// Was `syncStatus` meldet; `removeDevice` nimmt Geräte daraus.
+    var sync: SyncSnapshot {
+        get { lock.withLock { syncSnapshot } }
+        set { lock.withLock { syncSnapshot = newValue } }
+    }
+
+    /// Wie oft `syncStatus` lief.
+    var syncCount: Int { lock.withLock { syncs } }
+
+    /// Die mit `removeDevice` entfernten Geräte.
+    var removed: [String] { lock.withLock { removedDevices } }
 
     /// Wie oft `refresh` lief.
     var refreshCount: Int { lock.withLock { refreshes } }
@@ -417,6 +432,23 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
         if pause > .zero { try? await Task.sleep(for: pause) }
         return result
+    }
+
+    func syncStatus() async throws(MarkupFailure) -> SyncSnapshot {
+        let failure = lock.withLock { () -> MarkupFailure? in
+            syncs += 1
+            return failing
+        }
+        if let failure { throw failure }
+        return sync
+    }
+
+    func removeDevice(_ device: String) async throws(MarkupFailure) {
+        try record("removeDevice \(device)")
+        lock.withLock {
+            removedDevices.append(device)
+            syncSnapshot.devices.removeAll { $0.id == device }
+        }
     }
 
     func setRoot(_ root: URL) {}

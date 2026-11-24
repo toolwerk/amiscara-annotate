@@ -1,6 +1,6 @@
-// Anhängen an Dateien der Bibliothek und exklusives Anlegen für den Kern
+// Anhängen an Dateien der Bibliothek, exklusives Anlegen und ganzes Ersetzen für den Kern
 // (docs/datenkonzept.md, Abschnitt 6.4; docs/store.md, „Pflichten der Hülle“): koordiniert,
-// nur anhängen oder neu anlegen, und erst zurück, wenn die Bytes auf der Platte stehen. Ohne andere Typen der App, weil der Swift-Probelauf
+// anhängen, neu anlegen oder den Geräteeintrag ersetzen, und erst zurück, wenn die Bytes auf der Platte stehen. Ohne andere Typen der App, weil der Swift-Probelauf
 // (scripts/ffi-smoke.sh) die Datei mitkompiliert.
 import Foundation
 
@@ -36,15 +36,41 @@ enum LibraryFileWriter {
         }
     }
 
-    /// Führt `body` koordiniert mit `.forMerging` aus.
+    /// Ersetzt den ganzen Inhalt der Datei `url` durch `data`, legt sie samt fehlender Ordner
+    /// an, auch über einer ausgelagerten iCloud-Datei (#36). Leser sehen nie ein Stück: Die
+    /// Bytes gehen erst in `.<name>.tmp-<pid>` im selben Ordner, mit `F_FULLFSYNC` auf die
+    /// Platte, und `rename(2)` setzt die Datei an ihren Platz; danach wird der Ordner gesichert.
+    /// Koordiniert mit `.forReplacing`. Nur für den Geräteeintrag, nie für ein Log.
+    static func replace(url: URL, data: Data) throws(LibraryWriteError) {
+        _ = try coordinated(url, options: .forReplacing) { url throws(LibraryWriteError) in
+            let folder = url.deletingLastPathComponent()
+            let created = try makeFolders(folder)
+            let temporary = folder.appendingPathComponent(
+                ".\(url.lastPathComponent).tmp-\(ProcessInfo.processInfo.processIdentifier)")
+            unlink(temporary.path)
+            do throws(LibraryWriteError) {
+                try write(data, to: temporary, exclusive: true)
+                guard rename(temporary.path, url.path) == 0 else { throw failure("ersetzen", url) }
+            } catch {
+                unlink(temporary.path)
+                throw error
+            }
+            try syncFolder(folder)
+            for made in created { try syncFolder(made.deletingLastPathComponent()) }
+            return true
+        }
+    }
+
+    /// Führt `body` koordiniert aus, ohne Angabe mit `.forMerging`.
     private static func coordinated(
-        _ url: URL, _ body: (URL) throws(LibraryWriteError) -> Bool
+        _ url: URL, options: NSFileCoordinator.WritingOptions = .forMerging,
+        _ body: (URL) throws(LibraryWriteError) -> Bool
     ) throws(LibraryWriteError) -> Bool {
         var coordinationError: NSError?
         var failure: LibraryWriteError?
         var result = false
         NSFileCoordinator(filePresenter: nil).coordinate(
-            writingItemAt: url, options: .forMerging, error: &coordinationError
+            writingItemAt: url, options: options, error: &coordinationError
         ) { url in
             do throws(LibraryWriteError) {
                 result = try body(url)

@@ -1,0 +1,80 @@
+// Namen, Zustand und Texte der Ansicht „Sync“ (#36, docs/app.md, Abschnitt „Sync“).
+import XCTest
+
+final class SyncTypesTests: XCTestCase {
+    private func device(
+        _ id: String, platform: String?, days: Int? = 0, entry: SyncEntryState = .ok, silent: Bool = false,
+        evicted: Int = 0, waiting: Int = 0, gaps: [SyncGap] = []
+    ) -> SyncDevice {
+        SyncDevice(
+            id: id, isThisDevice: false, entry: entry, platform: platform, active: "2026-11-20",
+            inactiveDays: days, latestMs: nil, bytes: 0, evicted: evicted, waiting: waiting, gaps: gaps,
+            silent: silent)
+    }
+
+    private func line(_ reason: SyncQuarantineReason, device: String? = nil) -> SyncQuarantineLine {
+        SyncQuarantineLine(path: "log/x/2026-11.jsonl", device: device, offset: 0, reason: reason, sinceMs: 0)
+    }
+
+    /// Geräte heißen nach ihrem System; zwei gleiche bekommen das Ende ihrer Kennung dazu.
+    func testDevicesAreNamedByTheirSystem() {
+        let mac = device("01937b00-0000-7000-8000-000000000001", platform: "macos")
+        let ipad = device("01937b00-0000-7000-8000-0000000000a2", platform: "ios")
+        let ipad2 = device("01937b00-0000-7000-8000-0000000000b3", platform: "ios")
+        let other = device("01937b00-0000-7000-8000-0000000000c4", platform: "beos")
+        let snapshot = SyncSnapshot(devices: [mac, ipad, ipad2, other], quarantine: [])
+        XCTAssertEqual(snapshot.name(of: mac), "Mac")
+        XCTAssertEqual(snapshot.name(of: ipad), "iPad (00a2)")
+        XCTAssertEqual(snapshot.name(of: ipad2), "iPad (00b3)")
+        XCTAssertEqual(snapshot.name(of: other), "Gerät")
+        XCTAssertEqual(snapshot.name(ofID: mac.id), "Mac")
+        XCTAssertEqual(snapshot.name(ofID: nil), "Gerät")
+        XCTAssertEqual(
+            ["windows", "linux", "android", nil].map(SyncSnapshot.systemName),
+            ["Windows-PC", "Linux-Rechner", "Android-Gerät", "Gerät"])
+    }
+
+    /// Hinweis, Lücke oder Quarantäne außer einem Rest heißt Achtung, dann Warten, dann Laden.
+    func testStateOfTheCloud() {
+        let quiet = device("a", platform: "ios")
+        XCTAssertEqual(SyncSnapshot(devices: [quiet], quarantine: []).state, .synced)
+        XCTAssertEqual(SyncSnapshot(devices: [quiet], quarantine: [line(.rest)]).state, .synced)
+        XCTAssertEqual(SyncSnapshot(devices: [device("a", platform: "ios", evicted: 1)], quarantine: []).state, .loading)
+        XCTAssertEqual(
+            SyncSnapshot(devices: [device("a", platform: "ios", entry: .evicted)], quarantine: []).state, .loading)
+        XCTAssertEqual(
+            SyncSnapshot(devices: [device("a", platform: "ios", evicted: 1, waiting: 1)], quarantine: []).state,
+            .waiting)
+        XCTAssertEqual(SyncSnapshot(devices: [quiet], quarantine: [line(.damaged)]).state, .attention)
+        XCTAssertEqual(SyncSnapshot(devices: [device("a", platform: "ios", silent: true)], quarantine: []).state, .attention)
+        XCTAssertEqual(
+            SyncSnapshot(
+                devices: [device("a", platform: "ios", gaps: [SyncGap(after: "2026-09", before: "2026-11")])],
+                quarantine: []
+            ).state, .attention)
+        XCTAssertEqual(SyncState.attention.symbol, "exclamationmark.icloud")
+        XCTAssertEqual(SyncState.noData.symbol, "icloud")
+    }
+
+    /// Texte des Hinweises, der Lücke, der Übertragung und von „zuletzt aktiv“.
+    func testTexts() {
+        let ipad = device("a", platform: "ios", days: 9, silent: true)
+        let snapshot = SyncSnapshot(
+            devices: [ipad, device("b", platform: "macos", evicted: 1, waiting: 2)], quarantine: [])
+        XCTAssertEqual(
+            snapshot.silentHint(ipad),
+            "Vom iPad kam seit 9 Tagen nichts an. Prüfen Sie, ob der Ordner „Amiscara Annotate“ dort synchronisiert wird.")
+        XCTAssertEqual(
+            snapshot.gapHint(ipad, SyncGap(after: "2026-09", before: "2026-11")),
+            "Vom iPad fehlen Änderungen zwischen 2026-09 und 2026-11.")
+        XCTAssertEqual(snapshot.transferLine, "1 Datei wird noch geladen · 2 Dateien warten auf Übertragung")
+        XCTAssertNil(SyncSnapshot.empty.transferLine)
+        XCTAssertEqual(SyncSnapshot.activeText(device("a", platform: nil, days: 0)), "aktiv heute")
+        XCTAssertEqual(SyncSnapshot.activeText(device("a", platform: nil, days: 1)), "aktiv gestern")
+        XCTAssertEqual(SyncSnapshot.activeText(device("a", platform: nil, days: 9)), "aktiv vor 9 Tagen")
+        XCTAssertEqual(SyncSnapshot.activeText(device("a", platform: nil, entry: .missing)), "ohne Geräteeintrag")
+        XCTAssertEqual(SyncQuarantineReason.rest.text, "Rest eines abgebrochenen Schreibens, es fehlt nichts")
+        XCTAssertFalse(SyncQuarantineReason.rest.needsAttention)
+        XCTAssertTrue(SyncQuarantineReason.future.needsAttention)
+    }
+}
