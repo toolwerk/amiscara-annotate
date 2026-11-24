@@ -118,6 +118,29 @@ const MAX_STROKES: usize = 1000;
 const MAX_POINTS: usize = 10_000;
 /// Longest appearance stream read, in bytes; a longer one gives no color and no width.
 const MAX_APPEARANCE_BYTES: usize = 1024 * 1024;
+/// What one page may read in all: areas, points (of strokes and vertices) and bytes of
+/// appearance streams. Once used up, later annotations get no areas, points or colors
+/// from their appearance.
+const PAGE_QUADS: usize = 10_000;
+const PAGE_POINTS: usize = 100_000;
+const PAGE_APPEARANCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// What is left of the page limits while reading the annotations of a page.
+struct Budget {
+    quads: usize,
+    points: usize,
+    appearance_bytes: usize,
+}
+
+impl Budget {
+    const fn page() -> Self {
+        Self {
+            quads: PAGE_QUADS,
+            points: PAGE_POINTS,
+            appearance_bytes: PAGE_APPEARANCE_BYTES,
+        }
+    }
+}
 
 /// `/F` bits: `Hidden` and `NoView` (PDF 32000-1, 12.5.3).
 const FLAG_HIDDEN: c_int = 2;
@@ -162,14 +185,16 @@ impl<'a> Annot<'a> {
         (written == len).then(|| utf16_text(&buffer)).flatten()
     }
 
-    /// The content of the normal appearance stream as text, `None` without one.
-    fn appearance(&self) -> Option<String> {
+    /// The content of the normal appearance stream as text, `None` without one or beyond
+    /// the budget.
+    fn appearance(&self, budget: &mut Budget) -> Option<String> {
         // SAFETY: as in `text`.
         let len = unsafe {
             self.bindings
                 .FPDFAnnot_GetAP(self.handle, APPEARANCE_NORMAL, ptr::null_mut(), 0)
         };
-        let units = utf16_units(len, MAX_APPEARANCE_BYTES)?;
+        let units = utf16_units(len, MAX_APPEARANCE_BYTES.min(budget.appearance_bytes))?;
+        budget.appearance_bytes -= units * 2;
         let mut buffer = vec![0u16; units];
         // SAFETY: as in `text`.
         let written = unsafe {
@@ -281,11 +306,13 @@ impl<'a> Annot<'a> {
         (self.bindings.is_true(ok) && width.is_finite() && width > 0.0).then_some(width)
     }
 
-    fn quads(&self) -> Vec<[f32; 8]> {
+    fn quads(&self, budget: &mut Budget) -> Vec<[f32; 8]> {
         // SAFETY: `handle` is open.
         let count = unsafe { self.bindings.FPDFAnnot_CountAttachmentPoints(self.handle) };
         let mut quads = Vec::new();
-        for index in 0..count.min(MAX_QUADS) {
+        let count = count.min(MAX_QUADS).min(budget.quads);
+        budget.quads -= count;
+        for index in 0..count {
             let mut q = FS_QUADPOINTSF {
                 x1: 0.0,
                 y1: 0.0,
@@ -310,7 +337,7 @@ impl<'a> Annot<'a> {
         quads
     }
 
-    fn strokes(&self) -> Vec<Vec<[f32; 2]>> {
+    fn strokes(&self, budget: &mut Budget) -> Vec<Vec<[f32; 2]>> {
         // SAFETY: `handle` is open.
         let count = unsafe { self.bindings.FPDFAnnot_GetInkListCount(self.handle) };
         let count = usize::try_from(count)
@@ -327,7 +354,7 @@ impl<'a> Annot<'a> {
                 self.bindings
                     .FPDFAnnot_GetInkListPath(self.handle, index, ptr::null_mut(), 0)
             };
-            let points = read_points(len, |buffer, len| {
+            let points = read_points(len, budget, |buffer, len| {
                 // SAFETY: `buffer` holds exactly `len` points and is owned by the caller.
                 unsafe {
                     self.bindings
@@ -353,13 +380,13 @@ impl<'a> Annot<'a> {
         (self.bindings.is_true(ok) && line.iter().all(|v| v.is_finite())).then_some(line)
     }
 
-    fn vertices(&self) -> Vec<[f32; 2]> {
+    fn vertices(&self, budget: &mut Budget) -> Vec<[f32; 2]> {
         // SAFETY: `handle` is open; a null buffer of length 0 only asks for the number.
         let len = unsafe {
             self.bindings
                 .FPDFAnnot_GetVertices(self.handle, ptr::null_mut(), 0)
         };
-        read_points(len, |buffer, len| {
+        read_points(len, budget, |buffer, len| {
             // SAFETY: `buffer` holds exactly `len` points and is owned by the caller.
             unsafe {
                 self.bindings
@@ -390,15 +417,21 @@ fn utf16_text(units: &[u16]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Reads `len` points through `read`, at most [`MAX_POINTS`]; none if PDFium answers
-/// another number the second time or a point is not finite.
-fn read_points(len: c_ulong, read: impl Fn(*mut FS_POINTF, c_ulong) -> c_ulong) -> Vec<[f32; 2]> {
+/// Reads `len` points through `read`, at most [`MAX_POINTS`] and what is left of the
+/// budget; none if there are more, if PDFium answers another number the second time or a
+/// point is not finite.
+fn read_points(
+    len: c_ulong,
+    budget: &mut Budget,
+    read: impl Fn(*mut FS_POINTF, c_ulong) -> c_ulong,
+) -> Vec<[f32; 2]> {
     let Ok(count) = usize::try_from(len) else {
         return Vec::new();
     };
-    if count == 0 || count > MAX_POINTS {
+    if count == 0 || count > MAX_POINTS.min(budget.points) {
         return Vec::new();
     }
+    budget.points -= count;
     let mut buffer = vec![FS_POINTF { x: 0.0, y: 0.0 }; count];
     if read(buffer.as_mut_ptr(), len) != len {
         return Vec::new();
@@ -420,6 +453,7 @@ pub(crate) fn annotations(page: &PdfPage<'_>) -> Vec<PdfAnnotation> {
     let count = unsafe { bindings.FPDFPage_GetAnnotCount(handle) };
     let count = u32::try_from(count).unwrap_or(0);
     let mut list = Vec::new();
+    let mut budget = Budget::page();
     for index in 0..count {
         if list.len() >= MAX_ANNOTATIONS {
             break;
@@ -427,17 +461,17 @@ pub(crate) fn annotations(page: &PdfPage<'_>) -> Vec<PdfAnnotation> {
         let Some(annot) = Annot::open(bindings, handle, index) else {
             continue;
         };
-        list.push(read(&annot, index));
+        list.push(read(&annot, index, &mut budget));
     }
     list
 }
 
-/// One annotation, all fields.
-fn read(annot: &Annot<'_>, index: u32) -> PdfAnnotation {
+/// One annotation, all fields, within what is left of `budget`.
+fn read(annot: &Annot<'_>, index: u32, budget: &mut Budget) -> PdfAnnotation {
     let subtype = annot.subtype();
     let flags = annot.flags();
     let drawn = annot
-        .appearance()
+        .appearance(budget)
         .map(|ap| appearance(&ap))
         .unwrap_or_default();
     let fill_first = matches!(
@@ -473,12 +507,12 @@ fn read(annot: &Annot<'_>, index: u32) -> PdfAnnotation {
             .filter(|size| *size > 0.0),
         font_color: da.and_then(|da| da.fill),
         quads: if is(&[S::Highlight, S::Underline, S::Squiggly, S::StrikeOut]) {
-            annot.quads()
+            annot.quads(budget)
         } else {
             Vec::new()
         },
         strokes: if subtype == S::Ink {
-            annot.strokes()
+            annot.strokes(budget)
         } else {
             Vec::new()
         },
@@ -488,7 +522,7 @@ fn read(annot: &Annot<'_>, index: u32) -> PdfAnnotation {
             None
         },
         vertices: if is(&[S::Polygon, S::PolyLine]) {
-            annot.vertices()
+            annot.vertices(budget)
         } else {
             Vec::new()
         },
