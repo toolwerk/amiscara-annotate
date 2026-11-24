@@ -19,3 +19,4 @@ annotate-model.workspace = true
 annotate-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
