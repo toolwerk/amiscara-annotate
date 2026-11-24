@@ -1414,6 +1414,119 @@ final class CoreMarkupStore: MarkupStore {
             time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own,
             geometry: markup.geometry.map(Self.geometry), lineWidth: markup.lineWidth.map { CGFloat($0) },
             fontSize: markup.fontSize.map { CGFloat($0) }, ink: markup.ink?.map(Self.stroke),
-            inkTool: markup.inkTool.map(Self.tool))
+            inkTool: markup.inkTool.map(Self.tool), tags: markup.tags)
+    }
+
+    private static func bookmark(_ bookmark: DocumentBookmark) -> BookmarkItem {
+        BookmarkItem(
+            id: bookmark.id, page: Int(bookmark.page), name: bookmark.name,
+            time: try? Date(bookmark.time, strategy: .iso8601), author: bookmark.author, own: bookmark.own,
+            tags: bookmark.tags)
+    }
+
+    // MARK: Liste, Tags und Lesezeichen
+
+    func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem] {
+        guard let ref = ref as? CoreMarkupDocument else { return [] }
+        let handle = ref.handle
+        return try await run { try $0.bookmarks(handle: handle) }.map(Self.bookmark)
+    }
+
+    func createBookmark(in ref: any MarkupDocumentRef, page: Int, name: String) async throws(MarkupFailure)
+        -> NewBookmark
+    {
+        guard let ref = ref as? CoreMarkupDocument, page >= 0 else { throw .notMarkable }
+        let handle = ref.handle
+        let created = try await run {
+            try $0.createBookmark(handle: handle, page: UInt32(clamping: page), name: name)
+        }
+        return NewBookmark(item: Self.bookmark(created.bookmark), undo: CoreUndoStep.wrap(created.undo))
+    }
+
+    func renameBookmark(_ id: String, name: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        CoreUndoStep.wrap(try await run { try $0.renameBookmark(id: id, name: name) }.undo)
+    }
+
+    func addTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        CoreUndoStep.wrap(try await run { try $0.addTag(id: id, tag: tag) }.undo)
+    }
+
+    func removeTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        CoreUndoStep.wrap(try await run { try $0.removeTag(id: id, tag: tag) }.undo)
+    }
+
+    func normalizeTag(_ input: String, known: [String]) -> String? {
+        AmiscaraAnnotate.normalizeTag(input: input, known: known)
+    }
+
+    func filterList(_ entries: [AnnotationEntry], filter: AnnotationFilter, palette: [String])
+        -> AnnotationListResult
+    {
+        let items = entries.map { entry in
+            MarkupListItem(
+                id: entry.id, kind: Self.core(entry.kind), color: entry.color, tags: entry.tags,
+                author: Self.core(entry.author))
+        }
+        let chosen = MarkupListFilter(
+            kinds: filter.kinds.map(Self.core), colors: Array(filter.colors), tags: Array(filter.tags),
+            authors: filter.authors.map(Self.core))
+        do {
+            let result = try filterMarkupList(items: items, filter: chosen, palette: palette)
+            return AnnotationListResult(
+                visible: result.visible,
+                kinds: result.kinds.map { AnnotationCount(value: Self.kind($0.kind), count: Int($0.count)) },
+                colors: result.colors.map { AnnotationCount(value: $0.value, count: Int($0.count)) },
+                tags: result.tags.map { AnnotationCount(value: $0.value, count: Int($0.count)) },
+                authors: result.authors.map { AnnotationCount(value: Self.author($0.author), count: Int($0.count)) })
+        } catch {
+            Self.logger.error("Liste nicht gefiltert: \(String(describing: error), privacy: .public)")
+            return AnnotationListResult(visible: entries.map(\.id))
+        }
+    }
+
+    private static func core(_ kind: AnnotationKind) -> MarkupListKind {
+        switch kind {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .note: .note
+        case .textbox: .textbox
+        case .shape: .shape
+        case .ink: .ink
+        case .bookmark: .bookmark
+        case .other: .other
+        }
+    }
+
+    private static func kind(_ core: MarkupListKind) -> AnnotationKind {
+        switch core {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .note: .note
+        case .textbox: .textbox
+        case .shape: .shape
+        case .ink: .ink
+        case .bookmark: .bookmark
+        case .other: .other
+        }
+    }
+
+    private static func core(_ author: AnnotationAuthor) -> MarkupListAuthor {
+        switch author {
+        case .own: .own
+        case .named(let name): .named(name: name)
+        case .unnamed: .unnamed
+        }
+    }
+
+    private static func author(_ core: MarkupListAuthor) -> AnnotationAuthor {
+        switch core {
+        case .own: .own
+        case .named(let name): .named(name)
+        case .unnamed: .unnamed
+        }
     }
 }

@@ -295,6 +295,8 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     static let inkDraftPrefix = "draft-ink-"
     /// Stiftart der Freihand.
     var inkTool: InkTool? = nil
+    /// Tags, in der Reihenfolge, in der sie zuerst gesetzt wurden.
+    var tags: [String] = []
 
     /// Umgebendes Rechteck der Freihand samt Breite der Spitze; nil für jede andere Markierung.
     var inkBounds: CGRect? {
@@ -346,6 +348,149 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
         let bounds = geometry.bounds()
         return CGPoint(x: bounds.maxX, y: bounds.minY)
     }
+}
+
+/// Ein Lesezeichen einer ganzen Seite (docs/app.md, Abschnitt „Annotationsliste und
+/// Lesezeichen“).
+struct BookmarkItem: Equatable, Identifiable, Sendable {
+    /// Kennung der Annotation (`urn:uuid:`).
+    let id: String
+    /// Seite ab 0.
+    let page: Int
+    /// Name; leer, wenn die Annotation keinen hat (dann zeigt die App die Seite).
+    var name: String
+    /// Zeit der letzten Änderung, sonst des Anlegens.
+    var time: Date?
+    let author: String?
+    let own: Bool
+    var tags: [String] = []
+
+    /// Der Name, wie die App ihn zeigt: ohne Namen „Seite N“.
+    var title: String {
+        name.isEmpty ? String(localized: "Seite \(page + 1)") : name
+    }
+}
+
+/// Ein neues Lesezeichen und was es wieder entfernt.
+struct NewBookmark: Sendable {
+    let item: BookmarkItem
+    let undo: (any MarkupUndoStep)?
+}
+
+/// Art einer Annotation, wie die Liste sie zusammenfasst (wie `KindGroup` im Kern).
+enum AnnotationKind: CaseIterable, Hashable, Sendable {
+    case highlight
+    case underline
+    case strikeout
+    case squiggly
+    case note
+    case textbox
+    /// Rechteck, Ellipse, Linie und Pfeil.
+    case shape
+    case ink
+    case bookmark
+    /// Arten einer neueren Version.
+    case other
+
+    /// Die Gruppe einer Markierung der Art `type`.
+    init(_ type: MarkupType) {
+        switch type {
+        case .highlight: self = .highlight
+        case .underline: self = .underline
+        case .strikeout: self = .strikeout
+        case .squiggly: self = .squiggly
+        case .note: self = .note
+        case .textbox: self = .textbox
+        case .rect, .ellipse, .line, .arrow: self = .shape
+        case .ink: self = .ink
+        case .other: self = .other
+        }
+    }
+
+    /// Name in Filter und Liste.
+    var title: String {
+        switch self {
+        case .highlight: String(localized: "Hervorheben")
+        case .underline: String(localized: "Unterstreichen")
+        case .strikeout: String(localized: "Durchstreichen")
+        case .squiggly: String(localized: "Wellenlinie")
+        case .note: String(localized: "Notiz")
+        case .textbox: String(localized: "Textfeld")
+        case .shape: String(localized: "Form")
+        case .ink: String(localized: "Freihand")
+        case .bookmark: String(localized: "Lesezeichen")
+        case .other: String(localized: "Andere")
+        }
+    }
+}
+
+/// Autor einer Annotation, wie die Liste ihn nennt (wie `AuthorKey` im Kern).
+enum AnnotationAuthor: Hashable, Sendable {
+    /// Auf diesem Gerät angelegt, welchen Namen sie auch trägt.
+    case own
+    /// Auf einem anderen Gerät mit diesem Namen angelegt.
+    case named(String)
+    /// Auf einem anderen Gerät ohne Namen angelegt.
+    case unnamed
+
+    init(own: Bool, name: String?) {
+        let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if own {
+            self = .own
+        } else if name.isEmpty {
+            self = .unnamed
+        } else {
+            self = .named(name)
+        }
+    }
+
+    /// Name in Filter und Liste.
+    var title: String {
+        switch self {
+        case .own: String(localized: "Ich")
+        case .named(let name): name
+        case .unnamed: String(localized: "Anderes Gerät")
+        }
+    }
+}
+
+/// Eine Annotation, soweit die Filter der Liste sie ansehen.
+struct AnnotationEntry: Equatable, Sendable {
+    let id: String
+    let kind: AnnotationKind
+    /// `#RRGGBB`; nil für ein Lesezeichen.
+    let color: String?
+    let tags: [String]
+    let author: AnnotationAuthor
+}
+
+/// Die gewählten Werte der Filter der Liste: innerhalb eines Filters „oder“, zwischen den
+/// Filtern „und“; ein leerer Filter schränkt nicht ein.
+struct AnnotationFilter: Equatable, Sendable {
+    var kinds: Set<AnnotationKind> = []
+    /// Farben in Großschreibung (`#RRGGBB`).
+    var colors: Set<String> = []
+    var tags: Set<String> = []
+    var authors: Set<AnnotationAuthor> = []
+
+    var isEmpty: Bool { kinds.isEmpty && colors.isEmpty && tags.isEmpty && authors.isEmpty }
+}
+
+/// Ein Wert eines Filters und die Zahl der Annotationen damit, über alle gezählt.
+struct AnnotationCount<Value: Hashable & Sendable>: Equatable, Sendable {
+    let value: Value
+    let count: Int
+}
+
+/// Was die Filter ergeben: die sichtbaren Annotationen in ihrer Reihenfolge und die Werte
+/// jedes Filters, die vorkommen.
+struct AnnotationListResult: Equatable, Sendable {
+    var visible: [String] = []
+    var kinds: [AnnotationCount<AnnotationKind>] = []
+    /// Farben in Großschreibung, die der Bibliothek zuerst in ihrer Reihenfolge.
+    var colors: [AnnotationCount<String>] = []
+    var tags: [AnnotationCount<String>] = []
+    var authors: [AnnotationCount<AnnotationAuthor>] = []
 }
 
 /// Eine Farbe der Bibliothek mit ihrer Bedeutung.
@@ -536,6 +681,28 @@ protocol MarkupStore: AnyObject, Sendable {
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
     /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)
+    /// Die Lesezeichen der Datei `ref`, nach Seite.
+    func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem]
+    /// Setzt ein Lesezeichen namens `name` (nicht leer) auf die Seite `page`.
+    func createBookmark(in ref: any MarkupDocumentRef, page: Int, name: String) async throws(MarkupFailure)
+        -> NewBookmark
+    /// Benennt das Lesezeichen `id` um; nil, wenn der Name gleich bleibt.
+    @discardableResult
+    func renameBookmark(_ id: String, name: String) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    /// Gibt der Annotation `id` den Tag `tag` (wie `normalizeTag` ihn lässt); nil, wenn sie ihn
+    /// schon hat (docs/app.md, Abschnitt „Annotationsliste und Lesezeichen“).
+    @discardableResult
+    func addTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    /// Nimmt der Annotation `id` den Tag `tag`; nil, wenn sie ihn nicht hat.
+    @discardableResult
+    func removeTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    /// `input` als Tag: ohne Leerraum am Rand und führendes #, in der Schreibung eines Tags
+    /// aus `known`, der nur in Groß- und Kleinschreibung abweicht; nil, wenn nichts bleibt.
+    func normalizeTag(_ input: String, known: [String]) -> String?
+    /// Filtert `entries` nach `filter` und zählt die Werte jedes Filters über alle;
+    /// `palette` ordnet die Farben.
+    func filterList(_ entries: [AnnotationEntry], filter: AnnotationFilter, palette: [String])
+        -> AnnotationListResult
     /// Liest neue Zeilen aller Geräte ein; ein Fehler steht nur im Log.
     func refresh() async
     /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).

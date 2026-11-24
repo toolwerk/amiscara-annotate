@@ -107,6 +107,8 @@ struct MarkupMenu: View {
     let model: MarkupModel
     /// Farbe, deren Bedeutung gerade geändert wird.
     @State private var editing: MarkupColor?
+    /// Ob die Tags der Annotation offen sind.
+    @State private var tagging = false
     @State private var meaning = ""
 
     var body: some View {
@@ -158,6 +160,12 @@ struct MarkupMenu: View {
             }
             if current?.type.isShape != true, current?.type != .ink {
                 Button("Kopieren") { Task { await model.copy() } }
+            }
+            if let markup = model.menuMarkup, model.canMark {
+                Button("Tags…") { tagging = true }
+                    .popover(isPresented: $tagging, arrowEdge: .bottom) {
+                        TagEditor(markups: model, id: markup.id)
+                    }
             }
             if model.menuMarkup != nil {
                 Button("Löschen", role: .destructive) { Task { await model.deleteMarkup() } }

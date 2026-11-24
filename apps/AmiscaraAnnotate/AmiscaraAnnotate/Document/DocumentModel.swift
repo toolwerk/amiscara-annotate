@@ -61,6 +61,11 @@ final class DocumentModel {
     private(set) var highlight: PageHighlight?
     /// Markierungen der offenen Datei, Auswahl, Menü und Notiz.
     let markups: MarkupModel
+    /// Die Annotationsliste der Seitenleiste mit ihren Filtern.
+    let list: MarkupListModel
+    /// Das Lesezeichen, dessen Name gerade abgefragt wird: gleich nach dem Setzen und über
+    /// „Umbenennen…“.
+    var bookmarkToRename: BookmarkItem?
 
     /// Stand des Inhaltsverzeichnisses.
     enum OutlineState: Equatable {
@@ -131,7 +136,9 @@ final class DocumentModel {
         toolBox: ToolBox? = nil
     ) {
         self.settings = settings
-        markups = MarkupModel(libraries: markupLibraries, toolBox: toolBox ?? ToolBox(store: nil))
+        let markups = MarkupModel(libraries: markupLibraries, toolBox: toolBox ?? ToolBox(store: nil))
+        self.markups = markups
+        list = MarkupListModel(markups: markups)
         self.passwordStore = passwordStore
         self.readingStore = readingStore
         let queue = TileRenderQueue()
@@ -413,6 +420,7 @@ final class DocumentModel {
         missingFile = nil
         missingReason = nil
         outline = .idle
+        bookmarkToRename = nil
         resetNavigation()
         thumbnails.setDocument(document)
         openStarted = openBegan
@@ -420,6 +428,7 @@ final class DocumentModel {
         let path = url.standardizedFileURL.path
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
         highlight = nil
+        list.reset()
         markups.setDocument(document, url: url)
         if let target {
             // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
@@ -481,6 +490,53 @@ final class DocumentModel {
     func jump(page: Int, top: CGFloat? = nil) {
         guard (0..<pageCount).contains(page) else { return }
         navigate(.follow(CanvasLocation(page: page, top: top)))
+    }
+
+    /// Springt zur Annotation einer Zeile der Liste, mit Zurück-Verlauf; sie wird nicht
+    /// ausgewählt, damit kein Menü über der Seite aufgeht.
+    func show(_ row: MarkupListModel.Row) {
+        jump(page: row.page, top: row.top)
+    }
+
+    /// Der Name eines neuen Lesezeichens auf `page`: der Abschnitt des Inhaltsverzeichnisses,
+    /// in dem die Seite liegt, sonst „Seite N“.
+    func bookmarkName(page: Int) async -> String {
+        await loadOutline()
+        guard case .loaded(let outline) = outline else { return Self.bookmarkName(page: page, outline: nil) }
+        return Self.bookmarkName(page: page, outline: outline)
+    }
+
+    /// Der Abschnitt aus `outline`, in dem `page` liegt, sonst „Seite N“.
+    static func bookmarkName(page: Int, outline: Outline?) -> String {
+        let title = outline?.current(page: page)?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? String(localized: "Seite \(page + 1)") : title
+    }
+
+    /// Setzt auf der aktuellen Seite ein Lesezeichen oder entfernt das, das sie hat (⌘D und
+    /// Knopf der Werkzeugleiste). Ein neues lässt sich gleich umbenennen.
+    @discardableResult
+    func toggleBookmark() async -> BookmarkItem? {
+        guard document != nil, markups.canMark else { return nil }
+        if let existing = markups.bookmark(onPage: currentPage) {
+            await markups.deleteAnnotation(existing.id)
+            return nil
+        }
+        return await addBookmark()
+    }
+
+    /// Setzt auf der aktuellen Seite ein Lesezeichen, wenn sie noch keins hat („+“ im Reiter),
+    /// benannt nach dem Abschnitt des Inhaltsverzeichnisses; der Name lässt sich gleich ändern.
+    @discardableResult
+    func addBookmark() async -> BookmarkItem? {
+        guard document != nil, markups.canMark else { return nil }
+        let page = currentPage
+        guard markups.bookmark(onPage: page) == nil else { return nil }
+        let name = await bookmarkName(page: page)
+        // Während der Name gesucht wurde, kam vielleicht eins dazu.
+        guard markups.bookmark(onPage: page) == nil else { return nil }
+        let created = await markups.toggleBookmark(page: page, name: name)
+        if let created { bookmarkToRename = created }
+        return created
     }
 
     /// Lädt das Inhaltsverzeichnis, einmal je Dokument.
@@ -603,9 +659,11 @@ final class DocumentModel {
         currentPage = 0
         openStarted = nil
         highlight = nil
+        list.reset()
         markups.setDocument(nil, url: nil)
         resetNavigation()
         outline = .idle
+        bookmarkToRename = nil
         thumbnails.setDocument(nil)
         releaseAccess()
         releasePending()

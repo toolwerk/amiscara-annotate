@@ -199,6 +199,7 @@ private struct WindowView: View {
                 : Text("Gib das Passwort ein, um das PDF zu öffnen.")
         }
         .onChange(of: window.passwordModel?.passwordPrompt) { password = "" }
+        .modifier(BookmarkRenameAlert(model: model))
     }
 
     private func submitPassword(remember: Bool) {
@@ -275,7 +276,9 @@ private struct WindowView: View {
         guard let model, model.document != nil else { return nil }
         return NavigationActions(
             canGoBack: model.canGoBack, canGoForward: model.canGoForward,
-            goBack: model.goBack, goForward: model.goForward)
+            goBack: model.goBack, goForward: model.goForward, canBookmark: model.markups.canMark,
+            hasBookmark: model.markups.bookmark(onPage: model.currentPage) != nil,
+            toggleBookmark: { Task { await model.toggleBookmark() } })
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -442,6 +445,21 @@ extension WindowView {
     @ToolbarContentBuilder private var trailingItems: some CustomizableToolbarContent {
         ToolbarItem(id: "undo") { UndoButton(redo: false) }
         ToolbarItem(id: "redo") { UndoButton(redo: true) }
+        ToolbarItem(id: "bookmark") {
+            let marked = navigationActions?.hasBookmark ?? false
+            Button {
+                navigationActions?.toggleBookmark()
+            } label: {
+                Label(
+                    marked ? LocalizedStringKey("Lesezeichen entfernen") : "Lesezeichen setzen",
+                    systemImage: marked ? "bookmark.fill" : "bookmark")
+            }
+            .help(
+                marked
+                    ? LocalizedStringKey("Lesezeichen dieser Seite entfernen (⌘D)")
+                    : "Lesezeichen für diese Seite setzen (⌘D)")
+            .disabled(navigationActions?.canBookmark != true)
+        }
         ToolbarItem(id: "split") {
             Menu {
                 SplitMenuItems(actions: windowActions)
@@ -582,6 +600,11 @@ struct NavigationActions {
     let canGoForward: Bool
     let goBack: () -> Void
     let goForward: () -> Void
+    /// Ob die aktuelle Seite ein Lesezeichen bekommen kann (Dokument einer Bibliothek).
+    let canBookmark: Bool
+    /// Ob die aktuelle Seite schon ein Lesezeichen hat.
+    let hasBookmark: Bool
+    let toggleBookmark: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der
