@@ -63,6 +63,32 @@ fn schemas() -> Schemas {
     }
 }
 
+/// The device entries of `tests/fixtures/devices/valid.jsonl` are accepted by the schema of
+/// the entry, those of `invalid.jsonl` rejected (#36); the store reads the same files
+/// (`crates/annotate-store/src/log/tests.rs`).
+#[test]
+fn device_entries_match_the_schema() {
+    let schema = read_json(&crate_dir().join("../../schema/v1/device.schema.json"));
+    assert_eq!(
+        schema["$id"],
+        Value::from(format!("{BASE}device.schema.json"))
+    );
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    let dir = fixtures().join("devices");
+    for text in lines_of(&dir.join("valid.jsonl")) {
+        let value: Value = serde_json::from_str(&text).expect("json");
+        let errors: Vec<String> = validator
+            .iter_errors(&value)
+            .map(|err| err.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{text}: schema rejects: {errors:?}");
+    }
+    for text in lines_of(&dir.join("invalid.jsonl")) {
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert!(!validator.is_valid(&value), "{text}: schema accepts");
+    }
+}
+
 fn lines_of(path: &Path) -> Vec<String> {
     let text = fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
     assert!(

@@ -251,6 +251,19 @@ fn touching_takes_over_an_id_renewed_by_another_store() {
     assert_eq!(appended.line.hlc.device, new);
 }
 
+/// The reader takes and refuses the same entries as `schema/v1/device.schema.json`.
+#[test]
+fn device_entries_match_the_fixtures_of_the_schema() {
+    let valid = include_str!("../../../annotate-model/tests/fixtures/devices/valid.jsonl");
+    let invalid = include_str!("../../../annotate-model/tests/fixtures/devices/invalid.jsonl");
+    for line in valid.lines() {
+        assert!(DeviceEntry::parse(line.as_bytes()).is_some(), "{line}");
+    }
+    for line in invalid.lines() {
+        assert_eq!(DeviceEntry::parse(line.as_bytes()), None, "{line}");
+    }
+}
+
 #[test]
 fn device_entries_are_read_leniently() {
     let newer = b"{\"v\":2,\"platform\":\"ios\",\"format\":3,\"active\":\"2026-11-20\",\"name\":\"x\"}\nmehr";
