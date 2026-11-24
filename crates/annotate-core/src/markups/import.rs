@@ -18,7 +18,7 @@ use annotate_model::{
     MAX_INK_STROKES, MAX_LINE_WIDTH, Motivation, ObjectId, ObjectType, Op, PdfOrigin, PdfRef,
     Selector, Style, StyleKind, Target, default_context,
 };
-use annotate_store::{Change, sha256_hex, time_of};
+use annotate_store::{Change, StoreError, sha256_hex, time_of};
 use serde_json::Map;
 use uuid::Uuid;
 
@@ -186,26 +186,42 @@ impl LibraryMarkups {
                 .as_deref()
                 .and_then(pdf_time)
                 .map_or_else(|| time_of(self.clock.now_ms()), time_of);
-            annotation
-                .validate()
-                .map_err(|err| MarkupError::Invalid(err.to_string()))?;
-            self.store.write(Change {
+            // One that breaks a rule of the format (a line above 1 MiB, ink with very many
+            // points) stays part of the PDF; nothing of it is written, and the rest goes on,
+            // also on every later opening.
+            if annotation.validate().is_err() {
+                result.skipped += 1;
+                continue;
+            }
+            let written = self.store.write(Change {
                 op: Op::Put,
                 t: ObjectType::Annotation,
                 id,
                 doc: Some(doc),
                 base: None,
                 data: Some(to_map(&annotation)?),
-            })?;
+            });
+            match written {
+                Ok(_) => {}
+                Err(StoreError::Line(_)) => {
+                    result.skipped += 1;
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            }
             if let Some(anchor) = anchor {
-                self.store.write(Change {
+                // Without its anchor a markup is found by its quote on its page.
+                match self.store.write(Change {
                     op: Op::Put,
                     t: ObjectType::Anchor,
                     id: anchor.object_id(),
                     doc: Some(doc),
                     base: None,
                     data: Some(to_map(&anchor)?),
-                })?;
+                }) {
+                    Ok(_) | Err(StoreError::Line(_)) => {}
+                    Err(err) => return Err(err.into()),
+                }
             }
             result.added += 1;
             hide.push((item.page, item.pdf.index));

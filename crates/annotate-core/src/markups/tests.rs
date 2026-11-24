@@ -2336,3 +2336,43 @@ fn a_copy_taken_over_in_two_halves_becomes_one_document() -> TestResult {
     assert_eq!(markups.store.documents()?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn an_annotation_too_large_for_the_log_stays_in_the_pdf() -> TestResult {
+    let fixture = Fixture::new()?;
+    // Ten strokes of 10,000 points far apart: as one log line above 1 MiB.
+    let stroke = |n: usize| -> String {
+        (0..10_000)
+            .map(|i| {
+                let k = n * 10_000 + i;
+                format!("{}.37 {}.71", (k * 7919) % 290 + 5, (k * 104_729) % 190 + 5)
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let strokes: Vec<String> = (0..10).map(|n| format!("[{}]", stroke(n))).collect();
+    let huge = format!(
+        "<< /Type /Annot /Subtype /Ink /Rect [0 0 300 200] /InkList [{}] /C [0 0 0] >>",
+        strokes.join(" ")
+    );
+    let square = "<< /Type /Annot /Subtype /Square /Rect [20 20 80 60] /C [0 1 0] >>";
+    fs::write(
+        fixture.root.join("Gross.pdf"),
+        pdf_with_annots(&[&huge, square], None),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Gross.pdf")?;
+    let document = fixture.document("Gross.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &document)?),
+        (1, 0, 1, 1)
+    );
+    // Every later opening goes on past it.
+    let reopened = fixture.document("Gross.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&handle, &reopened)?),
+        (0, 1, 1, 1)
+    );
+    Ok(())
+}
