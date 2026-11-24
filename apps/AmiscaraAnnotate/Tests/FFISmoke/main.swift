@@ -1,5 +1,6 @@
 // Probelauf der Swift-Anbindung: öffnet ein PDF über den Kern, holt eine Kachel
-// und macht daraus ein CGImage. Aufruf: ffi-smoke <Pfad zu libpdfium.dylib>
+// und macht daraus ein CGImage, dazu Bibliothek, Lesestellen, Index und Markierungen.
+// Aufruf: ffi-smoke <Pfad zu libpdfium.dylib>
 import CoreGraphics
 import CoreText
 import Foundation
@@ -419,6 +420,122 @@ do {
     }
 } catch {
     fail("Index: \(error)")
+}
+
+// --- Markierungen: über einen Dateizugriff mit LibraryFileWriter (docs/app.md) ---
+
+/// Bibliothek auf der Platte wie in der App: anhängen mit `LibraryFileWriter`
+/// (Dateikoordination, F_FULLFSYNC), lesen und auflisten direkt.
+final class DiskFiles: LibraryFiles, @unchecked Sendable {
+    let root: URL
+
+    init(root: URL) { self.root = root }
+
+    private func url(_ path: String) -> URL {
+        path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
+    }
+
+    func list() throws -> [FileEntry] {
+        guard let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        else { return [] }
+        var entries: [FileEntry] = []
+        let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        for case let file as URL in walker {
+            let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile == true else { continue }
+            let path = file.standardizedFileURL.resolvingSymlinksInPath().path
+            guard path.hasPrefix(base) else { continue }
+            entries.append(
+                FileEntry(
+                    path: String(path.dropFirst(base.count)), size: UInt64(values.fileSize ?? 0),
+                    modified: 0, state: .local))
+        }
+        return entries
+    }
+
+    func readFrom(path: String, offset: UInt64) throws -> Data {
+        guard let handle = try? FileHandle(forReadingFrom: url(path)) else { throw FileAccessError.NotFound }
+        defer { try? handle.close() }
+        try handle.seek(toOffset: offset)
+        return try handle.readToEnd() ?? Data()
+    }
+
+    func append(path: String, data: Data) throws {
+        do throws(LibraryWriteError) {
+            try LibraryFileWriter.append(url: url(path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
+    func startDownload(path: String) throws {}
+}
+
+do {
+    let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("amiscara-annotate-ffi-smoke-markups-\(ProcessInfo.processInfo.processIdentifier)")
+    try? FileManager.default.removeItem(at: base)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let root = base.appendingPathComponent("Bibliothek")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let pdf = root.appendingPathComponent("Skript.pdf")
+    try textPDF("Die Varianz misst die Streuung der Werte um den Mittelwert").write(to: pdf)
+    let files = DiskFiles(root: root)
+    let session = try AnnotateSession(pdfiumLibrary: pdfiumLibrary)
+    let annotator = try AnnotateAnnotator(dataFolder: base.appendingPathComponent("daten").path)
+    guard FileManager.default.fileExists(atPath: annotator.deviceFile()) else { fail("keine Gerätekennung") }
+    let colors = [ColorMeaning(color: "#FFD60A", meaning: "Wichtig"), ColorMeaning(color: "#BF5AF2", meaning: nil)]
+    let cache = base.appendingPathComponent("state").path
+    // Ohne Begleitordner nichts, mit `create` entsteht er samt Farben.
+    guard try annotator.openLibrary(files: files, cacheDir: cache, create: false, colors: colors) == nil else {
+        fail("Bibliothek ohne Begleitordner geöffnet")
+    }
+    guard let library = try annotator.openLibrary(files: files, cacheDir: cache, create: true, colors: colors)
+    else { fail("Bibliothek nicht angelegt") }
+    guard try library.colors() == colors else { fail("Farben \(try library.colors())") }
+    let handle = try library.identify(session: session, path: "Skript.pdf")
+    guard handle.status() == .unknown else { fail("Zustand \(handle.status())") }
+    let document = try session.open(path: pdf.path, password: nil)
+    // Ziehen über „Varianz“: Anfang und Ende aus Punkten der Seite.
+    let word = try document.textRects(page: 0, start: 4, count: 7)
+    guard let box = word.first else { fail("kein Wort") }
+    let middle = (box.top + box.bottom) / 2
+    guard let start = try document.textPosition(page: 0, x: box.left + 0.5, y: middle, tolerance: 0),
+          let end = try document.textPosition(page: 0, x: box.right - 0.5, y: middle, tolerance: 0)
+    else { fail("keine Stelle im Text") }
+    guard try document.selectionText(page: 0, start: start, end: end) == "Varianz" else {
+        fail("Auswahl \(try document.selectionText(page: 0, start: start, end: end))")
+    }
+
+    var times: [Double] = []
+    for index in 0..<50 {
+        let begin = DispatchTime.now().uptimeNanoseconds
+        let created = try library.create(
+            handle: handle, document: document, page: 0, start: start, end: end,
+            kind: index % 2 == 0 ? .highlight : .underline, color: "#FFD60A")
+        times.append(Double(DispatchTime.now().uptimeNanoseconds - begin) / 1_000_000)
+        guard created.markup.quote == "Varianz" else { fail("Zitat \(created.markup.quote)") }
+    }
+    guard case .document = handle.status() else { fail("kein Dokument nach der ersten Markierung") }
+    let shown = try library.markups(handle: handle, document: document)
+    guard shown.count == 50 else { fail("\(shown.count) Markierungen statt 50") }
+    let first = shown[0]
+    _ = try library.setNote(id: first.id, text: "Gilt **nur** hier", dropped: [])
+    guard try library.markups(handle: handle, document: document).first(where: { $0.id == first.id })?.note
+        == "Gilt **nur** hier"
+    else { fail("Notiz fehlt") }
+    _ = try library.delete(id: first.id)
+    guard try library.markups(handle: handle, document: document).count == 49 else { fail("Löschen wirkt nicht") }
+
+    let sorted = times.sorted()
+    let median = (sorted[24] + sorted[25]) / 2
+    let maximum = sorted.last ?? 0
+    FileHandle.standardError.write(
+        Data(String(format: "Markierung bis Eintrag im Log: Median %.1f ms, Maximum %.1f ms (50 Markierungen)\n", median, maximum).utf8))
+    if median >= 50 { fail(String(format: "Median %.1f ms, erlaubt unter 50 ms", median)) }
+} catch {
+    fail("Markierungen: \(error)")
 }
 
 print("annotate-ffi ok: \(version)")

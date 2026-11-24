@@ -41,7 +41,7 @@ fn schemas() -> Schemas {
     let dir = crate_dir().join("../../schema/v1");
     let mut builder = Registry::new();
     let mut loaded = Vec::new();
-    for name in ["logline", "annotation", "anchor", "document"] {
+    for name in ["logline", "annotation", "anchor", "document", "library"] {
         let schema = read_json(&dir.join(format!("{name}.schema.json")));
         let id = format!("{BASE}{name}.schema.json");
         assert_eq!(schema["$id"], Value::from(id.clone()), "$id of {name}");
@@ -250,6 +250,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ("patch-annotation-id", Error::Invalid, Schema::Rejects),
     ("patch-document-path-null", Error::Invalid, Schema::Rejects),
     (
+        "patch-library-color-not-hex",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
         "patch-annotation-other-doc",
         Error::Invalid,
         Schema::Accepts,
@@ -328,6 +333,9 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Error::Invalid,
         Schema::Rejects,
     ),
+    ("put-library-color-twice", Error::Invalid, Schema::Accepts),
+    ("put-library-colors-empty", Error::Invalid, Schema::Rejects),
+    ("put-library-meaning-empty", Error::Invalid, Schema::Rejects),
     ("put-without-data", Error::Invalid, Schema::Rejects),
     ("seq-fraction", Error::Invalid, Schema::Rejects),
     ("seq-too-large", Error::Invalid, Schema::Rejects),

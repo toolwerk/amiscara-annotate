@@ -1,6 +1,6 @@
 # Amiscara Annotate: Datenkonzept
 
-Version 0.2, Stand 2026-11-23.
+Version 0.2, Stand 2026-11-24.
 
 Dieses Konzept beschreibt, welche Daten Amiscara Annotate speichert, in
 welchem Format, wo sie liegen, wie sie zwischen Geräten synchronisieren und wann
@@ -55,6 +55,11 @@ Bibliothek/
 
 - **Der Ordner ist sichtbar.** Versteckte Ordner synchronisiert der Nextcloud-Client je nach Einstellung nicht, und die Dateien-App blendet sie aus. Ein sichtbarer Ordner synchronisiert mit jedem Dienst. Die App erkennt ihn an `library.json` und zeigt ihn in der Bibliothek nicht als Ordner mit Dokumenten an.
 - `library.json` entsteht beim Anlegen der Bibliothek und wird danach nie mehr geschrieben. Sie enthält eine Zeile `{"v":1,"id":"<uuid>"}`: die Formatversion der Bibliothek (Abschnitt 16) und ihre Kennung (UUIDv7 ohne `urn:uuid:`). Vorgaben der Bibliothek (Farbbedeutungen, KI-Obergrenze, Einbett-Gerät) stehen als Änderungen vom Typ `library` in den Logs.
+- **Vorgaben der Bibliothek** sind ein Objekt vom Typ `library` mit der Kennung der Bibliothek als `urn:uuid:<id aus library.json>`, ohne `doc` (Schema `schema/v1/library.schema.json`, Beispiele in `crates/annotate-model/tests/fixtures/valid/library.jsonl`). Bisher hat es ein Feld: `colors`, die Farben der Markierungen in der Reihenfolge, in der die App sie anbietet, je mit `color` als `#RRGGBB` und optional `meaning` (1 bis 100 Zeichen), 1 bis 12 Farben, keine doppelt (auch nicht in anderer Schreibung der Hex-Ziffern). Beim Zusammenführen (6.3) ist `colors` ein Feld: Ändern zwei Geräte gleichzeitig Bedeutungen, gilt die spätere Liste als Ganzes. Das Gerät, das den Begleitordner anlegt, schreibt die Standardfarben einmal als `put`: Gelb `#FFD60A` „Wichtig“, Grün `#30D158` „Definition“, Blau `#0A84FF` „Frage“, Rot `#FF453A` „Widerspruch“, Violett `#BF5AF2` ohne Bedeutung; ein Gerät, das `library.json` schon vorfindet, schreibt keine. Eine Änderung ist ein `patch` mit `colors`. Fehlt das Objekt (etwa weil das Anlegen dazwischen abbrach), zeigt die App die Standardfarben. Weitere Vorgaben kommen als neue optionale Felder ohne neue Formatversion.
+
+```json
+{"v":1,"seq":2,"op":"patch","t":"library","id":"urn:uuid:01937b00-0000-7000-8000-00000000000a","hlc":[1795180100000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"data":{"colors":[{"color":"#FFD60A","meaning":"Wichtig"},{"color":"#30D158","meaning":"Definition"},{"color":"#0A84FF","meaning":"Prüfung"},{"color":"#FF453A","meaning":"Widerspruch"},{"color":"#BF5AF2"}]},"crc":"b5397d32"}
+```
 - `devices/<geraet>.json` enthält keinen Gerätenamen und keinen Personennamen, nur `{"v":1,"platform":"macos","format":1,"active":"2026-11-23"}`: Betriebssystem, Formatversion der Logzeilen und den Tag in UTC, an dem das Gerät zuletzt aktiv war. Bis zur Sync-Prüfung (6.6, #36) legt der Store die Datei nur einmal an (`docs/store.md`). Für die Anzeige gibt jedes Gerät sich einen Anzeigenamen, den der Nutzer ändern kann; er steht als Änderung vom Typ `device` im Log.
 - Die Logs sind nach Monat geteilt, damit keine einzelne Datei unbegrenzt wächst und Sync-Dienste nur kleine Dateien übertragen.
 - `assets/` ist inhaltsadressiert. Gleiche Bilder liegen nur einmal da, eine Datei wird nie geändert.
@@ -290,7 +295,10 @@ Bleistift oder Wasserfarbe gibt es nicht.
 
 Jedes Gerät hat eine zufällige Kennung (UUIDv7) im Datenordner der App, in der
 Datei `device.json` (`{"v":1,"id":"<uuid>"}`, Abschnitt 10), die von Sicherungen
-ausgeschlossen ist (`isExcludedFromBackup` auf Apple-Geräten). Ein
+ausgeschlossen ist (`isExcludedFromBackup` auf Apple-Geräten, gesetzt nach dem Öffnen
+und nach jedem Wechsel der Kennung, weil eine neue Kennung die Datei ersetzt). Die Logs
+im Bibliotheksordner bleiben in den Sicherungen: Sie sind die Daten des Nutzers, und
+gelten nach dem Wiederherstellen als fremde Logs, in die das Gerät nie schreibt. Ein
 wiederhergestelltes oder umgezogenes Gerät findet die Datei nicht und bekommt so
 eine neue Kennung; es schreibt nie in das Log eines anderen.
 
@@ -456,7 +464,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |
 | `single/` | Begleitdaten von Einzeldokumenten, gleiche Struktur wie `Amiscara Annotate/` |
 | `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
-| `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist bis zum Anschluss des Stores an die App (#27) der Pfad der Datei (nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1), nur auf diesem Gerät bis #40 |
+| `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist bis zum Abgleich über Geräte (#40) der Pfad der Datei (nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1), nur auf diesem Gerät |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
 | `backup/<jjjj-mm-tt>/` | tägliche Sicherung des zusammengeführten Stands aller Geräte, 14 Tage |
 
@@ -481,7 +489,7 @@ wiederherstellen.
 
 | Inhalt | Aufbau | Grenze |
 |---|---|---|
-| Lokaler Stand | aus den Logs (7) | |
+| Lokaler Stand | aus den Logs (7), je Bibliothek ein Ordner `state/<Bibliothek>/`, von Sicherungen ausgeschlossen | |
 | Seitenkacheln | beim Rendern | Standard 1 GB, älteste zuerst weg |
 | Miniaturen | beim ersten Anzeigen | ohne Grenze, klein |
 | Volltextindex | beim Hinzufügen und bei Änderungen, im Hintergrund, nur für Dateien, die auf dem Gerät vorhanden sind | |
@@ -541,13 +549,15 @@ Felder, Typen, Operationen und Arten und lassen sie beim Weiterschreiben
 unberührt. Solange nur Felder hinzukommen, bleibt die Formatversion 1.
 
 Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
-`logline.schema.json` für die Zeile, `annotation.schema.json` und
-`anchor.schema.json` für den Inhalt von `put`. Die Kennungen (`$id`) beginnen mit
+`logline.schema.json` für die Zeile, `annotation.schema.json`,
+`anchor.schema.json`, `document.schema.json` und `library.schema.json` für den Inhalt
+von `put` (und `patch`, soweit das Schema es beschreibt). Die Kennungen (`$id`) beginnen mit
 `https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
 eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
 Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,
 Prüfsumme, die Gleichheit von `id` und `doc` mit `data`, die Kennung des Ankers
-und dass dessen `chars` nicht mit dem Anfang nach dem Ende stehen. Eine neue
+und dass dessen `chars` nicht mit dem Anfang nach dem Ende stehen, dazu, dass
+keine Farbe der Vorgaben einer Bibliothek in anderer Schreibung doppelt steht. Eine neue
 Hauptversion des Formats gibt es nur mit Migration, und eine ältere App, die
 eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen. Das
 Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag

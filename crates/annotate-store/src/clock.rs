@@ -71,6 +71,20 @@ pub fn date_of(ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The time of `ms` in UTC as `yyyy-mm-ddThh:mm:ssZ`, whole seconds, as annotations carry
+/// it in `created` and `modified` (data concept, 5.1).
+#[must_use]
+pub fn time_of(ms: u64) -> String {
+    let (year, month, day) = civil(ms / DAY_MS);
+    let seconds = (ms % DAY_MS) / 1000;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +103,13 @@ mod tests {
         assert_eq!(date_of(951_868_800_000), "2000-03-01");
         assert_eq!(date_of(4_107_456_000_000), "2100-02-28");
         assert_eq!(date_of(4_107_542_400_000), "2100-03-01");
+    }
+
+    #[test]
+    fn times_in_utc() {
+        assert_eq!(time_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(time_of(1_795_183_625_999), "2026-11-20T14:07:05Z");
+        assert_eq!(time_of(1_798_761_599_999), "2026-12-31T23:59:59Z");
     }
 
     #[test]

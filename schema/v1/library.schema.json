@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/library.schema.json",
+  "title": "Amiscara Annotate library settings",
+  "description": "Settings every device of a library shares, as in a put line of type library; the id of the line is urn:uuid: with the id from library.json (docs/datenkonzept.md, 3). Only the reader checks that no color stands twice in another case of its hex digits. Unknown fields are allowed and kept.",
+  "type": "object",
+  "properties": {
+    "colors": { "$ref": "#/$defs/colors" }
+  },
+  "$defs": {
+    "colors": {
+      "description": "Colors of the markups in the order the app offers them, each with an optional meaning; one field when merging.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": ["color"],
+        "properties": {
+          "color": {
+            "description": "Color as #RRGGBB.",
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "meaning": {
+            "description": "What the color means, for example Wichtig; missing for a color without meaning.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        }
+      }
+    },
+    "patch": {
+      "description": "Fields of a patch: colors may be removed (null).",
+      "type": "object",
+      "properties": {
+        "colors": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/colors" }] }
+      }
+    }
+  }
+}

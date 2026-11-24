@@ -19,7 +19,7 @@ pub mod store;
 #[cfg(test)]
 mod testing;
 
-pub use clock::{SystemClock, WallClock, date_of, month_of};
+pub use clock::{SystemClock, WallClock, date_of, month_of, time_of};
 pub use device::{DEVICE_FILE, DeviceError, DeviceIdentity};
 pub use documents::{
     DocumentFacts, FINGERPRINT_MIN_CHARS, FINGERPRINT_PAGE_CHARS, FINGERPRINT_PAGES,

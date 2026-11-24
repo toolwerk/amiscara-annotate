@@ -159,10 +159,17 @@ private struct PaneView: View {
                 onViewChange: { page, zoom in model.viewChanged(page: page, zoom: zoom) },
                 onUserZoom: { zoom in model.userZoomed(zoom) },
                 onHistoryChange: { back, forward in model.historyChanged(back: back, forward: forward) },
-                onLinkTap: { page, point, tolerance, generation in
+                onTap: { tap in
+                    // Ein Link geht vor, sonst gilt der Klick für Auswahl und Markierungen.
                     Task {
-                        await model.linkTapped(
-                            page: page, point: point, tolerance: tolerance, generation: generation)
+                        let link = await model.linkTapped(
+                            page: tap.page, point: tap.point, tolerance: tap.linkTolerance,
+                            generation: tap.generation)
+                        if !link {
+                            model.markups.tapped(
+                                page: tap.page, point: tap.point, tolerance: tap.markupTolerance,
+                                location: tap.location)
+                        }
                     }
                 },
                 onActivate: { [window, id = pane.id] in
@@ -173,8 +180,31 @@ private struct PaneView: View {
                 highlight: model.highlight,
                 onPositionChange: { page, offset in
                     model.positionChanged(page: page, offset: offset, from: document)
-                }
+                },
+                markups: model.markups.markups,
+                selection: model.markups.selection,
+                onSelect: { event in
+                    let markups = model.markups
+                    switch event {
+                    case .began(let page, let point, let tolerance):
+                        Task { await markups.beginSelection(page: page, point: point, tolerance: tolerance) }
+                    case .moved(let point):
+                        Task { await markups.moveSelection(to: point) }
+                    case .ended(let location):
+                        markups.endSelection(at: location)
+                    case .cancelled:
+                        markups.clearSelection()
+                    }
+                },
+                onSecondaryClick: { tap in
+                    model.markups.openMenu(
+                        page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location)
+                },
+                onScroll: { model.markups.viewMoved() },
+                onCopy: { Task { await model.markups.copy() } }
             )
+            .overlay { MarkupOverlay(model: model.markups) }
+            .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)

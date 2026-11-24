@@ -1,9 +1,10 @@
 // Einzige Stelle der App mit den erzeugten Typen aus annotate_ffi.swift.
 // Die übrige App sieht nur CoreSession, CoreDocument, CoreReadingStore, CoreError,
-// CoreCatalog, CoreShelf, CoreSearchIndex und die eigenen Typen aus
-// Library/LibraryTypes.swift.
+// CoreCatalog, CoreShelf, CoreSearchIndex, CoreAnnotator, CoreMarkupStore und die eigenen
+// Typen aus Library/LibraryTypes.swift und Document/MarkupTypes.swift.
 import CoreGraphics
 import Foundation
+import Synchronization
 import os
 #if os(macOS)
 import AppKit
@@ -40,7 +41,7 @@ final class CoreSession: Sendable {
         }
     }()
 
-    private let session: AnnotateSession
+    fileprivate let session: AnnotateSession
 
     /// PDFium liegt eingebettet in Frameworks/pdfium.framework (Mac und iPad).
     private init() throws(CoreError) {
@@ -160,7 +161,7 @@ enum CoreLink: Equatable, Sendable {
 
 /// Ein offenes Dokument. Wird es freigegeben, schließt der Kern es.
 final class CoreDocument: TileRenderer {
-    private let document: AnnotateDocument
+    fileprivate let document: AnnotateDocument
     /// Größe jeder Seite in Punkten, Index ab 0.
     let pageSizes: [CGSize]
 
@@ -580,9 +581,12 @@ extension PageRect {
 final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     private let lock = NSLock()
     private var root: URL
+    /// Ob angehängt und geladen werden darf: für die Markierungen ja, für den Index nein.
+    private let writes: Bool
 
-    init(root: URL) {
+    init(root: URL, writes: Bool = false) {
         self.root = root
+        self.writes = writes
     }
 
     func setRoot(_ root: URL) {
@@ -625,14 +629,26 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
-    /// Der Index schreibt nicht in die Bibliothek.
+    /// Hängt an (nur für die Markierungen, `writes`): koordiniert, mit `F_FULLFSYNC`
+    /// (`LibraryFileWriter`). Der Index schreibt nicht in die Bibliothek.
     func append(path: String, data: Data) throws {
-        throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek")
+        guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        do throws(LibraryWriteError) {
+            try LibraryFileWriter.append(url: url(of: path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
     }
 
-    /// Der Index lädt nichts aus iCloud.
+    /// Stößt das Laden einer ausgelagerten Datei aus iCloud an (nur für die Markierungen);
+    /// der Index lädt nichts.
     func startDownload(path: String) throws {
-        throw FileAccessError.Io(detail: "Der Index lädt keine Dateien")
+        guard writes else { throw FileAccessError.Io(detail: "Der Index lädt keine Dateien") }
+        do {
+            try FileManager.default.startDownloadingUbiquitousItem(at: url(of: path))
+        } catch {
+            throw FileAccessError.Io(detail: error.localizedDescription)
+        }
     }
 }
 
@@ -744,6 +760,12 @@ extension LibraryModel {
         }
         return LibraryModel(
             shelf: shelf, catalog: CoreCatalog(),
+            openMarkups: { id, root, create throws(MarkupFailure) in
+                switch CoreAnnotator.shared {
+                case .success(let annotator): try annotator.openLibrary(id: id, root: root, create: create)
+                case .failure(let error): throw error
+                }
+            },
             openIndex: { id, root in
                 switch CoreSession.shared {
                 case .success(let session):
@@ -782,5 +804,312 @@ extension ThumbnailCache {
         case .success(let session): try await session.thumbnail(url: url, maxEdge: ThumbnailCache.edge)
         case .failure(let error): throw error
         }
+    }
+}
+
+// MARK: Markierungen
+
+extension CoreDocument: TextSelecting {
+    func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int? {
+        guard page >= 0, page <= Int(UInt32.max), point.x.isFinite, point.y.isFinite else { return nil }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> Int? in
+            do {
+                return try document.textPosition(
+                    page: UInt32(page), x: Float(point.x), y: Float(point.y),
+                    tolerance: Float(min(tolerance, CGFloat(Float.greatestFiniteMagnitude)))
+                ).map(Int.init)
+            } catch {
+                CoreMarkupStore.logger.error("Text nicht lesbar: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+        }.value
+    }
+
+    func selectionText(page: Int, range: Range<Int>) async -> String {
+        guard page >= 0, page <= Int(UInt32.max), range.lowerBound >= 0 else { return "" }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> String in
+            do {
+                return try document.selectionText(
+                    page: UInt32(page), start: UInt32(clamping: range.lowerBound),
+                    end: UInt32(clamping: range.upperBound))
+            } catch {
+                CoreMarkupStore.logger.error("Auswahl nicht lesbar: \(String(describing: error), privacy: .public)")
+                return ""
+            }
+        }.value
+    }
+}
+
+extension MarkupFailure {
+    /// Fehler eines Aufrufs der Markierungen im Kern.
+    init(_ error: any Error) {
+        guard let error = error as? MarkupError else {
+            self = .failed(String(describing: error))
+            return
+        }
+        switch error {
+        case .NotDownloaded: self = .notDownloaded
+        case .NotMarkable: self = .notMarkable
+        case .UnknownMarkup: self = .unknownMarkup
+        case .EmptySelection: self = .emptySelection
+        case .Failed(let message): self = .failed(message)
+        }
+    }
+}
+
+/// Die Kennung dieses Geräts für die Markierungen, eine für die App. Schließt `device.json`
+/// von Sicherungen aus, nach dem Öffnen und nach jedem Wechsel der Kennung, und den lokalen
+/// Zwischenstand im Cache (docs/app.md, Abschnitt „Markierungen“).
+final class CoreAnnotator: Sendable {
+    static let shared: Result<CoreAnnotator, MarkupFailure> = {
+        guard let data = AppFolders.data, let caches = AppFolders.caches else {
+            return .failure(.failed(String(localized: "Datenordner der App fehlt")))
+        }
+        do throws(MarkupFailure) {
+            return .success(try CoreAnnotator(data: data, state: caches.appending(path: "state", directoryHint: .isDirectory)))
+        } catch {
+            return .failure(error)
+        }
+    }()
+
+    private let annotator: AnnotateAnnotator
+    /// Ordner der lokalen Zwischenstände, je Bibliothek ein Unterordner.
+    let stateFolder: URL
+    /// Kennung, deren `device.json` zuletzt ausgeschlossen wurde.
+    private let excluded = Mutex("")
+
+    private init(data: URL, state: URL) throws(MarkupFailure) {
+        do {
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            annotator = try AnnotateAnnotator(dataFolder: data.path)
+        } catch {
+            throw MarkupFailure(error)
+        }
+        stateFolder = state
+        checkDevice()
+        do {
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+            try BackupExclusion.exclude(state)
+        } catch {
+            CoreMarkupStore.logger.error(
+                "Zwischenstand nicht von Sicherungen ausgeschlossen: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Schließt `device.json` von Sicherungen aus, wenn die Kennung neu ist: Eine neue
+    /// Kennung ersetzt die Datei, und der Ausschluss geht mit der alten. Gewechselt wird
+    /// sie beim Schreiben, aber auch beim Öffnen und Einlesen einer Bibliothek, deshalb
+    /// nach jedem Aufruf des Kerns.
+    func checkDevice() {
+        let id = annotator.deviceId()
+        guard excluded.withLock({ $0 }) != id else { return }
+        do {
+            try BackupExclusion.exclude(URL(fileURLWithPath: annotator.deviceFile()))
+            excluded.withLock { $0 = id }
+        } catch {
+            CoreMarkupStore.logger.error(
+                "Gerätekennung nicht von Sicherungen ausgeschlossen: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Öffnet die Markierungen der Bibliothek `id` im Ordner `root`; ohne Begleitordner nil,
+    /// außer mit `create`. Liest die Logs, also nicht auf dem Main Actor aufrufen.
+    func openLibrary(id: String, root: URL, create: Bool) throws(MarkupFailure) -> CoreMarkupStore? {
+        let files = CoreLibraryFiles(root: root, writes: true)
+        let cache = stateFolder.appending(path: id, directoryHint: .isDirectory)
+        let colors = MarkupColor.defaults.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
+        defer { checkDevice() }
+        do {
+            guard
+                let markups = try annotator.openLibrary(
+                    files: files, cacheDir: cache.path, create: create, colors: colors)
+            else { return nil }
+            return CoreMarkupStore(markups: markups, annotator: self, files: files)
+        } catch {
+            throw MarkupFailure(error)
+        }
+    }
+}
+
+/// Eine offene Datei, wie die Markierungen sie kennen.
+final class CoreMarkupDocument: MarkupDocumentRef {
+    fileprivate let handle: AnnotateDocumentHandle
+
+    fileprivate init(handle: AnnotateDocumentHandle) {
+        self.handle = handle
+    }
+
+    var state: MarkupDocumentState {
+        switch handle.status() {
+        case .document: .document
+        case .unknown: .unknown
+        case .copy: .copy
+        case .ambiguous: .ambiguous
+        }
+    }
+}
+
+/// Die Markierungen einer Bibliothek aus dem Kern. Jeder Aufruf läuft außerhalb des Main
+/// Actors; der Kern sperrt selbst.
+final class CoreMarkupStore: MarkupStore {
+    static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "markups")
+
+    private let markups: AnnotateLibraryMarkups
+    private let annotator: CoreAnnotator
+    private let files: CoreLibraryFiles
+
+    fileprivate init(markups: AnnotateLibraryMarkups, annotator: CoreAnnotator, files: CoreLibraryFiles) {
+        self.markups = markups
+        self.annotator = annotator
+        self.files = files
+    }
+
+    func setRoot(_ root: URL) {
+        files.setRoot(root)
+    }
+
+    /// Führt `body` außerhalb des Main Actors aus; hat die Gerätekennung dabei gewechselt,
+    /// wird die neue von Sicherungen ausgeschlossen.
+    private func run<T: Sendable>(_ body: @escaping @Sendable (AnnotateLibraryMarkups) throws -> T)
+        async throws(MarkupFailure) -> T
+    {
+        let markups = markups
+        let annotator = annotator
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<T, MarkupFailure> in
+            defer { annotator.checkDevice() }
+            do {
+                return .success(try body(markups))
+            } catch {
+                return .failure(MarkupFailure(error))
+            }
+        }.value
+        return try result.get()
+    }
+
+    func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef {
+        guard case .success(let session) = CoreSession.shared else {
+            throw .failed(String(localized: "Die PDF-Engine läuft nicht."))
+        }
+        let core = session.session
+        let handle = try await run { try $0.identify(session: core, path: path) }
+        return CoreMarkupDocument(handle: handle)
+    }
+
+    func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> [MarkupItem]
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else { return [] }
+        let handle = ref.handle
+        let opened = document.document
+        return try await run { try $0.markups(handle: handle, document: opened) }.map(Self.item)
+    }
+
+    func create(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
+        type: MarkupType, color: String
+    ) async throws(MarkupFailure) -> MarkupItem {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0,
+            range.lowerBound >= 0
+        else { throw .notMarkable }
+        let handle = ref.handle
+        let opened = document.document
+        let kind = Self.kind(type)
+        let created = try await run {
+            try $0.create(
+                handle: handle, document: opened, page: UInt32(clamping: page),
+                start: UInt32(clamping: range.lowerBound), end: UInt32(clamping: range.upperBound), kind: kind,
+                color: color)
+        }
+        return Self.item(created.markup)
+    }
+
+    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) {
+        let kind = Self.kind(type)
+        _ = try await run { try $0.setStyle(id: id, kind: kind, color: color) }
+    }
+
+    func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
+        _ = try await run { try $0.setNote(id: id, text: text, dropped: dropping) }
+    }
+
+    func setNoteNow(_ id: String, text: String?) {
+        do {
+            _ = try markups.setNote(id: id, text: text, dropped: [])
+        } catch {
+            Self.logger.error("Notiz beim Beenden nicht geschrieben: \(String(describing: error), privacy: .public)")
+        }
+        annotator.checkDevice()
+    }
+
+    func delete(_ id: String) async throws(MarkupFailure) {
+        _ = try await run { try $0.delete(id: id) }
+    }
+
+    func colors() async -> [MarkupColor] {
+        do throws(MarkupFailure) {
+            return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
+        } catch {
+            Self.logger.error("Farben nicht lesbar: \(String(describing: error), privacy: .public)")
+            return MarkupColor.defaults
+        }
+    }
+
+    func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
+        let meanings = colors.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
+        _ = try await run { try $0.setColors(colors: meanings) }
+    }
+
+    func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure) {
+        guard let ref = ref as? CoreMarkupDocument else { throw .notMarkable }
+        let handle = ref.handle
+        _ = try await run { try $0.adoptCopy(handle: handle) }
+    }
+
+    /// Liest neue Zeilen aller Geräte; ein Fehler steht nur im Log.
+    func refresh() async {
+        do throws(MarkupFailure) {
+            _ = try await run { try $0.refresh() }
+        } catch {
+            Self.logger.notice("Markierungen nicht neu eingelesen: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private static func kind(_ type: MarkupType) -> MarkupKind {
+        switch type {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .other(let name): .other(name: name)
+        }
+    }
+
+    private static func type(_ kind: MarkupKind) -> MarkupType {
+        switch kind {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeout: .strikeout
+        case .squiggly: .squiggly
+        case .other(let name): .other(name)
+        }
+    }
+
+    private static func item(_ markup: Markup) -> MarkupItem {
+        MarkupItem(
+            id: markup.id, type: type(markup.kind), color: markup.color, opacity: markup.opacity,
+            page: Int(markup.page),
+            corners: markup.quads.map {
+                MarkupCorners(
+                    topLeft: CGPoint(x: CGFloat($0.x1), y: CGFloat($0.y1)),
+                    topRight: CGPoint(x: CGFloat($0.x2), y: CGFloat($0.y2)),
+                    bottomLeft: CGPoint(x: CGFloat($0.x3), y: CGFloat($0.y3)),
+                    bottomRight: CGPoint(x: CGFloat($0.x4), y: CGFloat($0.y4)))
+            },
+            chars: Int(markup.charStart)..<Int(max(markup.charStart, markup.charEnd)), quote: markup.quote,
+            note: markup.note,
+            otherNotes: markup.otherNotes.map { NoteVersion(version: $0.version, text: $0.text) },
+            time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own)
     }
 }

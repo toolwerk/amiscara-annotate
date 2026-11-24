@@ -67,6 +67,7 @@ dependencies = [
  "annotate-store",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

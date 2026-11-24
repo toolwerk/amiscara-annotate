@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod documents;
 pub mod index;
 pub mod library;
+pub mod markups;
 pub mod reading;
 pub mod session;
 pub mod shelf;
@@ -16,6 +17,7 @@ mod testing;
 pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
 };
+pub use annotate_model::{ColorMeaning, ObjectId, StyleKind};
 pub use catalog::{CatalogDocument, CatalogFolder, SortKey};
 pub use documents::{DocumentError, DocumentPresence, document_facts, reconcile};
 pub use index::{
@@ -24,6 +26,10 @@ pub use index::{
 pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
+};
+pub use markups::{
+    Annotator, Created, DocumentHandle, DocumentStatus, LibraryMarkups, Markup, MarkupError,
+    OtherNote, Selection, Written, parse_version,
 };
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,

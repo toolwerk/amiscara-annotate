@@ -59,6 +59,8 @@ final class DocumentModel {
     /// Markierter Treffer der Suche, mit dem das Dokument geöffnet wurde; geht mit einem
     /// anderen Dokument und beim Schließen.
     private(set) var highlight: PageHighlight?
+    /// Markierungen der offenen Datei, Auswahl, Menü und Notiz.
+    let markups: MarkupModel
 
     /// Stand des Inhaltsverzeichnisses.
     enum OutlineState: Equatable {
@@ -124,9 +126,11 @@ final class DocumentModel {
         session: Result<any DocumentOpener, CoreError>,
         settings: ViewSettings = ViewSettings(),
         passwordStore: any PasswordStore = KeychainPasswordStore(),
-        readingStore: (any ReadingPlaceStore)? = nil
+        readingStore: (any ReadingPlaceStore)? = nil,
+        markupLibraries: (any MarkupLibraries)? = nil
     ) {
         self.settings = settings
+        markups = MarkupModel(libraries: markupLibraries)
         self.passwordStore = passwordStore
         self.readingStore = readingStore
         let queue = TileRenderQueue()
@@ -262,17 +266,20 @@ final class DocumentModel {
     /// Klick oder Tippen an `point` der Seite `page`: ein Link im Dokument springt, eine
     /// Webadresse wartet auf die Rückfrage. Ist inzwischen ein anderes Dokument offen,
     /// gilt der Klick nicht; hat sich die Ansicht seit dem Klick bewegt (`generation`),
-    /// verwirft die Kachelansicht den Sprung.
-    func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat, generation: Int) async {
-        guard let document else { return }
+    /// verwirft die Kachelansicht den Sprung. true, wenn dort ein Link liegt (dann gilt der
+    /// Klick nicht für eine Markierung).
+    @discardableResult
+    func linkTapped(page: Int, point: CGPoint, tolerance: CGFloat, generation: Int) async -> Bool {
+        guard let document else { return false }
         let link = await document.documentLink(page: page, at: point, tolerance: tolerance)
-        guard document === self.document, let link else { return }
+        guard document === self.document, let link else { return false }
         switch link {
         case .page(let page, let left, let top):
             navigate(.follow(CanvasLocation(page: page, left: left, top: top), generation: generation))
         case .web(let url):
             pendingURL = url
         }
+        return true
     }
 
     private func navigate(_ action: CanvasNavigation.Action) {
@@ -412,6 +419,7 @@ final class DocumentModel {
         let path = url.standardizedFileURL.path
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
         highlight = nil
+        markups.setDocument(document, url: url)
         if let target {
             // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
             // Leserichtung; Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
@@ -543,12 +551,13 @@ final class DocumentModel {
         scheduleSave()
     }
 
-    /// Speichert die Lesestelle sofort, etwa wenn die App in den Hintergrund geht; mit
-    /// `wait` steht sie danach in der Datei (beim Beenden der App).
+    /// Speichert die Lesestelle und eine getippte Notiz sofort, etwa wenn die App in den
+    /// Hintergrund geht; mit `wait` stehen sie danach in der Datei (beim Beenden der App).
     func flush(wait: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
         save(wait: wait)
+        markups.flushNote(wait: wait)
     }
 
     private func scheduleSave() {
@@ -593,6 +602,7 @@ final class DocumentModel {
         currentPage = 0
         openStarted = nil
         highlight = nil
+        markups.setDocument(nil, url: nil)
         resetNavigation()
         outline = .idle
         thumbnails.setDocument(nil)

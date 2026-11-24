@@ -480,6 +480,150 @@
     },
     "★" : {
       "shouldTranslate" : false
+    },
+    "Wichtig" : {
+
+    },
+    "Definition" : {
+
+    },
+    "Frage" : {
+
+    },
+    "Widerspruch" : {
+
+    },
+    "Gelb" : {
+
+    },
+    "Grün" : {
+
+    },
+    "Blau" : {
+
+    },
+    "Rot" : {
+
+    },
+    "Violett" : {
+
+    },
+    "Eine Datei der Bibliothek wird noch geladen. Versuche es gleich noch einmal." : {
+
+    },
+    "Diese Datei kann noch keine Markierungen bekommen." : {
+
+    },
+    "Die Markierung gibt es nicht mehr." : {
+
+    },
+    "In der Auswahl steht kein Text." : {
+
+    },
+    "Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern." : {
+
+    },
+    "Markierung" : {
+
+    },
+    "Diese Datei ist eine Kopie eines Dokuments der Bibliothek." : {
+
+    },
+    "Als eigenes Dokument übernehmen" : {
+
+    },
+    "Diese Datei passt zu mehreren Dokumenten der Bibliothek. Markieren geht hier noch nicht." : {
+
+    },
+    "Notiz" : {
+
+    },
+    "Kopieren" : {
+
+    },
+    "Löschen" : {
+
+    },
+    "Bedeutung" : {
+
+    },
+    "Sichern" : {
+
+    },
+    "Gilt für alle Geräte dieser Bibliothek. Leer entfernt die Bedeutung." : {
+
+    },
+    "Markieren geht nur in Dokumenten einer Bibliothek." : {
+
+    },
+    "Die Datei wird noch erkannt." : {
+
+    },
+    "Erst als eigenes Dokument übernehmen." : {
+
+    },
+    "Diese Datei passt zu mehreren Dokumenten." : {
+
+    },
+    "Bedeutung ändern…" : {
+
+    },
+    "Hervorheben" : {
+
+    },
+    "Unterstreichen" : {
+
+    },
+    "Durchstreichen" : {
+
+    },
+    "Notiz schließen" : {
+
+    },
+    "Zum Bearbeiten klicken" : {
+
+    },
+    "Andere Fassung" : {
+
+    },
+    "(ohne Notiz)" : {
+
+    },
+    "Übernehmen" : {
+
+    },
+    "Verwerfen" : {
+
+    },
+    "Anderes Gerät" : {
+
+    },
+    "Ich" : {
+
+    },
+    "Notiz schreiben…" : {
+
+    },
+    "Datenordner der App fehlt" : {
+
+    },
+    "Die PDF-Engine läuft nicht." : {
+
+    },
+    "Bedeutung von %@" : {
+
+    },
+    "Notiz · %@" : {
+
+    },
+    "Notiz · %@ · %@" : {
+
+    },
+    "Fertig" : {
+
+    },
+    "Die Markierung ließ sich nicht speichern: %@" : {
+
     }
   },
   "version" : "1.0"

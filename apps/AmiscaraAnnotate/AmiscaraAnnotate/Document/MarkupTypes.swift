@@ -1,0 +1,253 @@
+// Eigene Typen der Markierungen, ohne die erzeugten Typen des Kerns, damit Modell und
+// Ebenen ohne Kern getestet werden können; die Abbildung steht in CoreBridge.swift
+// (docs/app.md, Abschnitt „Markierungen“).
+import CoreGraphics
+import Foundation
+
+/// Art einer Markierung an Text.
+enum MarkupType: Equatable, Hashable, Sendable {
+    case highlight
+    case underline
+    case strikeout
+    /// Wellenlinie, aus anderen Programmen; die App bietet sie nicht zur Wahl an.
+    case squiggly
+    /// Eine Art einer neueren Version, gezeichnet wie Hervorheben.
+    case other(String)
+
+    /// Die Arten zur Wahl im Menü: Hervorheben, Unterstreichen, Durchstreichen.
+    static let choices: [MarkupType] = [.highlight, .underline, .strikeout]
+
+    /// Deckkraft, mit der die Art geschrieben wird (wie im Kern).
+    var opacity: Double { self == .highlight ? 0.4 : 1 }
+}
+
+/// Ein Viereck einer Markierung in Punkten der angezeigten Seite, oben links 0: die Ecken
+/// so, wie die Seite sie zeigt.
+struct MarkupCorners: Equatable, Sendable {
+    var topLeft: CGPoint
+    var topRight: CGPoint
+    var bottomLeft: CGPoint
+    var bottomRight: CGPoint
+
+    /// Umriss im Uhrzeigersinn.
+    var outline: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
+
+    /// Kleinstes Rechteck um alle Ecken.
+    var bounds: CGRect {
+        let xs = outline.map(\.x)
+        let ys = outline.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else {
+            return .null
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Höhe der Zeile: Abstand der linken Kante, bei gedrehtem Text ebenso.
+    var height: CGFloat { hypot(bottomLeft.x - topLeft.x, bottomLeft.y - topLeft.y) }
+
+    /// Ob `point` im Viereck liegt oder höchstens `tolerance` Punkte daneben.
+    func contains(_ point: CGPoint, tolerance: CGFloat = 0) -> Bool {
+        let path = CGMutablePath()
+        path.addLines(between: outline)
+        path.closeSubpath()
+        if path.contains(point) { return true }
+        guard tolerance > 0 else { return false }
+        let wide = path.copy(
+            strokingWithWidth: tolerance * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        return wide.contains(point)
+    }
+}
+
+/// Eine andere Fassung einer Notiz, die ein anderes Gerät gleichzeitig geschrieben hat.
+struct NoteVersion: Equatable, Hashable, Sendable {
+    /// Kennung der Fassung, zum Verwerfen an den Kern zurück.
+    let version: String
+    /// Text der Fassung; nil, wenn das andere Gerät die Notiz entfernt hat.
+    let text: String?
+}
+
+/// Eine Markierung an Text, wie die App sie zeigt.
+struct MarkupItem: Equatable, Identifiable, Sendable {
+    /// Kennung der Annotation (`urn:uuid:`).
+    let id: String
+    var type: MarkupType
+    /// Farbe als `#RRGGBB`.
+    var color: String
+    var opacity: Double
+    /// Seite ab 0.
+    let page: Int
+    let corners: [MarkupCorners]
+    /// Zeichen des Seitentexts.
+    let chars: Range<Int>
+    /// Der markierte Text.
+    let quote: String
+    /// Notiz in Markdown, nil ohne.
+    var note: String?
+    /// Andere Fassungen der Notiz, neueste zuerst.
+    var otherNotes: [NoteVersion] = []
+    /// Zeit der letzten Änderung, sonst des Anlegens.
+    var time: Date?
+    /// Name des Autors, nil ohne (die App schreibt bis #50 keinen).
+    let author: String?
+    /// Auf diesem Gerät angelegt.
+    let own: Bool
+
+    /// Ob `point` (Punkte der Seite) auf der Markierung liegt, bis `tolerance` daneben.
+    func contains(_ point: CGPoint, tolerance: CGFloat = 0) -> Bool {
+        corners.contains { $0.contains(point, tolerance: tolerance) }
+    }
+
+    /// Wo das Notizsymbol steht: oben rechts am letzten Viereck.
+    var end: CGPoint? { corners.last?.topRight }
+}
+
+/// Eine Farbe der Bibliothek mit ihrer Bedeutung.
+struct MarkupColor: Equatable, Hashable, Identifiable, Sendable {
+    /// `#RRGGBB`.
+    let hex: String
+    var meaning: String?
+
+    var id: String { hex.uppercased() }
+
+    /// Die Farbe für die Ebenen; Grau für einen Wert, der kein `#RRGGBB` ist.
+    var cgColor: CGColor { Self.cgColor(hex: hex) }
+
+    static func cgColor(hex: String) -> CGColor {
+        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        guard digits.count == 6, let value = UInt32(digits, radix: 16) else {
+            return CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+        }
+        return CGColor(
+            srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    /// Farben einer neuen Bibliothek: Gelb wichtig, Grün Definition, Blau Frage, Rot
+    /// Widerspruch, Violett ohne Bedeutung (docs/datenkonzept.md, Abschnitt 3).
+    static var defaults: [MarkupColor] {
+        [
+            MarkupColor(hex: "#FFD60A", meaning: String(localized: "Wichtig")),
+            MarkupColor(hex: "#30D158", meaning: String(localized: "Definition")),
+            MarkupColor(hex: "#0A84FF", meaning: String(localized: "Frage")),
+            MarkupColor(hex: "#FF453A", meaning: String(localized: "Widerspruch")),
+            MarkupColor(hex: "#BF5AF2", meaning: nil),
+        ]
+    }
+
+    /// Name der Farbe für die Bedienung ohne Sicht.
+    var name: String {
+        switch id {
+        case "#FFD60A": String(localized: "Gelb")
+        case "#30D158": String(localized: "Grün")
+        case "#0A84FF": String(localized: "Blau")
+        case "#FF453A": String(localized: "Rot")
+        case "#BF5AF2": String(localized: "Violett")
+        default: hex
+        }
+    }
+}
+
+/// Eine Auswahl im Text einer Seite.
+struct TextSelection: Equatable, Sendable {
+    let page: Int
+    /// Wo die Auswahl begann und wo sie gerade endet, als Grenzen zwischen Zeichen.
+    var anchor: Int
+    var focus: Int
+    /// Rechtecke der Auswahl in Punkten der Seite, eins je Zeile.
+    var rects: [CGRect] = []
+
+    var range: Range<Int> { min(anchor, focus)..<max(anchor, focus) }
+    var isEmpty: Bool { anchor == focus }
+}
+
+/// Was eine offene Datei für die Markierungen ist.
+enum MarkupDocumentState: Equatable, Sendable {
+    /// Ein Dokument der Bibliothek.
+    case document
+    /// Noch kein Dokument; es wird eins mit der ersten Markierung.
+    case unknown
+    /// Kopie eines Dokuments, dessen Original noch an seinem Ort liegt.
+    case copy
+    /// Passt zu mehreren Dokumenten der Bibliothek.
+    case ambiguous
+}
+
+/// Fehler der Markierungen.
+enum MarkupFailure: Error, Equatable, Sendable {
+    /// Eine Datei der Bibliothek liegt noch nicht auf dem Gerät; das Laden ist angestoßen.
+    case notDownloaded
+    /// Die Datei kann noch keine Markierungen bekommen (Kopie, mehrdeutig).
+    case notMarkable
+    /// Die Markierung gibt es nicht mehr.
+    case unknownMarkup
+    /// In der Auswahl steht kein gezeichnetes Zeichen.
+    case emptySelection
+    /// Jeder andere Fehler, mit dem Text des Kerns.
+    case failed(String)
+
+    /// Meldung für den Nutzer.
+    var message: String {
+        switch self {
+        case .notDownloaded: String(localized: "Eine Datei der Bibliothek wird noch geladen. Versuche es gleich noch einmal.")
+        case .notMarkable: String(localized: "Diese Datei kann noch keine Markierungen bekommen.")
+        case .unknownMarkup: String(localized: "Die Markierung gibt es nicht mehr.")
+        case .emptySelection: String(localized: "In der Auswahl steht kein Text.")
+        case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
+        }
+    }
+}
+
+/// Eine offene Datei, wie die Markierungen sie kennen; in der App `CoreMarkupDocument`.
+protocol MarkupDocumentRef: AnyObject, Sendable {
+    var state: MarkupDocumentState { get }
+}
+
+/// Die Markierungen einer Bibliothek; in der App `CoreMarkupStore`, in den Tests eine
+/// Attrappe. Jeder Aufruf läuft außerhalb des Main Actors, jede Änderung steht danach im Log.
+protocol MarkupStore: AnyObject, Sendable {
+    /// Welche Datei der Bibliothek am Pfad `path` (relativ zur Bibliothek) liegt; liest sie.
+    func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef
+    /// Die Markierungen der Datei `ref`, offen als `document`.
+    func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> [MarkupItem]
+    /// Markiert die Zeichen `range` der Seite `page`.
+    func create(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
+        type: MarkupType, color: String
+    ) async throws(MarkupFailure) -> MarkupItem
+    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure)
+    /// Setzt die Notiz (leer entfernt sie) und verwirft die anderen Fassungen `dropping`.
+    func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure)
+    /// Wie `setNote`, aber im Thread des Aufrufers und erst zurück, wenn die Notiz im Log
+    /// steht: beim Beenden der App, wenn nichts mehr warten kann. Ein Fehler steht im Log.
+    func setNoteNow(_ id: String, text: String?)
+    func delete(_ id: String) async throws(MarkupFailure)
+    /// Farben der Bibliothek mit Bedeutung.
+    func colors() async -> [MarkupColor]
+    func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
+    /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
+    func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)
+    /// Liest neue Zeilen aller Geräte ein; ein Fehler steht nur im Log.
+    func refresh() async
+    /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).
+    func setRoot(_ root: URL)
+}
+
+/// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.
+@MainActor
+protocol MarkupLibraries: AnyObject {
+    /// Bibliothek und Pfad darin, wenn `url` in einer erreichbaren Bibliothek liegt.
+    func markupPlace(of url: URL) -> (library: String, path: String)?
+    /// Die Markierungen der Bibliothek, eine je Bibliothek. Ohne Begleitordner nil, außer
+    /// mit `create`: dann legt die erste Markierung ihn an.
+    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)?
+}
+
+/// Ein Dokument, in dessen Text sich auswählen lässt; in der App `CoreDocument`.
+protocol TextSelecting: AnyObject, Sendable {
+    /// Grenze zwischen zwei Zeichen an `point` der Seite `page` (Punkte der Seite) oder am
+    /// nächsten Zeichen höchstens `tolerance` daneben; nil ohne Text dort.
+    func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int?
+    /// Der Text der Zeichen `range` mit vereinheitlichtem Leerraum, zum Kopieren.
+    func selectionText(page: Int, range: Range<Int>) async -> String
+}

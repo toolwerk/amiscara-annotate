@@ -3,13 +3,13 @@
 //! For now the session calls the engine directly, one call after the other behind a lock.
 //! Moving it onto the [`annotate_engine::RenderWorker`] later keeps this interface.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use annotate_engine::{
-    DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PdfEngine, PdfiumEngine,
-    Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
+    DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PageText, PdfEngine,
+    PdfiumEngine, Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
 };
 
 use crate::index::{CharRange, IndexError, LibraryIndex};
@@ -102,6 +102,7 @@ impl Session {
             page_count,
             images: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
+            texts: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -190,7 +191,13 @@ pub struct Document {
     images: Mutex<HashMap<u32, Arc<Vec<Rect>>>>,
     /// Links per page, fetched once for [`Document::link_at`].
     links: Mutex<HashMap<u32, Arc<Vec<PageLink>>>>,
+    /// Text of the last [`TEXT_PAGES`] pages asked for, latest first, for selecting and
+    /// for the markups (`docs/app.md`, Markierungen).
+    texts: Mutex<VecDeque<(u32, Arc<PageText>)>>,
 }
+
+/// Pages whose text an open document keeps.
+const TEXT_PAGES: usize = 16;
 
 /// Address schemes a link may open, compared without regard to case. Everything else
 /// (files, programs, scripts) is no link for the app.
@@ -218,13 +225,72 @@ impl Document {
     /// those of the page text of the engine, as the index reports them in a hit. The range
     /// is cut at the end of the text; a range beyond it gives no box.
     pub fn text_rects(&self, page: u32, start: u32, count: u32) -> Result<Vec<Rect>, EngineError> {
-        let text = lock(&self.engine)?.page_text(self.id, page)?;
+        let text = self.page_text(page)?;
         let len = text.chars.len();
         let from = usize::try_from(start).unwrap_or(usize::MAX).min(len);
         let to = from
             .saturating_add(usize::try_from(count).unwrap_or(usize::MAX))
             .min(len);
         Ok(annotate_anchor::line_rects(&text.chars[from..to]))
+    }
+
+    /// Text of `page` in the order of the engine, kept for the last [`TEXT_PAGES`] pages.
+    /// The engine is locked only for a page that is not kept.
+    pub fn page_text(&self, page: u32) -> Result<Arc<PageText>, EngineError> {
+        if let Some(text) = self.kept_text(page) {
+            return Ok(text);
+        }
+        let text = Arc::new(lock(&self.engine)?.page_text(self.id, page)?);
+        if let Ok(mut texts) = self.texts.lock() {
+            texts.retain(|(kept, _)| *kept != page);
+            texts.push_front((page, Arc::clone(&text)));
+            texts.truncate(TEXT_PAGES);
+        }
+        Ok(text)
+    }
+
+    fn kept_text(&self, page: u32) -> Option<Arc<PageText>> {
+        let mut texts = self.texts.lock().ok()?;
+        let at = texts.iter().position(|(kept, _)| *kept == page)?;
+        let entry = texts.remove(at)?;
+        let text = Arc::clone(&entry.1);
+        texts.push_front(entry);
+        Some(text)
+    }
+
+    /// The boundary between two characters of the text of `page` at the point `x`, `y`
+    /// (points of the displayed page), or the nearest character at most `tolerance` points
+    /// away (see [`annotate_anchor::position_at`]); `None` without text there.
+    pub fn text_position(
+        &self,
+        page: u32,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Result<Option<u32>, EngineError> {
+        Ok(annotate_anchor::position_at(
+            &*self.page_text(page)?,
+            x,
+            y,
+            tolerance,
+        ))
+    }
+
+    /// The characters `start..end` of the text of `page` with unified white space, as
+    /// copied from a selection (see [`annotate_anchor::normalize`]), without white space
+    /// at the ends. The range is cut at the end of the text.
+    pub fn selection_text(&self, page: u32, start: u32, end: u32) -> Result<String, EngineError> {
+        let text = self.page_text(page)?;
+        let len = text.chars.len();
+        let to = usize::try_from(end).unwrap_or(usize::MAX).min(len);
+        let from = usize::try_from(start).unwrap_or(usize::MAX).min(to);
+        let raw: String = text.chars[from..to]
+            .iter()
+            .map(|c| if c.generated { ' ' } else { c.ch })
+            .collect();
+        Ok(annotate_anchor::normalize(&raw)
+            .trim_matches(' ')
+            .to_owned())
     }
 
     /// Renders a tile of a page as RGBA pixels.
@@ -663,6 +729,61 @@ mod tests {
             document.text_rects(1, 0, 4),
             Err(EngineError::PageOutOfRange)
         );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn selects_text_between_two_points() -> TestResult {
+        let path = text_file("selection", &["Ein Wort hier", "Zweite Seite"])?;
+        let document = session()?.open(&path, None)?;
+        // The box of "W" (index 4) gives its left edge, the box of "t" (index 7) its right.
+        let rects = document.text_rects(0, 4, 4)?;
+        let word = rects[0];
+        let middle = f32::midpoint(word.top, word.bottom);
+        let start = document.text_position(0, word.left + 0.5, middle, 0.0)?;
+        let end = document.text_position(0, word.right - 0.5, middle, 0.0)?;
+        assert_eq!((start, end), (Some(4), Some(8)));
+        assert_eq!(document.selection_text(0, 4, 8)?, "Wort");
+        // Spaces at the ends fall away, the range is cut at the end of the text.
+        assert_eq!(document.selection_text(0, 3, 100)?, "Wort hier");
+        assert_eq!(document.selection_text(0, 100, 200)?, "");
+        // Far from the text nothing, near enough the nearest character.
+        assert_eq!(document.text_position(0, 590.0, 10.0, 3.0)?, None);
+        let line = document.text_rects(0, 0, 13)?[0];
+        assert_eq!(
+            document.text_position(0, line.right + 2.0, middle, 0.0)?,
+            None
+        );
+        assert_eq!(
+            document.text_position(0, line.right + 2.0, middle, 3.0)?,
+            Some(13)
+        );
+        // Other pages have their own text, kept beside the first.
+        assert_eq!(document.selection_text(1, 0, 6)?, "Zweite");
+        assert_eq!(document.selection_text(0, 0, 3)?, "Ein");
+        assert_eq!(
+            document.text_position(2, 0.0, 0.0, 0.0),
+            Err(EngineError::PageOutOfRange)
+        );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn keeps_the_text_of_the_latest_pages() -> TestResult {
+        let pages: Vec<String> = (0..=TEXT_PAGES)
+            .map(|page| format!("Seite {page}"))
+            .collect();
+        let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let path = text_file("text-cache", &pages)?;
+        let document = session()?.open(&path, None)?;
+        let first = document.page_text(0)?;
+        assert!(Arc::ptr_eq(&first, &document.page_text(0)?), "kept");
+        for page in 1..=TEXT_PAGES {
+            document.page_text(u32::try_from(page)?)?;
+        }
+        // Page 0 was the oldest of 17 pages: it is read again.
+        assert!(!Arc::ptr_eq(&first, &document.page_text(0)?), "dropped");
+        assert_eq!(document.page_text(0)?.text(), first.text());
         cleanup(document, path)
     }
 

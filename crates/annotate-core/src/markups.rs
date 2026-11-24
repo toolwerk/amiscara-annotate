@@ -1,0 +1,975 @@
+//! Markups on text: highlighting, underlining and striking out a selection, in a color
+//! with a meaning and with a note in Markdown (concept, section 6.2; data concept, sections
+//! 3, 5.1 to 5.3; `docs/app.md`, section „Markierungen“).
+//!
+//! [`Annotator`] holds the id of this device, one for the app. [`Annotator::open_library`]
+//! opens the store of one library as [`LibraryMarkups`]; the companion folder
+//! `Amiscara Annotate/` comes into being only with the first markup of a library
+//! (`create`). [`LibraryMarkups::identify`] tells which document an open file is
+//! ([`DocumentHandle`]); every change goes through the store into the own log and is on
+//! the disk before the call returns.
+//!
+//! Reading never writes: a markup whose anchor belongs to another version of the file is
+//! found again by its quote on its page, without a new anchor; anchoring again follows
+//! with #37.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use annotate_anchor::{AnchorError, Resolution, mark, resolve};
+use annotate_engine::{EngineError, PDFIUM_VERSION, PageText};
+use annotate_model::library::COLORS;
+use annotate_model::{
+    Anchor, Annotation, Body, ColorMeaning, Creator, DeviceId, Hlc, LibrarySettings, Motivation,
+    ObjectId, ObjectStatus, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style, StyleKind, Target,
+    default_context,
+};
+use annotate_store::{
+    Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryStore, Recognition,
+    StoreError, SystemClock, WallClock, read_library_id, time_of,
+};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::documents::DocumentError;
+use crate::library::{FileError, LibraryFiles};
+use crate::session::{Document, Session};
+
+/// Opacity of a highlight; underline and strike-out are drawn opaque.
+pub const HIGHLIGHT_OPACITY: f64 = 0.4;
+
+/// Color of a markup whose style names none.
+pub const DEFAULT_COLOR: &str = "#FFD60A";
+
+/// Why a markup could not be read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkupError {
+    /// The store failed; [`StoreError::NotDownloaded`] for an evicted file of the library.
+    Store(StoreError),
+    /// The facts of the file could not be read.
+    Document(DocumentError),
+    /// The engine could not read the page.
+    Engine(EngineError),
+    /// The selection cannot be marked.
+    Anchor(AnchorError),
+    /// The device id could not be read.
+    Device(DeviceError),
+    /// The file cannot get markups yet: a copy not taken over, or a file that may be one
+    /// of several documents.
+    NotMarkable,
+    /// No markup has this id.
+    UnknownMarkup,
+    /// The library has no readable id in `library.json`, so its settings have no object.
+    NoLibraryId,
+    /// The change breaks a rule of the format.
+    Invalid(String),
+}
+
+impl fmt::Display for MarkupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(err) => err.fmt(f),
+            Self::Document(err) => err.fmt(f),
+            Self::Engine(err) => err.fmt(f),
+            Self::Anchor(err) => err.fmt(f),
+            Self::Device(err) => err.fmt(f),
+            Self::NotMarkable => f.write_str("the file cannot get markups yet"),
+            Self::UnknownMarkup => f.write_str("no markup has this id"),
+            Self::NoLibraryId => f.write_str("the library has no readable library.json"),
+            Self::Invalid(detail) => write!(f, "invalid markup: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for MarkupError {}
+
+impl MarkupError {
+    /// Whether a file of the library is not on the device yet: its download has been
+    /// asked for, and the same call works once it is there.
+    #[must_use]
+    pub const fn is_not_downloaded(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(StoreError::NotDownloaded(_) | StoreError::File(FileError::NotDownloaded))
+                | Self::Document(DocumentError::File(FileError::NotDownloaded))
+        )
+    }
+
+    /// Whether the selection holds no drawn character.
+    #[must_use]
+    pub const fn is_empty_selection(&self) -> bool {
+        matches!(self, Self::Anchor(AnchorError::EmptySelection))
+    }
+}
+
+impl From<StoreError> for MarkupError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<DocumentError> for MarkupError {
+    fn from(err: DocumentError) -> Self {
+        Self::Document(err)
+    }
+}
+
+impl From<EngineError> for MarkupError {
+    fn from(err: EngineError) -> Self {
+        Self::Engine(err)
+    }
+}
+
+impl From<AnchorError> for MarkupError {
+    fn from(err: AnchorError) -> Self {
+        Self::Anchor(err)
+    }
+}
+
+impl From<DeviceError> for MarkupError {
+    fn from(err: DeviceError) -> Self {
+        Self::Device(err)
+    }
+}
+
+impl From<FileError> for MarkupError {
+    fn from(err: FileError) -> Self {
+        Self::Store(StoreError::File(err))
+    }
+}
+
+/// The id of this device, one for the app, and the clock the markups are written with.
+pub struct Annotator {
+    identity: Arc<DeviceIdentity>,
+    clock: Arc<dyn WallClock>,
+}
+
+impl Annotator {
+    /// Reads the id of this device from `device.json` in `data_folder`, the data folder of
+    /// the app, or gives it a new one.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Device`] if the file cannot be read or written, or comes from a
+    /// newer version.
+    pub fn open(data_folder: &Path) -> Result<Self, MarkupError> {
+        Self::with_clock(data_folder, Arc::new(SystemClock))
+    }
+
+    /// Like [`Annotator::open`] with another clock, for tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`Annotator::open`].
+    pub fn with_clock(data_folder: &Path, clock: Arc<dyn WallClock>) -> Result<Self, MarkupError> {
+        Ok(Self {
+            identity: Arc::new(DeviceIdentity::open(data_folder)?),
+            clock,
+        })
+    }
+
+    /// Path of `device.json`, for the shell to exclude it from backups. A new id replaces
+    /// the file, so the shell sets the exclusion again whenever [`Annotator::device`] names
+    /// another id: after a write ([`Written::device_changed`]), but also after opening or
+    /// refreshing a library, which can renew the id as well.
+    #[must_use]
+    pub fn device_file(&self) -> PathBuf {
+        self.identity.path()
+    }
+
+    /// The current id of this device.
+    #[must_use]
+    pub fn device(&self) -> DeviceId {
+        self.identity.id()
+    }
+
+    /// Opens the library behind `files` with its local state in `cache_dir`, the cache
+    /// folder of this library.
+    ///
+    /// Without `library.json` the library has no companion data yet: then `None` unless
+    /// `create` is set, and nothing is written. With `create` the store creates the
+    /// companion folder, and this device writes `colors` as the settings of the library
+    /// once (data concept, section 3); a device that finds `library.json` writes none.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] with the errors of [`LibraryStore::open`] and of writing the
+    /// settings; [`StoreError::NotDownloaded`] if a file of the library is evicted (open
+    /// again once it is local).
+    pub fn open_library(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: &Path,
+        create: bool,
+        colors: &[ColorMeaning],
+    ) -> Result<Option<LibraryMarkups>, MarkupError> {
+        let existed = match files.read_from(LIBRARY_FILE, 0) {
+            Ok(_) | Err(FileError::NotDownloaded) => true,
+            Err(FileError::NotFound) => false,
+            Err(err) => return Err(err.into()),
+        };
+        if !existed && !create {
+            return Ok(None);
+        }
+        let store = LibraryStore::open(
+            Arc::clone(&files),
+            Arc::clone(&self.identity),
+            Arc::clone(&self.clock),
+            cache_dir,
+        )?;
+        let library = read_library_id(&*files)
+            .ok()
+            .flatten()
+            .and_then(|id| format!("urn:uuid:{id}").parse::<ObjectId>().ok());
+        let markups = LibraryMarkups {
+            store,
+            files,
+            identity: Arc::clone(&self.identity),
+            clock: Arc::clone(&self.clock),
+            library,
+            defaults: colors.to_vec(),
+        };
+        if !existed
+            && let Some(id) = library
+            && markups.store.object(&ObjectType::Library, id)?.is_none()
+        {
+            markups.put_colors(id, colors)?;
+        }
+        Ok(Some(markups))
+    }
+}
+
+/// What a file of the library is to the markups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentStatus {
+    /// A document of the library (also renamed, moved or in a new version).
+    Document(ObjectId),
+    /// No document yet: it becomes one with its first markup.
+    Unknown,
+    /// A second file of a document whose original still lies at its path. It gets
+    /// markups once it is taken over ([`LibraryMarkups::adopt_copy`]).
+    Copy { original: ObjectId },
+    /// May be one of several documents; choosing among them follows with M4.
+    Ambiguous { candidates: Vec<ObjectId> },
+}
+
+/// An open file of a library as the markups know it: its facts and which document it is.
+pub struct DocumentHandle {
+    facts: DocumentFacts,
+    status: Mutex<DocumentStatus>,
+}
+
+impl DocumentHandle {
+    /// Which document the file is.
+    #[must_use]
+    pub fn status(&self) -> DocumentStatus {
+        self.lock().clone()
+    }
+
+    /// The facts the file was recognized by.
+    #[must_use]
+    pub const fn facts(&self) -> &DocumentFacts {
+        &self.facts
+    }
+
+    /// The status is a plain value that a panic cannot leave half written.
+    fn lock(&self) -> MutexGuard<'_, DocumentStatus> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One markup on text as the app shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Markup {
+    /// Id of the annotation.
+    pub id: ObjectId,
+    /// Highlight, underline, strike-out, squiggly, or a kind of a newer version.
+    pub kind: StyleKind,
+    /// Color as `#RRGGBB`.
+    pub color: String,
+    /// Opacity from 0 to 1.
+    pub opacity: f64,
+    /// Page index from 0 in the file shown.
+    pub page: u32,
+    /// Quadrilaterals in points of the displayed page `[x1, y1, ..., x4, y4]`: corners top
+    /// left, top right, bottom left, bottom right as the page shows them.
+    pub quads: Vec<[f32; 8]>,
+    /// Characters of the page text, end exclusive.
+    pub chars: [u32; 2],
+    /// The marked text.
+    pub quote: String,
+    /// Note in Markdown; `None` without a note.
+    pub note: Option<String>,
+    /// Other versions of the note written in parallel on another device, latest first.
+    pub other_notes: Vec<OtherNote>,
+    /// Time of the last change, else of creation, as written (`yyyy-mm-ddThh:mm:ssZ`).
+    pub time: String,
+    /// Author name, if the annotation carries one.
+    pub author: Option<String>,
+    /// Whether this device created it.
+    pub own: bool,
+}
+
+/// Another version of a note ("Andere Fassung", data concept 6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherNote {
+    /// The version, to name when dropping it.
+    pub version: Hlc,
+    /// Its text; `None` if the other device removed the note.
+    pub text: Option<String>,
+}
+
+impl OtherNote {
+    /// The version as text `<millis>-<counter>-<device>`, for the shell to hand back when
+    /// dropping it ([`parse_version`]).
+    #[must_use]
+    pub fn key(&self) -> String {
+        let Hlc {
+            millis,
+            counter,
+            device,
+        } = self.version;
+        format!("{millis}-{counter}-{device}")
+    }
+}
+
+/// A version written by [`OtherNote::key`]; `None` for any other text.
+#[must_use]
+pub fn parse_version(key: &str) -> Option<Hlc> {
+    let mut parts = key.splitn(3, '-');
+    let millis = parts.next()?.parse().ok()?;
+    let counter = parts.next()?.parse().ok()?;
+    let device = parts.next()?.parse().ok()?;
+    Some(Hlc {
+        millis,
+        counter,
+        device,
+    })
+}
+
+/// What a change did besides writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    /// The device id changed while writing (the store found lines in its own log it did
+    /// not write): the shell excludes the new `device.json` from backups again.
+    pub device_changed: bool,
+}
+
+/// A markup just created.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Created {
+    pub markup: Markup,
+    pub written: Written,
+}
+
+/// The markups of one library: its store and the file access of the shell.
+pub struct LibraryMarkups {
+    store: LibraryStore,
+    files: Arc<dyn LibraryFiles>,
+    identity: Arc<DeviceIdentity>,
+    clock: Arc<dyn WallClock>,
+    /// Id of the settings object, from `library.json`.
+    library: Option<ObjectId>,
+    /// Colors when the library has none stored.
+    defaults: Vec<ColorMeaning>,
+}
+
+fn new_id() -> ObjectId {
+    ObjectId::from_uuid(Uuid::now_v7())
+}
+
+/// `aa:pdf.nm` of a new annotation: `aa-` and the first 12 hex digits of its id.
+fn pdf_nm(id: ObjectId) -> String {
+    let simple = id.as_uuid().simple().to_string();
+    format!("aa-{}", &simple[..12])
+}
+
+/// Opacity of a markup of `kind`.
+fn opacity_of(kind: &StyleKind) -> f64 {
+    if *kind == StyleKind::Highlight {
+        HIGHLIGHT_OPACITY
+    } else {
+        1.0
+    }
+}
+
+fn object(value: Value) -> Result<Map<String, Value>, MarkupError> {
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(MarkupError::Invalid("fields are no JSON object".into())),
+    }
+}
+
+fn to_map<T: serde::Serialize>(value: &T) -> Result<Map<String, Value>, MarkupError> {
+    serde_json::to_value(value)
+        .map_err(|err| MarkupError::Invalid(err.to_string()))
+        .and_then(object)
+}
+
+/// The text of a note body (`body` as stored): the value of the first body with one.
+fn note_of(body: Option<&Value>) -> Option<String> {
+    let bodies: Vec<Body> = serde_json::from_value(body?.clone()).ok()?;
+    bodies.into_iter().find_map(|body| body.value)
+}
+
+/// The quads of an anchor in PDF page space as points of the displayed page.
+fn display_quads(text: &PageText, quads: &[[f64; 8]]) -> Vec<[f32; 8]> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "points of a page, far inside the range of f32"
+    )]
+    let point = |x: f64, y: f64| text.frame.to_display(x as f32, y as f32);
+    quads
+        .iter()
+        .map(|q| {
+            let (x1, y1) = point(q[0], q[1]);
+            let (x2, y2) = point(q[2], q[3]);
+            let (x3, y3) = point(q[4], q[5]);
+            let (x4, y4) = point(q[6], q[7]);
+            [x1, y1, x2, y2, x3, y3, x4, y4]
+        })
+        .collect()
+}
+
+/// Page index from 0 of a page selector `page=<n>`, `n` from 1.
+fn selector_page(value: &str) -> Option<u32> {
+    value
+        .strip_prefix("page=")?
+        .parse::<u32>()
+        .ok()?
+        .checked_sub(1)
+}
+
+impl LibraryMarkups {
+    /// Which document the file at `path` (relative to the library) is. Reads the whole
+    /// file and the text of its first pages through the render worker of the index of
+    /// `session`, so a document on screen is not held up. A file that moved gets its new
+    /// path in the log; nothing else is written.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Document`] if the file cannot be read (also evicted or too large),
+    /// [`MarkupError::Store`] if the listing or the store fails.
+    pub fn identify(&self, session: &Session, path: &str) -> Result<DocumentHandle, MarkupError> {
+        let facts = session.document_facts(&*self.files, path)?;
+        let listing = self.files.list().map_err(DocumentError::File)?;
+        let status = match self.store.recognize(&facts, &listing)? {
+            Recognition::Known { doc }
+            | Recognition::Moved { doc, .. }
+            | Recognition::NewVersion { doc } => DocumentStatus::Document(doc),
+            Recognition::Copy { original } => DocumentStatus::Copy { original },
+            Recognition::Ambiguous { candidates } => DocumentStatus::Ambiguous { candidates },
+            Recognition::Unknown => DocumentStatus::Unknown,
+        };
+        Ok(DocumentHandle {
+            facts,
+            status: Mutex::new(status),
+        })
+    }
+
+    /// The markups of the document of `handle` on the pages of `document`, the open file.
+    ///
+    /// The anchor of the local file version applies where it still quotes the text;
+    /// else the quote is looked for on the page of the anchor or of the annotation. A
+    /// markup whose quote is not on its page is left out. Nothing is written. Ordered by
+    /// page and position.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails. A page the engine cannot read
+    /// leaves its markups out.
+    pub fn markups(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> Result<Vec<Markup>, MarkupError> {
+        let DocumentStatus::Document(doc) = handle.status() else {
+            return Ok(Vec::new());
+        };
+        let sha256 = &handle.facts.sha256;
+        let anchors: Vec<Anchor> = self
+            .store
+            .anchors(doc)?
+            .into_iter()
+            .filter_map(|state| {
+                let fields = state.fields()?;
+                serde_json::from_value::<Anchor>(Value::Object(fields)).ok()
+            })
+            .filter(|anchor| anchor.sha256 == *sha256)
+            .collect();
+        let device = self.identity.id().to_urn();
+        let mut markups = Vec::new();
+        for state in self.store.annotations(doc)? {
+            let Some(annotation) = state.annotation() else {
+                continue;
+            };
+            let anchor = anchors
+                .iter()
+                .find(|anchor| anchor.annotation == annotation.id);
+            if let Some(markup) = self.place(&state, &annotation, anchor, document, device) {
+                markups.push(markup);
+            }
+        }
+        markups.sort_by(|a, b| {
+            let top = |m: &Markup| m.quads.first().map_or(0.0, |q| q[1]);
+            a.page
+                .cmp(&b.page)
+                .then(top(a).total_cmp(&top(b)))
+                .then(a.chars.cmp(&b.chars))
+        });
+        Ok(markups)
+    }
+
+    /// Where `annotation` lies in `document`, as a markup; `None` if it is no markup on
+    /// text or its quote is not on its page.
+    fn place(
+        &self,
+        state: &annotate_model::ObjectState,
+        annotation: &Annotation,
+        anchor: Option<&Anchor>,
+        document: &Document,
+        device: ObjectId,
+    ) -> Option<Markup> {
+        if annotation.motivation != Motivation::Highlighting {
+            return None;
+        }
+        let selectors = annotation.target.selector.as_deref().unwrap_or_default();
+        let quote = selectors.iter().find_map(|selector| match selector {
+            Selector::TextQuote(quote) => Some(quote),
+            _ => None,
+        })?;
+        let page = anchor.map(|anchor| anchor.page).or_else(|| {
+            selectors.iter().find_map(|selector| match selector {
+                Selector::Fragment(fragment) => selector_page(&fragment.value),
+                _ => None,
+            })
+        })?;
+        if page >= document.page_count() {
+            return None;
+        }
+        let text = document.page_text(page).ok()?;
+        let (chars, quads) = match resolve(&text, page, quote, anchor) {
+            Resolution::Exact { chars } => (chars, anchor?.quads.clone()),
+            Resolution::Found { chars, quads } => (chars, quads),
+            Resolution::NotFound => return None,
+        };
+        let style = &annotation.style;
+        Some(Markup {
+            id: annotation.id,
+            kind: style.kind.clone(),
+            color: style
+                .color
+                .clone()
+                .unwrap_or_else(|| DEFAULT_COLOR.to_owned()),
+            opacity: style.opacity.unwrap_or_else(|| opacity_of(&style.kind)),
+            page,
+            quads: display_quads(&text, &quads),
+            chars,
+            quote: quote.exact.clone(),
+            note: annotation
+                .body
+                .as_ref()
+                .and_then(|bodies| bodies.iter().find_map(|body| body.value.clone())),
+            other_notes: state
+                .other_versions()
+                .into_iter()
+                .map(|(version, value)| OtherNote {
+                    version,
+                    text: note_of(value.as_ref()),
+                })
+                .collect(),
+            time: annotation
+                .modified
+                .clone()
+                .unwrap_or_else(|| annotation.created.clone()),
+            author: annotation.creator.name.clone(),
+            own: annotation.creator.device == device,
+        })
+    }
+
+    /// Marks the characters `start..end` of page `page` of `document` (the open file of
+    /// `handle`) as `kind` in `color` (`#RRGGBB`). A file that is no document yet becomes
+    /// one. Writes the annotation, then its anchor for this version of the file; both are
+    /// on the disk when the call returns.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::NotMarkable`] for a copy not taken over and an ambiguous file,
+    /// [`MarkupError::Anchor`] if the selection holds no drawn character,
+    /// [`MarkupError::Engine`] if the page cannot be read, [`MarkupError::Store`] if
+    /// writing fails (also for a color that is no `#RRGGBB`).
+    pub fn create(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+        selection: Selection,
+        kind: StyleKind,
+        color: &str,
+    ) -> Result<Created, MarkupError> {
+        let Selection { page, start, end } = selection;
+        let text = document.page_text(page)?;
+        let id = new_id();
+        let marked = mark(
+            &text,
+            page,
+            start,
+            end,
+            id,
+            &handle.facts.sha256,
+            PDFIUM_VERSION,
+        )?;
+        let before = self.identity.id();
+        let doc = self.document_for_writing(handle)?;
+        let style = Style {
+            kind: kind.clone(),
+            color: Some(color.to_owned()),
+            opacity: Some(opacity_of(&kind)),
+            extra: Map::new(),
+        };
+        let annotation = Annotation {
+            context: default_context(),
+            id,
+            kind: "Annotation".into(),
+            motivation: Motivation::Highlighting,
+            created: time_of(self.clock.now_ms()),
+            modified: None,
+            creator: Creator {
+                kind: Some("Person".into()),
+                name: None,
+                device: self.identity.id().to_urn(),
+                extra: Map::new(),
+            },
+            body: None,
+            tags: None,
+            target: Target {
+                source: doc,
+                selector: Some(vec![
+                    Selector::Fragment(marked.page_selector.clone()),
+                    Selector::TextQuote(marked.quote.clone()),
+                ]),
+                extra: Map::new(),
+            },
+            style,
+            pdf: Some(PdfRef {
+                nm: pdf_nm(id),
+                origin: PdfOrigin::App,
+                extra: Map::new(),
+            }),
+            generator: None,
+            extra: Map::new(),
+        };
+        annotation
+            .validate()
+            .map_err(|err| MarkupError::Invalid(err.to_string()))?;
+        // The creator names the device that writes; a new id while writing the annotation
+        // changes nothing about that, as both are this device.
+        self.store.write(Change {
+            op: Op::Put,
+            t: ObjectType::Annotation,
+            id,
+            doc: Some(doc),
+            base: None,
+            data: Some(to_map(&annotation)?),
+        })?;
+        self.store.write(Change {
+            op: Op::Put,
+            t: ObjectType::Anchor,
+            id: marked.anchor.object_id(),
+            doc: Some(doc),
+            base: None,
+            data: Some(to_map(&marked.anchor)?),
+        })?;
+        let markup = Markup {
+            id,
+            kind,
+            color: color.to_owned(),
+            opacity: opacity_of(&annotation.style.kind),
+            page,
+            quads: display_quads(&text, &marked.anchor.quads),
+            chars: marked.anchor.chars,
+            quote: marked.quote.exact,
+            note: None,
+            other_notes: Vec::new(),
+            time: annotation.created,
+            author: None,
+            own: true,
+        };
+        Ok(Created {
+            markup,
+            written: Written {
+                device_changed: self.identity.id() != before,
+            },
+        })
+    }
+
+    /// The document id to write under: the document of `handle`, or a new one for a file
+    /// that is none yet.
+    fn document_for_writing(&self, handle: &DocumentHandle) -> Result<ObjectId, MarkupError> {
+        let mut status = handle.lock();
+        match &*status {
+            DocumentStatus::Document(doc) => Ok(*doc),
+            DocumentStatus::Unknown => {
+                let doc = self.store.register(&handle.facts)?;
+                *status = DocumentStatus::Document(doc);
+                Ok(doc)
+            }
+            DocumentStatus::Copy { .. } | DocumentStatus::Ambiguous { .. } => {
+                Err(MarkupError::NotMarkable)
+            }
+        }
+    }
+
+    /// The live annotation `id` and its document.
+    fn annotation(&self, id: ObjectId) -> Result<(Annotation, ObjectId), MarkupError> {
+        let state = self
+            .store
+            .object(&ObjectType::Annotation, id)?
+            .filter(|state| state.status() == ObjectStatus::Live)
+            .ok_or(MarkupError::UnknownMarkup)?;
+        let annotation = state.annotation().ok_or(MarkupError::UnknownMarkup)?;
+        let doc = state.doc().unwrap_or(annotation.target.source);
+        Ok((annotation, doc))
+    }
+
+    /// Writes a `patch` of the annotation `id` with `data` and the time of the change.
+    fn patch(
+        &self,
+        id: ObjectId,
+        doc: ObjectId,
+        mut data: Map<String, Value>,
+        base: Option<Vec<Hlc>>,
+    ) -> Result<Written, MarkupError> {
+        let before = self.identity.id();
+        data.insert("modified".into(), Value::from(time_of(self.clock.now_ms())));
+        self.store.write(Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id,
+            doc: Some(doc),
+            base,
+            data: Some(data),
+        })?;
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+        })
+    }
+
+    /// Gives the markup `id` the kind `kind` and the color `color`. Fields of a newer
+    /// version in its style stay.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::UnknownMarkup`] if there is no such markup outside the trash,
+    /// [`MarkupError::Store`] if writing fails.
+    pub fn set_style(
+        &self,
+        id: ObjectId,
+        kind: StyleKind,
+        color: &str,
+    ) -> Result<Written, MarkupError> {
+        let (annotation, doc) = self.annotation(id)?;
+        let style = Style {
+            opacity: Some(opacity_of(&kind)),
+            kind,
+            color: Some(color.to_owned()),
+            extra: annotation.style.extra,
+        };
+        let mut data = Map::new();
+        data.insert("aa:style".into(), Value::Object(to_map(&style)?));
+        self.patch(id, doc, data, None)
+    }
+
+    /// Sets the note of the markup `id` to `text` (Markdown); empty or only white space
+    /// removes it. The note is the first body with a text, as [`Markup::note`] shows it:
+    /// its other fields stay, and other bodies (of another program or a newer version)
+    /// stay as they are. `dropped` are other versions the user discards (data concept 6.3);
+    /// the store adds the versions this change replaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryMarkups::set_style`].
+    pub fn set_note(
+        &self,
+        id: ObjectId,
+        text: Option<&str>,
+        dropped: &[Hlc],
+    ) -> Result<Written, MarkupError> {
+        let (annotation, doc) = self.annotation(id)?;
+        let mut bodies = annotation.body.unwrap_or_default();
+        let at = bodies.iter().position(|body| body.value.is_some());
+        match (text.filter(|text| !text.trim().is_empty()), at) {
+            (Some(text), Some(at)) => bodies[at].value = Some(text.to_owned()),
+            (Some(text), None) => bodies.push(Body {
+                kind: Some("TextualBody".into()),
+                format: Some("text/markdown".into()),
+                purpose: Some("commenting".into()),
+                value: Some(text.to_owned()),
+                extra: Map::new(),
+            }),
+            (None, Some(at)) => {
+                bodies.remove(at);
+            }
+            (None, None) => {}
+        }
+        let body = if bodies.is_empty() {
+            Value::Null
+        } else {
+            serde_json::to_value(&bodies).map_err(|err| MarkupError::Invalid(err.to_string()))?
+        };
+        let mut data = Map::new();
+        data.insert("body".into(), body);
+        let base = (!dropped.is_empty()).then(|| dropped.to_vec());
+        self.patch(id, doc, data, base)
+    }
+
+    /// Moves the markup `id` to the trash.
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryMarkups::set_style`].
+    pub fn delete(&self, id: ObjectId) -> Result<Written, MarkupError> {
+        let (_, doc) = self.annotation(id)?;
+        let before = self.identity.id();
+        self.store.delete(ObjectType::Annotation, id, Some(doc))?;
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+        })
+    }
+
+    /// The colors of the library with their meanings; the colors passed at opening if the
+    /// library has none stored.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
+        let Some(id) = self.library else {
+            return Ok(self.defaults.clone());
+        };
+        let stored = self
+            .store
+            .object(&ObjectType::Library, id)?
+            .and_then(|state| state.fields())
+            .and_then(|mut fields| fields.shift_remove(COLORS))
+            .and_then(|value| serde_json::from_value::<Vec<ColorMeaning>>(value).ok())
+            .filter(|colors| !colors.is_empty());
+        Ok(stored.unwrap_or_else(|| self.defaults.clone()))
+    }
+
+    /// Stores `colors` as the colors of the library, for every device.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Invalid`] for colors against the rules of the format,
+    /// [`MarkupError::NoLibraryId`] without a readable `library.json`,
+    /// [`MarkupError::Store`] if writing fails.
+    pub fn set_colors(&self, colors: &[ColorMeaning]) -> Result<Written, MarkupError> {
+        let id = self.library.ok_or(MarkupError::NoLibraryId)?;
+        let before = self.identity.id();
+        if let Some(state) = self.store.object(&ObjectType::Library, id)? {
+            // Fields of a newer version in a color stay with that color, also when the
+            // caller does not know them.
+            let stored: Vec<ColorMeaning> = state
+                .fields()
+                .and_then(|mut fields| fields.shift_remove(COLORS))
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            let colors = colors
+                .iter()
+                .map(|color| {
+                    let mut color = color.clone();
+                    if color.extra.is_empty()
+                        && let Some(known) = stored
+                            .iter()
+                            .find(|known| known.color.eq_ignore_ascii_case(&color.color))
+                    {
+                        color.extra.clone_from(&known.extra);
+                    }
+                    color
+                })
+                .collect();
+            let settings = LibrarySettings {
+                colors: Some(colors),
+                extra: Map::new(),
+            };
+            settings
+                .validate()
+                .map_err(|err| MarkupError::Invalid(err.to_string()))?;
+            self.store.write(Change {
+                op: Op::Patch,
+                t: ObjectType::Library,
+                id,
+                doc: None,
+                base: None,
+                data: Some(to_map(&settings)?),
+            })?;
+        } else {
+            self.put_colors(id, colors)?;
+        }
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+        })
+    }
+
+    fn put_colors(&self, id: ObjectId, colors: &[ColorMeaning]) -> Result<(), MarkupError> {
+        let settings = LibrarySettings {
+            colors: Some(colors.to_vec()),
+            extra: Map::new(),
+        };
+        settings
+            .validate()
+            .map_err(|err| MarkupError::Invalid(err.to_string()))?;
+        self.store.write(Change {
+            op: Op::Put,
+            t: ObjectType::Library,
+            id,
+            doc: None,
+            base: None,
+            data: Some(to_map(&settings)?),
+        })?;
+        Ok(())
+    }
+
+    /// Takes the copy of `handle` over as a document of its own, with copies of the
+    /// markups of the original (data concept, section 4). Afterwards `handle` names the
+    /// new document.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::NotMarkable`] if the file is no copy, [`MarkupError::Store`] if
+    /// writing fails.
+    pub fn adopt_copy(&self, handle: &DocumentHandle) -> Result<Written, MarkupError> {
+        let mut status = handle.lock();
+        let DocumentStatus::Copy { original } = &*status else {
+            return Err(MarkupError::NotMarkable);
+        };
+        let before = self.identity.id();
+        let doc = self.store.adopt_copy(*original, &handle.facts)?;
+        *status = DocumentStatus::Document(doc);
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+        })
+    }
+
+    /// Reads what is new in the logs of all devices; returns the number of lines that
+    /// changed an object.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if reading fails.
+    pub fn refresh(&self) -> Result<usize, MarkupError> {
+        Ok(self.store.refresh()?.changed)
+    }
+}
+
+/// A selection on one page: characters `start..end` of its text, end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub page: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[cfg(test)]
+mod tests;

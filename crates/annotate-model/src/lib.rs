@@ -12,6 +12,7 @@ pub mod annotation;
 pub mod document;
 pub mod hlc;
 pub mod id;
+pub mod library;
 pub mod line;
 pub mod merge;
 mod serde_util;
@@ -24,6 +25,7 @@ pub use annotation::{
 pub use document::{Document, EMBEDDED_ID_KEY, InvalidDocument, MAX_PDF_ID_BYTES, is_sha256};
 pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
 pub use id::{DeviceId, IdError, ObjectId};
+pub use library::{ColorMeaning, InvalidLibrary, LibrarySettings, MAX_COLORS, MAX_MEANING_CHARS};
 pub use line::{LineError, LogLine, ObjectType, Op};
 pub use merge::{MergeError, ObjectState, ObjectStatus};
 

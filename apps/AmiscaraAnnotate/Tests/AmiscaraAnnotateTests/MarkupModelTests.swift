@@ -1,0 +1,691 @@
+import CoreGraphics
+import Foundation
+import XCTest
+
+/// Text der Attrappe: eine Zeile bei y 396 bis 408 jeder Seite, ab x 72 je Zeichen 10
+/// Punkte breit, 40 Zeichen.
+extension FakeRenderer: TextSelecting {
+    func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int? {
+        await passText()
+        guard pageSizes.indices.contains(page) else { return nil }
+        let line = CGRect(x: 72, y: 396, width: 400, height: 12)
+        let dx = max(line.minX - point.x, point.x - line.maxX, 0)
+        let dy = max(line.minY - point.y, point.y - line.maxY, 0)
+        guard hypot(dx, dy) <= tolerance else { return nil }
+        let column = (point.x - line.minX) / 10
+        return Int(min(max(column.rounded(), 0), 40))
+    }
+
+    func selectionText(page: Int, range: Range<Int>) async -> String {
+        "Zeichen \(range.lowerBound) bis \(range.upperBound)"
+    }
+}
+
+/// Datei der Attrappe.
+final class FakeMarkupDocument: MarkupDocumentRef, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: MarkupDocumentState
+
+    init(_ state: MarkupDocumentState) { current = state }
+
+    var state: MarkupDocumentState {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}
+
+/// Store im Speicher: zeichnet Aufrufe auf und kann scheitern.
+final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [MarkupItem] = []
+    private var stored: [MarkupColor] = MarkupColor.defaults
+    private var log: [String] = []
+    private var next = 0
+    private var identified: MarkupDocumentState = .unknown
+    private var failing: MarkupFailure?
+
+    /// Die Aufrufe, die etwas lesen oder schreiben, in ihrer Reihenfolge.
+    var calls: [String] { lock.withLock { log } }
+
+    /// Zustand, den `identify` meldet.
+    var state: MarkupDocumentState {
+        get { lock.withLock { identified } }
+        set { lock.withLock { identified = newValue } }
+    }
+
+    /// Wenn gesetzt, scheitert jeder Aufruf mit Aufzeichnung damit.
+    var failure: MarkupFailure? {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+
+    private func record(_ call: String) throws(MarkupFailure) {
+        let failure = lock.withLock { () -> MarkupFailure? in
+            log.append(call)
+            return failing
+        }
+        if let failure { throw failure }
+    }
+
+    var notes: [String: String?] { lock.withLock { Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.note) }) } }
+
+    /// Eine Markierung, als hätte ein anderes Gerät sie geschrieben.
+    func add(_ item: MarkupItem) { lock.withLock { items.append(item) } }
+
+    func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef {
+        try record("identify \(path)")
+        return FakeMarkupDocument(state)
+    }
+
+    func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> [MarkupItem]
+    {
+        let read = lock.withLock { items }
+        // Mit `holdMarkups` wartet die Antwort mit dem gelesenen Stand, bis `releaseMarkups` kommt.
+        if lock.withLock({ markupsHeld }) {
+            await withCheckedContinuation { continuation in
+                lock.withLock { markupsWaiting.append(continuation) }
+            }
+        }
+        return read
+    }
+
+    private var markupsHeld = false
+    private var markupsWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdMarkups() { lock.withLock { markupsHeld = true } }
+
+    var markupsWaitingCount: Int { lock.withLock { markupsWaiting.count } }
+
+    func releaseMarkups() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            markupsHeld = false
+            defer { markupsWaiting = [] }
+            return markupsWaiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    func create(
+        in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, range: Range<Int>,
+        type: MarkupType, color: String
+    ) async throws(MarkupFailure) -> MarkupItem {
+        try record("create \(page) \(range) \(type) \(color)")
+        let item = lock.withLock { () -> MarkupItem in
+            next += 1
+            let left = 72 + CGFloat(range.lowerBound) * 10
+            let right = 72 + CGFloat(range.upperBound) * 10
+            let item = MarkupItem(
+                id: "m\(next)", type: type, color: color, opacity: type.opacity, page: page,
+                corners: [
+                    MarkupCorners(
+                        topLeft: CGPoint(x: left, y: 396), topRight: CGPoint(x: right, y: 396),
+                        bottomLeft: CGPoint(x: left, y: 408), bottomRight: CGPoint(x: right, y: 408))
+                ], chars: range, quote: "Wort", note: nil, time: Date(), author: nil, own: true)
+            items.append(item)
+            return item
+        }
+        (ref as? FakeMarkupDocument)?.state = .document
+        return item
+    }
+
+    func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) {
+        try record("style \(id) \(type) \(color)")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].type = type
+            items[index].color = color
+        }
+    }
+
+    func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
+        try record("note \(id) \(text ?? "-") \(dropping)")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].note = text
+            items[index].otherNotes.removeAll { dropping.contains($0.version) }
+        }
+    }
+
+    func setNoteNow(_ id: String, text: String?) {
+        _ = try? record("noteNow \(id) \(text ?? "-")")
+        lock.withLock {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index].note = text
+        }
+    }
+
+    func delete(_ id: String) async throws(MarkupFailure) {
+        try record("delete \(id)")
+        lock.withLock { items.removeAll { $0.id == id } }
+    }
+
+    func colors() async -> [MarkupColor] { lock.withLock { stored } }
+
+    func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
+        try record("colors")
+        lock.withLock { stored = colors }
+    }
+
+    func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure) {
+        try record("adopt")
+        (ref as? FakeMarkupDocument)?.state = .document
+    }
+
+    func refresh() async {}
+
+    func setRoot(_ root: URL) {}
+}
+
+/// Eine Bibliothek unter `/Bibliothek`; ihr Store entsteht ohne Begleitordner erst mit
+/// `create`.
+@MainActor
+final class FakeLibraries: MarkupLibraries {
+    let store = FakeMarkupStore()
+    /// Ob es den Begleitordner schon gibt.
+    var exists = false
+    private(set) var opened: [Bool] = []
+    var failure: MarkupFailure?
+
+    func markupPlace(of url: URL) -> (library: String, path: String)? {
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix("/Bibliothek/") else { return nil }
+        return ("lib", String(path.dropFirst("/Bibliothek/".count)))
+    }
+
+    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        opened.append(create)
+        if let failure { throw failure }
+        guard exists || create else { return nil }
+        exists = true
+        return store
+    }
+}
+
+@MainActor
+final class MarkupModelTests: XCTestCase {
+    private let file = URL(fileURLWithPath: "/Bibliothek/Statistik/Skript.pdf")
+    private var copied: [String] = []
+
+    private func model(_ libraries: FakeLibraries) -> MarkupModel {
+        MarkupModel(libraries: libraries, copyText: { [weak self] in self?.copied.append($0) })
+    }
+
+    /// Wartet, bis `condition` gilt, höchstens fünf Sekunden (die Notiz wartet zwei).
+    private func eventually(
+        _ condition: @autoclosure () -> Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTFail("Bedingung nicht erfüllt", file: file, line: line)
+    }
+
+    /// Wählt die Zeichen 2 bis 6 auf Seite 1 aus und lässt los.
+    private func select(_ model: MarkupModel) async {
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await model.moveSelection(to: CGPoint(x: 132, y: 402))
+        model.endSelection(at: CGPoint(x: 200, y: 300))
+    }
+
+    /// Ohne Begleitordner zeigt die Datei nichts und öffnet nichts an; die erste Markierung
+    /// legt ihn an, erkennt die Datei und schreibt in Art und Farbe der Wahl.
+    func testFirstMarkupCreatesTheCompanionFolder() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.opened, [false])
+        XCTAssertTrue(libraries.store.calls.isEmpty)
+
+        await select(model)
+        XCTAssertEqual(model.selection?.range, 2..<6)
+        XCTAssertEqual(model.selection?.rects, [CGRect(x: 92, y: 396, width: 40, height: 12)])
+        XCTAssertEqual(model.menu, MarkupModel.Menu(target: .selection, location: CGPoint(x: 200, y: 300)))
+
+        await model.choose(color: MarkupColor.defaults[2])
+        XCTAssertEqual(libraries.opened, [false, true])
+        XCTAssertEqual(
+            libraries.store.calls, ["identify Statistik/Skript.pdf", "create 1 2..<6 highlight #0A84FF"])
+        XCTAssertEqual(model.markups.map(\.color), ["#0A84FF"])
+        XCTAssertNil(model.selection)
+        XCTAssertNil(model.menu)
+
+        // Die nächste Auswahl nimmt die zuletzt gewählte Farbe, mit der gewählten Art.
+        await select(model)
+        await model.choose(type: .underline)
+        XCTAssertEqual(libraries.store.calls.last, "create 1 2..<6 underline #0A84FF")
+        XCTAssertEqual(libraries.opened, [false, true], "der Store bleibt")
+    }
+
+    /// Ziehen außerhalb des Texts beginnt keine Auswahl; eine leere Auswahl verschwindet beim
+    /// Loslassen; Escape und Tippen daneben schließen Auswahl und Menü.
+    func testSelectionNeedsTextAndCloses() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 300), tolerance: 3)
+        XCTAssertNil(model.selection)
+        await model.moveSelection(to: CGPoint(x: 132, y: 400))
+        XCTAssertNil(model.selection)
+
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        model.endSelection(at: .zero)
+        XCTAssertNil(model.selection)
+        XCTAssertNil(model.menu)
+
+        await select(model)
+        XCTAssertNotNil(model.menu)
+        model.viewMoved()
+        XCTAssertNil(model.menu, "Scrollen schließt das Menü")
+        XCTAssertNotNil(model.selection)
+        XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 300, y: 100), tolerance: 2, location: .zero))
+        XCTAssertNil(model.selection)
+        XCTAssertFalse(model.tapped(page: 1, point: CGPoint(x: 300, y: 100), tolerance: 2, location: .zero))
+
+        // Ziehen über den Rand der Seite hinaus bleibt am nächsten Zeichen.
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await model.moveSelection(to: CGPoint(x: 900, y: 2000))
+        XCTAssertEqual(model.selection?.range, 2..<40)
+        model.clearSelection()
+        XCTAssertNil(model.selection)
+    }
+
+    /// Kopieren nimmt den Text der Auswahl, an einer Markierung ihr Zitat.
+    func testCopyTakesSelectionOrQuote() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.copy()
+        XCTAssertEqual(copied, ["Zeichen 2 bis 6"])
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        await model.copy()
+        XCTAssertEqual(copied.last, "Wort")
+    }
+
+    /// An einer Markierung ändern Farbe und Art sie, Löschen entfernt sie.
+    func testChangeAndDeleteAMarkup() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+
+        // Rechtsklick (oder Tippen) daneben trifft nichts, auf ihr öffnet ihr Menü.
+        XCTAssertFalse(model.openMenu(page: 1, point: CGPoint(x: 200, y: 402), tolerance: 1, location: .zero))
+        XCTAssertFalse(model.openMenu(page: 2, point: CGPoint(x: 100, y: 402), tolerance: 1, location: .zero))
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 133, y: 402), tolerance: 2, location: .zero))
+        XCTAssertEqual(model.menuMarkup?.id, id)
+        await model.choose(color: MarkupColor.defaults[3])
+        await model.choose(type: .strikeout)
+        XCTAssertEqual(model.markups.first?.color, "#FF453A")
+        XCTAssertEqual(model.markups.first?.type, .strikeout)
+        XCTAssertEqual(model.markups.first?.opacity, 1)
+        // Dieselbe Farbe noch einmal schreibt nichts.
+        let before = libraries.store.calls.count
+        await model.choose(color: MarkupColor.defaults[3])
+        XCTAssertEqual(libraries.store.calls.count, before)
+
+        await model.deleteMarkup()
+        XCTAssertTrue(model.markups.isEmpty)
+        XCTAssertEqual(libraries.store.calls.last, "delete \(id)")
+        XCTAssertNil(model.menu)
+    }
+
+    /// Die Notiz wird nach der Pause geschrieben, beim Schließen sofort, und leer entfernt.
+    func testNoteIsWrittenAfterThePauseAndOnClose() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id, let editor = model.note else { return XCTFail("keine Notiz") }
+        XCTAssertEqual(editor.markup, id)
+        XCTAssertTrue(editor.editing, "eine neue Notiz beginnt beim Tippen")
+
+        model.editNote("Gilt **nur** hier")
+        XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("note") }, "noch in der Pause")
+        await eventually(libraries.store.calls.contains("note \(id) Gilt **nur** hier []"))
+        XCTAssertEqual(model.markups.first?.note, "Gilt **nur** hier")
+
+        model.editNote("Neu")
+        model.closeNote()
+        XCTAssertNil(model.note)
+        await eventually(libraries.store.calls.last == "note \(id) Neu []")
+
+        // Wieder geöffnet zeigt sie den Text (Markdown), ein leerer Text entfernt sie.
+        model.openNote(for: id, at: .zero)
+        XCTAssertEqual(model.note?.text, "Neu")
+        XCTAssertEqual(model.note?.editing, false)
+        model.editNote("  ")
+        model.closeNote()
+        await eventually(libraries.store.calls.last == "note \(id) - []")
+        XCTAssertNil(model.markups.first?.note)
+    }
+
+    /// Eine offene Notiz wird geschrieben, auch wenn die Hälfte ein anderes Dokument zeigt.
+    func testNoteIsWrittenWhenTheDocumentChanges() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        model.editNote("Kurz vor dem Wechsel")
+        model.setDocument(FakeRenderer(pages: 1), url: URL(fileURLWithPath: "/Bibliothek/b.pdf"))
+        await eventually(libraries.store.calls.contains("note \(id) Kurz vor dem Wechsel []"))
+    }
+
+    /// Andere Fassungen: Übernehmen setzt ihren Text, Verwerfen behält den eigenen; beide
+    /// nennen die Fassung.
+    func testOtherVersionsAreTakenOrDropped() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let corners = MarkupCorners(
+            topLeft: CGPoint(x: 72, y: 396), topRight: CGPoint(x: 112, y: 396),
+            bottomLeft: CGPoint(x: 72, y: 408), bottomRight: CGPoint(x: 112, y: 408))
+        libraries.store.add(
+            MarkupItem(
+                id: "a", type: .highlight, color: "#FFD60A", opacity: 0.4, page: 0, corners: [corners],
+                chars: 0..<4, quote: "Wort", note: "Mac",
+                otherNotes: [NoteVersion(version: "v1", text: "iPad"), NoteVersion(version: "v2", text: nil)],
+                time: nil, author: nil, own: false))
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.markups.count == 1)
+        XCTAssertEqual(libraries.opened, [false])
+        model.openNote(for: "a", at: .zero)
+        await model.takeVersion(NoteVersion(version: "v1", text: "iPad"))
+        XCTAssertEqual(libraries.store.calls.last, "note a iPad [\"v1\"]")
+        XCTAssertEqual(model.markups.first?.note, "iPad")
+        XCTAssertEqual(model.markups.first?.otherNotes.map(\.version), ["v2"])
+        await model.discardVersion(NoteVersion(version: "v2", text: nil))
+        XCTAssertEqual(libraries.store.calls.last, "note a iPad [\"v2\"]")
+        XCTAssertEqual(model.markups.first?.otherNotes, [])
+    }
+
+    /// Eine Kopie markiert erst nach dem Übernehmen; eine Datei außerhalb jeder Bibliothek
+    /// nie, kopieren geht dort trotzdem.
+    func testCopiesAndFilesOutsideALibrary() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .copy
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .copy)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("create") })
+        await model.adoptCopy()
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertEqual(libraries.store.calls.last, "adopt")
+
+        let outside = self.model(libraries)
+        outside.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
+        XCTAssertEqual(outside.availability, .outsideLibrary)
+        await select(outside)
+        XCTAssertNotNil(outside.menu)
+        XCTAssertFalse(outside.canMark)
+        await outside.copy()
+        XCTAssertEqual(copied, ["Zeichen 2 bis 6"])
+    }
+
+    /// Scheitert das Schreiben, steht eine Meldung da und nichts ist markiert; eine noch nicht
+    /// geladene Datei versucht das nächste Einlesen erneut.
+    func testFailuresAndRetry() async {
+        let libraries = FakeLibraries()
+        libraries.failure = .notDownloaded
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(libraries.opened.count == 1)
+        await eventually(model.availability == .loading)
+        libraries.failure = nil
+        model.reload()
+        await eventually(model.availability == .ready)
+
+        libraries.store.failure = .failed("Platte voll")
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertTrue(model.markups.isEmpty)
+        XCTAssertEqual(model.message, MarkupFailure.failed("Platte voll").message)
+    }
+
+    /// Eine neue Bedeutung gilt nach dem Schreiben; vor dem ersten Begleitordner gibt es
+    /// eine Meldung.
+    func testMeaningOfAColor() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await model.setMeaning("Prüfung", for: MarkupColor.defaults[2])
+        XCTAssertNotNil(model.message)
+        model.message = nil
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        await model.setMeaning("  Prüfung ", for: MarkupColor.defaults[2])
+        XCTAssertEqual(model.colors[2].meaning, "Prüfung")
+        XCTAssertEqual(libraries.store.calls.last, "colors")
+        await model.setMeaning("", for: MarkupColor.defaults[2])
+        XCTAssertNil(model.colors[2].meaning)
+    }
+
+    /// Wenige Punkte neben einem Viereck zählen nur mit Toleranz; ein gedrehtes Viereck
+    /// trifft nur in seinem Umriss.
+    func testHitTestOfCorners() {
+        let corners = MarkupCorners(
+            topLeft: CGPoint(x: 10, y: 10), topRight: CGPoint(x: 50, y: 10),
+            bottomLeft: CGPoint(x: 10, y: 22), bottomRight: CGPoint(x: 50, y: 22))
+        XCTAssertTrue(corners.contains(CGPoint(x: 30, y: 16)))
+        XCTAssertFalse(corners.contains(CGPoint(x: 52, y: 16)))
+        XCTAssertTrue(corners.contains(CGPoint(x: 52, y: 16), tolerance: 3))
+        // Um 90 Grad gedreht: die Zeile läuft senkrecht.
+        let turned = MarkupCorners(
+            topLeft: CGPoint(x: 22, y: 10), topRight: CGPoint(x: 22, y: 50),
+            bottomLeft: CGPoint(x: 10, y: 10), bottomRight: CGPoint(x: 10, y: 50))
+        XCTAssertTrue(turned.contains(CGPoint(x: 16, y: 40)))
+        XCTAssertFalse(turned.contains(CGPoint(x: 40, y: 16)))
+        XCTAssertEqual(turned.bounds, CGRect(x: 10, y: 10, width: 12, height: 40))
+        XCTAssertEqual(turned.height, 12)
+    }
+
+    /// Ein zweiter Klick, während die erste Markierung noch entsteht, legt keine zweite an.
+    func testDoubleClickCreatesOneMarkup() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        async let first: () = model.choose(color: MarkupColor.defaults[0])
+        async let second: () = model.choose(color: MarkupColor.defaults[0])
+        _ = await (first, second)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("create") }.count, 1)
+        XCTAssertEqual(model.markups.count, 1)
+    }
+
+    /// Eine Datei, die noch kein Dokument war, wird beim nächsten Einlesen neu erkannt: ihre
+    /// Markierungen aus einer anderen Hälfte oder von einem anderen Gerät erscheinen.
+    func testUnknownFileIsIdentifiedAgainOnReload() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 1)
+
+        libraries.store.state = .document
+        libraries.store.add(
+            MarkupItem(
+                id: "fremd", type: .highlight, color: "#FFD60A", opacity: 0.4, page: 0,
+                corners: [], chars: 0..<4, quote: "Wort", note: nil, time: nil, author: nil, own: false))
+        model.reload()
+        await eventually(model.markups.count == 1)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 2)
+        // Ein Dokument wird nicht noch einmal erkannt.
+        model.reload()
+        await eventually(!libraries.store.calls.isEmpty)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 2)
+    }
+
+    /// Loslassen, während das Ziehen noch auf den Kern wartet: das Menü kommt danach mit der
+    /// ganzen Auswahl.
+    func testEndWaitsForTheLastMove() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        let renderer = FakeRenderer(pages: 3)
+        model.setDocument(renderer, url: file)
+        await eventually(model.availability == .ready)
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
+        let move = Task { await model.moveSelection(to: CGPoint(x: 132, y: 402)) }
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
+        model.endSelection(at: CGPoint(x: 10, y: 20))
+        XCTAssertNil(model.menu, "das Ende wartet auf die Abfrage")
+        await renderer.releaseText()
+        await move.value
+        XCTAssertEqual(model.selection?.range, 2..<6)
+        XCTAssertEqual(model.menu?.target, .selection)
+
+        // Escape mitten im Ziehen: die späte Abfrage zählt nicht, das nächste Ziehen wartet
+        // wieder richtig.
+        model.clearSelection()
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
+        let stale = Task { await model.moveSelection(to: CGPoint(x: 132, y: 402)) }
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
+        model.clearSelection()
+        await renderer.releaseText()
+        await stale.value
+        await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
+        await renderer.holdText()
+        let next = Task { await model.moveSelection(to: CGPoint(x: 152, y: 402)) }
+        while await renderer.textWaitingCount == 0 { await Task.yield() }
+        model.endSelection(at: .zero)
+        XCTAssertNil(model.menu)
+        await renderer.releaseText()
+        await next.value
+        XCTAssertEqual(model.selection?.range, 2..<8)
+        XCTAssertNotNil(model.menu)
+    }
+
+    /// Beim Beenden kommt eine getippte Notiz sofort ins Log, ohne auf die Pause zu warten.
+    func testNoteIsFlushedWhenTheAppQuits() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        model.editNote("Kurz vor dem Beenden")
+        model.flushNote(wait: true)
+        XCTAssertEqual(libraries.store.calls.last, "noteNow \(id) Kurz vor dem Beenden")
+        XCTAssertEqual(model.markups.first?.note, "Kurz vor dem Beenden")
+        // Geschlossen und gleich beendet: auch dann kommt die Notiz noch ins Log.
+        model.editNote("Geschlossen")
+        model.closeNote()
+        model.flushNote(wait: true)
+        XCTAssertTrue(libraries.store.calls.contains("noteNow \(id) Geschlossen"))
+        // Eine ältere Fassung in der Reihe überschreibt die beim Beenden geschriebene nicht.
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(libraries.store.calls.contains("note \(id) Geschlossen []"), "nicht doppelt")
+        model.openNote(for: id, at: .zero)
+        // „Fertig“ schreibt und zeigt die Notiz in Markdown.
+        model.editNote("Fertig getippt")
+        model.setNoteEditing(false)
+        XCTAssertEqual(model.note?.editing, false)
+        await eventually(libraries.store.calls.last == "note \(id) Fertig getippt []")
+    }
+
+    /// Eine Bedeutung hat höchstens 100 Unicode-Zeichen, gezählt wie im Kern.
+    func testMeaningIsCutLikeTheCore() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        // Jede Flagge sind zwei Unicode-Zeichen, aber ein Graphem.
+        await model.setMeaning(String(repeating: "🇩🇪", count: 60), for: MarkupColor.defaults[0])
+        XCTAssertEqual(model.colors[0].meaning?.unicodeScalars.count, 100)
+    }
+
+    /// Hat die andere Hälfte die Kopie schon übernommen, übernimmt diese sie nicht noch
+    /// einmal, sondern zeigt das Dokument; das nächste Einlesen erkennt es auch von selbst.
+    func testCopyAdoptedElsewhereIsNotAdoptedTwice() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .copy
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .copy)
+        libraries.store.state = .document
+        await model.adoptCopy()
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertFalse(libraries.store.calls.contains("adopt"))
+
+        let other = self.model(libraries)
+        libraries.store.state = .copy
+        other.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(other.availability == .copy)
+        libraries.store.state = .document
+        other.reload()
+        await eventually(other.availability == .ready)
+    }
+
+    /// Ein Laden, das vor einer eigenen Änderung begann, bringt eine gelöschte Markierung
+    /// nicht zurück, sondern lädt danach neu.
+    func testLoadingDoesNotUndoALocalChange() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        let renderer = FakeRenderer(pages: 3)
+        model.setDocument(renderer, url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        // Das Laden liest die Markierungen, das Löschen kommt, bevor es sie zeigt.
+        libraries.store.holdMarkups()
+        model.reload()
+        await eventually(libraries.store.markupsWaitingCount == 1)
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        await model.deleteMarkup()
+        XCTAssertTrue(model.markups.isEmpty)
+        libraries.store.releaseMarkups()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(model.markups.contains { $0.id == id }, "die veraltete Liste gilt nicht")
+    }
+
+    /// Beginnt ein Laden, während eine Löschung geschrieben wird, zeigt es den alten Stand
+    /// nicht.
+    func testLoadingDuringAWriteDoesNotUndoIt() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        libraries.store.holdMarkups()
+        // Das Laden beginnt nach dem Zählen vor dem Schreiben und liest den Stand davor.
+        let delete = Task { await model.deleteMarkup() }
+        model.reload()
+        await eventually(libraries.store.markupsWaitingCount == 1)
+        await delete.value
+        libraries.store.releaseMarkups()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(model.markups.isEmpty)
+    }
+}
+

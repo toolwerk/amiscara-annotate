@@ -1,5 +1,6 @@
 // Ebenen der Kachelansicht: je Seite ein CALayer in der Farbe des Papiers, darin von unten nach oben
-// die Vorschau, die Kacheln der vorigen Skala und die aktuellen Kacheln (docs/app.md).
+// die Vorschau, die Kacheln der vorigen Skala, die aktuellen Kacheln, die Markierungen und
+// die Markierung eines Treffers (docs/app.md).
 import QuartzCore
 
 /// Markierte Stelle einer Seite, etwa ein Treffer der Suche: Rechtecke in Punkten der
@@ -29,6 +30,10 @@ final class TiledDocumentLayer: TileJobSource {
     private(set) var style: TileStyle = .normal
     /// Markierte Stelle, über den Kacheln ihrer Seite; geht mit dem Dokument.
     private(set) var highlight: PageHighlight?
+    /// Markierungen je Seite, über den Kacheln und unter `highlight`; gehen mit dem Dokument.
+    private(set) var markups: [Int: [MarkupItem]] = [:]
+    /// Auswahl im Text, mit den Markierungen ihrer Seite gezeichnet.
+    private(set) var selection: TextSelection?
     /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
@@ -98,6 +103,30 @@ final class TiledDocumentLayer: TileJobSource {
         failedPreviews = []
         prefetch = []
         highlight = nil
+        markups = [:]
+        selection = nil
+    }
+
+    /// Zeigt `markups` und die Auswahl `selection` über den Kacheln ihrer Seiten, ohne
+    /// Animation. Sie überstehen neue Skalen und Stile und hängen an einer Seite, sobald
+    /// deren Ebene entsteht.
+    func setMarkups(_ markups: [MarkupItem], selection: TextSelection?) {
+        let grouped = Dictionary(grouping: markups, by: \.page)
+        guard grouped != self.markups || selection != self.selection else { return }
+        var changed = Set(grouped.keys).union(self.markups.keys).filter { grouped[$0] != self.markups[$0] }
+        if selection != self.selection {
+            changed.formUnion([selection?.page, self.selection?.page].compactMap { $0 })
+        }
+        self.markups = grouped
+        self.selection = selection
+        withoutAnimation {
+            for (index, page) in pages where changed.contains(index) { drawMarkups(on: page, index: index) }
+        }
+    }
+
+    private func drawMarkups(on page: PageLayer, index: Int) {
+        let rects = selection?.page == index ? selection?.rects ?? [] : []
+        page.setMarkups(MarkupLayer.layer(markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size))
     }
 
     /// Markiert Rechtecke einer Seite über ihren Kacheln, ohne Animation; `nil` entfernt
@@ -365,12 +394,25 @@ final class TiledDocumentLayer: TileJobSource {
         guard let page = pages[page], let marks = page.marks else { return false }
         return page.layer.sublayers?.last === marks
     }
+    /// Ebene der Markierungen der Seite, nil ohne.
+    func markupLayer(page: Int) -> CALayer? { pages[page]?.markupLayer }
+    /// Ob die Markierungen der Seite über ihren Kacheln und unter der Markierung eines
+    /// Treffers liegen.
+    func markupsAreAboveTiles(page: Int) -> Bool {
+        guard let page = pages[page], let layer = page.markupLayer, let sublayers = page.layer.sublayers,
+            let at = sublayers.firstIndex(where: { $0 === layer }),
+            let tiles = sublayers.firstIndex(where: { $0 === page.tiles })
+        else { return false }
+        let marks = page.marks.flatMap { marks in sublayers.firstIndex { $0 === marks } }
+        return tiles < at && (marks.map { at < $0 } ?? true)
+    }
 
     private func makePage(_ index: Int, size: CGSize) -> PageLayer {
         let page = PageLayer(size: size)
         page.layer.backgroundColor = style.pageColor
         page.scale = tileScale
         if let highlight, highlight.page == index { page.setHighlight(highlight.rects) }
+        if markups[index] != nil || selection?.page == index { drawMarkups(on: page, index: index) }
         pages[index] = page
         return page
     }
@@ -496,8 +538,23 @@ private final class PageLayer {
     private(set) var staleScale: CGFloat?
     /// Markierung über allen Kacheln, nil ohne.
     private(set) var marks: CALayer?
+    /// Markierungen und Auswahl, über den Kacheln und unter `marks`; nil ohne.
+    private(set) var markupLayer: CALayer?
 
     var hasStale: Bool { stale != nil }
+    var hasMarkups: Bool { markupLayer != nil }
+
+    /// Ersetzt die Ebene der Markierungen, nil entfernt sie.
+    func setMarkups(_ next: CALayer?) {
+        markupLayer?.removeFromSuperlayer()
+        markupLayer = next
+        guard let next else { return }
+        if let marks {
+            layer.insertSublayer(next, below: marks)
+        } else {
+            layer.addSublayer(next)
+        }
+    }
 
     var highlightRects: [CGRect] { (marks?.sublayers ?? []).map(\.frame) }
 
@@ -546,10 +603,11 @@ private final class PageLayer {
         }
         let next = CALayer()
         Self.configure(next, size: layer.bounds.size)
-        // Die neuen Kacheln liegen zuoberst, nur die Markierung bleibt darüber. `tiles`
-        // hängt im ersten Zweig oben schon nicht mehr an der Seite.
-        if let marks {
-            layer.insertSublayer(next, below: marks)
+        // Die neuen Kacheln liegen über den alten, nur die Markierungen und die Markierung
+        // eines Treffers bleiben darüber. `tiles` hängt im ersten Zweig oben schon nicht mehr
+        // an der Seite.
+        if let above = markupLayer ?? marks {
+            layer.insertSublayer(next, below: above)
         } else {
             layer.addSublayer(next)
         }
