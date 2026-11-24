@@ -85,11 +85,32 @@ final class TiledDocumentLayer: TileJobSource {
         self.inkImages = inkImages ?? InkImageCache()
         root.actions = Self.noAnimations
         self.queue.register(self, rank: 0)
-        self.inkImages.onReady = { [weak self] page in
-            guard let self, let layer = self.pages[page] else { return }
-            self.withoutAnimation { self.drawMarkups(on: layer, index: page) }
+        self.inkImages.onReady = { [weak self] page in self?.inkImageReady(page: page) }
+    }
+
+    /// Seiten, deren Bilder der Freihand fertig sind; gezeichnet einmal je Durchlauf, nicht
+    /// je Bild, damit eine Seite mit vielen Strichen ihre Ebene nicht vielfach neu aufbaut.
+    private var readyInkPages: Set<Int> = []
+
+    private func inkImageReady(page: Int) {
+        let first = readyInkPages.isEmpty
+        readyInkPages.insert(page)
+        guard first else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let ready = self.readyInkPages
+            self.readyInkPages = []
+            self.withoutAnimation {
+                for index in ready.sorted() {
+                    if let layer = self.pages[index] { self.drawMarkups(on: layer, index: index) }
+                }
+            }
+            self.inkRedraws += 1
         }
     }
+
+    /// Wie oft fertige Bilder der Freihand die Ebenen neu gezeichnet haben, für Tests.
+    private(set) var inkRedraws = 0
 
     /// Pausiert die Warteschlange des Fensters während eines Strichs der Freihand.
     func pauseRendering() { queue.pause() }

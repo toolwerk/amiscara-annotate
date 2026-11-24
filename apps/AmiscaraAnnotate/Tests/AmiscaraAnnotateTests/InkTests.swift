@@ -322,6 +322,13 @@ final class InkLayerTests: XCTestCase {
             (layer.markupLayer(page: 3)?.sublayers ?? []).filter { !($0 is CAShapeLayer) }.count == 2)
         layer.setLiveInk(nil, page: 3)
         XCTAssertFalse(layer.showsLiveInk(page: 3))
+
+        // Viele Bilder im selben Durchlauf fertig: die Seiten zeichnen einmal neu, nicht je Bild.
+        let before = layer.inkRedraws
+        for page in [3, 3, 3, 4, 3] { layer.inkImages.onReady(page) }
+        await eventually(layer.inkRedraws == before + 1)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(layer.inkRedraws, before + 1)
         layer.setDocument(FakeRenderer(pages: 2))
         XCTAssertTrue(layer.inkImages.cachedIDs.isEmpty)
     }
