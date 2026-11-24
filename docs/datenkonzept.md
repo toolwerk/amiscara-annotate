@@ -547,7 +547,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | Datei | Inhalt |
 |---|---|
 | `device.json` | Gerätekennung `{"v":1,"id":"<uuid>"}`, von Sicherungen ausgeschlossen (6.1); nicht lesbar wird sie zu `device.json.broken-<ms>` und durch eine neue Kennung ersetzt, mit höherem `v` bleibt sie unangetastet |
-| `settings.toml` | Einstellungen, Autorname, Werkzeuge, KI-Anbieter (ohne Schlüssel), Zustimmungen je KI-Anbieter, Regeln und Agentenrechte je Bibliothek (nach Bibliothek-Kennung und Pfad) |
+| `settings.toml` | Einstellungen, Autorname, Werkzeuge, KI-Anbieter (ohne Schlüssel), Zustimmungen je KI-Anbieter, Regeln und Agentenrechte je Bibliothek (nach Bibliothek-Kennung und Pfad). Die Werkzeuge stehen im Abschnitt `[tools]` mit eigener `version` (1): Breite je Werkzeug und bis zu zwölf Favoriten aus Werkzeug, Farbe und Breite, nur für dieses Gerät (`docs/store.md`, Abschnitt „Werkzeuge“); nicht lesbar wird die Datei zu `settings.toml.broken-<ms>`, mit höherer `version` bleibt sie unangetastet |
 | `libraries.json` | bekannte Bibliotheken: `{"v":1,"libraries":[{"id","name","path","bookmark"}]}`, Kennung (UUID), Anzeigename, Pfad beim letzten Auflösen und Bookmark als Hex (Mac: Security-Scoped) |
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |
 | `single/` | Begleitdaten von Einzeldokumenten, gleiche Struktur wie `Amiscara Annotate/` |
