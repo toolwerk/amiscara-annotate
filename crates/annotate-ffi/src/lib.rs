@@ -2122,8 +2122,11 @@ pub struct UndoApplied {
     pub device_changed: bool,
     /// What takes the step back again (redo); `None` if it was outdated.
     pub redo: Option<Arc<AnnotateUndoStep>>,
-    /// Another device changed or deleted the annotation since: nothing was written.
+    /// The annotation changed since or is deleted: nothing was written.
     pub outdated: bool,
+    /// Outdated only by fields this device wrote last (another window, a text box growing
+    /// with its text); false if another device changed it.
+    pub changed_here: bool,
 }
 
 /// Which document an open file is, mirrors `annotate_core::DocumentStatus`.
@@ -2462,11 +2465,13 @@ impl AnnotateLibraryMarkups {
                 device_changed: written.device_changed,
                 redo: undo_step(written.undo),
                 outdated: false,
+                changed_here: false,
             },
-            annotate_core::Applied::Outdated => UndoApplied {
+            annotate_core::Applied::Outdated { here } => UndoApplied {
                 device_changed: false,
                 redo: None,
                 outdated: true,
+                changed_here: here,
             },
         })
     }

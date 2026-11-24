@@ -1199,7 +1199,7 @@ fn ink_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
 fn undo(markups: &LibraryMarkups, step: Option<UndoStep>) -> Result<UndoStep, Box<dyn Error>> {
     match markups.apply(&step.ok_or("no undo step")?)? {
         Applied::Done(written) => Ok(written.undo.ok_or("no redo step")?),
-        Applied::Outdated => Err("outdated".into()),
+        Applied::Outdated { .. } => Err("outdated".into()),
     }
 }
 
@@ -1407,7 +1407,7 @@ fn a_step_another_device_changed_since_is_left_out() -> TestResult {
     first.refresh()?;
     let lines = fixture.logs_of(a.device()).lines().count();
     let step = restyled.undo.ok_or("no step")?;
-    assert_eq!(first.apply(&step)?, Applied::Outdated);
+    assert_eq!(first.apply(&step)?, Applied::Outdated { here: false });
     assert_eq!(
         fixture.logs_of(a.device()).lines().count(),
         lines,
@@ -1429,7 +1429,7 @@ fn a_step_another_device_changed_since_is_left_out() -> TestResult {
     first.refresh()?;
     assert_eq!(
         first.apply(&deleted.undo.ok_or("no step")?)?,
-        Applied::Outdated
+        Applied::Outdated { here: false }
     );
     Ok(())
 }
@@ -1500,7 +1500,7 @@ fn line_widths_of_shapes_are_checked() -> TestResult {
 }
 
 #[test]
-fn an_own_change_that_is_no_step_does_not_stop_undo() -> TestResult {
+fn an_own_change_that_is_no_step_stops_undo_as_a_change_here() -> TestResult {
     let fixture = Fixture::new()?;
     let device = fixture.device("a")?;
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
@@ -1539,9 +1539,59 @@ fn an_own_change_that_is_no_step_does_not_stop_undo() -> TestResult {
             .undo,
         None
     );
-    undo(&markups, step.undo)?;
-    let shown = markups.markups(&handle, &document)?;
-    assert_eq!(shown[0].geometry, Some(RECT));
-    assert_eq!(shown[0].note.as_deref(), Some("Klausur\nKapitel 3"));
+    // The geometry no longer holds the value after the move; this device wrote it, so the
+    // shell says so instead of naming another device. Nothing is written.
+    let lines = fixture.logs_of(device.device()).lines().count();
+    assert_eq!(
+        markups.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    assert_eq!(fixture.logs_of(device.device()).lines().count(), lines);
+    Ok(())
+}
+
+#[test]
+fn an_own_undo_does_not_make_the_value_of_another_device_its_own() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = first
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+            None,
+        )?
+        .markup
+        .id;
+    let at = |left: f32| ShapeGeometry::Rect {
+        left,
+        top: 30.0,
+        right: left + 72.0,
+        bottom: 78.0,
+    };
+    let s1 = first.set_geometry(id, &document, at(10.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(id, &document, at(20.0))?;
+    first.refresh()?;
+    let s2 = first.set_geometry(id, &document, at(30.0))?;
+    // Undoing the own second move writes back the place of device b ...
+    undo(&first, s2.undo)?;
+    // ... and the first move still finds the work of b, not its own place.
+    assert!(matches!(
+        first.apply(&s1.undo.ok_or("no step")?)?,
+        Applied::Outdated { .. }
+    ));
+    assert_eq!(
+        first.markups(&handle, &document)?[0].geometry,
+        Some(at(20.0))
+    );
     Ok(())
 }

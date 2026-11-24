@@ -6,9 +6,10 @@
 //!
 //! The history itself is the shell's: the core only computes the step and its counterpart.
 //! A step whose field another device has changed since is not applied
-//! ([`Applied::Outdated`]): overwriting it would undo the work of that device. A change of
-//! this device that is no step of its own (the text box growing with its text, another
-//! window) does not stop it.
+//! ([`Applied::Outdated`]): overwriting it would undo the work of that device. The check
+//! is strict: an own undo can write back a value of another device, so who wrote a field
+//! last does not tell whose work it holds; `here` in [`Applied::Outdated`] only tells the
+//! shell how to word the message.
 
 use annotate_model::{ObjectId, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
@@ -23,8 +24,7 @@ enum Action {
     /// Takes the annotation back from the trash: undoes deleting it.
     Restore,
     /// Sets `fields` again, provided every field still holds its value from `expect`
-    /// (`Null` for a missing field) or was changed last by this device. `modified` is
-    /// never part of either.
+    /// (`Null` for a missing field). `modified` is never part of either.
     Patch {
         fields: Map<String, Value>,
         expect: Map<String, Value>,
@@ -50,8 +50,12 @@ pub struct UndoStep {
 pub enum Applied {
     /// Written; [`Written::undo`] is the step that takes it back again (redo).
     Done(Written),
-    /// Another device has changed or deleted the annotation since: nothing was written.
-    Outdated,
+    /// The annotation has changed since, or is deleted: nothing was written.
+    Outdated {
+        /// Every field that stops the step was written last by this device (another window,
+        /// a text box growing with its text); else another device changed it.
+        here: bool,
+    },
 }
 
 impl UndoStep {
@@ -147,9 +151,9 @@ fn field(fields: &Map<String, Value>, key: &str) -> Value {
 impl LibraryMarkups {
     /// Applies `step`: first checks every revert against the current state, then writes
     /// them in order, a `patch` with the time of now as `modified`. If one revert no longer
-    /// fits (the annotation is not where the step expects it, another device set a field of
-    /// a `patch` to another value than after the change, or a deleted annotation is
-    /// purged), nothing is written and the result is [`Applied::Outdated`].
+    /// fits (the annotation is not where the step expects it, a field of a `patch` holds
+    /// another value than after the change, or a deleted annotation is purged), nothing is
+    /// written and the result is [`Applied::Outdated`].
     ///
     /// # Errors
     ///
@@ -157,8 +161,8 @@ impl LibraryMarkups {
     /// failing one stay written.
     pub fn apply(&self, step: &UndoStep) -> Result<Applied, MarkupError> {
         for revert in &step.reverts {
-            if !self.fits(revert)? {
-                return Ok(Applied::Outdated);
+            if let Some(here) = self.misfit(revert)? {
+                return Ok(Applied::Outdated { here });
             }
         }
         let before = self.identity.id();
@@ -183,23 +187,31 @@ impl LibraryMarkups {
         }))
     }
 
-    /// Whether `revert` still fits the current state of its annotation.
-    fn fits(&self, revert: &Revert) -> Result<bool, MarkupError> {
+    /// Why `revert` no longer fits the current state of its annotation: `None` if it fits,
+    /// `Some(true)` if only fields this device wrote last stand in the way, `Some(false)`
+    /// otherwise.
+    fn misfit(&self, revert: &Revert) -> Result<Option<bool>, MarkupError> {
         let Some(state) = self.store.object(&ObjectType::Annotation, revert.id)? else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         Ok(match (&revert.action, state.status()) {
-            (Action::Delete, ObjectStatus::Live) => true,
-            (Action::Restore, ObjectStatus::Deleted { .. }) => true,
+            (Action::Delete, ObjectStatus::Live)
+            | (Action::Restore, ObjectStatus::Deleted { .. }) => None,
             (Action::Patch { expect, .. }, ObjectStatus::Live) => {
                 let current = state.fields().unwrap_or_default();
                 let own = self.identity.id();
-                expect.iter().all(|(key, value)| {
-                    field(&current, key) == *value
-                        || state.field_time(key).is_some_and(|time| time.device == own)
+                let changed: Vec<&String> = expect
+                    .iter()
+                    .filter(|(key, value)| field(&current, key) != **value)
+                    .map(|(key, _)| key)
+                    .collect();
+                (!changed.is_empty()).then(|| {
+                    changed
+                        .iter()
+                        .all(|key| state.field_time(key).is_some_and(|time| time.device == own))
                 })
             }
-            _ => false,
+            _ => Some(false),
         })
     }
 
