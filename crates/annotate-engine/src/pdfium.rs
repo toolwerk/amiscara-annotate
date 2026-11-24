@@ -749,18 +749,17 @@ fn frame_of(page: &PdfPage) -> PageFrame {
 }
 
 /// What the engine needs of a [`PageFrame`] beyond mapping points.
-trait FrameExt {
-    fn anchor(&self, x: Option<f32>, y: Option<f32>, size: PageSize) -> (Option<f32>, Option<f32>);
-    fn top(&self, y: f32) -> Option<f32>;
-    fn rect_to_display(&self, r: &PdfRect) -> Rect;
-}
-
-impl FrameExt for PageFrame {
+impl PageFrame {
     /// Displayed point for the coordinates `x` and `y` of a destination in PDF page space,
     /// each axis on the page. Only the displayed axes a coordinate is given for are set:
     /// upright and upside down `x` gives `left` and `y` gives `top`, turned by 90 or 270
     /// degrees the other way round.
-    fn anchor(&self, x: Option<f32>, y: Option<f32>, size: PageSize) -> (Option<f32>, Option<f32>) {
+    pub(crate) fn anchor(
+        &self,
+        x: Option<f32>,
+        y: Option<f32>,
+        size: PageSize,
+    ) -> (Option<f32>, Option<f32>) {
         let (x, y) = (x.filter(|v| v.is_finite()), y.filter(|v| v.is_finite()));
         // A missing coordinate is the left or top edge of the box; its axis is not set.
         let (left, top) = self.to_display(
@@ -777,7 +776,7 @@ impl FrameExt for PageFrame {
 
     /// The displayed y of `y` in PDF page space, clamped to the page; `None` on a page turned
     /// by 90 or 270 degrees, where a PDF y is a displayed x and names no top edge.
-    fn top(&self, y: f32) -> Option<f32> {
+    pub(crate) fn top(&self, y: f32) -> Option<f32> {
         if !y.is_finite() || matches!(self.rotation, 90 | 270) {
             return None;
         }
@@ -785,7 +784,7 @@ impl FrameExt for PageFrame {
         Some(top.clamp(0.0, self.height.max(0.0)))
     }
 
-    fn rect_to_display(&self, r: &PdfRect) -> Rect {
+    pub(crate) fn rect_to_display(&self, r: &PdfRect) -> Rect {
         let (ax, ay) = self.to_display(r.left().value, r.bottom().value);
         let (bx, by) = self.to_display(r.right().value, r.top().value);
         Rect {
