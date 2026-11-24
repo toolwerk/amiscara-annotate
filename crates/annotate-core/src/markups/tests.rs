@@ -469,7 +469,7 @@ fn unknown_fields_of_colors_and_notes_stay() -> TestResult {
         .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
         .markup
         .id;
-    let (_, doc) = markups.annotation(id)?;
+    let (_, doc, _) = markups.annotation(id)?;
     let mut data = Map::new();
     data.insert(
         "body".into(),
@@ -478,9 +478,9 @@ fn unknown_fields_of_colors_and_notes_stay() -> TestResult {
             {"type": "TextualBody", "format": "text/markdown", "value": "alt", "aa:lang": "de"}
         ]),
     );
-    markups.patch(id, doc, data, None)?;
+    markups.patch(id, doc, data, None, None)?;
     markups.set_note(id, Some("neu"), &[])?;
-    let (annotation, _) = markups.annotation(id)?;
+    let (annotation, _, _) = markups.annotation(id)?;
     let bodies = annotation.body.ok_or("no body")?;
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0].extra.get("aa:other"), Some(&Value::from(1)));
@@ -488,7 +488,7 @@ fn unknown_fields_of_colors_and_notes_stay() -> TestResult {
     assert_eq!(bodies[1].extra.get("aa:lang"), Some(&Value::from("de")));
     // Removing the note keeps the other body.
     markups.set_note(id, None, &[])?;
-    let (annotation, _) = markups.annotation(id)?;
+    let (annotation, _, _) = markups.annotation(id)?;
     assert_eq!(annotation.body.map(|bodies| bodies.len()), Some(1));
     assert_eq!(markups.markups(&handle, &document)?[0].note, None);
     Ok(())
@@ -525,6 +525,7 @@ fn notes_text_boxes_and_shapes_are_created_changed_and_deleted() -> TestResult {
         point,
         "#FFD60A",
         Some("Hier **nachrechnen**."),
+        None,
     )?;
     let box_geometry = ShapeGeometry::Rect {
         left: 72.0,
@@ -540,6 +541,7 @@ fn notes_text_boxes_and_shapes_are_created_changed_and_deleted() -> TestResult {
         box_geometry,
         "#0A84FF",
         Some("Klausur"),
+        None,
     )?;
     let mut shapes = Vec::new();
     for (kind, geometry) in [
@@ -548,7 +550,9 @@ fn notes_text_boxes_and_shapes_are_created_changed_and_deleted() -> TestResult {
         (StyleKind::Line, LINE),
         (StyleKind::Arrow, LINE),
     ] {
-        shapes.push(markups.create_shape(&handle, &document, 0, kind, geometry, "#FF453A", None)?);
+        shapes.push(
+            markups.create_shape(&handle, &document, 0, kind, geometry, "#FF453A", None, None)?,
+        );
     }
     assert!(matches!(handle.status(), DocumentStatus::Document(_)));
     let log = fixture.logs_of(device.device());
@@ -634,7 +638,7 @@ fn notes_text_boxes_and_shapes_are_created_changed_and_deleted() -> TestResult {
     assert_eq!(text_after.note.as_deref(), Some("Klausur: Kapitel 3"));
     assert_eq!(text_after.geometry, Some(grown));
     assert_eq!(find(note.markup.id)?.note.as_deref(), Some("Nachrechnen"));
-    let (annotation, _) = again.annotation(textbox.markup.id)?;
+    let (annotation, _, _) = again.annotation(textbox.markup.id)?;
     let format = annotation.body.ok_or("no body")?[0].format.clone();
     assert_eq!(format.as_deref(), Some("text/plain"));
 
@@ -669,6 +673,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Note,
         point,
         "#FFD60A",
+        None,
         None
     )));
     assert!(invalid(markups.create_shape(
@@ -678,7 +683,8 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Textbox,
         RECT,
         "#FFD60A",
-        Some(" \n")
+        Some(" \n"),
+        None
     )));
     assert!(invalid(markups.create_shape(
         &handle,
@@ -687,6 +693,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Rect,
         LINE,
         "#FFD60A",
+        None,
         None
     )));
     assert!(invalid(markups.create_shape(
@@ -696,6 +703,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Highlight,
         RECT,
         "#FFD60A",
+        None,
         None
     )));
     assert!(invalid(markups.create_shape(
@@ -705,6 +713,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Ink,
         RECT,
         "#FFD60A",
+        None,
         None
     )));
     assert!(invalid(markups.create_shape(
@@ -714,6 +723,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
         StyleKind::Rect,
         RECT,
         "#FFD60A",
+        None,
         None
     )));
     assert_eq!(handle.status(), DocumentStatus::Unknown, "nothing written");
@@ -726,6 +736,7 @@ fn wrong_kinds_geometries_and_empty_texts_are_refused() -> TestResult {
             StyleKind::Rect,
             RECT,
             "#FF453A",
+            None,
             None,
         )?
         .markup
@@ -801,6 +812,7 @@ fn moving_and_recoloring_on_two_devices_keeps_both() -> TestResult {
             RECT,
             "#FF453A",
             None,
+            None,
         )?
         .markup
         .id;
@@ -858,6 +870,7 @@ fn a_shape_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
         drawn,
         "#FF453A",
         None,
+        None,
     )?;
     assert_eq!(created.markup.geometry, Some(drawn));
     // In PDF space without the turn: x from the displayed y, y from the displayed x.
@@ -888,13 +901,13 @@ fn a_kind_of_a_newer_version_on_text_can_become_a_known_one() -> TestResult {
         .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
         .markup
         .id;
-    let (_, doc) = markups.annotation(id)?;
+    let (_, doc, _) = markups.annotation(id)?;
     let mut data = Map::new();
     data.insert(
         "aa:style".into(),
         serde_json::json!({"kind": "glow", "color": "#FFD60A"}),
     );
-    markups.patch(id, doc, data, None)?;
+    markups.patch(id, doc, data, None, None)?;
     markups.set_style(id, StyleKind::Underline, "#FFD60A")?;
     assert_eq!(
         markups.markups(&handle, &document)?[0].kind,
@@ -1055,6 +1068,7 @@ fn ink_is_created_moved_restyled_and_deleted() -> TestResult {
             RECT,
             "#FF453A",
             None,
+            None,
         )?
         .markup
         .id;
@@ -1178,5 +1192,309 @@ fn ink_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
     let start = shown[0].ink.as_ref().ok_or("no strokes")?[0].points[0];
     assert_eq!((start.x, start.y), (20.0, 30.0));
     assert!((start.azimuth - 0.4).abs() < 0.001);
+    Ok(())
+}
+
+/// Applies `step`, which must be written, and returns its counterpart.
+fn undo(markups: &LibraryMarkups, step: Option<UndoStep>) -> Result<UndoStep, Box<dyn Error>> {
+    match markups.apply(&step.ok_or("no undo step")?)? {
+        Applied::Done(written) => Ok(written.undo.ok_or("no redo step")?),
+        Applied::Outdated => Err("outdated".into()),
+    }
+}
+
+#[test]
+fn every_step_goes_back_and_forth() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let shown = |markups: &LibraryMarkups| markups.markups(&handle, &document);
+
+    // Creating: undo moves it to the trash, redo takes it back.
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let id = created.markup.id;
+    assert_eq!(
+        created.written.undo.as_ref().map(UndoStep::ids),
+        Some(vec![id])
+    );
+    let redo = undo(&markups, created.written.undo)?;
+    assert!(shown(&markups)?.is_empty());
+    let again = undo(&markups, Some(redo))?;
+    assert_eq!(shown(&markups)?.len(), 1);
+    // Undoing the redo deletes it once more, and its counterpart brings it back.
+    let restore = undo(&markups, Some(again))?;
+    assert!(shown(&markups)?.is_empty());
+    undo(&markups, Some(restore))?;
+
+    // Kind and color.
+    let styled = markups.set_style(id, StyleKind::Underline, "#FF453A")?;
+    let redo = undo(&markups, styled.undo)?;
+    let back = &shown(&markups)?[0];
+    assert_eq!(
+        (back.kind.clone(), back.color.as_str(), back.opacity),
+        (StyleKind::Highlight, "#FFD60A", 0.4)
+    );
+    undo(&markups, Some(redo))?;
+    let forth = &shown(&markups)?[0];
+    assert_eq!(
+        (forth.kind.clone(), forth.color.as_str()),
+        (StyleKind::Underline, "#FF453A")
+    );
+
+    // Deleting: undo takes it back from the trash.
+    let deleted = markups.delete(id)?;
+    assert!(shown(&markups)?.is_empty());
+    let redo = undo(&markups, deleted.undo)?;
+    assert_eq!(shown(&markups)?.len(), 1);
+    undo(&markups, Some(redo))?;
+    assert!(shown(&markups)?.is_empty());
+
+    // The text of a note is no step of its own.
+    let shape = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        RECT,
+        "#0A84FF",
+        None,
+        Some(4.0),
+    )?;
+    let rect = shape.markup.id;
+    assert_eq!(shape.markup.line_width, Some(4.0));
+    assert_eq!(markups.set_note(rect, Some("Warum?"), &[])?.undo, None);
+
+    // Moving, the line width.
+    let moved = ShapeGeometry::Rect {
+        left: 20.0,
+        top: 30.0,
+        right: 92.0,
+        bottom: 78.0,
+    };
+    let geometry = markups.set_geometry(rect, &document, moved)?;
+    let width = markups.set_width(rect, 8.0)?;
+    let find = |markups: &LibraryMarkups| -> Result<Markup, Box<dyn Error>> {
+        shown(markups)?
+            .into_iter()
+            .find(|m| m.id == rect)
+            .ok_or_else(|| "no rect".into())
+    };
+    undo(&markups, width.undo)?;
+    assert_eq!(find(&markups)?.line_width, Some(4.0));
+    let redo = undo(&markups, geometry.undo)?;
+    assert_eq!(find(&markups)?.geometry, Some(RECT));
+    // The note written in between stays: undo sets only the fields of the step.
+    assert_eq!(find(&markups)?.note.as_deref(), Some("Warum?"));
+    undo(&markups, Some(redo))?;
+    assert_eq!(find(&markups)?.geometry, Some(moved));
+
+    // Ink: moving and its pencil.
+    let ink = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Pen,
+        "#FF453A",
+        &[stroke(100.0, 100.0, 4, 0.0)],
+    )?;
+    let stroke_id = ink.markup.id;
+    let tool = markups.set_ink_tool(stroke_id, InkTool::Marker)?;
+    let shifted = markups.move_ink(stroke_id, &document, 10.0, 5.0)?;
+    let find_ink = |markups: &LibraryMarkups| -> Result<Markup, Box<dyn Error>> {
+        shown(markups)?
+            .into_iter()
+            .find(|m| m.id == stroke_id)
+            .ok_or_else(|| "no ink".into())
+    };
+    undo(&markups, shifted.undo)?;
+    assert_eq!(find_ink(&markups)?.ink, ink.markup.ink);
+    undo(&markups, tool.undo)?;
+    let pen = find_ink(&markups)?;
+    assert_eq!((pen.tool, pen.opacity), (Some(InkTool::Pen), 1.0));
+
+    // A new start of the app finds the state the steps left.
+    drop(markups);
+    let reopened = library(fixture.open(&fixture.device("a")?, "a-cache-new", false)?)?;
+    let handle = reopened.identify(&fixture.session, "Skript.pdf")?;
+    let ids: Vec<ObjectId> = reopened
+        .markups(&handle, &document)?
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&rect) && ids.contains(&stroke_id));
+    Ok(())
+}
+
+#[test]
+fn an_eraser_stroke_deletes_and_restores_as_one_step() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let mut ids = Vec::new();
+    for y in [40.0, 80.0, 120.0] {
+        ids.push(
+            markups
+                .create_ink(
+                    &handle,
+                    &document,
+                    0,
+                    InkTool::Pen,
+                    "#FF453A",
+                    &[stroke(100.0, y, 3, 0.0)],
+                )?
+                .markup
+                .id,
+        );
+    }
+    // Twice the same, and one already gone: both are left out.
+    markups.delete(ids[2])?;
+    let erased = markups.delete_many(&[ids[0], ids[1], ids[0], ids[2], new_id()])?;
+    assert_eq!(
+        erased.undo.as_ref().map(UndoStep::ids),
+        Some(vec![ids[0], ids[1]])
+    );
+    assert!(markups.markups(&handle, &document)?.is_empty());
+    let redo = undo(&markups, erased.undo)?;
+    assert_eq!(markups.markups(&handle, &document)?.len(), 2);
+    undo(&markups, Some(redo))?;
+    assert!(markups.markups(&handle, &document)?.is_empty());
+    // Nothing live: no step.
+    assert_eq!(markups.delete_many(&[ids[2]])?.undo, None);
+    Ok(())
+}
+
+#[test]
+fn a_step_another_device_changed_since_is_left_out() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = first
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+            None,
+        )?
+        .markup
+        .id;
+    let restyled = first.set_style(id, StyleKind::Ellipse, "#0A84FF")?;
+    let moved = first.set_geometry(
+        id,
+        &document,
+        ShapeGeometry::Rect {
+            left: 20.0,
+            top: 30.0,
+            right: 92.0,
+            bottom: 78.0,
+        },
+    )?;
+
+    // The second device recolors it: undoing the own recoloring would overwrite that.
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_style(id, StyleKind::Rect, "#30D158")?;
+    first.refresh()?;
+    let lines = fixture.logs_of(a.device()).lines().count();
+    let step = restyled.undo.ok_or("no step")?;
+    assert_eq!(first.apply(&step)?, Applied::Outdated);
+    assert_eq!(
+        fixture.logs_of(a.device()).lines().count(),
+        lines,
+        "nothing written"
+    );
+    // Another field is still the own: moving back works.
+    undo(&first, moved.undo)?;
+    let shown = first.markups(&handle, &document)?;
+    assert_eq!(shown[0].geometry, Some(RECT));
+    assert_eq!(shown[0].color, "#30D158");
+
+    // Deleted for good on the other device: restoring is outdated, too.
+    let deleted = first.delete(id)?;
+    second.refresh()?;
+    let DocumentStatus::Document(doc) = handle.status() else {
+        return Err("no document".into());
+    };
+    second.store.purge(ObjectType::Annotation, id, Some(doc))?;
+    first.refresh()?;
+    assert_eq!(
+        first.apply(&deleted.undo.ok_or("no step")?)?,
+        Applied::Outdated
+    );
+    Ok(())
+}
+
+#[test]
+fn line_widths_of_shapes_are_checked() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    for width in [0.0, -1.0, f64::NAN, 1001.0] {
+        assert!(matches!(
+            markups.create_shape(
+                &handle,
+                &document,
+                0,
+                StyleKind::Line,
+                LINE,
+                "#FF453A",
+                None,
+                Some(width)
+            ),
+            Err(MarkupError::Invalid(_))
+        ));
+    }
+    let line = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Line,
+        LINE,
+        "#FF453A",
+        None,
+        Some(1.0),
+    )?;
+    assert!(matches!(
+        markups.set_width(line.markup.id, 0.0),
+        Err(MarkupError::Invalid(_))
+    ));
+    // A note has no line: its width is ignored when creating and refused when setting.
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 30.0, y: 30.0 },
+        "#FFD60A",
+        Some("Hier"),
+        Some(3.0),
+    )?;
+    assert_eq!(note.markup.line_width, None);
+    assert!(matches!(
+        markups.set_width(note.markup.id, 3.0),
+        Err(MarkupError::Invalid(_))
+    ));
+    markups.set_width(line.markup.id, 6.0)?;
+    let shown = markups.markups(&handle, &document)?;
+    let found = shown
+        .iter()
+        .find(|m| m.id == line.markup.id)
+        .ok_or("no line")?;
+    assert_eq!(
+        (found.line_width, found.kind.clone(), found.color.as_str()),
+        (Some(6.0), StyleKind::Line, "#FF453A")
+    );
     Ok(())
 }

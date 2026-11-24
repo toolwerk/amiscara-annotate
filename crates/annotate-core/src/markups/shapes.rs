@@ -10,15 +10,15 @@
 use annotate_anchor::page_selector;
 use annotate_engine::PageFrame;
 use annotate_model::{
-    Annotation, Body, Creator, Geometry, Motivation, ObjectId, ObjectType, Op, PdfOrigin, PdfRef,
-    Selector, Style, StyleKind, Target, default_context,
+    Annotation, Body, Creator, Geometry, MAX_LINE_WIDTH, Motivation, ObjectId, ObjectType, Op,
+    PdfOrigin, PdfRef, Selector, Style, StyleKind, Target, default_context,
 };
 use annotate_store::{Change, time_of};
 use serde_json::{Map, Value};
 
 use super::{
     Created, DEFAULT_COLOR, DocumentHandle, LibraryMarkups, Markup, MarkupError, OtherNote,
-    Written, new_id, note_of, opacity_of, pdf_nm, selector_page, to_map,
+    UndoStep, Written, new_id, note_of, opacity_of, pdf_nm, selector_page, to_map,
 };
 use crate::session::Document;
 
@@ -317,16 +317,18 @@ impl LibraryMarkups {
     /// page `page` of `document`, the open file of `handle`) in `color` (`#RRGGBB`). A note
     /// and a text box come into being with their first character: `text` is the note in
     /// Markdown or the text of the box as plain text, and must not be empty; a shape may
-    /// carry a note. A file that is no document yet becomes one. Writes one `put`, without
-    /// an anchor.
+    /// carry a note. `width` is the line width of a shape in PDF points, [`SHAPE_LINE_WIDTH`]
+    /// without one; a note and a text box have none. A file that is no document yet becomes
+    /// one. Writes one `put`, without an anchor.
     ///
     /// # Errors
     ///
     /// [`MarkupError::Invalid`] for a kind that is none of note, text box, rectangle,
-    /// ellipse, line or arrow, a geometry that does not fit it and an empty text of a note
-    /// or text box; [`MarkupError::NotMarkable`] for a copy not taken over and an
-    /// ambiguous file; [`MarkupError::Engine`] if the page cannot be read;
-    /// [`MarkupError::Store`] if writing fails.
+    /// ellipse, line or arrow, a geometry that does not fit it, an empty text of a note
+    /// or text box and a width not above 0 or above [`MAX_LINE_WIDTH`];
+    /// [`MarkupError::NotMarkable`] for a copy not taken over and an ambiguous file;
+    /// [`MarkupError::Engine`] if the page cannot be read; [`MarkupError::Store`] if
+    /// writing fails.
     #[allow(
         clippy::too_many_arguments,
         reason = "one call per gesture, as the shell has the values"
@@ -340,6 +342,7 @@ impl LibraryMarkups {
         geometry: ShapeGeometry,
         color: &str,
         text: Option<&str>,
+        width: Option<f64>,
     ) -> Result<Created, MarkupError> {
         let class = class_of(&kind)
             .filter(|class| has_geometry(*class))
@@ -350,6 +353,11 @@ impl LibraryMarkups {
                 kind.as_str()
             )));
         }
+        let lined = matches!(class, Class::Area | Class::Stroke);
+        let width = match width {
+            Some(width) if lined => line_width(width)?,
+            _ => SHAPE_LINE_WIDTH,
+        };
         let text = text.filter(|text| !text.trim().is_empty());
         let body = match (class, text) {
             (Class::Point | Class::TextBox, None) => {
@@ -374,7 +382,7 @@ impl LibraryMarkups {
             kind: kind.clone(),
             color: Some(color.to_owned()),
             opacity: Some(opacity_of(&kind)),
-            width: matches!(class, Class::Area | Class::Stroke).then_some(SHAPE_LINE_WIDTH),
+            width: lined.then_some(width),
             font_size: (class == Class::TextBox).then_some(TEXTBOX_FONT_SIZE),
             tool: None,
             extra: Map::new(),
@@ -450,18 +458,20 @@ impl LibraryMarkups {
             markup,
             written: Written {
                 device_changed: self.identity.id() != before,
+                undo: Some(UndoStep::delete(id, doc)),
             },
         })
     }
 
     /// The live note, text box or shape `id` with its document, class and page frame
-    /// in `document`.
+    /// in `document`, and its fields.
+    #[allow(clippy::type_complexity, reason = "one reading, used in two places")]
     fn shape(
         &self,
         id: ObjectId,
         document: &Document,
-    ) -> Result<(Annotation, ObjectId, Class, PageFrame), MarkupError> {
-        let (annotation, doc) = self.annotation(id)?;
+    ) -> Result<(Annotation, ObjectId, Class, PageFrame, Map<String, Value>), MarkupError> {
+        let (annotation, doc, fields) = self.annotation(id)?;
         let class = class_of(&annotation.style.kind)
             .filter(|class| has_geometry(*class))
             .ok_or_else(|| MarkupError::Invalid("no note, text box or shape".into()))?;
@@ -469,7 +479,7 @@ impl LibraryMarkups {
             .filter(|page| *page < document.page_count())
             .ok_or_else(|| MarkupError::Invalid("page not in the file".into()))?;
         let frame = document.page_text(page)?.frame;
-        Ok((annotation, doc, class, frame))
+        Ok((annotation, doc, class, frame, fields))
     }
 
     /// Moves or resizes the note, text box or shape `id` to `geometry` (points of its
@@ -486,7 +496,7 @@ impl LibraryMarkups {
         document: &Document,
         geometry: ShapeGeometry,
     ) -> Result<Written, MarkupError> {
-        let (_, doc, class, frame) = self.shape(id, document)?;
+        let (_, doc, class, frame, fields) = self.shape(id, document)?;
         if !fits(class, &geometry) {
             return Err(MarkupError::Invalid(
                 "geometry does not fit the kind".into(),
@@ -497,7 +507,34 @@ impl LibraryMarkups {
             "aa:geometry".into(),
             Value::Object(to_map(&geometry.to_pdf(&frame))?),
         );
-        self.patch(id, doc, data, None)
+        self.patch(id, doc, data, None, Some(&fields))
+    }
+
+    /// Gives the rectangle, ellipse, line or arrow `id` the line width `width` in PDF
+    /// points: one `patch` of `aa:style` as a whole; kind, color, opacity and fields of a
+    /// newer version stay.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::UnknownMarkup`] if there is no such annotation outside the trash,
+    /// [`MarkupError::Invalid`] for any other annotation and a width not above 0 or above
+    /// [`MAX_LINE_WIDTH`], [`MarkupError::Store`] if writing fails.
+    pub fn set_width(&self, id: ObjectId, width: f64) -> Result<Written, MarkupError> {
+        let (annotation, doc, fields) = self.annotation(id)?;
+        if !matches!(
+            class_of(&annotation.style.kind),
+            Some(Class::Area | Class::Stroke)
+        ) || annotation.motivation != Motivation::Commenting
+        {
+            return Err(MarkupError::Invalid("no shape with a line".into()));
+        }
+        let style = Style {
+            width: Some(line_width(width)?),
+            ..annotation.style
+        };
+        let mut data = Map::new();
+        data.insert("aa:style".into(), Value::Object(to_map(&style)?));
+        self.patch(id, doc, data, None, Some(&fields))
     }
 
     /// Sets the text of the text box `id` to `text` (plain text) and, if given, its
@@ -515,7 +552,7 @@ impl LibraryMarkups {
         text: &str,
         geometry: Option<ShapeGeometry>,
     ) -> Result<Written, MarkupError> {
-        let (annotation, doc, class, frame) = self.shape(id, document)?;
+        let (annotation, doc, class, frame, _) = self.shape(id, document)?;
         if class != Class::TextBox {
             return Err(MarkupError::Invalid("no text box".into()));
         }
@@ -543,7 +580,18 @@ impl LibraryMarkups {
                 Value::Object(to_map(&geometry.to_pdf(&frame))?),
             );
         }
-        self.patch(id, doc, data, None)
+        self.patch(id, doc, data, None, None)
+    }
+}
+
+/// `width` as the line width of a shape: above 0 and at most [`MAX_LINE_WIDTH`].
+fn line_width(width: f64) -> Result<f64, MarkupError> {
+    if width > 0.0 && width <= MAX_LINE_WIDTH {
+        Ok(width)
+    } else {
+        Err(MarkupError::Invalid(format!(
+            "line width {width}, expected above 0 to {MAX_LINE_WIDTH}"
+        )))
     }
 }
 

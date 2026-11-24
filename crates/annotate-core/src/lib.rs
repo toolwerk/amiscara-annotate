@@ -13,6 +13,7 @@ pub mod shelf;
 pub mod style;
 #[cfg(test)]
 mod testing;
+pub mod tools;
 
 pub use annotate_engine::{
     EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
@@ -32,6 +33,7 @@ pub use markups::{
     MARKER_OPACITY, Markup, MarkupError, OtherNote, SHAPE_LINE_WIDTH, Selection, ShapeGeometry,
     TEXTBOX_FONT_SIZE, Written, parse_version, stores_tilt,
 };
+pub use markups::{Applied, UndoStep};
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,
@@ -39,6 +41,9 @@ pub use reading::{
 pub use session::{Document, PagePreview, Session};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
+pub use tools::{
+    MAX_FAVORITES, SETTINGS_FILE, Tool, ToolError, ToolFavorite, ToolSettings, ToolStore, ToolWidth,
+};
 
 /// Version of the core.
 pub fn version() -> &'static str {
