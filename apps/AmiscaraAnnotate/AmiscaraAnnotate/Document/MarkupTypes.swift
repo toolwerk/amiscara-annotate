@@ -730,6 +730,10 @@ struct MarkupRefreshResult: Equatable, Sendable {
     /// Logs, die noch nicht auf dem Gerät liegen; ihr Laden ist angestoßen, die App sieht
     /// kurz danach noch einmal nach.
     var evicted: Int
+    /// Logs anderer Geräte, die auf eine Zeile in Übertragung warten (#36).
+    var waiting: Int = 0
+    /// Zeilen, die in diesem Durchlauf in Quarantäne kamen (#36).
+    var quarantined: Int = 0
 }
 
 /// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.

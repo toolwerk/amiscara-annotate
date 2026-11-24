@@ -885,6 +885,9 @@
     },
     "Sync: %@" : {
 
+    },
+    "iCloud Drive · iCloud Drive%@" : {
+
     }
   },
   "version" : "1.0"

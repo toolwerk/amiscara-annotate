@@ -203,11 +203,17 @@ struct SyncPopover: View {
         }
     }
 
+    /// Ort der Bibliothek: in iCloud Drive „iCloud Drive · iCloud Drive/Studium“, sonst der
     /// Ordner mit `~` für den Benutzerordner.
     static func place(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        let cloud = "/Library/Mobile Documents/com~apple~CloudDocs"
+        if let range = path.range(of: cloud) {
+            let inside = path[range.upperBound...]
+            return String(localized: "iCloud Drive · iCloud Drive\(String(inside))")
+        }
         let home = NSHomeDirectory()
-        let path = url.path
-        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
     static func symbol(_ platform: String?) -> String {

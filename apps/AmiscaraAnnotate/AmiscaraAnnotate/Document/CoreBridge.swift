@@ -806,7 +806,7 @@ extension LibraryModel {
                 case .failure(let error): throw error
                 }
             },
-            errorLog: (try? CoreAnnotator.shared.get())?.errorLog,
+            errorLog: (try? CoreAnnotator.shared.get())?.errorLog, syncOnScan: true,
             openIndex: { id, root in
                 switch CoreSession.shared {
                 case .success(let session):
@@ -1361,7 +1361,8 @@ final class CoreMarkupStore: MarkupStore {
         do throws(MarkupFailure) {
             let refreshed = try await run { try $0.refresh() }
             return MarkupRefreshResult(
-                changed: Int(clamping: refreshed.changed), evicted: Int(clamping: refreshed.evicted))
+                changed: Int(clamping: refreshed.changed), evicted: Int(clamping: refreshed.evicted),
+                waiting: Int(clamping: refreshed.waiting), quarantined: Int(clamping: refreshed.quarantined))
         } catch {
             Self.logger.notice("Markierungen nicht neu eingelesen: \(String(describing: error), privacy: .public)")
             return nil

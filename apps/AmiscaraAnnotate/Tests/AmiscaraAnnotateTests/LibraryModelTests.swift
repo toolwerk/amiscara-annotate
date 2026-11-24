@@ -706,7 +706,7 @@ final class LibraryModelTests: XCTestCase {
     /// fragt nicht; ein entferntes Gerät verschwindet, ohne Begleitordner zeigt die Wolke das.
     func testSyncStatusFollowsTheRefreshes() async throws {
         let (model, id, _, store) = try await liveModel()
-        XCTAssertEqual(model.syncState(id), .synced, "noch nichts gelesen")
+        XCTAssertEqual(model.syncState(id), .loading, "noch nichts gelesen")
         store.sync = SyncSnapshot(
             devices: [device("mac", this: true), device("ipad", silent: true)], quarantine: [])
         try XCTUnwrap(watchers.last).onChange(companionOnly: true)
@@ -723,12 +723,31 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(store.syncCount, before + 1)
     }
 
-    /// Ein Takt ohne Änderung liest den Stand nicht neu.
-    func testATickWithoutChangeLeavesTheSyncStatus() async throws {
-        let (model, _, _, store) = try await liveModel(tick: .milliseconds(40))
-        await eventually("Takt") { store.refreshCount >= 3 }
-        XCTAssertEqual(store.syncCount, 0)
+    /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn
+    /// eine Zeile in Quarantäne kam oder sich die Zahl wartender Logs geändert hat.
+    func testATickReadsTheSyncStatusOnlyWhenNeeded() async throws {
+        let (model, id, _, store) = try await liveModel(tick: .milliseconds(40))
+        await eventually("erster Stand") { model.syncSnapshots[id] != nil }
+        await eventually("Takte") { store.refreshCount >= 4 }
+        XCTAssertEqual(store.syncCount, 1, "nichts Neues, kein weiteres Lesen")
+        store.queueRefresh(MarkupRefreshResult(changed: 0, evicted: 0, quarantined: 1))
+        await eventually("nach Quarantäne") { store.syncCount == 2 }
+        store.queueRefresh(MarkupRefreshResult(changed: 0, evicted: 0, waiting: 1))
+        await eventually("nach Warten") { store.syncCount == 3 }
         withExtendedLifetime(model) {}
+    }
+
+    /// In der App liest das Einlesen einer Bibliothek ihren Stand, ohne offenes Dokument.
+    func testSyncIsReadAfterTheScan() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        store.sync = SyncSnapshot(devices: [device("ipad", silent: true)], quarantine: [])
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: CountingCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, openMarkups: { _, _, _ in store }, syncOnScan: true, tick: nil)
+        let id = try await addedLibrary(model)
+        await eventually("Stand nach dem Einlesen") { model.syncState(id) == .attention }
     }
 
     /// Ohne Begleitordner zeigt die Ansicht keine Geräte, sondern dass es noch keine gibt.

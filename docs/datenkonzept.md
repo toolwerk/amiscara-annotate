@@ -530,14 +530,15 @@ Wolken-Knopf in der Kopfzeile der Bibliothek zeigt den Zustand des Abgleichs und
   der Zeit der jüngsten gelesenen Änderung. Eine Kennung, die ein anderer Eintrag in
   `replaces` nennt, fehlt, außer sie war in den letzten sieben Tagen aktiv.
 - **Hinweis auf ein stilles Gerät:** Steht im Eintrag eines anderen Geräts ein Tag,
-  der 7 bis 179 Tage zurückliegt, zeigt die App: „Vom iPad kam seit 9 Tagen nichts an.
+  der 7 bis 179 Tage zurückliegt, und kam von ihm in diesen sieben Tagen auch keine
+  Logzeile an, zeigt die App: „Vom iPad kam seit 9 Tagen nichts an.
   Prüfen Sie, ob der Ordner ‚Amiscara Annotate‘ dort synchronisiert wird.“ Ältere
   Geräte gelten wie beim Löschen alter Logs (7) als ausgemustert und warnen nicht mehr.
 - **Fehlende Änderungen:** Beginnt eine Monatsdatei eines Geräts mit einer höheren
   Nummer als der nach der letzten Zeile seiner Monatsdatei davor, und hält keine
   Konfliktkopie die fehlenden, zeigt die App „Vom iPad fehlen Änderungen zwischen
-  2026-09 und 2026-11.“ Geprüft wird nur, wenn die frühere Datei geladen ist und auf
-  keine Zeile in Übertragung wartet.
+  2026-09 und 2026-11.“ Geprüft wird nur, wenn die frühere Datei geladen, bis zu ihrem
+  Ende gelesen ist und auf keine Zeile in Übertragung wartet.
 - **Übertragung und Quarantäne:** wie viele Logs noch geladen werden oder auf eine
   Zeile in Übertragung warten, und die Zeilen in Quarantäne mit ihrem Grund (6.5).
 - **Gerät entfernen:** blendet ein Gerät nur auf diesem Gerät aus, bis sein Eintrag
@@ -547,7 +548,7 @@ Wolken-Knopf in der Kopfzeile der Bibliothek zeigt den Zustand des Abgleichs und
 
 Neue Zeilen in Quarantäne, Logs, die sich nicht lesen lassen, ein Geräteeintrag, der
 sich nicht schreiben lässt, und fehlende Änderungen stehen im Fehlerprotokoll
-(Abschnitt 10), ein andauernder Fehler einmal, bis er verschwunden ist.
+(Abschnitt 10), ein andauernder Fehler einmal je Start der App, bis er verschwunden ist.
 
 ### 6.7 Lebenszyklus auf iPad und iPhone
 
