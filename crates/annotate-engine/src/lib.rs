@@ -8,7 +8,8 @@
 //!
 //! [`PdfiumEngine`] implements it with PDFium through `pdfium-render`. This crate is the only
 //! one that knows PDFium, and its module `raw` the only place of the workspace with unsafe
-//! code: two calls `pdfium-render` does not wrap (reasons there).
+//! code: calls `pdfium-render` does not wrap, or wraps in a way that does not fit (the ids
+//! of a document, the annotations of a page; reasons there).
 //!
 //! [`RenderWorker`] runs all calls to an engine on one thread, ordered by [`Priority`], with
 //! cancellation, page tiles and an in-memory tile cache (see [`worker`]).
@@ -24,8 +25,8 @@ use std::path::Path;
 pub use error::EngineError;
 pub use pdfium::PdfiumEngine;
 pub use types::{
-    DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink, PageSize, PageText,
-    Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    AnnotationSubtype, DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink,
+    PageSize, PageText, PdfAnnotation, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 pub use worker::{
     JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
@@ -108,6 +109,32 @@ pub trait PdfEngine: Send {
     fn info_text(&self, document: DocumentId, key: &str) -> Result<Option<String>, EngineError> {
         let _ = (document, key);
         Ok(None)
+    }
+
+    /// The annotations that stand in the PDF on `page`, in the order of `/Annots`, at most
+    /// 4096; places in PDF page space (see [`PdfAnnotation`]). Every kind is listed, also
+    /// links, form fields and pop-ups. An engine that cannot read them answers none.
+    fn page_annotations(
+        &self,
+        document: DocumentId,
+        page: u32,
+    ) -> Result<Vec<PdfAnnotation>, EngineError> {
+        let _ = (document, page);
+        Ok(Vec::new())
+    }
+
+    /// Hides the annotations of `page` at the positions `indexes` of `/Annots` (see
+    /// [`PdfAnnotation::index`]) from rendering, because the app draws them itself. Only in
+    /// memory: the file is never written, and the next opening shows them again. A position
+    /// the page does not have is skipped. An engine that cannot hide them does nothing.
+    fn hide_annotations(
+        &mut self,
+        document: DocumentId,
+        page: u32,
+        indexes: &[u32],
+    ) -> Result<(), EngineError> {
+        let _ = (document, page, indexes);
+        Ok(())
     }
 
     /// Matches of `query` on all pages, page by page.

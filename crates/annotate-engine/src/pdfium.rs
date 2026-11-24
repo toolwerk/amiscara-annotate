@@ -1,8 +1,8 @@
 //! [`PdfEngine`] with PDFium through `pdfium-render`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pdfium_render::prelude::{
     PdfAction, PdfActionType, PdfBitmap, PdfBitmapFormat, PdfBookmark, PdfColor, PdfDestination,
@@ -16,7 +16,7 @@ use crate::PdfEngine;
 use crate::error::EngineError;
 use crate::types::{
     DocumentId, LinkTarget, OutlineEntry, OutlineTarget, PageFrame, PageLink, PageSize, PageText,
-    Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
+    PdfAnnotation, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 
 /// Largest tile edge in pixels.
@@ -34,6 +34,9 @@ const MAX_IMAGE_BOXES: usize = 1024;
 const MAX_OUTLINE_ENTRIES: usize = 10_000;
 /// Deepest outline level read; deeper entries are left out.
 const MAX_OUTLINE_DEPTH: u32 = 64;
+/// Most bytes of annotations ([`PdfAnnotation::weight`]) a document keeps from before its
+/// pages were first drawn (see [`PdfiumEngine::annotations_of`]).
+const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// Most link annotations read per page. Each target page with a point to place is loaded
 /// once per call to read its frame.
 const MAX_PAGE_LINKS: usize = 1024;
@@ -55,6 +58,23 @@ pub struct PdfiumEngine {
     pdfium: &'static Pdfium,
     documents: HashMap<DocumentId, PdfDocument<'static>>,
     next_id: u64,
+    /// Annotations the app hid ([`PdfEngine::hide_annotations`]) by document and page:
+    /// their positions in `/Annots`. Only those PDFium showed before.
+    hidden: HashMap<(DocumentId, u32), BTreeSet<u32>>,
+    /// The annotations of each page as they were before PDFium first drew the page:
+    /// drawing gives an annotation without appearance one in memory and changes its
+    /// `/Rect` (a note to its symbol, ink to its strokes) and the color PDFium reports.
+    /// Read before the first tile of a page, so the same file always reads the same.
+    originals: Mutex<Originals>,
+}
+
+/// The annotations kept per page ([`PdfiumEngine::originals`]), how much each document
+/// keeps in bytes ([`PdfAnnotation::weight`]) and the pages drawn already.
+#[derive(Default)]
+struct Originals {
+    pages: HashMap<(DocumentId, u32), Arc<Vec<PdfAnnotation>>>,
+    kept: HashMap<DocumentId, usize>,
+    drawn: BTreeSet<(DocumentId, u32)>,
 }
 
 impl PdfiumEngine {
@@ -86,6 +106,8 @@ impl PdfiumEngine {
             pdfium,
             documents: HashMap::new(),
             next_id: 1,
+            hidden: HashMap::new(),
+            originals: Mutex::new(Originals::default()),
         })
     }
 
@@ -94,6 +116,46 @@ impl PdfiumEngine {
         self.next_id += 1;
         self.documents.insert(id, document);
         id
+    }
+
+    /// The annotations of `page` (index `index`) as they were before PDFium first drew it:
+    /// kept from the first call, read now if none are kept. A document keeps at most
+    /// [`MAX_KEPT_BYTES`]; a page beyond is read each time, after its first tile with what
+    /// drawing changed.
+    fn annotations_of(
+        &self,
+        document: DocumentId,
+        index: u32,
+        page: &PdfPage,
+    ) -> Arc<Vec<PdfAnnotation>> {
+        let mut originals = self.lock_originals();
+        if let Some(kept) = originals.pages.get(&(document, index)) {
+            return Arc::clone(kept);
+        }
+        let list = Arc::new(crate::raw::annotations(page));
+        let weight: usize = list.iter().map(PdfAnnotation::weight).sum();
+        let kept = originals.kept.entry(document).or_default();
+        if *kept + weight <= MAX_KEPT_BYTES {
+            *kept += weight;
+            originals.pages.insert((document, index), Arc::clone(&list));
+        }
+        list
+    }
+
+    /// Keeps the annotations of `page` before PDFium draws it for the first time; once per
+    /// page, so a page beyond [`MAX_KEPT_BYTES`] is not read again for every tile.
+    fn before_drawing(&self, document: DocumentId, index: u32, page: &PdfPage) {
+        if self.lock_originals().drawn.contains(&(document, index)) {
+            return;
+        }
+        self.annotations_of(document, index, page);
+        self.lock_originals().drawn.insert((document, index));
+    }
+
+    fn lock_originals(&self) -> std::sync::MutexGuard<'_, Originals> {
+        self.originals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn document(&self, document: DocumentId) -> Result<&PdfDocument<'static>, EngineError> {
@@ -220,10 +282,50 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn close(&mut self, document: DocumentId) -> Result<(), EngineError> {
+        self.hidden.retain(|(doc, _), _| *doc != document);
+        let mut originals = self.lock_originals();
+        originals.pages.retain(|(doc, _), _| *doc != document);
+        originals.drawn.retain(|(doc, _)| *doc != document);
+        originals.kept.remove(&document);
+        drop(originals);
         self.documents
             .remove(&document)
             .map(drop)
             .ok_or(EngineError::UnknownDocument)
+    }
+
+    fn page_annotations(
+        &self,
+        document: DocumentId,
+        page: u32,
+    ) -> Result<Vec<PdfAnnotation>, EngineError> {
+        let loaded = self.page(document, page)?;
+        let mut list = Vec::clone(&self.annotations_of(document, page, &loaded));
+        if let Some(hidden) = self.hidden.get(&(document, page)) {
+            // Hidden by the app, not by the PDF.
+            for annotation in &mut list {
+                if hidden.contains(&annotation.index) {
+                    annotation.hidden = false;
+                }
+            }
+        }
+        Ok(list)
+    }
+
+    fn hide_annotations(
+        &mut self,
+        document: DocumentId,
+        page: u32,
+        indexes: &[u32],
+    ) -> Result<(), EngineError> {
+        let hidden = crate::raw::hide(&self.page(document, page)?, indexes);
+        if !hidden.is_empty() {
+            self.hidden
+                .entry((document, page))
+                .or_default()
+                .extend(hidden);
+        }
+        Ok(())
     }
 
     fn file_id(&self, document: DocumentId) -> Result<Option<Vec<u8>>, EngineError> {
@@ -254,6 +356,8 @@ impl PdfEngine for PdfiumEngine {
     ) -> Result<Tile, EngineError> {
         check_tile(request)?;
         let page = self.page(document, request.page)?;
+        // Before PDFium draws the page for the first time and changes its annotations.
+        self.before_drawing(document, request.page, &page);
         let (width, height) = (request.width, request.height);
         let mut tile = Tile {
             width,
@@ -1759,6 +1863,171 @@ mod tests {
         let bytes = sample_pdf(&engine)?;
         assert_ne!(engine.open_bytes(bytes, None)?, id);
         Ok(())
+    }
+
+    #[test]
+    fn reads_the_annotations_of_a_page() -> TestResult {
+        use crate::types::AnnotationSubtype as S;
+        let mut engine = engine()?;
+        let id = engine.open_bytes(std::fs::read(fixture("annots.pdf"))?, None)?;
+        let list = engine.page_annotations(id, 0)?;
+        let kinds: Vec<S> = list.iter().map(|a| a.subtype).collect();
+        assert_eq!(
+            kinds,
+            [
+                S::Highlight,
+                S::Popup,
+                S::Text,
+                S::Square,
+                S::Square,
+                S::Circle,
+                S::Ink,
+                S::Line,
+                S::Polygon,
+                S::PolyLine,
+                S::FreeText,
+                S::Stamp,
+                S::FreeText,
+                S::Link,
+                S::Highlight,
+            ]
+        );
+        assert!(list.iter().enumerate().all(|(i, a)| a.index as usize == i));
+
+        let highlight = &list[0];
+        assert_eq!(highlight.nm.as_deref(), Some("hl-1"));
+        assert_eq!(highlight.contents.as_deref(), Some("Wichtig"));
+        assert_eq!(highlight.author.as_deref(), Some("Anna"));
+        assert_eq!(
+            highlight.modified.as_deref(),
+            Some("D:20240102030405+01'00'")
+        );
+        assert_eq!(highlight.rect, Some([19.0, 146.0, 66.0, 166.0]));
+        assert_eq!(
+            highlight.quads,
+            [[19.0, 166.0, 66.0, 166.0, 19.0, 146.0, 66.0, 146.0]]
+        );
+        assert_eq!(highlight.color, Some([1.0, 0.0, 0.0]));
+        assert_eq!(highlight.opacity, Some(0.5));
+        assert!(!highlight.hidden);
+
+        let note = &list[2];
+        assert_eq!(note.nm, None);
+        assert_eq!(note.contents.as_deref(), Some("Eine Notiz"));
+        assert_eq!(note.color, Some([0.0, 0.0, 1.0]));
+        assert_eq!(note.rect, Some([195.0, 145.0, 225.0, 175.0]));
+
+        assert_eq!(list[3].nm.as_deref(), Some("sq"));
+        assert_eq!(list[3].width, Some(3.0));
+        assert_eq!(list[3].color, Some([0.0, 1.0, 0.0]));
+        // Only an appearance: its stroke color and line width.
+        assert_eq!(list[4].nm.as_deref(), Some("sq"));
+        assert_eq!(list[4].color, Some([0.0, 0.0, 1.0]));
+        assert_eq!(list[4].width, Some(4.0));
+
+        assert_eq!(
+            list[6].strokes,
+            [vec![[30.0, 100.0], [40.0, 110.0], [50.0, 100.0]]]
+        );
+        assert_eq!(list[6].width, Some(2.0));
+        assert_eq!(list[7].line, Some([200.0, 20.0, 280.0, 80.0]));
+        assert_eq!(
+            list[8].vertices,
+            [[200.0, 100.0], [240.0, 100.0], [220.0, 130.0]]
+        );
+        assert_eq!(list[9].vertices.len(), 3);
+
+        let textbox = &list[10];
+        assert_eq!(textbox.contents.as_deref(), Some("Kasten"));
+        assert_eq!(textbox.font_size, Some(14.0));
+        assert_eq!(textbox.font_color, Some([0.0, 0.0, 1.0]));
+        assert!(list[12].hidden);
+        assert_eq!(list[12].font_size, Some(10.0));
+        assert_eq!(list[12].font_color, Some([0.0, 0.0, 0.0]));
+        assert!(list.iter().filter(|a| a.hidden).count() == 1);
+        assert_eq!(
+            engine.page_annotations(id, 1),
+            Err(EngineError::PageOutOfRange)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn annotations_read_as_before_the_first_tile() -> TestResult {
+        let mut engine = engine()?;
+        let bytes = std::fs::read(fixture("annots.pdf"))?;
+        let fresh = engine.open_bytes(bytes.clone(), None)?;
+        let before = engine.page_annotations(fresh, 0)?;
+        // Without /C no color, not the black PDFium would report.
+        assert_eq!(before[11].color, None);
+        let id = engine.open_bytes(bytes, None)?;
+        full_page(&engine, id, 0, 1.0)?;
+        // Drawing gave the note an appearance and a /Rect of its symbol; the engine kept
+        // what stood there before.
+        assert_eq!(engine.page_annotations(id, 0)?, before);
+        assert_eq!(before[2].rect, Some([195.0, 145.0, 225.0, 175.0]));
+        assert_eq!(before[2].color, Some([0.0, 0.0, 1.0]));
+        engine.close(id)?;
+        assert!(
+            engine
+                .originals
+                .lock()
+                .map_err(|_| "poisoned")?
+                .pages
+                .keys()
+                .all(|(doc, _)| *doc == fresh)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_annotations_stay_hidden_in_memory() -> TestResult {
+        let mut engine = engine()?;
+        let bytes = std::fs::read(fixture("annots.pdf"))?;
+        let id = engine.open_bytes(bytes.clone(), None)?;
+        // The middle of the filled blue square (index 4), displayed at (130, 160).
+        let blue = |engine: &PdfiumEngine| -> Result<bool, Box<dyn Error>> {
+            let tile = full_page(engine, id, 0, 1.0)?;
+            let p = pixel(&tile, 130, 160);
+            Ok(p[2] > 200 && p[0] < 60 && p[1] < 60)
+        };
+        assert!(blue(&engine)?);
+        engine.hide_annotations(id, 0, &[4, 12, 99])?;
+        // Every call loads the page anew: it stays hidden.
+        assert!(!blue(&engine)?);
+        assert!(!blue(&engine)?);
+        let list = engine.page_annotations(id, 0)?;
+        // Hidden by the app counts as shown by the PDF; the hidden text box stays hidden.
+        assert!(!list[4].hidden);
+        assert!(list[12].hidden);
+        // Another document of the same bytes shows it: nothing was written.
+        let other = engine.open_bytes(bytes, None)?;
+        let tile = full_page(&engine, other, 0, 1.0)?;
+        assert!(pixel(&tile, 130, 160)[2] > 200);
+        engine.close(id)?;
+        assert!(engine.hidden.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_gives_the_first_colors_and_width() {
+        use crate::raw::{Drawn, appearance};
+        assert_eq!(
+            appearance("q 1 0 0 rg 0 0 1 RG 2.5 w 0 0 10 10 re B Q 0 1 0 rg"),
+            Drawn {
+                fill: Some([1.0, 0.0, 0.0]),
+                stroke: Some([0.0, 0.0, 1.0]),
+                width: Some(2.5),
+                font_size: None,
+            }
+        );
+        // Strings, names, arrays and comments are no operands.
+        let drawn = appearance("% 1 0 0 rg\n/GS0 gs [3 1] 0 d (0 1 0 rg) Tj 0.5 g 1 0 0 0 K");
+        assert_eq!(drawn.fill, Some([0.5, 0.5, 0.5]));
+        assert_eq!(drawn.stroke, Some([0.0, 1.0, 1.0]));
+        let da = appearance("/Helv 0 Tf 0 0 1 rg");
+        assert_eq!((da.font_size, da.fill), (Some(0.0), Some([0.0, 0.0, 1.0])));
+        assert_eq!(appearance("BI /W 1 ID 1 0 0 rg EI"), Drawn::default());
     }
 
     #[test]

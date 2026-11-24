@@ -2517,6 +2517,33 @@ impl AnnotateDocumentHandle {
     }
 }
 
+/// What taking over the annotations of a PDF did (`annotate_core::PdfImport`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PdfImport {
+    /// Annotations taken over now.
+    pub added: u32,
+    /// Annotations taken over before and the app's own written into the file.
+    pub known: u32,
+    /// Annotations that stay part of the PDF.
+    pub skipped: u32,
+    /// Originals hidden from rendering: tiles rendered before still show them.
+    pub hidden: u32,
+    /// The device id changed while writing.
+    pub device_changed: bool,
+}
+
+impl From<annotate_core::PdfImport> for PdfImport {
+    fn from(import: annotate_core::PdfImport) -> Self {
+        Self {
+            added: import.added,
+            known: import.known,
+            skipped: import.skipped,
+            hidden: import.hidden,
+            device_changed: import.device_changed,
+        }
+    }
+}
+
 /// The markups of one library, wraps `annotate_core::LibraryMarkups`.
 #[derive(uniffi::Object)]
 pub struct AnnotateLibraryMarkups {
@@ -2810,6 +2837,21 @@ impl AnnotateLibraryMarkups {
     pub fn set_colors(&self, colors: Vec<ColorMeaning>) -> Result<bool, MarkupError> {
         let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
         Ok(self.inner.set_colors(&colors)?.device_changed)
+    }
+
+    /// Takes over the annotations of the PDF of `document`, the open file of `handle`,
+    /// and hides the originals in `document` (data concept, 5.4). A file that is no
+    /// document yet becomes one only if something is taken over; the file is never
+    /// written.
+    pub fn import_pdf(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> Result<PdfImport, MarkupError> {
+        Ok(self
+            .inner
+            .import_pdf(&handle.inner, &document.inner)?
+            .into())
     }
 
     /// Takes the copy of `handle` over as a document of its own; true if the device id

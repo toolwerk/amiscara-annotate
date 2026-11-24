@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use annotate_engine::{
-    DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PageText, PdfEngine,
-    PdfiumEngine, Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
+    DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PageText, PdfAnnotation,
+    PdfEngine, PdfiumEngine, Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
 };
 
 use crate::index::{CharRange, IndexError, LibraryIndex};
@@ -291,6 +291,21 @@ impl Document {
         Ok(annotate_anchor::normalize(&raw)
             .trim_matches(' ')
             .to_owned())
+    }
+
+    /// The annotations that stand in the PDF on `page` (see
+    /// [`PdfEngine::page_annotations`]), places in PDF page space. Locks the engine for this
+    /// page only, so tiles of other pages go on in between.
+    pub fn pdf_annotations(&self, page: u32) -> Result<Vec<PdfAnnotation>, EngineError> {
+        lock(&self.engine)?.page_annotations(self.id, page)
+    }
+
+    /// Hides the annotations of the PDF at the positions `indexes` of `/Annots` of `page`
+    /// from the tiles rendered from now on, in memory only (see
+    /// [`PdfEngine::hide_annotations`]): the app draws them itself. Tiles rendered before
+    /// still show them.
+    pub fn hide_annotations(&self, page: u32, indexes: &[u32]) -> Result<(), EngineError> {
+        lock(&self.engine)?.hide_annotations(self.id, page, indexes)
     }
 
     /// Renders a tile of a page as RGBA pixels.

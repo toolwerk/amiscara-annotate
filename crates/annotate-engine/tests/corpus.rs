@@ -101,6 +101,12 @@ enum Check {
         page: u32,
         title: String,
     },
+    Annots {
+        file: String,
+        page: u32,
+        /// Number of annotations by kind (`/Subtype`), sorted by kind.
+        counts: Vec<(String, usize)>,
+    },
 }
 
 impl Check {
@@ -113,7 +119,8 @@ impl Check {
             | Check::Contains { file, .. }
             | Check::Render { file, .. }
             | Check::Outline { file, .. }
-            | Check::OutlineEntry { file, .. } => file,
+            | Check::OutlineEntry { file, .. }
+            | Check::Annots { file, .. } => file,
         }
     }
 }
@@ -169,6 +176,11 @@ fn parse_expected() -> Result<Vec<Check>, Box<dyn Error>> {
                 page: page.parse().map_err(|_| at("bad page"))?,
                 title: title.join(" "),
             },
+            ["annots", file, page, counts] => Check::Annots {
+                file: file.to_string(),
+                page: page.parse().map_err(|_| at("bad page"))?,
+                counts: parse_counts(counts).ok_or_else(|| at("bad annotation counts"))?,
+            },
             _ => return Err(at(&format!("unknown or incomplete line '{}'", line.trim())).into()),
         };
         checks.push(check);
@@ -177,6 +189,22 @@ fn parse_expected() -> Result<Vec<Check>, Box<dyn Error>> {
         return Err("expected.txt has no checks".into());
     }
     Ok(checks)
+}
+
+/// `<kind>=<n>,...` sorted by kind; `-` for none.
+fn parse_counts(text: &str) -> Option<Vec<(String, usize)>> {
+    if text == "-" {
+        return Some(Vec::new());
+    }
+    let mut counts = text
+        .split(',')
+        .map(|pair| {
+            let (kind, count) = pair.split_once('=')?;
+            Some((kind.to_string(), count.parse().ok()?))
+        })
+        .collect::<Option<Vec<(String, usize)>>>()?;
+    counts.sort();
+    Some(counts)
 }
 
 /// The engine and the documents opened so far.
@@ -320,6 +348,24 @@ fn text_check(corpus: &mut Corpus, document: DocumentId, check: &Check) -> Resul
             if got != Some(*page) {
                 return Err(format!(
                     "outline entry '{title}' leads to page {got:?}, expected {page}"
+                ));
+            }
+        }
+        Check::Annots { page, counts, .. } => {
+            let mut got: Vec<(String, usize)> = Vec::new();
+            for annotation in engine.page_annotations(document, *page).map_err(err)? {
+                let kind = annotation.subtype.name();
+                match got.iter_mut().find(|(k, _)| k == kind) {
+                    Some((_, n)) => *n += 1,
+                    None => got.push((kind.to_string(), 1)),
+                }
+            }
+            got.sort();
+            if got != *counts {
+                let list: Vec<String> = got.iter().map(|(k, n)| format!("{k}={n}")).collect();
+                return Err(format!(
+                    "page {page} has annotations {}, expected otherwise",
+                    list.join(",")
                 ));
             }
         }

@@ -194,6 +194,7 @@ private struct PaneView: View {
                 markups: model.markups.displayed,
                 selection: model.markups.selection,
                 selectedShape: model.markups.selectionMark(zoom: model.zoom),
+                pdfRevision: model.markups.pdfRevision,
                 toolActive: model.markups.placingTool,
                 inkStyle: model.markups.inkStyle,
                 onInk: { page, stroke in model.markups.addInk(page: page, stroke: stroke) },

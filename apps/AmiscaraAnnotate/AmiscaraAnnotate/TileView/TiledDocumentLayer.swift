@@ -306,6 +306,12 @@ final class TiledDocumentLayer: TileJobSource {
     func setStyle(_ style: TileStyle) {
         guard style != self.style else { return }
         self.style = style
+        renderAgain()
+    }
+
+    /// Rendert alles neu wie bei einem anderen Stil, etwa wenn die Engine Annotationen des
+    /// PDFs ausgeblendet hat; die alten Kacheln bleiben stehen, bis die neuen sie abdecken.
+    func renderAgain() {
         generation += 1
         failed = []
         previews = [:]

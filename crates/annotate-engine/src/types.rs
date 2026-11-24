@@ -198,6 +198,127 @@ pub struct OutlineTarget {
     pub top: Option<f32>,
 }
 
+impl PdfAnnotation {
+    /// About how many bytes the annotation takes in memory, with its texts and points; for
+    /// limits on what is kept.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let text = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+        size_of::<Self>()
+            + text(&self.nm)
+            + text(&self.contents)
+            + text(&self.author)
+            + text(&self.modified)
+            + self.quads.len() * size_of::<[f32; 8]>()
+            + self
+                .strokes
+                .iter()
+                .map(|s| size_of::<Vec<[f32; 2]>>() + s.len() * size_of::<[f32; 2]>())
+                .sum::<usize>()
+            + self.vertices.len() * size_of::<[f32; 2]>()
+    }
+}
+
+/// Kind of an annotation in the PDF, from its `/Subtype`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AnnotationSubtype {
+    Text,
+    Link,
+    FreeText,
+    Line,
+    Square,
+    Circle,
+    Polygon,
+    PolyLine,
+    Highlight,
+    Underline,
+    Squiggly,
+    StrikeOut,
+    Stamp,
+    Caret,
+    Ink,
+    Popup,
+    FileAttachment,
+    Widget,
+    /// Any other kind (sound, movie, redaction, 3D, ...) and an unknown one.
+    #[default]
+    Other,
+}
+
+impl AnnotationSubtype {
+    /// The name of the kind as in `/Subtype`, `Other` for any other.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Link => "Link",
+            Self::FreeText => "FreeText",
+            Self::Line => "Line",
+            Self::Square => "Square",
+            Self::Circle => "Circle",
+            Self::Polygon => "Polygon",
+            Self::PolyLine => "PolyLine",
+            Self::Highlight => "Highlight",
+            Self::Underline => "Underline",
+            Self::Squiggly => "Squiggly",
+            Self::StrikeOut => "StrikeOut",
+            Self::Stamp => "Stamp",
+            Self::Caret => "Caret",
+            Self::Ink => "Ink",
+            Self::Popup => "Popup",
+            Self::FileAttachment => "FileAttachment",
+            Self::Widget => "Widget",
+            Self::Other => "Other",
+        }
+    }
+}
+
+/// An annotation that stands in the PDF, as read by [`crate::PdfEngine::page_annotations`].
+///
+/// Unlike the rest of this module, places are in PDF page space: points of the unrotated
+/// page, origin bottom left, y growing upwards (see [`PageFrame`]). Fields the PDF does not
+/// give, or gives in a form the engine cannot read, are `None` or empty.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PdfAnnotation {
+    /// Position in `/Annots` of the page: names the annotation for
+    /// [`crate::PdfEngine::hide_annotations`].
+    pub index: u32,
+    pub subtype: AnnotationSubtype,
+    /// `/NM`, the name of the annotation within the page.
+    pub nm: Option<String>,
+    /// `/Contents`: its text, or a description for kinds without one.
+    pub contents: Option<String>,
+    /// `/T`: the author.
+    pub author: Option<String>,
+    /// `/M`: time of the last change as written, usually `D:YYYYMMDDHHmmSSOHH'mm'`.
+    pub modified: Option<String>,
+    /// Whether the PDF hides it (`Hidden` or `NoView` in `/F`). An annotation the app hid
+    /// with [`crate::PdfEngine::hide_annotations`] keeps the value it had before.
+    pub hidden: bool,
+    /// `/Rect` as `[left, bottom, right, top]`.
+    pub rect: Option<[f32; 4]>,
+    /// The color, red, green and blue from 0 to 1: `/C`, else, for an annotation with an
+    /// appearance (PDFium does not read `/C` then), the first color its appearance sets.
+    pub color: Option<[f32; 3]>,
+    /// `/CA`: the opacity from 0 to 1.
+    pub opacity: Option<f32>,
+    /// Line width in points: the first one its appearance sets, else the third value of
+    /// `/Border`.
+    pub width: Option<f32>,
+    /// Font size of a text box from `/DA`, `None` for 0 (automatic).
+    pub font_size: Option<f32>,
+    /// Text color of a text box from `/DA`.
+    pub font_color: Option<[f32; 3]>,
+    /// `/QuadPoints` of a markup on text, one `[x1, y1, x2, y2, x3, y3, x4, y4]` per area.
+    pub quads: Vec<[f32; 8]>,
+    /// `/InkList`: the strokes of an ink annotation, each a list of `[x, y]`.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// `/L` of a line: `[x1, y1, x2, y2]`.
+    pub line: Option<[f32; 4]>,
+    /// `/Vertices` of a polygon or polyline as `[x, y]`.
+    pub vertices: Vec<[f32; 2]>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
