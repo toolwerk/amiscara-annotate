@@ -332,7 +332,7 @@ width = "medium"
 ## Pflichten der Hülle
 
 - `LibraryFiles::append` kehrt erst zurück, wenn die Bytes auf der Platte stehen (`fsync`, auf Apple `F_FULLFSYNC`). Auf Apple-Geräten implementiert die Swift-Hülle das Trait mit `NSFileCoordinator` (`CoreLibraryFiles` mit `LibraryFileWriter`, `docs/app.md`).
-- Ein Store je Bibliothek und Prozess, alle mit derselben `DeviceIdentity`. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern über die laufende App.
+- Ein Store je Bibliothek und Prozess, alle mit derselben `DeviceIdentity`. Der Befehl `amiscara-annotate` schreibt nie selbst, sondern über die laufende App. Zwei Prozesse desselben Geräts mit je einem Store auf derselben Bibliothek gibt es heute nicht: Der zweite nähme nach jedem Schreiben des ersten beim Einlesen eine neue Kennung (#188, „Gerätekennung“), schreibend tat er das schon vorher beim Anhängen. Braucht ein späterer Prozess (Befehl, MCP-Server) einen eigenen lesenden Store, muss er diese Prüfung auslassen oder über die App lesen.
 - `device.json` von Sicherungen ausschließen (`DeviceIdentity::path()`), nach dem Öffnen und nach jedem Wechsel der Kennung.
 - Nach `NotDownloaded` den Store erneut öffnen bzw. das Anhängen wiederholen, sobald die Datei geladen ist.
 - Je Bibliothek einen eigenen Cache-Ordner an `LibraryStore::open` geben und `refresh()` aufrufen, wenn sich der Begleitordner ändert und beim Wechsel in den Vordergrund (Datenkonzept 6.4).
