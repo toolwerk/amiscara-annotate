@@ -39,7 +39,7 @@ use crate::session::{Document, Session};
 
 mod shapes;
 
-use shapes::class_of;
+use shapes::{Class, class_of};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
 
 /// Opacity of a highlight; underline and strike-out are drawn opaque.
@@ -803,8 +803,11 @@ impl LibraryMarkups {
         color: &str,
     ) -> Result<Written, MarkupError> {
         let (annotation, doc) = self.annotation(id)?;
+        // A kind of a newer version on text counts as a markup on text.
+        let current = class_of(&annotation.style.kind)
+            .or_else(|| (annotation.motivation == Motivation::Highlighting).then_some(Class::Text));
         let same_class = kind == annotation.style.kind
-            || class_of(&kind).is_some_and(|class| Some(class) == class_of(&annotation.style.kind));
+            || class_of(&kind).is_some_and(|class| Some(class) == current);
         if !same_class {
             return Err(MarkupError::Invalid(format!(
                 "{} cannot become {}",

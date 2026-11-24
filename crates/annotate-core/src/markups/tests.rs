@@ -876,3 +876,33 @@ fn a_shape_on_a_turned_page_sits_where_it_was_drawn() -> TestResult {
     assert_eq!(shown[0].geometry, Some(drawn));
     Ok(())
 }
+
+#[test]
+fn a_kind_of_a_newer_version_on_text_can_become_a_known_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = markups
+        .create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?
+        .markup
+        .id;
+    let (_, doc) = markups.annotation(id)?;
+    let mut data = Map::new();
+    data.insert(
+        "aa:style".into(),
+        serde_json::json!({"kind": "glow", "color": "#FFD60A"}),
+    );
+    markups.patch(id, doc, data, None)?;
+    markups.set_style(id, StyleKind::Underline, "#FFD60A")?;
+    assert_eq!(
+        markups.markups(&handle, &document)?[0].kind,
+        StyleKind::Underline
+    );
+    assert!(matches!(
+        markups.set_style(id, StyleKind::Rect, "#FFD60A"),
+        Err(MarkupError::Invalid(_))
+    ));
+    Ok(())
+}
