@@ -707,6 +707,41 @@ fn a_whole_line_without_its_line_end_is_read_once_the_end_comes() {
 }
 
 #[test]
+fn a_line_far_ahead_takes_over_the_entry_of_its_piece_in_another_log() {
+    let files = FakeFiles::default();
+    let mut ipad = Writer::new(1);
+    let a = annotation(1);
+    let path = log_path(device(1), &month_of(NOV));
+    ipad.write(&files, put(a), NOV);
+    // The log lacks the line end of a line far ahead; after a day the piece is damaged.
+    let line = ipad.line(del(a), NOV + 3 * DAY).encode();
+    let whole = files.content(&path);
+    files.add(&path, line.as_bytes());
+    let folder = Folder::new("state-take-over");
+    let mut state = open(&folder);
+    state.refresh(&files, None, NOV).expect("refresh");
+    state.refresh(&files, None, NOV + DAY).expect("a day");
+    assert_eq!(quarantine_of(&state).len(), 1);
+
+    // A conflict copy holds the same line whole: it waits for its time instead.
+    let copy = format!("{LOG_FOLDER}{}/2026-11 (Konflikt).jsonl", device(1));
+    files.put(&copy, format!("{whole}{line}\n").as_bytes());
+    state.refresh(&files, None, NOV + DAY).expect("copy");
+    let at = i64::try_from(whole.len()).expect("len");
+    assert_eq!(
+        quarantine_of(&state),
+        [(copy.clone(), at, QuarantineReason::Future)]
+    );
+    state.refresh(&files, None, NOV + 2 * DAY).expect("due");
+    assert_eq!(state.trash(None).expect("trash").len(), 1);
+    // The piece in the log itself still lacks its line end and is listed again.
+    assert_eq!(
+        quarantine_of(&state),
+        [(path.clone(), at, QuarantineReason::Damaged)]
+    );
+}
+
+#[test]
 fn only_the_last_line_waits() {
     let files = FakeFiles::default();
     let mut ipad = Writer::new(1);
