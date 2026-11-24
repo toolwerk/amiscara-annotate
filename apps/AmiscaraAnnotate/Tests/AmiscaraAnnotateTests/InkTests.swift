@@ -311,7 +311,11 @@ final class InkLayerTests: XCTestCase {
         XCTAssertTrue(layer.inkImages.cachedIDs.contains(draft), "sofort gerendert")
         let images = (layer.markupLayer(page: 3)?.sublayers ?? []).filter { !($0 is CAShapeLayer) }
         XCTAssertEqual(images.count, 1)
-        layer.setMarkups([ink(draft), ink("x", from: CGPoint(x: 100, y: 300))], selection: nil)
+        // Der Kern gibt den Entwurf gerundet unter seiner Kennung zurück: dasselbe Bild, sofort.
+        layer.setMarkups([ink("i1", from: CGPoint(x: 100.004, y: 99.996))], selection: nil)
+        XCTAssertTrue(layer.inkImages.cachedIDs.contains("i1"))
+        XCTAssertFalse(layer.inkImages.isRendering)
+        layer.setMarkups([ink(draft), ink("x", tool: .marker, from: CGPoint(x: 100, y: 300))], selection: nil)
         XCTAssertFalse(layer.inkImages.cachedIDs.contains("x"), "gespeicherte im Hintergrund")
         await eventually(layer.inkImages.cachedIDs.contains("x"))
         await eventually(

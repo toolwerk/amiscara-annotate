@@ -349,7 +349,7 @@ Ein Strich in `aa:ink.strokes`:
 
 | Feld | Pflicht | Inhalt |
 |---|---|---|
-| `points` | ja | ganze Zahlen, vier je Punkt, 1 bis 10.000 Punkte: `x`, `y` in 1/100 PDF-Punkt im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung, wie `aa:geometry`), Druck von 0 bis 1000 und Zeit in Millisekunden seit Beginn des ersten Strichs der Annotation, im Strich nicht fallend. Der erste Punkt steht als Wert da, jeder weitere als Differenz zum Punkt davor. Nach dem Aufsummieren liegen die Koordinaten höchstens 10^8 von 0 entfernt |
+| `points` | ja | ganze Zahlen, vier je Punkt, 1 bis 10.000 Punkte: `x`, `y` in 1/100 PDF-Punkt im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung, wie `aa:geometry`), Druck von 0 bis 1000 und Zeit in Millisekunden seit Beginn des ersten Strichs der Annotation, im Strich nicht fallend, höchstens 4 · 10^12. Der erste Punkt steht als Wert da, jeder weitere als Differenz zum Punkt davor; jede Zahl liegt höchstens 2^53 - 1 von 0 entfernt. Nach dem Aufsummieren liegen die Koordinaten höchstens 10^8 von 0 entfernt |
 | `width` | ja | größte Breite der Spitze im Strich in PDF-Punkten, über 0 bis 100 |
 | `height` | nein | größte Höhe der Spitze, nur wo sie um mehr als 1/100 Punkt von `width` abweicht |
 | `tilt` | nein | zwei ganze Zahlen je Punkt, gleich kodiert: Azimut von 0 bis 6283 (1/1000 rad, gegen den Uhrzeigersinn von der x-Achse der Seite) und Höhe von 0 (flach) bis 1571 (senkrecht). Ohne `tilt` gilt der Stift als senkrecht |

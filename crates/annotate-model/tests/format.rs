@@ -390,6 +390,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
     ),
     ("put-annotation-ink-null", Error::Invalid, Schema::Rejects),
     (
+        "put-annotation-ink-number-too-large",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
         "put-annotation-ink-point-fraction",
         Error::Invalid,
         Schema::Rejects,

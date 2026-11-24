@@ -14,9 +14,9 @@ use annotate_anchor::page_selector;
 use annotate_engine::PageFrame;
 use annotate_model::{
     Annotation, Creator, Ink, InkSample, InkStroke as StoredStroke, InkTool, MAX_INK_ALTITUDE,
-    MAX_INK_AZIMUTH, MAX_INK_POINTS, MAX_INK_PRESSURE, MAX_INK_STROKES, MAX_LINE_WIDTH, Motivation,
-    ObjectId, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style, StyleKind, Target,
-    default_context,
+    MAX_INK_AZIMUTH, MAX_INK_POINTS, MAX_INK_PRESSURE, MAX_INK_STROKES, MAX_INK_TIME,
+    MAX_LINE_WIDTH, Motivation, ObjectId, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style,
+    StyleKind, Target, default_context,
 };
 use annotate_store::{Change, time_of};
 use serde_json::{Map, Value};
@@ -27,10 +27,6 @@ use super::{
     Written, new_id, note_of, pdf_nm, to_map,
 };
 use crate::session::Document;
-
-/// Latest time of a point in milliseconds since the start of the stroke: about 140 years,
-/// far below the largest number of the format.
-const MAX_TIME_MS: f64 = 4.0e12;
 
 /// Opacity of a marker; pen and fountain pen are drawn opaque.
 pub const MARKER_OPACITY: f64 = 0.4;
@@ -155,7 +151,7 @@ fn encode(stroke: &InkStroke, frame: &PageFrame, tilt: bool) -> StoredStroke {
         .iter()
         .map(|point| {
             let (x, y) = frame.to_pdf(keep(point.x, width), keep(point.y, height));
-            let time = whole(point.time_ms.clamp(0.0, MAX_TIME_MS)).max(last_time);
+            let time = whole(point.time_ms.clamp(0.0, float(MAX_INK_TIME))).max(last_time);
             last_time = time;
             let tilt = tilt.then(|| {
                 let (dx, dy) = direction_to_pdf(frame, point.azimuth.cos(), point.azimuth.sin());
@@ -655,6 +651,17 @@ mod tests {
         assert_eq!((samples[1].x, samples[1].y), (0, 19_000));
         assert_eq!((samples[0].pressure, samples[1].pressure), (1000, 0));
         assert_eq!((samples[0].time, samples[1].time), (0, 0));
+        let late = InkStroke {
+            points: vec![InkPoint {
+                time_ms: 1e300,
+                ..wild.points[0]
+            }],
+            width: 1.0,
+            height: 1.0,
+        };
+        let stored_late = encode(&late, &frame, false);
+        stored_late.validate().expect("valid");
+        assert_eq!(stored_late.decode().expect("decode")[0].time, MAX_INK_TIME);
         assert_eq!(samples[0].tilt.map(|tilt| tilt.1), Some(MAX_INK_ALTITUDE));
         assert_eq!(samples[1].tilt.map(|tilt| tilt.1), Some(0));
         assert_eq!((stored.width, stored.height), (0.01, Some(MAX_LINE_WIDTH)));

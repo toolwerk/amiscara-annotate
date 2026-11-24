@@ -637,8 +637,12 @@ final class MarkupModel {
     }
 
     private func delete(_ id: String) async {
-        let id = await written(id)
         guard let store else { return }
+        if id.hasPrefix(MarkupItem.inkDraftPrefix) {
+            // Erst nach dem Schreiben, und nur im Dokument, in dem der Strich entstand.
+            guard let written = await written(id), store === self.store else { return }
+            return await delete(written, in: store)
+        }
         await delete(id, in: store)
     }
 
@@ -737,8 +741,7 @@ final class MarkupModel {
     }
 
     private func restyle(_ id: String, type: MarkupType?, color: String?) async {
-        let id = await written(id)
-        guard let store, let index = markups.firstIndex(where: { $0.id == id }) else { return }
+        guard let id = await written(id), let store, let index = markups.firstIndex(where: { $0.id == id }) else { return }
         let item = markups[index]
         let type = type ?? item.type
         let color = color ?? item.color
@@ -801,7 +804,9 @@ final class MarkupModel {
         guard let pending = unwritten, pending.version > writtenVersion else { return }
         // Eine Pop-up-Notiz, die ihr erstes Zeichen noch nicht angelegt hat, und eine geleerte
         // bleiben, wie sie sind.
-        guard let id = createdNotes[pending.markup] ?? (note?.place == nil ? pending.markup : nil) else { return }
+        guard let found = createdNotes[pending.markup] ?? (note?.place == nil ? pending.markup : nil) else { return }
+        let id = writtenInk[found] ?? found
+        guard !id.hasPrefix(MarkupItem.inkDraftPrefix) else { return }
         if pending.text == nil, markups.first(where: { $0.id == id })?.type == .note { return }
         pending.store.setNoteNow(id, text: pending.text)
         writtenVersion = pending.version
@@ -900,7 +905,12 @@ final class MarkupModel {
         // Die erste Pop-up-Notiz einer Bibliothek legt den Store erst an: dann gilt er, solange
         // das Dokument dasselbe ist.
         guard let store = store ?? (generation == self.generation ? self.store : nil) else { return }
-        let id = createdNotes[note.markup] ?? note.markup
+        var id = createdNotes[note.markup] ?? note.markup
+        if id.hasPrefix(MarkupItem.inkDraftPrefix) {
+            // Notiz an einem Strich, den der Kern noch schreibt: danach unter seiner Kennung.
+            guard let written = await written(id), generation == self.generation else { return }
+            id = written
+        }
         // Ein neuerer Text ist schon geschrieben (etwa beim Beenden): dieser ist veraltet.
         guard version > writtenVersion || !dropping.isEmpty || closing else { return }
         let text = Self.noteText(note.text)
@@ -1307,18 +1317,17 @@ final class MarkupModel {
     }
 
     /// Die Kennung, unter der der Kern einen Strich kennt: ein Entwurf wartet, bis er
-    /// geschrieben ist.
-    private func written(_ id: String) async -> String {
+    /// geschrieben ist; nil, wenn er nie geschrieben wurde (gescheitert, Dokument gewechselt).
+    private func written(_ id: String) async -> String? {
         guard id.hasPrefix(MarkupItem.inkDraftPrefix) else { return id }
         await inkWrites?.value
-        return writtenInk[id] ?? id
+        return writtenInk[id]
     }
 
     /// Stiftart im Menü einer Freihand gewählt.
     func choose(inkTool: InkTool) async {
-        guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
-        let id = await written(item.id)
-        guard let store else { return }
+        guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool, let store else { return }
+        guard let id = await written(item.id), store === self.store else { return }
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setInkTool(id, tool: inkTool)
@@ -1334,8 +1343,11 @@ final class MarkupModel {
 
     /// Schreibt den Weg nach dem Verschieben einer Freihand; scheitert es, gilt die alte Lage.
     private func moveInk(_ id: String, by delta: CGSize, from original: [InkStroke]) async {
-        let id = await written(id)
-        guard let store, let document, let index = markups.firstIndex(where: { $0.id == id }) else { return }
+        // Gleich an der neuen Stelle, auch ein Entwurf, der noch auf das Schreiben wartet.
+        if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original.map { $0.moved(by: delta) } }
+        guard let id = await written(id), let store, let document,
+            let index = markups.firstIndex(where: { $0.id == id })
+        else { return }
         markups[index].ink = original.map { $0.moved(by: delta) }
         localChanges += 1
         do throws(MarkupFailure) {

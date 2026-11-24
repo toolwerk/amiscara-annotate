@@ -61,9 +61,15 @@ final class InkImageCache {
             render(markup, content: content, scale: scale, now: now)
             return entries[markup.id]?.image ?? entry.image
         }
-        if let match = recent.last(where: { $0.content == content && $0.scale == scale }) {
-            store(match.image, content: content, id: markup.id, scale: scale)
-            return match.image
+        // Derselbe Strich unter neuer Kennung (ein Entwurf, den der Kern gerundet zurückgibt)
+        // oder nur verschoben: dasselbe Bild an seiner Stelle.
+        for match in recent.reversed() where match.scale == scale {
+            guard let shift = Self.shift(from: match.content, to: content) else { continue }
+            let image = InkImage(
+                image: match.image.image, frame: match.image.frame.offsetBy(dx: shift.width, dy: shift.height),
+                scale: match.image.scale)
+            store(image, content: content, id: markup.id, scale: scale)
+            return image
         }
         // Nur verschoben (Ziehen, gerundet vom Kern zurück): dasselbe Bild an der neuen Stelle.
         if let entry = entries[markup.id], entry.scale == scale, let shift = Self.shift(from: entry.content, to: content) {

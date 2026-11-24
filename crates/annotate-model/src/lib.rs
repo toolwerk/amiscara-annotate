@@ -29,7 +29,7 @@ pub use hlc::{Hlc, HlcClock, HlcError, MAX_HLC_MILLIS};
 pub use id::{DeviceId, IdError, ObjectId};
 pub use ink::{
     Ink, InkSample, InkStroke, MAX_INK_ALTITUDE, MAX_INK_AZIMUTH, MAX_INK_COORDINATE,
-    MAX_INK_POINTS, MAX_INK_PRESSURE, MAX_INK_STROKES,
+    MAX_INK_POINTS, MAX_INK_PRESSURE, MAX_INK_STROKES, MAX_INK_TIME,
 };
 pub use library::{ColorMeaning, InvalidLibrary, LibrarySettings, MAX_COLORS, MAX_MEANING_CHARS};
 pub use line::{LineError, LogLine, ObjectType, Op};

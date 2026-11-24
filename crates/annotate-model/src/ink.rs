@@ -35,6 +35,10 @@ pub const MAX_INK_AZIMUTH: i64 = 6283;
 /// Largest altitude in 1/1000 rad (π/2 rounded), the pencil upright.
 pub const MAX_INK_ALTITUDE: i64 = 1571;
 
+/// Latest time of a point in milliseconds since the start of the first stroke, about 126
+/// years.
+pub const MAX_INK_TIME: i64 = 4_000_000_000_000;
+
 /// Largest number in `points` and `tilt` in either direction, as every JSON reader reads it
 /// exactly (2^53 - 1).
 const MAX_INK_NUMBER: i64 = (1 << 53) - 1;
@@ -207,8 +211,10 @@ impl InkStroke {
                     "aa:ink pressure {pressure} not within 0 to {MAX_INK_PRESSURE}"
                 )));
             }
-            if time < 0 || (index > 0 && time < last_time) {
-                return Err(invalid(format!("aa:ink time {time} below 0 or falling")));
+            if !(0..=MAX_INK_TIME).contains(&time) || (index > 0 && time < last_time) {
+                return Err(invalid(format!(
+                    "aa:ink time {time} below 0, above {MAX_INK_TIME} or falling"
+                )));
             }
             last_time = time;
             let tilt = match tilt.as_ref().and_then(|rows| rows.get(index)) {
@@ -361,6 +367,8 @@ mod tests {
             stroke(vec![0, 0, 0, 0], None, MAX_LINE_WIDTH + 1.0),
             stroke(vec![0; 4 * (MAX_INK_POINTS + 1)], None, 1.0),
             stroke(vec![0, 0, 0, MAX_INK_NUMBER + 1], None, 1.0),
+            stroke(vec![0, 0, 0, MAX_INK_TIME + 1], None, 1.0),
+            stroke(vec![0, 0, 0, MAX_INK_TIME, 0, 0, 0, 1], None, 1.0),
         ];
         for (index, stroke) in bad.iter().enumerate() {
             assert!(stroke.validate().is_err(), "case {index}");

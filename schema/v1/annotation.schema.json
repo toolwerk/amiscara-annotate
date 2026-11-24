@@ -161,7 +161,7 @@
       }
     },
     "ink": {
-      "description": "Strokes of an ink annotation (docs/datenkonzept.md 5.3). Per point x, y in 1/100 PDF point of the page (origin bottom left, without page rotation), pressure 0 to 1000 and milliseconds since the start of the first stroke; per stroke the first point as it is, every further one as the difference to the point before. The reader checks what the schema cannot: four numbers per point, at most 10000 points, the values after adding up (coordinates within 10^8, pressure 0 to 1000, time from 0 and not falling, azimuth 0 to 6283 and altitude 0 to 1571 in 1/1000 rad) and a tilt half as long as the points.",
+      "description": "Strokes of an ink annotation (docs/datenkonzept.md 5.3). Per point x, y in 1/100 PDF point of the page (origin bottom left, without page rotation), pressure 0 to 1000 and milliseconds since the start of the first stroke; per stroke the first point as it is, every further one as the difference to the point before. The reader checks what the schema cannot: four numbers per point, at most 10000 points, the values after adding up (coordinates within 10^8, pressure 0 to 1000, time from 0 to 4 * 10^12 and not falling, azimuth 0 to 6283 and altitude 0 to 1571 in 1/1000 rad) and a tilt half as long as the points.",
       "type": "object",
       "required": ["strokes"],
       "properties": {
@@ -177,7 +177,12 @@
       "type": "object",
       "required": ["points", "width"],
       "properties": {
-        "points": { "type": "array", "items": { "type": "integer" }, "minItems": 4, "maxItems": 40000 },
+        "points": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+          "minItems": 4,
+          "maxItems": 40000
+        },
         "width": {
           "description": "Width of the tip in PDF points.",
           "type": "number",
@@ -193,7 +198,7 @@
         "tilt": {
           "description": "Azimuth (counterclockwise from the x axis of the page) and altitude in 1/1000 rad per point, coded like the points.",
           "type": "array",
-          "items": { "type": "integer" },
+          "items": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
           "minItems": 2,
           "maxItems": 20000
         }
