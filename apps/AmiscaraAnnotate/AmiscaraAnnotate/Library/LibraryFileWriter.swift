@@ -70,7 +70,12 @@ enum LibraryFileWriter {
             ? O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
             : O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC
         let fd = open(url.path, flags, 0o644)
-        if fd < 0, exclusive, errno == EEXIST { return false }
+        if fd < 0, exclusive, errno == EEXIST {
+            // Neue Ordner dieses Aufrufs trotzdem sichern: Der Gewinner fand sie vielleicht
+            // schon vor und sichert nur seine eigenen.
+            for made in created { try syncFolder(made.deletingLastPathComponent()) }
+            return false
+        }
         guard fd >= 0 else { throw failure("öffnen", url) }
         var closed = false
         defer { if !closed { close(fd) } }

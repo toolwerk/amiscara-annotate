@@ -193,7 +193,12 @@ impl LibraryFiles for FsFiles {
             .open(&full)
         {
             Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                // Folders this call created still get their entries flushed: the caller
+                // that won may have found them there already and flushes only its own.
+                sync_folders(changed.get(1..).unwrap_or_default());
+                return Ok(false);
+            }
             Err(err) => return Err(io_error(path)(err)),
         };
         file.write_all(data).map_err(io_error(path))?;
