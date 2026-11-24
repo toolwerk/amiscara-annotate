@@ -111,8 +111,8 @@ final class MarkupModel {
     /// Ob gerade geladen wird; ein Einlesen der Bibliothek währenddessen lädt danach neu.
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var reloadQueued = false
-    /// Zählt eigene Änderungen an den Markierungen; ein Laden, das davor begann, überschreibt
-    /// sie nicht, sondern lädt danach neu.
+    /// Zählt eigene Änderungen an den Markierungen, vor und nach dem Schreiben; ein Laden,
+    /// das davor oder währenddessen begann, überschreibt sie nicht, sondern lädt danach neu.
     @ObservationIgnored private var localChanges = 0
     /// Ob gerade eine Kopie übernommen wird; ein zweiter Klick übernimmt nicht noch einmal.
     @ObservationIgnored private var adopting = false
@@ -444,6 +444,7 @@ final class MarkupModel {
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.delete(item.id)
+            localChanges += 1
             markups.removeAll { $0.id == item.id }
         } catch {
             message = error.message
@@ -482,6 +483,7 @@ final class MarkupModel {
             let item = try await store.create(
                 in: ref, document: document, page: selection.page, range: selection.range, type: type,
                 color: color)
+            localChanges += 1
             let elapsed = start.duration(to: .now).components
             let milliseconds = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
             Self.logger.info("Markierung im Log nach \(milliseconds, format: .fixed(precision: 1)) ms")
@@ -507,6 +509,7 @@ final class MarkupModel {
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setStyle(id, type: type, color: color)
+            localChanges += 1
             guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
             markups[index].type = type
             markups[index].color = color
@@ -625,6 +628,7 @@ final class MarkupModel {
         localChanges += 1
         do throws(MarkupFailure) {
             try await store.setNote(note.markup, text: text, dropping: dropping)
+            localChanges += 1
             writtenVersion = max(writtenVersion, version)
             if let pending = unwritten, pending.version <= version { unwritten = nil }
             guard let index = markups.firstIndex(where: { $0.id == note.markup }) else { return }
@@ -672,6 +676,7 @@ final class MarkupModel {
             guard generation == self.generation else { return }
             ref = fresh
             if fresh.state == .copy { try await store.adoptCopy(fresh) }
+            localChanges += 1
             let shown = try await store.markups(of: fresh, in: document)
             guard generation == self.generation else { return }
             markups = shown

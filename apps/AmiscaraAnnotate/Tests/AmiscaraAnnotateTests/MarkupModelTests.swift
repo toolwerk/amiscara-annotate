@@ -666,5 +666,26 @@ final class MarkupModelTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(model.markups.contains { $0.id == id }, "die veraltete Liste gilt nicht")
     }
+
+    /// Beginnt ein Laden, während eine Löschung geschrieben wird, zeigt es den alten Stand
+    /// nicht.
+    func testLoadingDuringAWriteDoesNotUndoIt() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        libraries.store.holdMarkups()
+        // Das Laden beginnt nach dem Zählen vor dem Schreiben und liest den Stand davor.
+        let delete = Task { await model.deleteMarkup() }
+        model.reload()
+        await eventually(libraries.store.markupsWaitingCount == 1)
+        await delete.value
+        libraries.store.releaseMarkups()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(model.markups.isEmpty)
+    }
 }
 
