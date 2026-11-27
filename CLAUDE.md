@@ -15,7 +15,7 @@ Persönliche, nicht eingecheckte Ergänzungen gehören in `CLAUDE.local.md` (ste
 
 ## Stand
 
-Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/datenkonzept.md` und `docs/umsetzungsplan.md`, die Arbeitspakete stehen in `docs/implementierungsplan.md` und als Issues in den GitHub-Meilensteinen (Projekt `toolwerk/projects/4`, Issue-Workflow mit enon-tools), die Oberfläche in `docs/mockups/index.html`. Die Engine-Wahl stützt sich auf `spikes/engines/README.md`, der Dateizugriff auf Apple-Geräten auf `docs/spikes/icloud.md` (Versuchs-App in `spikes/icloud/`), die Freihand mit PencilKit auf `docs/spikes/stift.md`. Die Vault-Notiz `02 Projekte/Amiscara Annotate.md` ist Ursprung und Logbuch, inhaltlich wird im Repo weitergepflegt.
+Konzeptphase. Maßgeblich sind `docs/konzept.md`, `docs/features.md`, `docs/datenkonzept.md` und `docs/umsetzungsplan.md`, die Arbeitspakete stehen in `docs/implementierungsplan.md` und als Issues in den GitHub-Meilensteinen (Projekt `toolwerk/projects/4`, Issue-Workflow mit flowcus), die Oberfläche in `docs/mockups/index.html`. Die Engine-Wahl stützt sich auf `spikes/engines/README.md`, der Dateizugriff auf Apple-Geräten auf `docs/spikes/icloud.md` (Versuchs-App in `spikes/icloud/`), die Freihand mit PencilKit auf `docs/spikes/stift.md`. Die Vault-Notiz `02 Projekte/Amiscara Annotate.md` ist Ursprung und Logbuch, inhaltlich wird im Repo weitergepflegt.
 
 ## Öffentlichkeit
 
