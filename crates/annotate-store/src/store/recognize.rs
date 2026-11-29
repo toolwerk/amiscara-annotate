@@ -140,7 +140,12 @@ impl LibraryStore {
                 // embedded document gone: else the copy would take its path and join it. Not
                 // if only the embedded document knows the hash: then its file replaced the
                 // other one at this path.
-                let at_here = state.documents_at(&here)?;
+                // Not for a single file: its name decides nothing (#164).
+                let at_here = if by_path {
+                    state.documents_at(&here)?
+                } else {
+                    Vec::new()
+                };
                 let here_knows = at_here.iter().any(|row| row.knows(&facts.sha256));
                 if !at_here.is_empty() && (here_knows || !known) {
                     let known = at_here.iter().any(|row| row.knows(&facts.sha256));

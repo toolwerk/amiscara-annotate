@@ -518,6 +518,17 @@ fn a_single_file_is_recognized_by_its_content_not_its_name() {
             .expect("third week"),
         Recognition::Ambiguous { .. }
     ));
+    // A changed file with an embedded id under the name of another document is still its
+    // own document.
+    let mut embedded = facts("Brief.pdf", &"9".repeat(64));
+    embedded.embedded = Some(id(EMBEDDED));
+    let own = store.register(&embedded).expect("embedded");
+    let mut changed = facts("Blatt.pdf", &"a".repeat(64));
+    changed.embedded = Some(id(EMBEDDED));
+    assert!(matches!(
+        store.recognize_single(&changed).expect("embedded"),
+        Recognition::Moved { doc, new_version: true, .. } if doc == own
+    ));
     // A library file there is a new version by its path alone.
     assert_eq!(
         store
