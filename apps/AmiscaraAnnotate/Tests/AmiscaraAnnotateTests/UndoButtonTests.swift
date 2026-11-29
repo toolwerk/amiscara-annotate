@@ -57,6 +57,8 @@ final class UndoButtonTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        // Feste Darstellung, damit das Bild der Knöpfe nicht von der Einstellung des Rechners abhängt.
+        window.appearance = NSAppearance(named: .aqua)
         window.delegate = history
         window.contentView = NSHostingView(rootView: HStack { UndoButton(redo: false); UndoButton(redo: true) })
         window.orderFrontRegardless()
@@ -68,7 +70,7 @@ final class UndoButtonTests: XCTestCase {
     }
 
     /// Ob Widerrufen (links) und Wiederholen (rechts) an sind, nach dem gezeichneten Bild:
-    /// Ein Knopf, der aus ist, zeichnet sein Symbol blass (Deckkraft um 0,3 statt um 0,9).
+    /// Ein Knopf, der aus ist, zeichnet blass; gemessen wird die höchste Deckkraft je Hälfte.
     private func states(in window: NSWindow) -> (undo: Bool, redo: Bool) {
         settle(window)
         guard let view = window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
