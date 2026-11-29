@@ -896,6 +896,11 @@ final class MarkupModel {
             markups.removeAll { $0.id == id }
             bookmarks.removeAll { $0.id == id }
             // Eine gelöschte Verwaiste verschwindet aus Liste und Hinweis; Rückgängig lädt neu.
+            if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
+                notice.total > 0
+            {
+                reanchorNotice?.total = notice.total - 1
+            }
             orphans.removeAll { $0.id == id }
             reanchorNotice?.orphans.removeAll { $0.id == id }
             if placing?.id == id { placing = nil }

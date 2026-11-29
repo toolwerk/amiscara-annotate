@@ -70,7 +70,7 @@ pub struct Orphan {
     /// The marked text; `None` for a markup without text.
     pub quote: Option<String>,
     /// Page index from 0 where it lay before: of the anchor of the version the document
-    /// pointed to, else of its page selector.
+    /// pointed to, else of its page selector, else of any of its anchors.
     pub page: u32,
     /// Whether it has a note.
     pub note: bool,
@@ -349,10 +349,14 @@ impl LibraryMarkups {
             }
             // The anchor of the version the document pointed to first.
             previous.sort_by_key(|anchor| Some(&anchor.sha256) != current.as_ref());
+            // The page it lay on: in the version the document pointed to, else as its page
+            // selector names it (where it was created or last placed), else of any anchor.
             let start = previous
                 .first()
+                .filter(|anchor| Some(&anchor.sha256) == current.as_ref())
                 .map(|anchor| anchor.page)
                 .or_else(|| annotation_page(&annotation))
+                .or_else(|| previous.first().map(|anchor| anchor.page))
                 .unwrap_or(0);
             let orphan = |suggestion| Placed::Orphan {
                 orphan: orphan_of(&annotation, start, OrphanReason::NotFound, suggestion),

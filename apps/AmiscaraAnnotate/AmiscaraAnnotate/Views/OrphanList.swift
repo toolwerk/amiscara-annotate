@@ -160,6 +160,12 @@ private struct OrphanRow: View {
 
     private var details: String {
         var parts = [String(localized: "Vorher S. \(orphan.page + 1)")]
+        let key = orphan.color.uppercased()
+        if let meaning = model.colors.first(where: { $0.id == key })?.meaning?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !meaning.isEmpty
+        {
+            parts.append(meaning)
+        }
         if orphan.note { parts.append(String(localized: "mit Notiz")) }
         switch orphan.reason {
         case .pageMissing: parts.append(String(localized: "Seite fehlt"))
