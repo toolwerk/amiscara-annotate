@@ -33,6 +33,8 @@ final class SidebarLayoutTests: XCTestCase {
             return XCTFail("Inhaltsverzeichnis nicht leer geladen: \(model.outline)")
         }
         let document = try XCTUnwrap(model.document)
+        // „Annotationen“ und „Lesezeichen“ zeigen damit den Hinweis außerhalb einer Bibliothek.
+        XCTAssertEqual(model.markups.availability, .outsideLibrary)
 
         for section in [Sidebar.Section.contents, .annotations, .bookmarks] {
             let top = try topmostDrawnRow(
@@ -69,7 +71,7 @@ final class SidebarLayoutTests: XCTestCase {
         // Oben links liegt nur Hintergrund (Abstand der Reiter 12 und 8 Punkte).
         let background = try XCTUnwrap(rep.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB))
         for row in 0..<rep.pixelsHigh {
-            for column in stride(from: 0, to: rep.pixelsWide, by: 1) {
+            for column in 0..<rep.pixelsWide {
                 guard let color = rep.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB) else { continue }
                 let difference =
                     abs(color.redComponent - background.redComponent)
