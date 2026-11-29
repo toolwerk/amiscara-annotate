@@ -16,17 +16,21 @@ final class CanvasKeyTests: XCTestCase {
         let model: MarkupModel
         let document: FakeRenderer
         let queue: TileRenderQueue
+        var isActive = true
+        var onActivate: () -> Void = {}
         @Environment(\.undoManager) private var undoManager
 
         var body: some View {
             DocumentCanvas(
-                document: document, settings: ViewSettings(zoom: .free(1)), style: .normal, navigation: nil,
+                document: document, settings: ViewSettings(zoom: .free(1)), style: .normal, isActive: isActive,
+                navigation: nil,
                 onViewChange: { _, _ in }, onUserZoom: { _ in }, onHistoryChange: { _, _ in },
                 onTap: { tap in
                     model.tapped(
                         page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
                         zoom: tap.zoom)
                 },
+                onActivate: onActivate,
                 queue: queue,
                 markups: model.displayed,
                 selection: model.selection,
@@ -112,13 +116,18 @@ final class CanvasKeyTests: XCTestCase {
         return model
     }
 
-    private func withWindow(_ model: MarkupModel, _ body: (NSWindow, CanvasDocumentView) async -> Void) async {
+    private func withWindow(
+        _ model: MarkupModel, isActive: Bool = true, onActivate: @escaping () -> Void = {},
+        _ body: (NSWindow, CanvasDocumentView) async -> Void
+    ) async {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
-            rootView: Pane(model: model, document: FakeRenderer(pages: 2), queue: TileRenderQueue()))
+            rootView: Pane(
+                model: model, document: FakeRenderer(pages: 2), queue: TileRenderQueue(), isActive: isActive,
+                onActivate: onActivate))
         window.orderFrontRegardless()
         settle(window)
         guard let content = window.contentView, let canvas = find(CanvasDocumentView.self, in: content) else {
@@ -241,6 +250,19 @@ final class CanvasKeyTests: XCTestCase {
             press(53, "\u{1b}", in: window)
             XCTAssertNil(model.selection)
             XCTAssertNil(model.menu)
+        }
+    }
+
+    /// Geteilt hat die inaktive Hälfte keinen Fokus; ein einfacher Klick in ihre Seite macht
+    /// sie zur aktiven, bevor sie Tasten bekommt.
+    func testClickInTheInactiveHalfActivatesIt() async {
+        let model = await open(FakeLibraries())
+        var activated = 0
+        await withWindow(model, isActive: false, onActivate: { activated += 1 }) { window, canvas in
+            XCTAssertFalse(window.firstResponder is CanvasScrollView, "die inaktive Hälfte nimmt keinen Fokus")
+            await mouse([CGPoint(x: 400, y: 600), CGPoint(x: 400, y: 600)], in: canvas, window: window)
+            assertCanvasHasFocus(window)
+            XCTAssertGreaterThan(activated, 0, "der Klick macht die Hälfte zur aktiven")
         }
     }
 }

@@ -675,7 +675,13 @@ final class CanvasScrollView: NSScrollView {
 
     /// `NSScrollView` lehnt den Fokus selbst ab (gibt ihn nur an eine Dokumentansicht weiter,
     /// die ihn annimmt); dann bekäme ihn das Fenster und keine Taste käme hier an (#208).
-    override func becomeFirstResponder() -> Bool { true }
+    /// Bekommt die inaktive Hälfte den Fokus (ein Klick in die Seite, der nicht bis
+    /// `mouseDown` hier läuft, oder die Tabulatortaste), wird sie die aktive, damit die
+    /// Tasten zur aktiven Hälfte gehören.
+    override func becomeFirstResponder() -> Bool {
+        if !isActive { onActivate() }
+        return true
+    }
 
     override func keyDown(with event: NSEvent) {
         // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
