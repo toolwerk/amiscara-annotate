@@ -49,7 +49,7 @@ final class UndoButtonTests: XCTestCase {
         }
     }
 
-    private func withButtons(_ body: (CountingUndoManager) -> Void) {
+    private func withButtons(_ body: (CountingUndoManager, NSWindow) -> Void) {
         let manager = CountingUndoManager()
         manager.groupsByEvent = false
         let history = History(manager)
@@ -61,10 +61,29 @@ final class UndoButtonTests: XCTestCase {
         window.contentView = NSHostingView(rootView: HStack { UndoButton(redo: false); UndoButton(redo: true) })
         window.orderFrontRegardless()
         settle(window)
-        body(manager)
+        body(manager, window)
         window.orderOut(nil)
         window.delegate = nil
         withExtendedLifetime(history) {}
+    }
+
+    /// Ob Widerrufen (links) und Wiederholen (rechts) an sind, nach dem gezeichneten Bild:
+    /// Ein Knopf, der aus ist, zeichnet sein Symbol blass (Deckkraft um 0,3 statt um 0,9).
+    private func states(in window: NSWindow) -> (undo: Bool, redo: Bool) {
+        settle(window)
+        guard let view = window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            XCTFail("kein Bild der Knöpfe")
+            return (false, false)
+        }
+        view.cacheDisplay(in: view.bounds, to: image)
+        var opacity = [CGFloat(0), CGFloat(0)]
+        for x in 0..<image.pixelsWide {
+            for y in 0..<image.pixelsHigh {
+                let half = x < image.pixelsWide / 2 ? 0 : 1
+                opacity[half] = max(opacity[half], image.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+            }
+        }
+        return (opacity[0] > 0.6, opacity[1] > 0.6)
     }
 
     /// Lässt SwiftUI zeichnen und die Meldungen ausliefern.
@@ -79,36 +98,42 @@ final class UndoButtonTests: XCTestCase {
     /// Der Fehler aus #200: `canRedo` sendet `NSUndoManagerCheckpoint`. Hörte ein Knopf darauf,
     /// fragte er ohne Ende neu und die App hing beim Start mit voller Last.
     func testButtonsDoNotAskAgainBecauseOfTheirOwnQuestion() {
-        withButtons { manager in
+        withButtons { manager, _ in
             XCTAssertGreaterThan(manager.questions, 0, "die Knöpfe fragen den Verlauf des Fensters")
             XCTAssertLessThan(manager.questions, 20, "die Knöpfe fragen ohne Ende neu")
         }
     }
 
-    /// Eine neue Änderung, Widerrufen und Wiederholen lassen beide Knöpfe neu fragen, und danach
-    /// ist wieder Ruhe.
+    /// Eine neue Änderung, Widerrufen, Wiederholen und ein ausgetragener Schritt lassen beide
+    /// Knöpfe neu fragen und passend an- oder ausgehen, und danach ist wieder Ruhe.
     func testButtonsAskAgainAfterEachChangeOfTheHistory() {
-        withButtons { manager in
+        withButtons { manager, window in
             let target = Target()
+            XCTAssertTrue(states(in: window) == (false, false), "zu Beginn")
             var asked = manager.questions
             manager.beginUndoGrouping()
             register(target, in: manager)
             manager.endUndoGrouping()
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             XCTAssertGreaterThanOrEqual(manager.questions, asked + 2, "nach einer neuen Änderung")
+            XCTAssertTrue(states(in: window) == (true, false), "nach einer neuen Änderung")
             asked = manager.questions
             manager.undo()
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             XCTAssertGreaterThanOrEqual(manager.questions, asked + 2, "nach dem Widerrufen")
-            XCTAssertTrue(manager.canRedo)
+            XCTAssertTrue(states(in: window) == (false, true), "nach dem Widerrufen")
             asked = manager.questions
             manager.redo()
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             XCTAssertGreaterThanOrEqual(manager.questions, asked + 2, "nach dem Wiederholen")
+            XCTAssertTrue(states(in: window) == (true, false), "nach dem Wiederholen")
             asked = manager.questions
+            // Wie `MarkupUndo` bei einem veralteten Schritt: austragen, dann melden.
+            manager.removeAllActions(withTarget: target)
             NotificationCenter.default.post(name: MarkupUndo.historyChanged, object: manager)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-            XCTAssertGreaterThanOrEqual(manager.questions, asked + 2, "nach einem ausgetragenen Gegenschritt")
+            XCTAssertGreaterThanOrEqual(manager.questions, asked + 2, "nach einem ausgetragenen Schritt")
+            XCTAssertTrue(states(in: window) == (false, false), "nach einem ausgetragenen Schritt")
             XCTAssertLessThan(manager.questions, 60, "die Knöpfe fragen ohne Ende neu")
         }
     }
