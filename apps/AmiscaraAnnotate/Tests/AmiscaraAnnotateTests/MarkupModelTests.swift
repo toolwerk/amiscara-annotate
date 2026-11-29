@@ -644,7 +644,11 @@ final class FakeLibraries: MarkupLibraries {
     private(set) var singleOpened: [Bool] = []
     var failure: MarkupFailure?
 
+    /// Wenn gesetzt, liegt jede Datei dort.
+    var placeOverride: MarkupPlace?
+
     func markupPlace(of url: URL) -> MarkupPlace {
+        if let placeOverride { return placeOverride }
         let path = url.standardizedFileURL.path
         guard path.hasPrefix("/Bibliothek/") else { return .single(url) }
         return unreachable ? .unreachable : .library(id: "lib", path: String(path.dropFirst("/Bibliothek/".count)))
@@ -961,6 +965,40 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertFalse(model.isSingleFile)
     }
 
+    /// Kommt eine offene Einzeldatei in eine Bibliothek, gilt nichts mehr aus der Ablage für
+    /// Einzeldateien: Markierungen, Verwaiste und Hinweis sind weg, gelesen wird die Bibliothek.
+    func testASingleFileThatJoinsALibraryForgetsItsStore() async {
+        let libraries = FakeLibraries()
+        libraries.singleExists = true
+        libraries.single.state = .document
+        libraries.single.add(
+            MarkupItem(
+                id: "s", type: .highlight, color: "#FFD60A", opacity: 0.4, page: 0, corners: [], chars: 0..<4,
+                quote: "Wort", note: nil, otherNotes: [], time: nil, author: nil, own: true))
+        libraries.single.reanchorResult = ReanchorSummary(
+            total: 2, found: 1, anchored: 0,
+            orphans: [
+                OrphanItem(
+                    id: "o", type: .highlight, color: "#FFD60A", quote: "weg", page: 0, note: false, reason: .notFound,
+                    suggestion: nil)
+            ], newVersion: false, pagesNow: 3)
+        let model = model(libraries)
+        let downloads = URL(fileURLWithPath: "/Downloads/a.pdf")
+        model.setDocument(FakeRenderer(pages: 3), url: downloads)
+        await eventually(model.markups.count == 1 && model.reanchorNotice != nil)
+        XCTAssertEqual(model.orphans.map(\.id), ["o"])
+
+        // Der Ordner kommt als Bibliothek dazu (die Attrappe ordnet die Datei jetzt ihr zu).
+        libraries.placeOverride = .library(id: "lib", path: "a.pdf")
+        model.reload()
+        XCTAssertTrue(model.markups.isEmpty)
+        XCTAssertTrue(model.orphans.isEmpty)
+        XCTAssertNil(model.reanchorNotice)
+        XCTAssertFalse(model.isSingleFile)
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.opened, [false])
+    }
+
     /// Eine mehrdeutige Datei zeigt die Kandidaten; das gewählte fehlende Dokument macht sie
     /// markierbar, ein vorhandenes zur Kopie, die nach dem Übernehmen markiert (#164).
     func testAmbiguousFileOffersItsCandidates() async {
@@ -979,6 +1017,13 @@ final class MarkupModelTests: XCTestCase {
         await model.showCandidates()
         XCTAssertTrue(model.showsCandidates)
         XCTAssertEqual(model.candidates, candidates)
+        // Ohne Kandidaten (alle im Papierkorb) bleibt „Neues Dokument“.
+        libraries.store.candidatesResult = []
+        model.showsCandidates = false
+        await model.showCandidates()
+        XCTAssertTrue(model.showsCandidates)
+        XCTAssertEqual(model.candidates, [])
+        libraries.store.candidatesResult = candidates
 
         let reanchors = libraries.store.reanchorCount
         await model.chooseCandidate("a")

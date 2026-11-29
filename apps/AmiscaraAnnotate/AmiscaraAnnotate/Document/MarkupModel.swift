@@ -369,10 +369,37 @@ final class MarkupModel {
     /// Ein anderes Dokument (oder keins) in der Hälfte: eine offene Notiz wird geschrieben,
     /// alles andere verworfen, dann die neue Datei erkannt.
     func setDocument(_ document: (any OpenedDocument)?, url: URL?) {
+        forget()
+        self.document = document
+        self.url = url
+        guard document != nil, let url else {
+            place = nil
+            availability = .none
+            return
+        }
+        guard let libraries else {
+            place = nil
+            availability = .outsideLibrary
+            return
+        }
+        let place = libraries.markupPlace(of: url)
+        self.place = place
+        guard place != .unreachable else {
+            availability = .unreachable
+            return
+        }
+        availability = .loading
+        let generation = generation
+        Task { await self.load(generation) }
+    }
+
+    /// Vergisst alles zur offenen Datei außer Datei und Ort: eine offene Notiz wird
+    /// geschrieben, laufende Antworten zählen nicht mehr. Für ein anderes Dokument und für
+    /// einen anderen Ort derselben Datei (#164).
+    private func forget() {
         saveNoteNow(closing: true)
         closeTextBox()
         generation += 1
-        self.document = document
         store = nil
         ref = nil
         markups = []
@@ -396,26 +423,6 @@ final class MarkupModel {
         candidates = []
         showsCandidates = false
         colors = MarkupColor.defaults
-        self.url = url
-        guard document != nil, let url else {
-            place = nil
-            availability = .none
-            return
-        }
-        guard let libraries else {
-            place = nil
-            availability = .outsideLibrary
-            return
-        }
-        let place = libraries.markupPlace(of: url)
-        self.place = place
-        guard place != .unreachable else {
-            availability = .unreachable
-            return
-        }
-        availability = .loading
-        let generation = generation
-        Task { await self.load(generation) }
     }
 
     /// Nach jedem Einlesen der Bibliothek: Änderungen anderer Geräte zeigen, eine noch nicht
@@ -427,15 +434,8 @@ final class MarkupModel {
         if let current = place, current == .unreachable || Self.isSingle(current), let url, let libraries {
             let found = libraries.markupPlace(of: url)
             if found != current {
-                generation += 1
+                forget()
                 place = found
-                store = nil
-                ref = nil
-                markups = []
-                bookmarks = []
-                imported = false
-                candidates = []
-                showsCandidates = false
                 guard found != .unreachable else {
                     availability = .unreachable
                     return
@@ -2142,7 +2142,8 @@ final class MarkupModel {
             let found = try await store.candidates(of: ref)
             guard generation == self.generation else { return }
             candidates = found
-            showsCandidates = !found.isEmpty
+            // Auch ohne Kandidaten (etwa alle inzwischen im Papierkorb): „Neues Dokument“ geht.
+            showsCandidates = true
         } catch {
             guard generation == self.generation else { return }
             message = error.message
