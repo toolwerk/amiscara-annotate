@@ -523,7 +523,9 @@ final class CanvasScrollView: NSScrollView {
         refresh()
     }
 
-    /// Klicks in die Seite und daneben kommen über die Responder-Kette hier an.
+    /// Klicks neben die Seite und solche, die die Seite weiterreicht, kommen über die
+    /// Responder-Kette hier an; ein einfacher Klick in die Seite und die Freihand nicht, sie
+    /// aktivieren die Hälfte über `becomeFirstResponder`.
     override func mouseDown(with event: NSEvent) {
         onActivate()
         super.mouseDown(with: event)
@@ -672,6 +674,16 @@ final class CanvasScrollView: NSScrollView {
     // MARK: Blättern
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// `NSScrollView` lehnt den Fokus selbst ab (gibt ihn nur an eine Dokumentansicht weiter,
+    /// die ihn annimmt); dann bekäme ihn das Fenster und keine Taste käme hier an (#208).
+    /// Bekommt die inaktive Hälfte den Fokus (ein Klick in die Seite, der nicht bis
+    /// `mouseDown` hier läuft, oder die Tabulatortaste), wird sie die aktive, damit die
+    /// Tasten zur aktiven Hälfte gehören.
+    override func becomeFirstResponder() -> Bool {
+        if !isActive { onActivate() }
+        return true
+    }
 
     override func keyDown(with event: NSEvent) {
         // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
@@ -935,6 +947,8 @@ final class CanvasDocumentView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        // Das Menü einer Markierung wählt sie aus; ihre Tasten gehören dann dieser Hälfte.
+        if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
         if !onSecondaryClick(convert(event.locationInWindow, from: nil)) { super.rightMouseDown(with: event) }
     }
 
