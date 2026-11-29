@@ -2465,3 +2465,72 @@ fn refresh_counts_changes_and_logs_that_wait() -> TestResult {
     );
     Ok(())
 }
+
+/// Sets the format version in `library.json` of `fixture`, keeping its id.
+fn set_library_format(fixture: &Fixture, v: u64) -> TestResult {
+    let path = fixture.root.join(LIBRARY_FILE);
+    let text = fs::read_to_string(&path)?;
+    let value: Value = serde_json::from_str(text.lines().next().unwrap_or_default())?;
+    let id = value["id"].as_str().ok_or("no id")?;
+    fs::write(&path, format!("{{\"v\":{v},\"id\":\"{id}\"}}\n"))?;
+    Ok(())
+}
+
+#[test]
+fn a_library_in_a_newer_format_shows_its_markups_and_writes_nothing() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("Notizen.pdf"), annots_pdf()?)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let notes = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let notes_document = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&notes, &notes_document)?),
+        (10, 0, 5, 10)
+    );
+    assert_eq!(markups.sync_status()?.newer_format, None);
+    drop(markups);
+    set_library_format(&fixture, 2)?;
+    // A PDF with an annotation that the library does not know yet.
+    let square = "<< /Type /Annot /Subtype /Square /NM (neu-1) /Rect [20 20 80 60] >>";
+    fs::write(
+        fixture.root.join("Neu.pdf"),
+        pdf_with_annots(&[square], None),
+    )?;
+    let sizes = fixture.sizes();
+
+    let markups = library(fixture.open(&device, "a-cache", false)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(markups.markups(&handle, &document)?, vec![created.markup]);
+    let again = markups.create(&handle, &document, WORD, StyleKind::Underline, "#FF453A");
+    assert!(
+        again.as_ref().is_err_and(MarkupError::is_read_only),
+        "{again:?}"
+    );
+    let colors = markups.set_colors(&defaults());
+    assert!(
+        colors.as_ref().is_err_and(MarkupError::is_read_only),
+        "{colors:?}"
+    );
+    // What was taken over before stays hidden in the PDF; nothing new is taken over.
+    let notes = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let reopened = fixture.document("Notizen.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&notes, &reopened)?),
+        (0, 10, 5, 10)
+    );
+    let fresh = markups.identify(&fixture.session, "Neu.pdf")?;
+    let fresh_document = fixture.document("Neu.pdf")?;
+    assert_eq!(
+        counts(&markups.import_pdf(&fresh, &fresh_document)?),
+        (0, 0, 1, 0)
+    );
+    assert_eq!(fresh.status(), DocumentStatus::Unknown);
+    assert_eq!(markups.sync_status()?.newer_format, Some(2));
+    markups.refresh()?;
+    assert_eq!(fixture.sizes(), sizes);
+    Ok(())
+}
