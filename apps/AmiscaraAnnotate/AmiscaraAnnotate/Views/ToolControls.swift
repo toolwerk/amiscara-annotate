@@ -1,6 +1,6 @@
 // Bausteine für Werkzeugleiste (Mac) und Palette (iPad): Werkzeuge, Farben, Breiten,
-// Favoriten, Widerrufen und Wiederholen (docs/app.md, Abschnitt „Werkzeugleiste, Palette
-// und Rückgängig“).
+// Favoriten; Widerrufen und Wiederholen in `UndoButton.swift` (docs/app.md, Abschnitt
+// „Werkzeugleiste, Palette und Rückgängig“).
 import SwiftUI
 
 /// Name und Symbol der Werkzeuge ohne eigene Art.
@@ -157,39 +157,5 @@ struct PresetMenuItems: View {
                 }
             }
         }
-    }
-}
-
-/// Widerrufen oder Wiederholen im Verlauf des Fensters, aus, wenn es nichts gibt.
-struct UndoButton: View {
-    let redo: Bool
-    var showsTitle = false
-    @Environment(\.undoManager) private var undoManager
-    @State private var possible = false
-
-    var body: some View {
-        let title = redo ? String(localized: "Wiederholen") : String(localized: "Widerrufen")
-        Button {
-            if redo { undoManager?.redo() } else { undoManager?.undo() }
-            update()
-        } label: {
-            if showsTitle {
-                Label(title, systemImage: redo ? "arrow.uturn.forward" : "arrow.uturn.backward")
-            } else {
-                Label(title, systemImage: redo ? "arrow.uturn.forward" : "arrow.uturn.backward").labelStyle(.iconOnly)
-            }
-        }
-        .help(redo ? String(localized: "Wiederholen (⇧⌘Z)") : String(localized: "Widerrufen (⌘Z)"))
-        .disabled(!possible)
-        .onAppear(perform: update)
-        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerCheckpoint)) { _ in update() }
-        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup)) { _ in update() }
-        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)) { _ in update() }
-        .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange)) { _ in update() }
-        .onReceive(NotificationCenter.default.publisher(for: MarkupUndo.historyChanged)) { _ in update() }
-    }
-
-    private func update() {
-        possible = (redo ? undoManager?.canRedo : undoManager?.canUndo) ?? false
     }
 }
