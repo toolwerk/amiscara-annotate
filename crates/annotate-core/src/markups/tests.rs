@@ -2493,13 +2493,36 @@ fn a_library_in_a_newer_format_shows_its_markups_and_writes_nothing() -> TestRes
     );
     assert_eq!(markups.sync_status()?.newer_format, None);
     drop(markups);
-    set_library_format(&fixture, 2)?;
-    // A PDF with an annotation that the library does not know yet.
+    // A PDF with an annotation that the library does not know yet, and a document whose
+    // annotation of the PDF was never taken over.
     let square = "<< /Type /Annot /Subtype /Square /NM (neu-1) /Rect [20 20 80 60] >>";
     fs::write(
         fixture.root.join("Neu.pdf"),
         pdf_with_annots(&[square], None),
     )?;
+    let circle = "<< /Type /Annot /Subtype /Circle /NM (alt-1) /Rect [20 20 80 60] >>";
+    fs::write(
+        fixture.root.join("Bekannt.pdf"),
+        pdf_with_annots(&[circle], None),
+    )?;
+    let known = library(fixture.open(&device, "a-cache", false)?)?;
+    let known_handle = known.identify(&fixture.session, "Bekannt.pdf")?;
+    let known_document = fixture.document("Bekannt.pdf")?;
+    let hallo = Selection {
+        page: 0,
+        start: 6,
+        end: 10,
+    };
+    known.create(
+        &known_handle,
+        &known_document,
+        hallo,
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    let known_doc = doc_of(&known_handle)?;
+    drop(known);
+    set_library_format(&fixture, 2)?;
     let sizes = fixture.sizes();
 
     let markups = library(fixture.open(&device, "a-cache", false)?)?;
@@ -2529,6 +2552,12 @@ fn a_library_in_a_newer_format_shows_its_markups_and_writes_nothing() -> TestRes
         (0, 0, 1, 0)
     );
     assert_eq!(fresh.status(), DocumentStatus::Unknown);
+    let known_handle = markups.identify(&fixture.session, "Bekannt.pdf")?;
+    assert_eq!(known_handle.status(), DocumentStatus::Document(known_doc));
+    assert_eq!(
+        counts(&markups.import_pdf(&known_handle, &known_document)?),
+        (0, 0, 1, 0)
+    );
     assert_eq!(markups.sync_status()?.newer_format, Some(2));
     markups.refresh()?;
     assert_eq!(fixture.sizes(), sizes);
