@@ -47,6 +47,7 @@ Eine abgebrochene Anfrage liefert nie ein Ergebnis, nur `JobError::Cancelled`. A
 Seiten werden in quadratischen Kacheln von 512 Pixeln gerendert (`TILE_SIZE`). Eine Kachel adressiert `TileCoord { doc, page, scale, col, row }`, die Skala in Pixeln je Punkt.
 
 - Seite in Pixeln: `round(Punkte * Skala)` wie in der Engine, Spalten und Zeilen: `ceil(Pixel / 512)`, Kacheln in der letzten Spalte und Zeile sind kleiner. `TileGrid::new(seitengröße, skala)` berechnet das Raster.
+- Die Seitengröße fragt der Worker je Dokument und Seite nur einmal bei der Engine ab und merkt sie im Worker-Thread, auch für `page_size`; ein Fehler wird nicht gemerkt, `close` vergisst die Größen des Dokuments.
 - Die Skala wird auf Tausendstel gerundet, mit dieser Skala gerendert und im Cache-Schlüssel geführt (`TileKey`).
 - Eine Skala, die nicht endlich oder nicht positiv ist oder auf 0 rundet, und Spalte oder Zeile außerhalb des Rasters enden mit `JobError::InvalidRequest`. Was die Engine selbst ablehnt, etwa eine Seite außerhalb des Dokuments oder eine Skala über 64 bei PDFium, endet mit `JobError::Engine`.
 
