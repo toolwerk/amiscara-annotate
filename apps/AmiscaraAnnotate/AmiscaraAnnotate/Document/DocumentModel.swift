@@ -119,9 +119,12 @@ final class DocumentModel {
     /// Zuletzt gemeldete Stelle des offenen Dokuments.
     @ObservationIgnored private var position: (page: Int, offset: CGFloat) = (0, 0)
     @ObservationIgnored private var lastSaved: (path: String, place: ReadingPlace)?
-    /// Stelle beim Öffnen, bis der Nutzer sie verlässt: so lange geht sie nicht an die
-    /// Lesestelle über alle Geräte (#40), sonst schriebe schon das Öffnen eine Stelle.
-    @ObservationIgnored private var openedAt: (page: Int, offset: CGFloat)?
+    /// Stelle und Ansicht beim Öffnen, bis der Nutzer sie verlässt: so lange geht sie nur
+    /// unter Bedingungen an die Lesestelle über alle Geräte (#40, `MarkupModel.saveReading`),
+    /// sonst schriebe schon das Öffnen eine Stelle. Die erste Meldung der Kachelansicht
+    /// ersetzt sie, weil die Scroll-Ansicht die gemerkte Stelle am Ende begrenzen kann.
+    @ObservationIgnored private var openedAt: (page: Int, offset: CGFloat, mode: ViewMode)?
+    @ObservationIgnored private var awaitingFirstReport = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Beginn des Öffnens, bis das Dokument da ist.
     @ObservationIgnored private var openBegan: ContinuousClock.Instant?
@@ -480,7 +483,8 @@ final class DocumentModel {
                 self.settings.zoom = ViewSettings.defaultZoom(for: self.settings.mode)
             }
         }
-        openedAt = position
+        openedAt = (position.page, position.offset, self.settings.mode)
+        awaitingFirstReport = true
         onShow()
     }
 
@@ -621,6 +625,10 @@ final class DocumentModel {
             Self.readingLogger.info("Lesestelle nach \(milliseconds) ms")
         }
         position = (page, offset)
+        if awaitingFirstReport {
+            awaitingFirstReport = false
+            if openedAt != nil { openedAt = (page, offset, settings.mode) }
+        }
         scheduleSave()
     }
 
@@ -650,8 +658,11 @@ final class DocumentModel {
     private func save(wait: Bool = false, final: Bool = false) {
         guard document != nil, let path = filePath else { return }
         let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
-        if let openedAt, openedAt.page == position.page, abs(openedAt.offset - position.offset) < 0.01 {
-            // Seit dem Öffnen nicht bewegt.
+        if let openedAt, openedAt.page == position.page, abs(openedAt.offset - position.offset) < 0.01,
+            openedAt.mode == settings.mode
+        {
+            // Seit dem Öffnen nicht bewegt: nur beim Verlassen, und nur unter Bedingungen.
+            if final { markups.saveReading(place, final: true, wait: wait, moved: false) }
         } else {
             openedAt = nil
             markups.saveReading(place, final: final, wait: wait)
@@ -672,7 +683,7 @@ final class DocumentModel {
     func continueReading(at place: SyncedReadingPlace) {
         guard let document, !document.pageSizes.isEmpty else { return }
         let page = min(max(place.page, 0), document.pageSizes.count - 1)
-        let vertical = settings.mode.axis == .vertical && (place.mode?.axis ?? .vertical) == .vertical
+        let vertical = settings.mode.axis == .vertical && place.mode?.axis == .vertical
         let top = vertical && place.offset > 0 ? place.offset * document.pageSizes[page].height : nil
         jump(page: page, top: top)
     }

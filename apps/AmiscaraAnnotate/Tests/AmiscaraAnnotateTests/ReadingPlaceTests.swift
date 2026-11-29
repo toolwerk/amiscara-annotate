@@ -337,6 +337,42 @@ final class DocumentModelReadingTests: XCTestCase {
         await eventually(libraries.store.readingCalls == ["reading 2 final"])
     }
 
+    /// Eine Stelle, die vor dem Abgleich nur in `reading.json` stand, kommt beim Verlassen
+    /// einmal ins Log, auch ohne Bewegung; aber nicht, wenn schon ein Gerät eine Lesestelle hat.
+    func testAnUnmovedStoredPlaceIsPublishedOnlyWithoutAnyPosition() async {
+        let path = file.standardizedFileURL.path
+        for foreign in [false, true] {
+            let libraries = AnyFolderLibraries()
+            libraries.store.state = .document
+            libraries.store.reading = foreign ? news(page: 30) : nil
+            let store = MemoryReadingStore()
+            store.save(ReadingPlace(page: 7, offset: 0, settings: ViewSettings()), for: path, wait: true)
+            let model = model(store, libraries: libraries)
+            await model.open(file)
+            await eventually(model.markups.availability == .ready)
+            if foreign { await eventually(model.markups.readingNews != nil) }
+            guard let document = model.document else { return XCTFail("kein Dokument") }
+            model.positionChanged(page: 7, offset: 0, from: document)
+            model.flush()
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(libraries.store.readingCalls, foreign ? [] : ["reading 7 final"], "fremd: \(foreign)")
+        }
+    }
+
+    /// Eine Ansicht einer neueren Version: der Sprung geht nur auf die Seite.
+    func testUnknownViewJumpsToThePageOnly() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        var unknown = news(page: 5, offset: 0.6)
+        unknown.mode = nil
+        libraries.store.reading = unknown
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.readingOffer != nil)
+        model.markups.continueReading()
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 5, top: nil)))
+    }
+
     /// Ausgeblendet zählt Gerät und Zeit, nicht der Name: kommt der Name des Geräts später
     /// an, bleibt dieselbe Stelle ausgeblendet.
     func testDismissedOfferStaysHiddenWhenTheDeviceGetsItsName() async {

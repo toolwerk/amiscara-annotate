@@ -198,6 +198,7 @@ final class MarkupModel {
     /// zuletzt sofort geschriebene (`setReadingNow`), entfällt.
     @ObservationIgnored private var readingVersion = 0
     @ObservationIgnored private var readingNowVersion = 0
+    @ObservationIgnored private var readingNowGeneration = -1
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
     var menu: Menu?
@@ -544,8 +545,16 @@ final class MarkupModel {
     /// verlangt (#40); `final` beim Verlassen des Dokuments, mit `wait` im Thread des
     /// Aufrufers (Hintergrund, Beenden). Ohne Bibliothek, für eine Kopie und eine mehrdeutige
     /// Datei nichts. Fehler stehen nur im Log `reading`, nie als Meldung.
-    func saveReading(_ place: ReadingPlace, final: Bool, wait: Bool = false) {
+    ///
+    /// Ohne `moved` (seit dem Öffnen nicht bewegt, nur beim Verlassen) gilt die Stelle nur,
+    /// wenn sie aus `reading.json` kam, die Datei schon erkannt ist und noch kein Gerät eine
+    /// Lesestelle hat: So kommt eine vor #40 gemerkte Stelle einmal ins Log, ohne eine neuere
+    /// eines anderen Geräts zu verdrängen und ohne einen Begleitordner anzulegen.
+    func saveReading(_ place: ReadingPlace, final: Bool, wait: Bool = false, moved: Bool = true) {
         guard self.place != nil, libraries != nil, document != nil else { return }
+        if !moved {
+            guard final, localPlace, readingNews == nil, store != nil, ref?.state == .document else { return }
+        }
         // Die Stelle steht jetzt auch in `reading.json`: die eigene ist kein Angebot mehr.
         localPlace = true
         if let state = ref?.state, state == .copy || state == .ambiguous { return }
@@ -555,6 +564,7 @@ final class MarkupModel {
             // Nur mit schon erkannter Datei: beim Beenden kann nichts mehr warten.
             guard let store, let ref else { return }
             readingNowVersion = version
+            readingNowGeneration = generation
             store.setReadingNow(in: ref, place: place)
             return
         }
@@ -572,7 +582,9 @@ final class MarkupModel {
                 let target: (store: any MarkupStore, ref: any MarkupDocumentRef)?
                 if let current { target = current } else { target = try await self.readingTarget(generation) }
                 // Inzwischen sofort geschrieben (Hintergrund): diese Stelle ist älter.
-                guard let (store, ref) = target, version > self.readingNowVersion else { return }
+                guard let (store, ref) = target,
+                    generation != self.readingNowGeneration || version > self.readingNowVersion
+                else { return }
                 let wrote = try await store.setReading(in: ref, place: place, final: final)
                 guard wrote, generation == self.generation else { return }
                 await self.loadReadingNews(store: store, ref: ref, generation: generation)

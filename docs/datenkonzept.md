@@ -474,7 +474,9 @@ Hundertstel gerundet; `view`, die Ansicht (`continuous`, `continuous_horizontal`
 `remove` gibt es auf einer Lesestelle nicht, ein `patch` darf kein Feld entfernen.
 Geschrieben wird erst, wenn die erste Seite verlassen ist, dann bei jedem Seitenwechsel
 und beim Verlassen des Dokuments, wenn sich Stelle oder Ansicht geändert haben; so legt
-das bloße Ansehen einer Datei weder Begleitordner noch Dokument-Kennung an.
+das bloße Ansehen einer Datei weder Begleitordner noch Dokument-Kennung an. Eine Stelle,
+die ein Gerät nur lokal kannte (`reading.json`, Abschnitt 10), schreibt es beim Verlassen
+auch unbewegt, solange noch kein Gerät eine Lesestelle des Dokuments hat.
 
 Zeilen mit einer Zeit mehr als 24 Stunden in der Zukunft (bezogen auf die Uhr
 des lesenden Geräts) werden nicht angewendet, sondern in Quarantäne gelegt
