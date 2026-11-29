@@ -1051,6 +1051,7 @@ fn ink_is_created_moved_restyled_and_deleted() -> TestResult {
     assert_eq!(shown[1], pen.markup);
     assert_eq!(shown[2], fountain.markup);
     assert_eq!(shown[0].tool, Some(InkTool::Marker));
+    assert!(shown.iter().all(|m| !m.from_pdf));
     assert!((shown[0].opacity - MARKER_OPACITY).abs() < f64::EPSILON);
     let strokes = shown[1].ink.as_ref().ok_or("no strokes")?;
     assert_eq!(strokes.len(), 1);
@@ -2065,6 +2066,9 @@ fn annotations_of_the_pdf_are_taken_over_once() -> TestResult {
         .collect();
     assert_eq!(points, [(30.0, 100.0), (40.0, 90.0), (50.0, 100.0)]);
     assert_eq!(pen.tool, Some(InkTool::Pen));
+    // All of them come from the PDF: the app draws their ink in the width of the line
+    // there (#205).
+    assert!(shown.iter().all(|m| m.from_pdf));
 
     // Origin and key in the PDF; the two rectangles have computed keys.
     let mut names = Vec::new();

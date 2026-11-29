@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use super::shapes::{annotation_page, display_size};
 use super::{
     Created, DEFAULT_COLOR, DocumentHandle, LibraryMarkups, Markup, MarkupError, OtherNote,
-    UndoStep, Written, new_id, note_of, pdf_nm, to_map,
+    UndoStep, Written, from_pdf, new_id, note_of, pdf_nm, to_map,
 };
 use crate::session::Document;
 
@@ -286,6 +286,7 @@ impl LibraryMarkups {
                 .unwrap_or_else(|| annotation.created.clone()),
             author: annotation.creator.name.clone(),
             own: annotation.creator.device == device,
+            from_pdf: from_pdf(annotation),
             geometry: None,
             line_width: None,
             font_size: None,
@@ -413,6 +414,7 @@ impl LibraryMarkups {
             time: annotation.created,
             author: None,
             own: true,
+            from_pdf: false,
             geometry: None,
             line_width: None,
             font_size: None,
