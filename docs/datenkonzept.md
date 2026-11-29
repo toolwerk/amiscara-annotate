@@ -698,8 +698,11 @@ Prüfsumme, die Gleichheit von `id` und `doc` mit `data`, die Kennung des Ankers
 und dass dessen `chars` nicht mit dem Anfang nach dem Ende stehen, dazu, dass
 keine Farbe der Vorgaben einer Bibliothek in anderer Schreibung doppelt steht. Eine neue
 Hauptversion des Formats gibt es nur mit Migration, und eine ältere App, die
-eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen. Das
-Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
+eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen: Sie zeigt
+die Annotationen, schreibt aber nichts in den Begleitordner, weder Zeilen noch
+ihren Geräteeintrag, bis sie aktualisiert ist. Maßgeblich ist
+`v` in `library.json` als ganze Zahl; fehlt sie oder ist die Datei kaputt, gilt die
+Bibliothek nicht als neuer. Das Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
 läuft.
 
 ## 17. Offene Punkte
