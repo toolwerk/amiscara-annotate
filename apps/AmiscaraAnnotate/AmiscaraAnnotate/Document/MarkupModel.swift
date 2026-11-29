@@ -169,6 +169,16 @@ final class MarkupModel {
     private(set) var pdfRevision = 0
     /// Lesezeichen der Datei, nach Seite.
     private(set) var bookmarks: [BookmarkItem] = []
+    /// Markierungen ohne Platz in dieser Fassung der Datei, nach Seite (#37, docs/app.md,
+    /// Abschnitt „Neue Fassung“).
+    private(set) var orphans: [OrphanItem] = []
+    /// Der Hinweis oben im Dokument: was das Neu-Verankern gefunden hat. Er erscheint, wenn
+    /// dieses Öffnen Markierungen neu verankert hat oder Verwaiste da sind, bis „Später“.
+    private(set) var reanchorNotice: ReanchorSummary?
+    /// Die verwaiste Markierung, für die gerade eine Textstelle gewählt wird („Von Hand setzen“).
+    private(set) var placing: OrphanItem?
+    /// Ob die Liste der Verwaisten am Hinweis offen ist.
+    var showsOrphans = false
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
     var menu: Menu?
@@ -188,6 +198,7 @@ final class MarkupModel {
             shapeDrag = nil
             if tool != .eraser { erasing = nil }
             if tool != nil {
+                placing = nil
                 clearSelection()
                 selectedShape = nil
                 if textBox != nil { closeTextBox() }
@@ -273,6 +284,10 @@ final class MarkupModel {
     /// Ob die Annotationen des PDFs für das offene Dokument schon übernommen sind: einmal je
     /// geöffnetem Dokument.
     @ObservationIgnored private var imported = false
+    /// Ob „Später“ den Hinweis zum Neu-Verankern für das offene Dokument ausgeblendet hat.
+    @ObservationIgnored private var noticeDismissed = false
+    /// Ob dieses Öffnen schon Markierungen neu verankert hat.
+    @ObservationIgnored private var anchoredHere = false
     /// Zählt eigene Änderungen an den Markierungen, vor und nach dem Schreiben; ein Laden,
     /// das davor oder währenddessen begann, überschreibt sie nicht, sondern lädt danach neu.
     @ObservationIgnored private var localChanges = 0
@@ -359,6 +374,12 @@ final class MarkupModel {
         writtenInk = [:]
         message = nil
         imported = false
+        orphans = []
+        reanchorNotice = nil
+        placing = nil
+        showsOrphans = false
+        noticeDismissed = false
+        anchoredHere = false
         colors = MarkupColor.defaults
         self.url = url
         guard document != nil, let url else {
@@ -444,6 +465,9 @@ final class MarkupModel {
             }
             markups = shown
             bookmarks = marks
+            if ref.state == .document {
+                await reanchor(store: store, ref: ref, document: document, generation: generation)
+            }
         } catch {
             guard generation == self.generation else { return }
             switch error {
@@ -470,6 +494,90 @@ final class MarkupModel {
             pdfRevision += 1
         } catch {
             Self.logger.notice("Annotationen des PDFs nicht übernommen: \(error.message, privacy: .public)")
+        }
+    }
+
+    /// Verankert die Markierungen neu, nach jedem Laden: ohne fehlende Anker kostet das nur
+    /// eine Abfrage. Hat es etwas verankert, kommen die Markierungen neu. Ein Fehler steht im
+    /// Log; die Markierungen bleiben, wie sie sind.
+    private func reanchor(
+        store: any MarkupStore, ref: any MarkupDocumentRef, document: any OpenedDocument, generation: Int
+    ) async {
+        do throws(MarkupFailure) {
+            let changes = localChanges
+            var summary = try await store.reanchor(of: ref, in: document)
+            guard generation == self.generation else { return }
+            if summary.anchored > 0 {
+                anchoredHere = true
+                let shown = try await store.markups(of: ref, in: document)
+                guard generation == self.generation else { return }
+                if changes == localChanges { markups = shown } else { reloadQueued = true }
+            }
+            orphans = summary.orphans
+            if let placing, !summary.orphans.contains(where: { $0.id == placing.id }) {
+                self.placing = nil
+            }
+            // Die Seitenzahl davor kennt nur der erste Durchlauf einer neuen Fassung.
+            if summary.pagesBefore == nil { summary.pagesBefore = reanchorNotice?.pagesBefore }
+            if !noticeDismissed, anchoredHere || !summary.orphans.isEmpty {
+                reanchorNotice = summary
+            } else {
+                reanchorNotice = nil
+            }
+        } catch {
+            Self.logger.notice("Neu-Verankern gescheitert: \(error.message, privacy: .public)")
+        }
+    }
+
+    /// „Später“: Der Hinweis zum Neu-Verankern verschwindet bis zum nächsten Öffnen.
+    func dismissReanchorNotice() {
+        noticeDismissed = true
+        reanchorNotice = nil
+        showsOrphans = false
+    }
+
+    /// „Von Hand setzen“: Die nächste Auswahl im Text setzt die verwaiste Markierung `orphan`.
+    func startPlacing(_ orphan: OrphanItem) {
+        guard orphan.quote != nil else { return }
+        tool = nil
+        clearSelection()
+        showsOrphans = false
+        placing = orphan
+    }
+
+    /// „Abbrechen“ (auch Escape): kein Setzen mehr.
+    func cancelPlacing() {
+        placing = nil
+    }
+
+    /// „Hier verankern“: Die verwaiste Markierung kommt an die vorgeschlagene Stelle.
+    func acceptSuggestion(_ orphan: OrphanItem) async {
+        guard let suggestion = orphan.suggestion else { return }
+        await place(orphan, page: suggestion.page, range: suggestion.chars)
+    }
+
+    /// Setzt `orphan` auf die Zeichen `range` der Seite `page`; danach lädt das Dokument neu.
+    private func place(_ orphan: OrphanItem, page: Int, range: Range<Int>) async {
+        guard let store, let ref, let document, canMark else { return }
+        let generation = generation
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.placeOrphan(orphan.id, of: ref, in: document, page: page, range: range)
+            localChanges += 1
+            guard generation == self.generation else { return }
+            if placing?.id == orphan.id { placing = nil }
+            selection = nil
+            menu = nil
+            orphans.removeAll { $0.id == orphan.id }
+            if let notice = reanchorNotice, notice.orphans.contains(where: { $0.id == orphan.id }) {
+                reanchorNotice?.orphans.removeAll { $0.id == orphan.id }
+                reanchorNotice?.found = notice.found + 1
+            }
+            showsOrphans = false
+            reload()
+        } catch {
+            guard generation == self.generation else { return }
+            message = error.message
         }
     }
 
@@ -556,6 +664,9 @@ final class MarkupModel {
         guard let selection else { return }
         if selection.isEmpty {
             self.selection = nil
+        } else if let placing {
+            // „Von Hand setzen“: Die Auswahl ist die neue Stelle, ohne Menü.
+            Task { await self.place(placing, page: selection.page, range: selection.range) }
         } else if case .text(let type) = tool {
             // Mit einem Werkzeug zum Markieren gilt die Auswahl gleich, ohne Menü.
             let color = lastColor
@@ -788,6 +899,16 @@ final class MarkupModel {
             let bookmark = bookmarks.contains { $0.id == id }
             markups.removeAll { $0.id == id }
             bookmarks.removeAll { $0.id == id }
+            // Eine gelöschte Verwaiste verschwindet aus Liste und Hinweis; Rückgängig lädt neu.
+            if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
+                notice.total > 0
+            {
+                reanchorNotice?.total = notice.total - 1
+            }
+            orphans.removeAll { $0.id == id }
+            reanchorNotice?.orphans.removeAll { $0.id == id }
+            if placing?.id == id { placing = nil }
+            if orphans.isEmpty { showsOrphans = false }
             register(
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
@@ -1405,6 +1526,7 @@ final class MarkupModel {
     /// Escape oder abgebrochene Geste: Ziehen, Zug des Radierers (ohne Löschen), Werkzeug und
     /// ausgewählte Form weg.
     func cancelShapes() {
+        placing = nil
         shapeDrag = nil
         erasing = nil
         tool = nil

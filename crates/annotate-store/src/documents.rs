@@ -55,7 +55,7 @@ pub enum Recognition {
     Known { doc: ObjectId },
     /// The file of this document lies at a new path: renamed or moved. The store wrote the
     /// new path. `new_version`: the content changed as well (found by the embedded id
-    /// with an unknown hash); the annotations are anchored again (#37).
+    /// with an unknown hash); the core anchors the annotations again (#37).
     Moved {
         doc: ObjectId,
         /// The path before.
@@ -69,7 +69,8 @@ pub enum Recognition {
     Copy { original: ObjectId },
     /// Found by PDF id or text fingerprint at the path of the document or with the
     /// document gone from its path, but with a hash no version had: the annotations are
-    /// anchored again (#37). Nothing is written yet.
+    /// anchored again by the core (#37), which then writes path, hash and the known
+    /// version. Nothing is written here.
     NewVersion { doc: ObjectId },
     /// Several documents share the PDF id (frequent with templates) or the fingerprint,
     /// and nothing else decides. The app asks the user.

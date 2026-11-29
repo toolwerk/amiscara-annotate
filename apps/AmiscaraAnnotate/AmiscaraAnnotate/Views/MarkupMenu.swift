@@ -51,7 +51,12 @@ struct MarkupOverlay: View {
             Text("Diese Datei passt zu mehreren Dokumenten der Bibliothek. Markieren geht hier noch nicht.")
                 .modifier(NoticeStyle())
         default:
-            EmptyView()
+            if let placing = model.placing {
+                PlacingBar(model: model, orphan: placing)
+                    .modifier(NoticeStyle())
+            } else if let summary = model.reanchorNotice {
+                ReanchorNotice(model: model, summary: summary)
+            }
         }
     }
 }

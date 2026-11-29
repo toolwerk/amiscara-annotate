@@ -268,6 +268,10 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             let step = snapshot([id])
             items.removeAll { $0.id == id }
             marks.removeAll { $0.id == id }
+            if reanchorSummary.orphans.contains(where: { $0.id == id && $0.quote != nil }) {
+                reanchorSummary.total -= 1
+            }
+            reanchorSummary.orphans.removeAll { $0.id == id }
             return step
         }
     }
@@ -400,6 +404,39 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure) {
         try record("adopt")
         (ref as? FakeMarkupDocument)?.state = .document
+    }
+
+    private var reanchorSummary = ReanchorSummary(
+        total: 0, found: 0, anchored: 0, orphans: [], newVersion: false, pagesNow: 0)
+    private var reanchors = 0
+
+    /// Was `reanchor` meldet; `placeOrphan` nimmt die gesetzte Markierung heraus.
+    var reanchorResult: ReanchorSummary {
+        get { lock.withLock { reanchorSummary } }
+        set { lock.withLock { reanchorSummary = newValue } }
+    }
+
+    /// Wie oft `reanchor` lief; nicht in `calls`, weil es nach jedem Laden läuft.
+    var reanchorCount: Int { lock.withLock { reanchors } }
+
+    func reanchor(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> ReanchorSummary
+    {
+        lock.withLock {
+            reanchors += 1
+            return reanchorSummary
+        }
+    }
+
+    func placeOrphan(
+        _ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument, page: Int, range: Range<Int>
+    ) async throws(MarkupFailure) {
+        try record("place \(id) \(page) \(range)")
+        lock.withLock {
+            if reanchorSummary.orphans.contains(where: { $0.id == id }) { reanchorSummary.found += 1 }
+            reanchorSummary.orphans.removeAll { $0.id == id }
+            reanchorSummary.anchored = 0
+        }
     }
 
     private var importLog: [MarkupDocumentState] = []
@@ -1512,5 +1549,144 @@ final class MarkupModelTests: XCTestCase {
         await model.deleteMarkup()
         XCTAssertTrue(model.markups.isEmpty)
         XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("delete") }, ["delete i1"])
+    }
+
+    // MARK: Neue Fassung (#37)
+
+    private func orphan(_ id: String, quote: String?, suggestion: OrphanItem.Suggestion? = nil) -> OrphanItem {
+        OrphanItem(
+            id: id, type: .highlight, color: "#FFD60A", quote: quote, page: 1, note: false,
+            reason: quote == nil ? .pageMissing : .notFound, suggestion: suggestion)
+    }
+
+    /// Nach dem Neu-Verankern zeigt der Hinweis die Zahlen und die Verwaisten; „Von Hand setzen“
+    /// nimmt die nächste Auswahl statt des Menüs, „Hier verankern“ den Vorschlag, „Später“
+    /// blendet den Hinweis bis zum nächsten Öffnen aus.
+    func testReanchorNoticeAndPlacingOrphans() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let suggestion = OrphanItem.Suggestion(
+            page: 0, chars: 4..<9, corners: [], text: "Wörter", similarity: 0.91)
+        let similar = orphan("o1", quote: "Worte", suggestion: suggestion)
+        let lost = orphan("o2", quote: "Satz")
+        let page = orphan("o3", quote: nil)
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 3, found: 1, anchored: 1, orphans: [similar, lost, page], newVersion: true, pagesBefore: 2,
+            pagesNow: 3)
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice != nil)
+        XCTAssertEqual(model.orphans.map(\.id), ["o1", "o2", "o3"])
+        XCTAssertEqual(model.reanchorNotice?.pagesBefore, 2)
+        XCTAssertEqual(model.reanchorNotice?.found, 1)
+
+        // Ohne Zitat lässt sich nichts von Hand setzen.
+        model.startPlacing(page)
+        XCTAssertNil(model.placing)
+        model.startPlacing(lost)
+        XCTAssertEqual(model.placing, lost)
+        await select(model)
+        await eventually(libraries.store.calls.contains("place o2 1 2..<6"))
+        await eventually(model.placing == nil)
+        XCTAssertNil(model.menu, "kein Menü beim Setzen")
+        await eventually(!model.orphans.contains { $0.id == "o2" })
+
+        await model.acceptSuggestion(similar)
+        XCTAssertEqual(libraries.store.calls.last, "place o1 0 4..<9")
+        await eventually(model.orphans.map(\.id) == ["o3"])
+        XCTAssertNotNil(model.reanchorNotice, "verankert in diesem Öffnen")
+
+        // Löschen nimmt sie aus Liste und Hinweis, ohne neues Laden.
+        await model.deleteAnnotation("o3")
+        XCTAssertEqual(libraries.store.calls.last, "delete o3")
+        XCTAssertTrue(model.orphans.isEmpty)
+        XCTAssertEqual(model.reanchorNotice?.orphans, [])
+
+        model.dismissReanchorNotice()
+        XCTAssertNil(model.reanchorNotice)
+        let runs = libraries.store.reanchorCount
+        model.reload()
+        await eventually(libraries.store.reanchorCount > runs)
+        XCTAssertNil(model.reanchorNotice, "„Später“ gilt bis zum nächsten Öffnen")
+        XCTAssertTrue(model.orphans.isEmpty)
+
+        // Ein neues Öffnen zeigt ihn wieder, solange Verwaiste da sind.
+        libraries.store.reanchorResult.orphans = [page]
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice != nil)
+    }
+
+    /// Der Hinweis bleibt nach einem Neu-Verankern in diesem Öffnen auch ohne Verwaiste stehen;
+    /// Setzen zählt eine Markierung zu den wiedergefundenen, Löschen nimmt sie aus der Summe.
+    func testReanchorNoticeCountsFollowPlacingAndDeleting() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let first = orphan("o1", quote: "Satz")
+        let second = orphan("o2", quote: "Wort")
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 3, found: 1, anchored: 1, orphans: [first, second], newVersion: true, pagesNow: 3)
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice?.orphans.count == 2)
+        XCTAssertEqual(model.reanchorNotice?.found, 1)
+        libraries.store.reanchorResult.anchored = 0
+
+        model.startPlacing(first)
+        await select(model)
+        await eventually(libraries.store.calls.contains("place o1 1 2..<6"))
+        await eventually(model.reanchorNotice?.found == 2)
+        XCTAssertEqual(model.reanchorNotice?.orphans.map(\.id), ["o2"])
+
+        model.showsOrphans = true
+        await model.deleteAnnotation("o2")
+        XCTAssertEqual(model.reanchorNotice?.total, 2, "die gelöschte zählt nicht mehr mit")
+        XCTAssertEqual(model.reanchorNotice?.orphans, [])
+        XCTAssertFalse(model.showsOrphans, "ohne Verwaiste schließt die Liste")
+
+        // Ohne Verwaiste bleibt der Hinweis, weil dieses Öffnen neu verankert hat.
+        let runs = libraries.store.reanchorCount
+        model.reload()
+        await eventually(libraries.store.reanchorCount > runs)
+        XCTAssertEqual(model.reanchorNotice?.found, 2)
+        XCTAssertEqual(model.reanchorNotice?.total, 2)
+        XCTAssertNotNil(model.reanchorNotice)
+    }
+
+    /// Escape und ein Werkzeug brechen das Setzen ab; ohne Neues und ohne Verwaiste gibt es
+    /// keinen Hinweis; ein Fehler beim Setzen kommt als Meldung.
+    func testPlacingIsCancelledAndFailuresAreShown() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(libraries.store.reanchorCount > 0)
+        XCTAssertNil(model.reanchorNotice)
+        XCTAssertTrue(model.orphans.isEmpty)
+
+        let lost = orphan("o2", quote: "Satz")
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 1, found: 0, anchored: 0, orphans: [lost], newVersion: true, pagesNow: 3)
+        model.reload()
+        await eventually(model.reanchorNotice != nil)
+        XCTAssertNil(model.reanchorNotice?.pagesBefore)
+        model.startPlacing(lost)
+        model.cancelShapes()
+        XCTAssertNil(model.placing, "Escape bricht ab")
+        model.startPlacing(lost)
+        model.tool = .text(.highlight)
+        XCTAssertNil(model.placing, "ein Werkzeug bricht ab")
+        model.tool = nil
+        model.startPlacing(lost)
+        model.cancelPlacing()
+        XCTAssertNil(model.placing)
+
+        libraries.store.failure = .readOnly
+        model.startPlacing(lost)
+        await select(model)
+        await eventually(model.message == MarkupFailure.readOnly.message)
+        XCTAssertEqual(model.orphans.map(\.id), ["o2"])
     }
 }

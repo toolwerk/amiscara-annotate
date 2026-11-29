@@ -172,7 +172,8 @@ impl LibraryStore {
         }
         // Nothing but the path: another program rewrote the file beyond recognition (a scan
         // with a new `/ID`, no text). It is a new version of the document there, so it gets
-        // no second id at the same path; anchoring again (#37) shows what still fits.
+        // no second id at the same path; anchoring again in the core (#37) shows what still
+        // fits.
         let at_here = state.documents_at(&here)?;
         let found = groups(&state, &at_here)?;
         if found.len() == 1 {

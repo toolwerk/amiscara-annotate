@@ -80,7 +80,7 @@ bekommt (Markierung, Lesestelle). Zu jeder Kennung merkt sich die App:
 | Größe und Seitenzahl (`size`, `pages`) | Vorfilter |
 | Text-Fingerabdruck (`fingerprint`) | SHA-256 über den Text der ersten drei Seiten: je Seite in Unicode-Normalform C die ersten 2.000 Zeichen ohne Leerraum, Steuerzeichen und U+FFFD, die Seiten mit U+001E getrennt; nur gültig, wenn mindestens 500 Zeichen Text gefunden wurden (sonst fehlt er, etwa bei Scans ohne Texterkennung). Ohne Leerraum bleibt er gleich, wenn eine andere Engine Zeilen oder Abstände anders liest |
 | Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch als `urn:uuid:<uuid>`, nur nach dem Einbetten) | sicherste Zuordnung; die App übernimmt sie als Kennung, wenn sie die Datei zum ersten Mal erfasst und die Kennung in der Bibliothek noch frei ist |
-| Bekannte Fassungen (`versions`) | SHA-256 der ersten Fassung und aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten); eine Menge wie die Tags einer Annotation (6.3) |
+| Bekannte Fassungen (`versions`) | SHA-256 der ersten Fassung, aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten), und aller Fassungen anderer Programme, in denen das Neu-Verankern eine Markierung wiedergefunden hat (#37); eine Menge wie die Tags einer Annotation (6.3) |
 
 Diese Felder stehen als `put` vom Typ `document` im Log, Kennung der Zeile ist die
 Dokument-Kennung (Schema `schema/v1/document.schema.json`, Beispiele in
@@ -95,7 +95,7 @@ Text-Fingerabdruck.
 | Ergebnis | Bedeutung |
 |---|---|
 | **Bekannt** | Pfad oder Hash passt zu einer bekannten Fassung. Auch Fassungen, die die App selbst erzeugt hat, gelten als bekannt und lösen keine Neu-Verankerung aus. |
-| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7). Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht: Passt der Fingerabdruck zu genau einem von ihnen, gilt dieses, sonst fragt die App nach. Dasselbe gilt, wenn mehrere Dokumente denselben Fingerabdruck haben. Passt zuletzt nur noch der Pfad eines Dokuments (ein anderes Programm hat die Datei ohne Text und mit neuer Dokument-ID neu geschrieben), gilt die Datei ebenfalls als neue Fassung, damit sie keine zweite Kennung am selben Pfad bekommt. |
+| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7, Abschnitt 5.2). Findet das mindestens eine Markierung an Text wieder, zeigt das Dokument danach auf die neue Fassung (`patch` mit Hash, Größe, Seitenzahl, Pfad, Dokument-ID und Fingerabdruck) und nimmt ihren Hash in die bekannten Fassungen auf; so überschreiben sich zwei Geräte mit verschiedenen Fassungen nicht gegenseitig. Ohne Treffer, auch bei einem Dokument ganz ohne Markierung an Text, schreibt es nichts davon, damit eine fremde Datei mit derselben Dokument-ID das Dokument nicht übernimmt; jedes Öffnen meldet die Datei dann wieder als neue Fassung. Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht: Passt der Fingerabdruck zu genau einem von ihnen, gilt dieses, sonst fragt die App nach. Dasselbe gilt, wenn mehrere Dokumente denselben Fingerabdruck haben. Passt zuletzt nur noch der Pfad eines Dokuments (ein anderes Programm hat die Datei ohne Text und mit neuer Dokument-ID neu geschrieben), gilt die Datei ebenfalls als neue Fassung, damit sie keine zweite Kennung am selben Pfad bekommt. |
 | **Kopie** | Eine zweite Datei mit demselben Hash oder derselben eingebetteten Kennung, während das Original noch existiert; ebenso eine Datei, die nur über Dokument-ID oder Fingerabdruck passt, während das Original noch an seinem Pfad liegt. Sie bekommt zunächst keine Begleitdaten. Der Nutzer kann sie als eigenes Dokument übernehmen (neue Kennung, die Annotationen außerhalb des Papierkorbs werden mit neuer Kennung kopiert, ihre Anker nur in derselben Fassung) oder als Kopie ignorieren; das speichert nichts, die App fragt beim nächsten Öffnen wieder. Konfliktkopien von Sync-Diensten erscheinen hier. |
 | **Fehlt** | Die Datei ist an keinem Ort mehr zu finden. Die Begleitdaten bleiben. Gesucht wird beim Neueinlesen der Bibliothek unter den PDFs gleicher Größe, die noch kein Dokument nennen; eine ausgelagerte Datei an ihrem Pfad gilt als vorhanden. |
 
@@ -103,7 +103,7 @@ Liegt das Dokument nicht mehr an seinem Pfad, aber über eingebettete Kennung od
 Hash gefunden, gilt es als umbenannt oder verschoben: Die App schreibt den neuen
 Pfad (`patch` mit `path`); über die eingebettete Kennung mit unbekanntem Hash ist es
 zugleich eine neue Fassung. Ein Treffer nur über Dokument-ID oder Fingerabdruck
-schreibt erst mit dem Neu-Verankern etwas (#37).
+schreibt erst mit dem Neu-Verankern etwas (#37), dann auch den neuen Pfad.
 
 **Doppelte Kennungen:** Öffnen zwei Geräte dasselbe neue PDF offline und
 annotieren es, entstehen zwei Kennungen für eine Datei. Beim Zusammenführen
@@ -318,9 +318,19 @@ berechnen, schreiben so dasselbe Objekt statt zwei.
 
 Angezeigt wird der Anker, der zur lokal vorhandenen Fassung passt. Fehlt er,
 berechnet das Gerät ihn aus Zitat und Kontext und schreibt ihn als neue
-Änderung. Ein Gerät, das die neue Fassung noch nicht hat, zeigt weiter die alten
+Änderung (`source: reanchored`, Regeln in `docs/anker.md`, Abschnitt „Neu
+verankern“). Ein Gerät, das die neue Fassung noch nicht hat, zeigt weiter die alten
 Vierecke auf der alten Datei. Das Zitat in der Annotation ist der stabile Anker
 über alle Fassungen und Engine-Versionen.
+
+Findet das Gerät das Zitat in seiner Fassung nicht, ist die Annotation dort
+**verwaist** (Konzept 5 und 6.7). Das steht nicht in den Begleitdaten: Jedes Gerät
+stellt es für seine Fassung selbst fest, weil dieselbe Annotation in einer Fassung
+verwaist und in einer anderen verankert sein kann. Setzt der Nutzer eine verwaiste
+Annotation von Hand oder über einen Vorschlag neu, werden `TextQuoteSelector` und
+`FragmentSelector` die neue Textstelle, mit einem Anker dieser Fassung. Die Anker
+älterer Fassungen bleiben; ein Anker, den dieselbe Engine-Version für diese Fassung
+berechnet hat, gilt dort weiter, auch wenn das Zitat nun anders lautet.
 
 ### 5.3 Arten
 
