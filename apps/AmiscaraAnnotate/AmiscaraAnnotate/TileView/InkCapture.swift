@@ -77,8 +77,11 @@ final class InkCapture: NSObject, PKCanvasViewDelegate {
 
     private func configure(_ canvas: PKCanvasView) {
         guard let style else { return }
+        // Der laufende Strich so breit wie gewählt; gespeichert sieht er gleich aus, weil
+        // `InkCodec` die Spitzen hin und zurück umrechnet (#212).
         canvas.tool = PKInkingTool(
-            InkCodec.inkType(style.tool), color: InkCodec.inkColor(style.color), width: style.width)
+            InkCodec.inkType(style.tool), color: InkCodec.inkColor(style.color),
+            width: InkCodec.toolWidth(forLine: style.width, tool: style.tool))
     }
 
     private func remove(_ page: Int) {

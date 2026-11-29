@@ -73,7 +73,8 @@ enum InkTool: Equatable, Hashable, Sendable {
     /// Die Stiftarten zur Wahl in Werkzeugleiste und Menü.
     static let choices: [InkTool] = [.pen, .marker, .fountainPen]
 
-    /// Breite der Spitze in Punkten der Seite, mit der die Maus und PencilKit zeichnen.
+    /// Sichtbare Breite eines Strichs in Punkten der Seite (mittel); `InkCodec` rechnet sie
+    /// für PencilKit in die Größe der Spitze um (#212).
     var width: CGFloat {
         switch self {
         case .pen, .other: 2
@@ -103,7 +104,8 @@ struct InkPoint: Equatable, Sendable {
     var altitude: CGFloat = .pi / 2
 }
 
-/// Ein Strich der Freihand: Punkte und Größe der Spitze in Punkten der Seite.
+/// Ein Strich der Freihand: Punkte und seine größte sichtbare Breite (und Höhe einer flachen
+/// Spitze) in Punkten der Seite (docs/datenkonzept.md 5.3).
 struct InkStroke: Equatable, Sendable {
     var points: [InkPoint]
     var width: CGFloat
@@ -301,7 +303,7 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     /// Tags, in der Reihenfolge, in der sie zuerst gesetzt wurden.
     var tags: [String] = []
 
-    /// Umgebendes Rechteck der Freihand samt Breite der Spitze; nil für jede andere Markierung.
+    /// Umgebendes Rechteck der Freihand samt sichtbarer Breite; nil für jede andere Markierung.
     var inkBounds: CGRect? {
         guard let ink else { return nil }
         let rect = ink.reduce(CGRect.null) { rect, stroke in

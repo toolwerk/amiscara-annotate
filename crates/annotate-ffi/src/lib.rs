@@ -2196,8 +2196,8 @@ impl From<MarkupInkPoint> for annotate_core::InkPoint {
     }
 }
 
-/// One stroke in points of the displayed page with the size of its tip, mirrors
-/// `annotate_core::InkStroke`.
+/// One stroke in points of the displayed page with its largest visible width and height,
+/// mirrors `annotate_core::InkStroke`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MarkupInkStroke {
     pub points: Vec<MarkupInkPoint>,

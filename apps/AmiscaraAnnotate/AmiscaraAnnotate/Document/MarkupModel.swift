@@ -106,7 +106,7 @@ final class MarkupModel {
     struct InkStyle: Equatable {
         let tool: InkTool
         let color: String
-        /// Breite der Spitze in Punkten der Seite.
+        /// Sichtbare Breite des Strichs in Punkten der Seite (#212).
         var width: CGFloat
     }
 
