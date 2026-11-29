@@ -48,3 +48,24 @@ struct UndoButton: View {
         possible = (redo ? undoManager?.canRedo : undoManager?.canUndo) ?? false
     }
 }
+
+/// Für ein Feld zum Tippen, dessen Widerrufen das System im Verlauf des Fensters führt: Geht
+/// das Feld weg („Fertig“, Schließen), trägt das System seine Einträge ohne Meldung aus, schon
+/// bevor `onDisappear` kommt. Dort meldet es `MarkupUndo.historyChanged`, damit die Knöpfe sich
+/// neu prüfen (#206).
+struct ReportsRemovedTyping: ViewModifier {
+    @Environment(\.undoManager) private var undoManager
+
+    func body(content: Content) -> some View {
+        content.onDisappear {
+            NotificationCenter.default.post(name: MarkupUndo.historyChanged, object: undoManager)
+        }
+    }
+}
+
+extension View {
+    /// Siehe `ReportsRemovedTyping`.
+    func reportsRemovedTyping() -> some View {
+        modifier(ReportsRemovedTyping())
+    }
+}
