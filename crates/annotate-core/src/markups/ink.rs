@@ -50,14 +50,14 @@ pub struct InkPoint {
     pub altitude: f32,
 }
 
-/// One stroke in points of the displayed page: its points and the size of the tip.
+/// One stroke in points of the displayed page: its points and its largest visible width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InkStroke {
     pub points: Vec<InkPoint>,
-    /// Largest width of the tip in the stroke, in points.
+    /// Largest visible width of the line in the stroke, in points (data concept, 5.3).
     pub width: f32,
-    /// Largest height of the tip in the stroke, in points; equal to the width for a round
-    /// tip.
+    /// Largest height of the tip in the stroke, in points and measured like the width; equal
+    /// to the width for a round tip.
     pub height: f32,
 }
 
@@ -128,7 +128,8 @@ fn direction_to_display(frame: &PageFrame, x: f32, y: f32) -> (f32, f32) {
     (px - ox, py - oy)
 }
 
-/// Size of a tip in PDF points: rounded to 1/100, above 0 and at most [`MAX_LINE_WIDTH`].
+/// Width or height of a stroke in PDF points: rounded to 1/100, above 0 and at most
+/// [`MAX_LINE_WIDTH`].
 fn tip(size: f32) -> f64 {
     let size = if size.is_nan() { 0.0 } else { f64::from(size) };
     ((size * 100.0).round() / 100.0).clamp(0.01, MAX_LINE_WIDTH)

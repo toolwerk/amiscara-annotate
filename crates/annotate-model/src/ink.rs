@@ -3,13 +3,14 @@
 //! Every stroke is a list of whole numbers, four per point: `x`, `y` in 1/100 PDF point
 //! in the coordinate system of the page (origin bottom left, without page rotation, like
 //! `aa:geometry`), pressure from 0 to 1000 and time in milliseconds since the start of the
-//! first stroke. The pressure is the share of the width of the stroke at that point: the tip
+//! first stroke. The pressure is the share of the width of the stroke at that point: the line
 //! is `width * pressure / 1000` wide there. The first point of a stroke stands as it is, every further one as the
 //! difference to the point before. A stroke may carry the tilt of the pencil, two numbers
 //! per point coded the same way: azimuth in 1/1000 rad from 0 to 6283 (counterclockwise
 //! from the x axis of the PDF page) and altitude in 1/1000 rad from 0 (flat) to 1571
-//! (upright). The width of the tip is one number per stroke in PDF points, the height
-//! only where it differs from the width.
+//! (upright). The width is one number per stroke in PDF points: the largest visible width of
+//! the line, across the broad side of the tip with the pencil upright; the height of a flat
+//! tip only where it differs from the width.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -66,10 +67,10 @@ pub struct InkStroke {
     /// Four numbers per point, delta coded (module documentation).
     #[serde(deserialize_with = "whole_i64_list")]
     pub points: Vec<i64>,
-    /// Largest width of the tip in the stroke in PDF points, above 0 and at most
+    /// Largest visible width of the line in the stroke in PDF points, above 0 and at most
     /// [`MAX_LINE_WIDTH`].
     pub width: f64,
-    /// Height of the tip in PDF points where it differs from the width.
+    /// Height of a flat tip in PDF points, measured like the width, where it differs from it.
     #[serde(
         default,
         deserialize_with = "crate::serde_util::not_null",

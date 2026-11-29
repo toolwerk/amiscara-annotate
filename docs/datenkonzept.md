@@ -351,15 +351,19 @@ Ein Strich in `aa:ink.strokes`:
 | Feld | Pflicht | Inhalt |
 |---|---|---|
 | `points` | ja | ganze Zahlen, vier je Punkt, 1 bis 10.000 Punkte: `x`, `y` in 1/100 PDF-Punkt im Koordinatensystem der Seite (Ursprung unten links, ohne Seitendrehung, wie `aa:geometry`), Druck von 0 bis 1000 und Zeit in Millisekunden seit Beginn des ersten Strichs der Annotation, im Strich nicht fallend, höchstens 4 · 10^12. Der erste Punkt steht als Wert da, jeder weitere als Differenz zum Punkt davor; jede Zahl liegt höchstens 2^53 - 1 von 0 entfernt. Nach dem Aufsummieren liegen die Koordinaten höchstens 10^8 von 0 entfernt |
-| `width` | ja | größte Breite der Spitze im Strich in PDF-Punkten, über 0 bis 100 |
-| `height` | nein | größte Höhe der Spitze, nur wo sie um mehr als 1/100 Punkt von `width` abweicht |
+| `width` | ja | größte sichtbare Linienbreite im Strich in PDF-Punkten, über 0 bis 100: bei Marker und Füller quer zur breiten Seite der Spitze bei senkrechtem Stift |
+| `height` | nein | größte Höhe einer flachen Spitze, gemessen wie `width`, nur wo sie um mehr als 1/100 Punkt von `width` abweicht |
 | `tilt` | nein | zwei ganze Zahlen je Punkt, gleich kodiert: Azimut von 0 bis 6283 (1/1000 rad, gegen den Uhrzeigersinn von der x-Achse der Seite) und Höhe von 0 (flach) bis 1571 (senkrecht). Ohne `tilt` gilt der Stift als senkrecht |
 
-Der **Druck** ist der Anteil der Breite des Strichs an diesem Punkt: Die Spitze ist dort
-`width × Druck / 1000` breit und `height × Druck / 1000` hoch. Maus und Trackpad haben
-keinen Druck und schreiben 1000. Das hat ein Bildvergleich in der Freihand (#29) ergeben
-(`InkCodecTests`, Nachtrag in `docs/spikes/stift.md`): PencilKit malt einen gespeicherten
-Strich nur nach Lage und Größe der Spitze je Punkt, beim Marker und beim Füller auch nach
+Die **Breite** ist die Breite der Linie, wie man sie sieht, nicht die Größe der Spitze eines
+Zeichenwerkzeugs (#212): Ein Strich mit `width` 1 ist auf jeder Plattform eine Linie von
+1 Punkt. Jede Plattform rechnet beim Zeichnen auf die Spitze ihres Werkzeugs um und beim
+Aufnehmen zurück; die Apple-App malt mit PencilKit, dessen Stift eine Spitze der Größe s
+genau 2s - 4 Punkte breit malt (`InkCodec.swift`). Der **Druck** ist der Anteil der Breite
+des Strichs an diesem Punkt: Die Linie ist dort `width × Druck / 1000` breit, eine flache
+Spitze `height × Druck / 1000` hoch. Maus und Trackpad haben keinen Druck und schreiben
+1000. Das hat ein Bildvergleich in der Freihand (#29) ergeben (`InkCodecTests`, Nachtrag in
+`docs/spikes/stift.md`): PencilKit malt einen gespeicherten Strich nur nach Lage und Größe der Spitze je Punkt, beim Marker und beim Füller auch nach
 der Neigung; Kraft und Zeit ändern das Bild nicht. Mit einer gemittelten Breite je Strich
 weicht das Bild ab, sobald die Größe der Spitze im Strich wechselt. Mit dem Druck als
 Anteil der Breite, auf das Format gerundet, weichen bei jeder Stiftart höchstens 1 % der
