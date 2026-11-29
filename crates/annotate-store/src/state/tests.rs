@@ -80,7 +80,7 @@ fn file_len(files: &FakeFiles, path: &str) -> i64 {
 /// Lines of two devices with every kind of change: put, note versions on both devices,
 /// tags added and removed, anchors, trash and restore, purge with an anchor that another
 /// device computes later, and a change of another type.
-fn library() -> FakeFiles {
+pub(super) fn library() -> FakeFiles {
     let files = FakeFiles::default();
     let mut ipad = Writer::new(1);
     let mut mac = Writer::new(2);

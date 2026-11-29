@@ -49,7 +49,7 @@ Bibliothek/
     ├── LIESMICH.txt                     kurze Erklärung, was der Ordner ist und dass er nicht gelöscht werden sollte
     ├── devices/<geraet>.json            Plattform, Formatversion, zuletzt aktiv (Datum), Vorgängerkennung, nur das Gerät selbst schreibt
     ├── log/<geraet>/<jjjj-mm>.jsonl     Änderungsdateien dieses Geräts, nur anhängen
-    ├── state/<geraet>.json.zst          verdichteter Stand dieses Geräts (Abschnitt 7)
+    ├── state/<geraet>.jsonl.zst         verdichteter Stand dieses Geräts (Abschnitt 7), nur das Gerät selbst schreibt
     └── assets/<sha256>.<ext>            Bildausschnitte, Stempel, Bilder auf Seiten
 ```
 
@@ -573,9 +573,31 @@ sich nicht schreiben lässt, und fehlende Änderungen stehen im Fehlerprotokoll
 ## 7. Verdichten und lokaler Stand
 
 - **Lokaler Stand:** Jedes Gerät hält den zusammengeführten Stand als Cache (SQLite, fest in die App eingebaut, im Cache-Ordner der Bibliothek) mit der gelesenen Position je Log. Beim Start und bei jedem Neueinlesen liest es nur neue Zeilen, aus den Logs aller Geräte, je Log bis vor die erste ungültige Zeile (in den eigenen Logs übergeht es den abgeschlossenen Rest einer abgebrochenen Zeile). Fehlt der Cache, ist er kaputt oder gehört er zu einer anderen Version oder Bibliothek, baut es ihn aus den Logs neu. Jede Änderung steht zuerst im Log und dann im Cache; scheitert nur der Cache, gilt sie trotzdem (`docs/store.md`, Abschnitt „Lokaler Stand“).
-- **Verdichteter Stand:** Jedes Gerät schreibt gelegentlich `state/<geraet>.json.zst`: alle Objekte, wie dieses Gerät sie sieht, mit dem Vektor der gelesenen Positionen aller Logs. Ein neues Gerät startet vom jüngsten Stand und liest nur die Zeilen danach.
+- **Verdichteter Stand:** Jedes Gerät schreibt höchstens einmal am Tag `state/<geraet>.jsonl.zst`: alle Objekte, wie dieses Gerät sie sieht, mit der gelesenen Position in jedem Log. Ein Gerät mit leerem lokalem Stand (neues Gerät, gelöschter Cache, neue Version der Tabellen) startet vom jüngsten passenden Stand und liest nur die Zeilen danach. Das ergibt genau denselben Stand wie alle Logs; die Logs bleiben die Quelle, und ein unbrauchbarer Stand kostet nur Zeit. Aufbau und Regeln unten (7.1).
 - **Alte Logs löschen:** Ein Gerät löscht nur Monatsdateien aus seinem eigenen Ordner und nur, wenn jedes Gerät, das in den letzten 180 Tagen aktiv war, in seinem verdichteten Stand bestätigt, dass es sie gelesen hat. Geräte, die länger nicht aktiv waren, starten beim nächsten Mal vom verdichteten Stand.
 - **Endgültig gelöscht heißt:** Beim Verdichten entfernt jedes Gerät die Inhalte endgültig gelöschter Objekte aus seinen eigenen Logs (die betroffenen Monatsdateien werden ohne diese Inhalte neu geschrieben, nur der Grabstein bleibt), aus seinem verdichteten Stand und aus seinen Sicherungen. Ältere Versionen, die ein Sync-Dienst aufbewahrt (zum Beispiel der Versionsverlauf in Nextcloud), löscht die App nicht. So steht es auch in der Oberfläche.
+
+### 7.1 Format des verdichteten Stands
+
+Die Datei ist JSON Lines, komprimiert mit zstd (ein Frame), lesbar mit `zstd -dc state/<geraet>.jsonl.zst | jq .`. Jede Zeile ist kompaktes JSON ohne Leerzeichen mit den Feldern in der genannten Reihenfolge; ein Leser erkennt die Art einer Zeile an ihrem Anfang. Im Kopf, in den Positionen und bei `parent` fehlen Felder ohne Wert; im Stand eines Objekts stehen leere Felder als `null` (wie `alias` oder `purged` im Beispiel), und `"state":null` hat die feste Bedeutung unten.
+
+| Zeile | Inhalt |
+|---|---|
+| Kopf, die erste | `{"v":1,"library":"<uuid>","device":"<uuid>","schema":4,"written":<ms>,"logs":[{"path","offset","seq","seq_end","first_seq","latest"}]}`: Formatversion der Datei (1), Kennung der Bibliothek aus `library.json`, das schreibende Gerät (wie im Dateinamen), Version der Zusammenführung (`schema`, die Version des lokalen Stands), Wanduhr beim Schreiben und je Log die gelesene Position (immer direkt hinter einem Zeilenende) mit der Nummer der letzten gelesenen Zeile, wo sie endet, der Nummer der ersten Zeile und der spätesten Zeit |
+| Objekt, nach Typ und Kennung | `{"t":"annotation","id":"urn:uuid:…","parent":"urn:uuid:…","state":{…}}`: der zusammengeführte Stand nach 6.3 mit der Zeit jedes Felds, den Tags als Menge, Papierkorb, Notizfassungen und Grabstein (`ObjectState` in `annotate-model`); `parent` nur bei einem Anker (seine Annotation), `state` ist `null` nur bei einem Anker, der mit seiner Annotation endgültig gelöscht ist |
+| zurückgestellt | `{"deferred":"future","path","offset","since","line"}`: eine Zeile in Quarantäne, die auf ihre Zeit (`future`) oder eine neuere App (`newer`) wartet, mit ihrem Text, damit das neue Gerät sie zu ihrer Zeit anwendet |
+| Schluss, die letzte | `{"end":<Zeilen zwischen Kopf und Schluss>,"sha256":"<hex>"}`: SHA-256 über alle Bytes davor |
+
+```
+{"v":1,"library":"01937b00-0000-7000-8000-00000000000a","device":"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e","schema":4,"written":1795183625000,"logs":[{"path":"Amiscara Annotate/log/01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e/2026-11.jsonl","offset":4210,"seq":12,"seq_end":4210,"first_seq":1,"latest":1795183620000}]}
+{"t":"annotation","id":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f","state":{"t":"annotation","id":"urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f","doc":"urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b","alias":null,"put":[1795183600000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"fields":{"aa:style":{"hlc":[1795183600000,0,"01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e"],"value":{"kind":"highlight","color":"#FFD60A"}},…},"tags":{"elements":[],"removed":[],"whole":null},"trash":null,"versions":[],"replaced":[],"latest":[],"purged":null}}
+{"end":1,"sha256":"…"}
+```
+
+- **Schreiben:** nach einem vollständigen Abgleich (kein Log ausgelagert, unlesbar oder wartend, `library.json` lesbar, Bibliothek nicht nur zum Lesen offen, Abschnitt 16), höchstens einmal am Tag in UTC und nur, wenn das Gerät seit dem letzten Stand etwas gelesen hat. Die Datei wird ganz ersetzt (6.4), nur das Gerät selbst schreibt sie. Nach dem Wechsel der Gerätekennung (6.1) bleibt die Datei der alten Kennung liegen, bis ein Gerät Dateien löschen kann (#186).
+- **Übernehmen:** nur in einen leeren lokalen Stand, vor allem anderen Lesen. Die Dateien im Ordner `state/` mit genau dem Namen `<uuid>.jsonl.zst` zählen, die zuletzt geänderte zuerst; die erste brauchbare wird übernommen. Brauchbar ist sie nur mit `v` 1, derselben Bibliothek, demselben Gerät wie im Namen, demselben `schema` wie dieses Gerät, mindestens einer Position, Schluss mit stimmender Anzahl und Prüfsumme, nichts danach, keiner Zeile über 16 MiB, höchstens 64 MiB plus dem 200-Fachen ihrer Größe entpackt und nur mit Inhalt, den auch Logzeilen bringen könnten: Objekte, deren Stand zu Typ und Kennung der Zeile passt und nach den Regeln des Schemas gültig ist (Annotation und Dokument mit `put` als Ganzes samt Kennung und Dokument des `put`, ohne `put` als `patch`, jede Notizfassung als `body`, ein Anker mit der Ankerkennung aus Annotation und Fassung und dieser Annotation als `parent`, Fassungen eines Dokuments als SHA-256, Vorgaben der Bibliothek), keine Zeit mehr als 24 Stunden nach der Uhr dieses Geräts (6.2, auch nicht als späteste Zeit einer Position) und zurückgestellte Zeilen, die in einem Log stehen, höchstens 1 MB lang sind und sich lesen lassen wie beim Einlesen (`newer` aus einer neueren oder dieser Formatversion, `future` als Zeile; die Regeln des Formats prüft das Gerät, wenn sie fällig ist); sonst nimmt das Gerät die nächste oder liest alle Logs. Ein anderes `schema` heißt, dass die andere App nach anderen Regeln zusammengeführt hat oder Typen anders kennt: Ihr Stand könnte Änderungen fehlen lassen. Danach liest das Gerät die Logs ab den übernommenen Positionen (eine Datei, die hier kürzer ist oder noch fehlt, liest es von vorn) und lässt seine Uhr nach den spätesten Zeiten im Stand laufen, damit seine nächste Änderung sie überholt.
+- **Ausgelagert:** Liegt kein Stand auf dem Gerät, aber einer ausgelagert (auf dem iPad mit iCloud der Normalfall), fordert das Gerät ihn einmal an. Solange auch Logs ausgelagert sind, wartet es bis zu 60 Sekunden ab der ersten Anforderung auf ihn, ohne die Logs zu lesen; danach liest es alle Logs. Liegen alle Logs auf dem Gerät, liest es sie gleich: Sie geben sofort den ganzen Stand, und in der Wartezeit entstünden sonst Änderungen gegen einen leeren Stand.
+- **Bestätigung:** Die Positionen im Kopf sagen, was das Gerät gelesen hat. Darauf stützt sich das Löschen alter Logs (unten, #186, #94); es muss einen Stand im aktuellen `schema` voraussetzen, weil ein Gerät einer anderen Version sonst weder Stand noch Logs nutzen kann.
 
 ## 8. Lerndaten
 
@@ -676,7 +698,7 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 ## 14. Sicherheit
 
 - **PDFs sind nicht vertrauenswürdig.** Gerendert wird mit der Engine im Kern, JavaScript in PDFs wird nie ausgeführt, Formularberechnungen nur in einer eingeschränkten Teilmenge ab V1. Auf dem Mac läuft das Rendern ab V1.5 in einem eigenen XPC-Dienst ohne Netz- und Dateizugriff. Das Trait der Engine ist von Anfang an so geschnitten, dass es über eine Prozessgrenze passt (keine Zeiger, Kacheln als Bytes).
-- **Bibliotheksordner sind nicht vertrauenswürdig** (geteilte Ordner). Logzeilen prüft der Leser der App nach den Regeln des Schemas (Abschnitt 16), Größen begrenzt (Zeile 1 MB, Notiz 100.000 Zeichen), Pfade in `assets/` nur als Hash-Name, nie mit `/` oder `..`.
+- **Bibliotheksordner sind nicht vertrauenswürdig** (geteilte Ordner). Logzeilen prüft der Leser der App nach den Regeln des Schemas (Abschnitt 16), Größen begrenzt (Zeile 1 MB, Notiz 100.000 Zeichen), Pfade in `assets/` nur als Hash-Name, nie mit `/` oder `..`. Einen verdichteten Stand prüft er ebenso (7.1): nur Inhalt, den auch Logzeilen bringen könnten, mit begrenzter Größe. Wer schreiben darf, ist dabei nicht prüfbar: Ein Mitglied einer geteilten Bibliothek kann einen Stand unter beliebiger Gerätekennung ablegen, dessen Positionen hinter Zeilen anderer Geräte stehen, ohne deren Objekte; ein neues Gerät, das ihn übernimmt, liest diese Zeilen dann nicht. Mit Logs allein kann ein Mitglied Zeilen hinzufügen, aber keine fremden verbergen. Bis das Erkennen geteilter Bibliotheken kommt (#93), ist das eine bekannte Grenze. Ein gelöschter Cache hilft dagegen nicht, weil der leere Stand wieder den jüngsten Stand übernimmt, und ein Gerät, das einen solchen Stand übernommen hat, schreibt die Lücke in seinen eigenen weiter; erst eine neue Version der Zusammenführung (`schema`) baut den Stand auf jedem Gerät aus allen Logs.
 - **Text aus PDFs und Notizen kann Anweisungen an Agenten enthalten.** Agenten bekommen ihn als Daten gekennzeichnet, und alles, was ein Agent anlegt, ist ein Vorschlag.
 - **Geheimnisse** nur im Schlüsselbund bzw. Secret Store, nie in Bibliothek, Logs oder `settings.toml`.
 
@@ -716,8 +738,8 @@ eine neuere Hauptversion findet, öffnet die Bibliothek nur zum Lesen: Sie zeigt
 die Annotationen, schreibt aber nichts in den Begleitordner, weder Zeilen noch
 ihren Geräteeintrag, bis sie aktualisiert ist. Maßgeblich ist
 `v` in `library.json` als ganze Zahl; fehlt sie oder ist die Datei kaputt, gilt die
-Bibliothek nicht als neuer. Das Format des verdichteten Stands wird in M4 festgelegt, bevor die App im Alltag
-läuft.
+Bibliothek nicht als neuer. Der verdichtete Stand trägt eine eigene Formatversion `v` und die Version
+der Zusammenführung `schema` (7.1); ein Gerät übernimmt ihn nur, wenn beide zu ihm passen.
 
 ## 17. Offene Punkte
 

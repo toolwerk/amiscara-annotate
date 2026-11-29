@@ -35,6 +35,7 @@ use serde_json::json;
 use super::*;
 use crate::files::{DATA_FOLDER, LOG_FOLDER};
 use crate::library::{LIBRARY_FILE, read_library_id};
+use crate::snapshot::STATE_FOLDER;
 use crate::state::QuarantineReason;
 use crate::state::tests::{Row, rows};
 use crate::store::sync::EntryState;
@@ -458,6 +459,7 @@ impl Sim {
                 );
             }
         }
+        self.check_new_device(&reference);
         // The sync check (#36): every device wrote its entry today, under the id it writes
         // under, and sees no silent device and no missing changes.
         for (n, device) in self.devices.iter().enumerate() {
@@ -502,6 +504,44 @@ impl Sim {
                 "line missing in the cloud: {text}"
             );
         }
+    }
+}
+
+impl Sim {
+    /// A new device on a copy of the cloud (#38): it starts from the latest usable
+    /// compacted state, reads only the rest of the logs and comes to the reference state.
+    /// Without devices that created the library at once, every compacted state in the
+    /// cloud belongs to the library, so one is taken over whenever there is one.
+    fn check_new_device(&self, reference: &[Row]) {
+        let files = Arc::new(FakeFiles::default());
+        for (path, bytes) in self.world.cloud("") {
+            files.put(&path, &bytes);
+        }
+        let folder = Folder::new("sync-sim-new");
+        let identity =
+            Arc::new(DeviceIdentity::open(&folder.path().join("data")).expect("identity"));
+        let clock = Arc::new(ManualClock::new(NOV + self.time + MAX_SKEW));
+        let store = LibraryStore::open(
+            files as Arc<dyn LibraryFiles>,
+            identity,
+            clock as Arc<dyn WallClock>,
+            &folder.path().join("cache"),
+        )
+        .expect("new device");
+        let pass = store.take_opening_pass().expect("opening pass");
+        if !self.together {
+            assert_eq!(
+                pass.started_from.is_some(),
+                !self.world.cloud(STATE_FOLDER).is_empty(),
+                "new device: {pass:?}"
+            );
+        }
+        let state = store.state.lock().expect("state");
+        assert!(
+            rows(&state) == reference,
+            "the new device (from {:?}) differs from the reference",
+            pass.started_from
+        );
     }
 }
 

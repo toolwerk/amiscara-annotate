@@ -5,25 +5,49 @@
 //! the local state. Markups (#27), documents (#25, [`LibraryStore::recognize`] and the
 //! methods beside it) and taking over PDF annotations (#32) write and query here.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use annotate_model::{
     DeviceId, Hlc, LineError, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
 };
 
-use crate::clock::WallClock;
+use crate::clock::{WallClock, date_of};
 use crate::device::DeviceIdentity;
-use crate::files::{FileError, LibraryFiles};
+use crate::files::{FileError, FileState, LOG_FOLDER, LibraryFiles};
 use crate::library::{LIBRARY_FILE, read_library_id};
-use crate::log::{Appended, Change, LogStore, StoreError, evicted};
-use crate::state::{LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
+use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted, log_file};
+use crate::snapshot::{STATE_FOLDER, SnapshotError, state_file, state_path};
+use crate::state::{Imported, LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
 
 /// Days an object lies in the trash before every device deletes it for good (data
 /// concept, section 15).
 pub const TRASH_DAYS: u64 = 30;
 
 const TRASH_MS: u64 = TRASH_DAYS * 86_400_000;
+
+/// How long an empty local state waits for an evicted compacted state to arrive, from the
+/// first request in this process, before it reads all logs instead (#38).
+pub const SNAPSHOT_WAIT_MS: u64 = 60_000;
+
+/// A compacted state of one local state: its folder and the path of the file.
+type AskedKey = (PathBuf, String);
+
+/// Compacted states whose download has been asked for in this process, by local state and
+/// path: when first asked, and whether the request went through.
+static SNAPSHOT_ASKED: LazyLock<Mutex<HashMap<AskedKey, (u64, bool)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// What an empty local state starts from.
+enum Start {
+    /// The logs, as without a compacted state.
+    Logs,
+    /// This compacted state, with what it brought.
+    State(String, Imported),
+    /// Nothing yet: this compacted state is evicted and asked for.
+    Waiting(String),
+}
 
 /// A change that is in the own log.
 #[derive(Debug, Clone, PartialEq)]
@@ -174,10 +198,34 @@ impl LibraryStore {
             .touch()
             .err()
             .filter(|err| !matches!(err, StoreError::NotDownloaded(_)));
+        // An empty local state starts from a compacted state (#38). Before the own log is
+        // checked, so that the numbers of it the compacted state knows count (#188).
+        let start = self.start_from_snapshot()?;
+        if let Start::Waiting(path) = start {
+            return Ok(Refreshed {
+                evicted: vec![path],
+                entry_error,
+                ..Refreshed::default()
+            });
+        }
         // Before reading, the local state may still know numbers of the own log that a
         // sync service took back; after a new id the pass reads with that id as its own.
         self.verify_own()?;
         let mut pass = Refresh::new(self.log.device().ok(), self.clock.now_ms());
+        if let Start::State(path, imported) = start {
+            // The clock runs past the times taken over, so the next change wins against
+            // them, as after reading their lines. The objects count as changed, so the
+            // app draws the open documents again.
+            pass.result.changed += imported.objects;
+            for (device, hlc) in imported.times {
+                pass.result
+                    .latest
+                    .entry(device)
+                    .and_modify(|latest| *latest = (*latest).max(hlc))
+                    .or_insert(hlc);
+            }
+            pass.result.started_from = Some(path);
+        }
         while !self.lock()?.refresh_step(&*self.files, &mut pass)? {}
         // After reading, a conflict copy may show newer own lines. Checked before the
         // clock takes over the times read, so a new id orders after the old one.
@@ -212,7 +260,107 @@ impl LibraryStore {
                 }
             }
         }
+        match self.write_snapshot() {
+            Ok(written) => result.snapshot_written = written,
+            Err(err) => result.snapshot_error = Some(err),
+        }
         Ok(result)
+    }
+
+    /// Takes over the latest usable compacted state if the local state is empty (#38):
+    /// the files `state/<device>.jsonl.zst`, latest change first, then by path. The first
+    /// one on the device that is usable is taken over; evicted ones are asked for once in
+    /// this process. If none is on the device but one is asked for since at most
+    /// [`SNAPSHOT_WAIT_MS`] and a log is evicted as well, the pass waits for it; after
+    /// that, or with every log on the device, it reads the logs.
+    fn start_from_snapshot(&self) -> Result<Start, StoreError> {
+        let mut state = self.lock()?;
+        if !state.is_empty()? || state.library()?.is_none() {
+            return Ok(Start::Logs);
+        }
+        // The logs always give the same state: a listing that fails is no error.
+        let Ok(mut entries) = self.files.list_folder(STATE_FOLDER) else {
+            return Ok(Start::Logs);
+        };
+        entries.retain(|entry| state_file(&entry.path).is_some());
+        entries.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| b.path.cmp(&a.path))
+        });
+        let now = self.clock.now_ms();
+        let today = date_of(now);
+        let horizon = now.saturating_add(MAX_AHEAD_MS);
+        let key = state.path().to_path_buf();
+        let mut waiting: Option<(String, u64)> = None;
+        for entry in entries {
+            let Some(device) = state_file(&entry.path) else {
+                continue;
+            };
+            let bytes = if entry.state == FileState::Local {
+                match self.files.read_from(&entry.path, 0) {
+                    Ok(bytes) => Some(bytes),
+                    Err(FileError::NotDownloaded) => None,
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
+            let Some(bytes) = bytes else {
+                let asked = ask_snapshot(&*self.files, &key, &entry.path, now);
+                if waiting.as_ref().is_none_or(|(_, at)| asked < *at) {
+                    waiting = Some((entry.path, asked));
+                }
+                continue;
+            };
+            match state.import_snapshot(&bytes, device, &today, horizon) {
+                Ok(imported) => return Ok(Start::State(entry.path, imported)),
+                Err(SnapshotError::Unusable(_)) => {}
+                Err(SnapshotError::Store(err)) => return Err(err),
+            }
+        }
+        // Waiting is worth it only while logs are evicted as well: with every log on the
+        // device, reading them gives the whole state at once, and nothing is written
+        // against an empty state in the meantime.
+        let logs_evicted = || {
+            self.files.list_folder(LOG_FOLDER).is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| log_file(&entry.path).is_some() && entry.state != FileState::Local)
+            })
+        };
+        Ok(match waiting {
+            // A clock set back before the first request ends the waiting as well.
+            Some((path, at))
+                if at != 0 && now >= at && now - at <= SNAPSHOT_WAIT_MS && logs_evicted() =>
+            {
+                Start::Waiting(path)
+            }
+            _ => Start::Logs,
+        })
+    }
+
+    /// Writes the compacted state of this device once a day, if something was read since
+    /// the last one (#38). Returns whether it wrote. The local state is locked while it is
+    /// read, not while the file is compressed and written.
+    fn write_snapshot(&self) -> Result<bool, StoreError> {
+        let device = self.log.device()?;
+        let now = self.clock.now_ms();
+        let today = date_of(now);
+        let (writer, mark) = {
+            let mut state = self.lock()?;
+            if state.library()?.is_none() {
+                return Ok(false);
+            }
+            let Some(mark) = state.snapshot_due(&today)? else {
+                return Ok(false);
+            };
+            (state.export_snapshot(device, now)?, mark)
+        };
+        let bytes = writer.finish()?;
+        self.files.replace(&state_path(device), &bytes)?;
+        self.lock()?.snapshot_written(&today, &mark)?;
+        Ok(true)
     }
 
     /// Takes a new device id if the own log lies behind what the local state has read or
@@ -402,6 +550,23 @@ impl LibraryStore {
     pub fn find_by_pdf_nm(&self, doc: ObjectId, nm: &str) -> Result<Vec<ObjectState>, StoreError> {
         self.lock()?.find_by_pdf_nm(doc, nm)
     }
+}
+
+/// Asks once in this process for the download of the compacted state at `path`, again
+/// while the request fails. Returns when it was first asked for; `0` if that cannot be
+/// told, so the pass does not wait for it.
+fn ask_snapshot(files: &dyn LibraryFiles, state: &Path, path: &str, now: u64) -> u64 {
+    let Ok(mut asked) = SNAPSHOT_ASKED.lock() else {
+        let _ = files.start_download(path);
+        return 0;
+    };
+    let entry = asked
+        .entry((state.to_path_buf(), path.to_owned()))
+        .or_insert((now, false));
+    if !entry.1 {
+        entry.1 = files.start_download(path).is_ok();
+    }
+    entry.0
 }
 
 /// A change without content: `del`, `restore` or `purge`.

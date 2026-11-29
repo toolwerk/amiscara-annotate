@@ -522,6 +522,9 @@ fn a_library_in_a_newer_format_is_read_but_not_written() {
         Err(StoreError::ReadOnly(2))
     );
     assert_eq!(writes(&setup), before);
+    // Nor a compacted state (#38).
+    assert!(!refreshed.snapshot_written);
+    assert!(setup.files.paths(crate::STATE_FOLDER).is_empty());
 }
 
 #[test]
@@ -787,4 +790,309 @@ fn opening_and_refreshing_list_only_the_logs() {
     // Neither opening nor writing nor refreshing walks the whole library, only the folder
     // of the logs (#35).
     assert_eq!(setup.files.with(|fake| fake.lists), 0);
+}
+
+/// A second device on the same library, with its own id, cache and clock.
+fn second(setup: &Setup, name: &str) -> Setup {
+    let other = Setup::new(name);
+    Setup {
+        files: Arc::clone(&setup.files),
+        ..other
+    }
+}
+
+fn ids(states: &[ObjectState]) -> Vec<ObjectId> {
+    states.iter().map(ObjectState::id).collect()
+}
+
+#[test]
+fn a_new_device_starts_from_the_compacted_state_of_another() {
+    let mac = Setup::new("store-snapshot-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), Some("Erste"))).expect("put");
+    store.write(put(annotation(2), None)).expect("put");
+    let refreshed = store.refresh().expect("refresh");
+    assert!(refreshed.snapshot_written, "{refreshed:?}");
+    let path = crate::state_path(mac.identity.id());
+    assert!(mac.files.exists(&path));
+    // A line after the compacted state.
+    store.write(put(annotation(3), None)).expect("put");
+
+    let ipad = second(&mac, "store-snapshot-ipad");
+    let new = ipad.open();
+    let opening = new.take_opening_pass().expect("opening pass");
+    assert_eq!(opening.started_from.as_deref(), Some(path.as_str()));
+    assert_eq!(opening.lines, 1, "only the line after the compacted state");
+    assert_eq!(
+        ids(&new.annotations(doc()).expect("ipad")),
+        ids(&store.annotations(doc()).expect("mac"))
+    );
+    // Taken over today: the iPad writes its own only tomorrow.
+    assert!(!opening.snapshot_written);
+    assert!(!mac.files.exists(&crate::state_path(ipad.identity.id())));
+
+    // A cache that is not empty reads on from its positions.
+    drop(new);
+    let again = ipad.open();
+    assert_eq!(again.take_opening_pass().expect("pass").started_from, None);
+}
+
+#[test]
+fn the_clock_runs_past_the_times_of_a_compacted_state() {
+    let mac = Setup::new("store-snapshot-clock-mac");
+    // The Mac clock stands ten hours ahead of the iPad.
+    mac.clock.set(NOV + 10 * 3_600_000);
+    let store = mac.open();
+    let a = annotation(1);
+    store.write(put(a, None)).expect("put");
+    store.refresh().expect("refresh");
+    let mac_time = store
+        .object(&ObjectType::Annotation, a)
+        .expect("object")
+        .expect("state")
+        .field_time("aa:style")
+        .expect("time");
+
+    let ipad = second(&mac, "store-snapshot-clock-ipad");
+    let new = ipad.open();
+    assert!(
+        new.take_opening_pass()
+            .expect("pass")
+            .started_from
+            .is_some()
+    );
+    let written = new
+        .write(change(
+            Op::Patch,
+            ObjectType::Annotation,
+            a,
+            Some(object(
+                json!({ "aa:style": { "kind": "highlight", "color": "#0A84FF" } }),
+            )),
+        ))
+        .expect("patch");
+    assert!(written.appended.line.hlc > mac_time);
+    let style = written.state.expect("state").fields().expect("fields")["aa:style"].clone();
+    assert_eq!(style["color"], "#0A84FF");
+}
+
+#[test]
+fn the_compacted_state_is_written_once_a_day_and_only_after_a_change() {
+    let setup = Setup::new("store-snapshot-daily");
+    let store = setup.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    store.write(put(annotation(2), None)).expect("put");
+    assert!(!store.refresh().expect("same day").snapshot_written);
+
+    setup.clock.set(NOV + DAY);
+    assert!(store.refresh().expect("next day").snapshot_written);
+    setup.clock.set(NOV + 2 * DAY);
+    assert!(!store.refresh().expect("nothing new").snapshot_written);
+    store.write(put(annotation(3), None)).expect("put");
+    assert!(store.refresh().expect("changed").snapshot_written);
+
+    // A failed write is tried again in the next pass.
+    setup.clock.set(NOV + 3 * DAY);
+    store.write(put(annotation(4), None)).expect("put");
+    setup.files.with(|fake| {
+        fake.replace_faults.push_back(FileError::Io("full".into()));
+        fake.replace_faults.push_back(FileError::Io("full".into()));
+    });
+    // The device entry of the new day takes the first fault.
+    let failed = store.refresh().expect("failed");
+    assert!(!failed.snapshot_written);
+    assert_eq!(
+        failed.snapshot_error,
+        Some(StoreError::File(FileError::Io("full".into())))
+    );
+    assert!(store.refresh().expect("again").snapshot_written);
+}
+
+#[test]
+fn an_evicted_compacted_state_is_waited_for_up_to_a_minute() {
+    let mac = Setup::new("store-snapshot-evicted-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let path = crate::state_path(mac.identity.id());
+    let log = mac.own_log();
+    // On the iPad both the compacted state and the logs are evicted.
+    mac.files.set_state(&path, FileState::NotDownloaded);
+    mac.files.set_state(&log, FileState::NotDownloaded);
+
+    let ipad = second(&mac, "store-snapshot-evicted-ipad");
+    let new = ipad.open();
+    let pass = new.take_opening_pass().expect("pass");
+    assert_eq!(pass.evicted, std::slice::from_ref(&path));
+    assert_eq!(pass.lines, 0);
+    assert!(new.annotations(doc()).expect("none yet").is_empty());
+    assert!(mac.files.with(|fake| fake.downloads.contains(&path)));
+    ipad.clock.set(NOV + SNAPSHOT_WAIT_MS);
+    assert_eq!(
+        new.refresh().expect("still").evicted,
+        std::slice::from_ref(&path)
+    );
+    // Once it is there, it is taken over, while the log is still evicted.
+    mac.files.set_state(&path, FileState::Local);
+    let refreshed = new.refresh().expect("arrived");
+    assert_eq!(refreshed.started_from.as_deref(), Some(path.as_str()));
+    assert_eq!(
+        refreshed.changed, 1,
+        "the objects taken over count as changed"
+    );
+    assert_eq!(new.annotations(doc()).expect("live").len(), 1);
+    let asked = mac.files.with(|fake| {
+        fake.downloads
+            .iter()
+            .filter(|asked| **asked == path)
+            .count()
+    });
+    assert_eq!(asked, 1, "asked for once");
+
+    // After a minute the logs are read instead.
+    mac.files.set_state(&path, FileState::NotDownloaded);
+    let late = second(&mac, "store-snapshot-evicted-late");
+    let late_store = late.open();
+    assert_eq!(
+        late_store.take_opening_pass().expect("pass").evicted,
+        std::slice::from_ref(&path)
+    );
+    late.clock.set(NOV + SNAPSHOT_WAIT_MS + 1);
+    let refreshed = late_store.refresh().expect("logs");
+    assert_eq!(refreshed.started_from, None);
+    assert_eq!(refreshed.evicted, std::slice::from_ref(&log));
+    mac.files.set_state(&log, FileState::Local);
+    late_store.refresh().expect("log arrived");
+    assert_eq!(late_store.annotations(doc()).expect("live").len(), 1);
+}
+
+#[test]
+fn with_every_log_on_the_device_an_evicted_compacted_state_is_not_waited_for() {
+    let mac = Setup::new("store-snapshot-local-logs-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let path = crate::state_path(mac.identity.id());
+    mac.files.set_state(&path, FileState::NotDownloaded);
+
+    let ipad = second(&mac, "store-snapshot-local-logs-ipad");
+    let new = ipad.open();
+    let pass = new.take_opening_pass().expect("pass");
+    assert!(pass.evicted.is_empty(), "{pass:?}");
+    assert_eq!(pass.started_from, None);
+    assert_eq!(new.annotations(doc()).expect("live").len(), 1);
+}
+
+#[test]
+fn the_latest_usable_compacted_state_is_taken_over() {
+    let mac = Setup::new("store-snapshot-latest-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let older = crate::state_path(mac.identity.id());
+    let bytes = mac.files.with(|fake| fake.files[&older].0.clone());
+    // A later file of another device that is broken, and an even later one that is a
+    // copy of the Mac's under another name: both are passed over.
+    let broken = crate::state_path(device(7));
+    let copy = crate::state_path(device(8));
+    mac.files.put(&broken, b"broken");
+    mac.files.put(&copy, &bytes);
+    mac.files.with(|fake| {
+        fake.modified.insert(older.clone(), 10);
+        fake.modified.insert(broken.clone(), 20);
+        fake.modified.insert(copy.clone(), 30);
+    });
+
+    let ipad = second(&mac, "store-snapshot-latest-ipad");
+    let new = ipad.open();
+    let pass = new.take_opening_pass().expect("pass");
+    assert_eq!(pass.started_from.as_deref(), Some(older.as_str()));
+    assert_eq!(new.annotations(doc()).expect("live").len(), 1);
+}
+
+#[test]
+fn a_compacted_state_shows_that_the_own_log_went_back() {
+    let setup = Setup::new("store-snapshot-own-back");
+    let store = setup.open();
+    store.write(put(annotation(1), None)).expect("put");
+    let before = setup.files.content(&setup.own_log());
+    store.write(put(annotation(2), None)).expect("put");
+    store.write(put(annotation(3), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let old = store.device().expect("device");
+    drop(store);
+    // The cache is gone, and the sync service brought back the log with one line.
+    std::fs::remove_dir_all(setup.cache()).expect("cache");
+    setup.files.put(&setup.own_log(), before.as_bytes());
+
+    let store = setup.open();
+    assert!(
+        store
+            .take_opening_pass()
+            .expect("pass")
+            .started_from
+            .is_some()
+    );
+    assert_ne!(store.device().expect("device"), old, "a new id at once");
+    assert_eq!(store.annotations(doc()).expect("live").len(), 3);
+}
+
+#[test]
+fn of_two_usable_compacted_states_the_latest_change_wins() {
+    let mac = Setup::new("store-snapshot-two-mac");
+    let mac_store = mac.open();
+    mac_store.write(put(annotation(1), None)).expect("put");
+    assert!(mac_store.refresh().expect("mac").snapshot_written);
+    let phone = second(&mac, "store-snapshot-two-phone");
+    let phone_store = phone.open();
+    // The phone started from the Mac's state; on the next day it writes its own.
+    phone.clock.set(NOV + DAY);
+    phone_store.write(put(annotation(2), None)).expect("put");
+    assert!(phone_store.refresh().expect("phone").snapshot_written);
+    let (mac_path, phone_path) = (
+        crate::state_path(mac.identity.id()),
+        crate::state_path(phone.identity.id()),
+    );
+    let started = |name: &str, mac_at: u64, phone_at: u64| {
+        mac.files.with(|fake| {
+            fake.modified.insert(mac_path.clone(), mac_at);
+            fake.modified.insert(phone_path.clone(), phone_at);
+        });
+        let new = second(&mac, name);
+        let store = new.open();
+        store
+            .take_opening_pass()
+            .expect("pass")
+            .started_from
+            .expect("from a compacted state")
+    };
+    assert_eq!(started("store-snapshot-two-a", 10, 20), phone_path);
+    assert_eq!(started("store-snapshot-two-b", 20, 10), mac_path);
+    // The same time: the larger path first.
+    let larger = mac_path.clone().max(phone_path.clone());
+    assert_eq!(started("store-snapshot-two-c", 10, 10), larger);
+}
+
+#[test]
+fn a_clock_set_back_ends_the_waiting_for_a_compacted_state() {
+    let mac = Setup::new("store-snapshot-clock-back-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let path = crate::state_path(mac.identity.id());
+    mac.files.set_state(&path, FileState::NotDownloaded);
+    mac.files
+        .set_state(&mac.own_log(), FileState::NotDownloaded);
+
+    let ipad = second(&mac, "store-snapshot-clock-back-ipad");
+    let new = ipad.open();
+    assert_eq!(
+        new.take_opening_pass().expect("pass").evicted,
+        std::slice::from_ref(&path)
+    );
+    ipad.clock.set(NOV - DAY);
+    let refreshed = new.refresh().expect("clock back");
+    assert_eq!(refreshed.started_from, None);
+    assert!(!refreshed.evicted.contains(&path), "{refreshed:?}");
 }
