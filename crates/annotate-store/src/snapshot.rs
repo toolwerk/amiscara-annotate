@@ -308,7 +308,7 @@ fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
                     object.t, object.id
                 )));
             }
-            check_state(state)
+            check_state(state, object.parent.as_deref())
                 .map_err(|err| unusable(format!("{} {}: {err}", object.t, object.id)))?;
         }
         None => {
@@ -330,11 +330,13 @@ fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
 
 /// Checks the fields of a state by the rules of the lines that set them (data concept,
 /// sections 14 and 16): a log line passes these rules before it is applied, a compacted
-/// state comes from another device and is checked here. An annotation, an anchor or a
-/// document with a `put` must be valid as a whole, the fields of one without a `put` as
-/// a `patch`; the known versions of a document are SHA-256; the settings of the library
+/// state comes from another device and is checked here. An annotation or a document with
+/// a `put` must be valid as a whole, with the id and document of its `put`, the fields of
+/// one without a `put` as a `patch`; every version of a note as a `body`; an anchor with
+/// a `put` has the anchor id of its annotation and file version, and that annotation as
+/// `parent`; the known versions of a document are SHA-256; the settings of the library
 /// as a `patch`. A state that breaks a rule makes the whole file unusable.
-fn check_state(state: &ObjectState) -> Result<(), String> {
+fn check_state(state: &ObjectState, parent: Option<&str>) -> Result<(), String> {
     let Some(fields) = state.fields() else {
         // Deleted for good: only the tombstone is left.
         return Ok(());
@@ -343,16 +345,36 @@ fn check_state(state: &ObjectState) -> Result<(), String> {
         ObjectType::Annotation => {
             let doc = state.doc().ok_or("annotation without doc")?;
             if state.put_time().is_some() {
-                state.annotation().ok_or("invalid annotation")?;
+                let annotation = state.annotation().ok_or("invalid annotation")?;
+                if annotation.id != state.id() || annotation.target.source != doc {
+                    return Err("id or document differ from the fields".into());
+                }
             } else {
                 Annotation::validate_patch(&fields, doc).map_err(|err| err.to_string())?;
             }
+            // Every version of the note, not only the valid one, as a line would set it.
+            for (_, body) in state.note_versions() {
+                if let Some(body) = body {
+                    let note = serde_json::Map::from_iter([("body".to_owned(), body)]);
+                    Annotation::validate_patch(&note, doc).map_err(|err| err.to_string())?;
+                }
+            }
         }
         ObjectType::Anchor => {
+            // The id and the annotation of an anchor come from its `put`: the anchor id of
+            // annotation and file version, and the annotation as its `parent`. Its other
+            // fields a `patch` may change without a check, as in a log.
             if state.put_time().is_some() {
-                let anchor: Anchor = serde_json::from_value(serde_json::Value::Object(fields))
-                    .map_err(|err| err.to_string())?;
-                anchor.validate().map_err(|err| err.to_string())?;
+                let text = |key: &str| fields.get(key).and_then(serde_json::Value::as_str);
+                let annotation = text("annotation")
+                    .and_then(|text| text.parse().ok())
+                    .ok_or("anchor without annotation")?;
+                let sha256 = text("sha256").ok_or("anchor without sha256")?;
+                if Anchor::id_for(annotation, sha256) != state.id()
+                    || parent != Some(annotation.to_string().as_str())
+                {
+                    return Err("id or annotation differ from the fields".into());
+                }
             }
         }
         ObjectType::Document => {

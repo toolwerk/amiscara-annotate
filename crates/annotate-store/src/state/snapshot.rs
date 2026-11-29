@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use annotate_model::document::hex;
 use annotate_model::{DeviceId, Hlc, LineError, LogLine, MAX_LINE_BYTES, ObjectId};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -41,8 +41,9 @@ pub(crate) struct Imported {
 }
 
 /// Checks a line that waits in quarantine as the reading of a log would have put it
-/// there: in a log, at most [`MAX_LINE_BYTES`] long, of a newer format version for
-/// `newer`, a valid line for `future`. Whether it is due is decided by the next pass.
+/// there: in a log, at most [`MAX_LINE_BYTES`] long, of a newer format version (or one
+/// this app reads already) for `newer`, a line that decodes for `future`. Whether it is
+/// due is decided by the next pass.
 fn check_deferred(deferred: &Deferred) -> Result<QuarantineReason, SnapshotError> {
     if log_file(&deferred.path).is_none() {
         return Err(unusable(format!("deferred line in {}", deferred.path)));
@@ -50,11 +51,44 @@ fn check_deferred(deferred: &Deferred) -> Result<QuarantineReason, SnapshotError
     if deferred.line.len() > MAX_LINE_BYTES {
         return Err(unusable("deferred line too long"));
     }
+    // As the reading of a log decides: a line of a newer version (which this app may
+    // already read), or a line that decodes; the rules of the format are checked once it
+    // is due.
     match (deferred.deferred.as_str(), LogLine::decode(&deferred.line)) {
-        ("newer", Err(LineError::NewerVersion(_))) => Ok(QuarantineReason::Newer),
-        ("future", Ok(line)) if line.validate().is_ok() => Ok(QuarantineReason::Future),
+        ("newer", Err(LineError::NewerVersion(_)) | Ok(_)) => Ok(QuarantineReason::Newer),
+        ("future", Ok(_)) => Ok(QuarantineReason::Future),
         (reason, _) => Err(unusable(format!("deferred line that is not {reason}"))),
     }
+}
+
+/// SHA-256 over what a state has read: path, position and latest time of every log and
+/// the keys of the lines that wait for their time or a newer app.
+fn mark_of(conn: &Connection) -> Result<String, StoreError> {
+    let mut hash = Sha256::new();
+    let logs: Vec<(String, i64, Option<i64>)> = conn
+        .prepare_cached("SELECT path, offset, latest FROM logs ORDER BY path")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(cache)?;
+    for (path, offset, latest) in logs {
+        hash.update(format!("{path}\t{offset}\t{latest:?}\n").as_bytes());
+    }
+    let keys: Vec<String> = conn
+        .prepare_cached(
+            "SELECT key FROM quarantine
+             WHERE reason IN ('future', 'newer') AND line IS NOT NULL ORDER BY key",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(cache)?;
+    for key in keys {
+        hash.update(format!("{key}\n").as_bytes());
+    }
+    Ok(hex(&hash.finalize()))
 }
 
 impl LocalState {
@@ -106,38 +140,12 @@ impl LocalState {
     /// SHA-256 over what this state has read: path, position and latest time of every log
     /// and the keys of the lines that wait for their time or a newer app.
     fn mark(&self) -> Result<String, StoreError> {
-        let mut hash = Sha256::new();
-        let logs: Vec<(String, i64, Option<i64>)> = self
-            .conn
-            .prepare_cached("SELECT path, offset, latest FROM logs ORDER BY path")
-            .and_then(|mut stmt| {
-                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .map_err(cache)?;
-        for (path, offset, latest) in logs {
-            hash.update(format!("{path}\t{offset}\t{latest:?}\n").as_bytes());
-        }
-        let keys: Vec<String> = self
-            .conn
-            .prepare_cached(
-                "SELECT key FROM quarantine
-                 WHERE reason IN ('future', 'newer') AND line IS NOT NULL ORDER BY key",
-            )
-            .and_then(|mut stmt| {
-                stmt.query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .map_err(cache)?;
-        for key in keys {
-            hash.update(format!("{key}\n").as_bytes());
-        }
-        Ok(hex(&hash.finalize()))
+        mark_of(&self.conn)
     }
 
     /// Whether a compacted state is due on `today` (`yyyy-mm-dd`): a log has been read,
-    /// none was written or taken over today yet, and something was read since the last one. `Some` with the mark to
-    /// pass to [`Self::snapshot_written`] once the file is written.
+    /// none was written or taken over today yet, and something was read since the last
+    /// one. `Some` with the mark to pass to [`Self::snapshot_written`] once the file is written.
     ///
     /// # Errors
     ///
@@ -382,6 +390,9 @@ impl LocalState {
             if log_file(&log.path).is_none() {
                 return Err(unusable(format!("position in {}", log.path)));
             }
+            if log.latest.is_some_and(|latest| latest > horizon) {
+                return Err(unusable(format!("latest time of {} ahead", log.path)));
+            }
             set_position(
                 &tx,
                 &log.path,
@@ -395,15 +406,16 @@ impl LocalState {
                 },
             )?;
         }
-        tx.prepare_cached(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        )
-        .and_then(|mut stmt| stmt.execute(params![SNAPSHOT_DAY, today]))
-        .map_err(cache)?;
+        let mark = mark_of(&tx)?;
+        for (key, value) in [(SNAPSHOT_DAY, today), (SNAPSHOT_MARK, mark.as_str())] {
+            tx.prepare_cached(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )
+            .and_then(|mut stmt| stmt.execute(params![key, value]))
+            .map_err(cache)?;
+        }
         tx.commit().map_err(cache)?;
-        let mark = self.mark()?;
-        self.set_meta(SNAPSHOT_MARK, &mark)?;
         Ok(imported)
     }
 }

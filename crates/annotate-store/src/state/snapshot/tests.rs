@@ -323,8 +323,8 @@ fn a_compacted_state_that_a_log_could_not_bring_is_not_taken_over() {
         Err(SnapshotError::Unusable(detail)) if detail.starts_with("document")
     ));
 
-    // Deferred lines a log could not have left waiting: in no log, not of a newer
-    // version, not a line at all.
+    // Deferred lines a log could not have left waiting: in no log, longer than a line,
+    // not a line at all.
     let deferred = |path: &str, line: &str| {
         let entry =
             json!({ "deferred": "newer", "path": path, "offset": 0, "since": NOV, "line": line })
@@ -332,12 +332,6 @@ fn a_compacted_state_that_a_log_could_not_bring_is_not_taken_over() {
         edited(&bytes, |lines| lines.push(entry))
     };
     let log = log_path(device(1), &month_of(NOV));
-    let valid = Writer::new(1)
-        .line(
-            change(Op::Del, ObjectType::Annotation, annotation(1), None),
-            NOV,
-        )
-        .encode();
     let mut newer_line = Writer::new(1).line(
         change(Op::Del, ObjectType::Annotation, annotation(1), None),
         NOV,
@@ -346,12 +340,99 @@ fn a_compacted_state_that_a_log_could_not_bring_is_not_taken_over() {
     assert!(try_import(&deferred(&log, &newer_line.encode()), HORIZON).is_ok());
     for (path, line) in [
         ("Amiscara Annotate/devices/x.jsonl", newer_line.encode()),
-        (log.as_str(), valid),
         (log.as_str(), "a".repeat(2 * 1024 * 1024)),
+        (log.as_str(), "no line".to_owned()),
     ] {
         assert!(matches!(
             try_import(&deferred(path, &line), HORIZON),
             Err(SnapshotError::Unusable(_))
         ));
+    }
+}
+
+#[test]
+fn a_compacted_state_with_fields_no_line_could_set_is_not_taken_over() {
+    let files = library();
+    let writer_folder = Folder::new("snapshot-fields-writer");
+    let mut writer = open(&writer_folder, LIB);
+    writer.refresh(&files, None, NOV).expect("refresh");
+    let bytes = snapshot_of(&mut writer, device(2), NOV);
+    let take = |bytes: &[u8]| {
+        let folder = Folder::new("snapshot-fields");
+        let mut state = open(&folder, LIB);
+        state.import_snapshot(bytes, device(2), "2026-11-20", HORIZON)
+    };
+    let a = annotation(1).to_string();
+    let line_of = |lines: &mut Vec<String>, start: &str| -> usize {
+        lines
+            .iter()
+            .position(|line| line.starts_with(start))
+            .expect("line")
+    };
+
+    // An annotation whose fields name another id.
+    let other_id = edited(&bytes, |lines| {
+        let at = line_of(lines, &format!("{{\"t\":\"annotation\",\"id\":\"{a}\""));
+        let marker = "\"id\":{\"hlc\":";
+        let field = lines[at].find(marker).expect("id field");
+        let value = lines[at][field..].find(&a).expect("value") + field;
+        lines[at].replace_range(value..value + a.len(), &annotation(4).to_string());
+    });
+    assert!(
+        matches!(take(&other_id), Err(SnapshotError::Unusable(detail)) if detail.contains("differ"))
+    );
+
+    // A note version longer than a line could set.
+    let long_note = edited(&bytes, |lines| {
+        let at = line_of(lines, &format!("{{\"t\":\"annotation\",\"id\":\"{a}\""));
+        let text = "x".repeat(100_001);
+        lines[at] = lines[at].replacen("\"value\":\"Erste\"", &format!("\"value\":\"{text}\""), 1);
+    });
+    assert!(matches!(take(&long_note), Err(SnapshotError::Unusable(_))));
+
+    // An anchor whose parent is another annotation.
+    let parent = edited(&bytes, |lines| {
+        let at = line_of(lines, "{\"t\":\"anchor\"");
+        let marker = format!("\"parent\":\"{a}\"");
+        assert!(lines[at].contains(&marker), "{}", lines[at]);
+        lines[at] = lines[at].replacen(&marker, &format!("\"parent\":\"{}\"", annotation(2)), 1);
+    });
+    assert!(
+        matches!(take(&parent), Err(SnapshotError::Unusable(detail)) if detail.contains("differ"))
+    );
+
+    // A position with a latest time far ahead.
+    let ahead = edited(&bytes, |lines| {
+        lines[0] = lines[0].replacen("\"latest\":", "\"latest\":9", 1);
+    });
+    assert!(
+        matches!(take(&ahead), Err(SnapshotError::Unusable(detail)) if detail.contains("ahead"))
+    );
+
+    // Deferred lines as reading a log leaves them: a line of the current version as
+    // `newer` (an older device wrote it), a line against the rules as `future`.
+    let log = log_path(device(1), &month_of(NOV));
+    let mut against = Writer::new(1).line(
+        change(Op::Del, ObjectType::Annotation, annotation(1), None),
+        NOV + 2 * DAY_MS,
+    );
+    against.data = Some(object(json!({ "x": 1 })));
+    for (reason, line) in [
+        (
+            "newer",
+            Writer::new(1)
+                .line(
+                    change(Op::Del, ObjectType::Annotation, annotation(1), None),
+                    NOV,
+                )
+                .encode(),
+        ),
+        ("future", against.encode()),
+    ] {
+        let entry =
+            json!({ "deferred": reason, "path": log, "offset": 0, "since": NOV, "line": line })
+                .to_string();
+        let bytes = edited(&bytes, |lines| lines.push(entry));
+        assert!(take(&bytes).is_ok(), "{reason}");
     }
 }
