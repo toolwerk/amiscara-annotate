@@ -43,10 +43,7 @@ enum MarkupLayer {
         for markup in markups {
             let color = MarkupColor.cgColor(hex: markup.color)
             if markup.ink != nil {
-                // Aus dem PDF übernommene Freihand ist eine Linie in der Breite aus dem PDF und
-                // bleibt ein Weg: PencilKit malt die Spitze eines Stifts viel schmaler, unter
-                // 2 Punkten gar nicht (#205).
-                addInk(markup, image: markup.fromPDF ? nil : inkImage(markup), color: color, to: container)
+                addInk(markup, image: inkImage(markup), color: color, to: container)
                 if let selected, selected.id == markup.id, let bounds = markup.inkBounds {
                     addSelection(.rect(bounds), handleSize: selected.handleSize, handles: false, to: container)
                 }
@@ -157,7 +154,8 @@ enum MarkupLayer {
     }
 
     /// Freihand: das Bild ihrer Striche, ohne Bild (es entsteht noch, oder die Freihand kommt
-    /// aus dem PDF) der Weg in der Breite der Spitze; mit Notiz das kleine Notizsymbol oben
+    /// aus dem PDF und hat nie eins, `InkImageCache.content(of:)`) der Weg in der Breite der
+    /// Spitze; mit Notiz das kleine Notizsymbol oben
     /// rechts. Der Marker scheint im Bild selbst durch, eine unbekannte Stiftart und eine
     /// Freihand aus dem PDF nehmen die Deckkraft der Annotation.
     @MainActor

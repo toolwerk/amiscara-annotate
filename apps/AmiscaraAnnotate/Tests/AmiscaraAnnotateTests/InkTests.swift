@@ -216,8 +216,9 @@ final class InkLayerTests: XCTestCase {
 
     /// Freihand aus dem PDF (#205, wie die rote Welle in `annots_many.pdf`: Breite 1 Punkt
     /// aus dem PDF, voller Druck, keine Zeit) ist auf der Seite zu sehen. PencilKit malt die
-    /// Spitze eines Stifts von 1 Punkt gar nicht: Die Ebene zeichnet sie deshalb als Weg in
-    /// der Breite aus dem PDF und fragt nicht nach einem Bild.
+    /// Spitze eines Stifts von 1 Punkt gar nicht: Der Bild-Cache liefert für sie deshalb kein
+    /// Bild, und die Ebene zeichnet sie als Weg in der Breite und Deckkraft aus dem PDF, auch
+    /// nach einem Wechsel der Stiftart.
     func testInkFromThePDFIsDrawnInTheWidthOfThePDF() throws {
         let points = (0..<29).map { index -> InkPoint in
             let x = 10 + CGFloat(index) * 10
@@ -251,6 +252,16 @@ final class InkLayerTests: XCTestCase {
         item.opacity = 0.5
         let faint = try XCTUnwrap(MarkupLayer.layer(markups: [item], selection: [], size: size, inkImage: render))
         XCTAssertEqual((faint.sublayers?.first as? CAShapeLayer)?.opacity, 0.5)
+
+        // Als Marker (der Kern setzt dessen Deckkraft): ein Weg in der Breite aus dem PDF, die
+        // Deckkraft nur einmal.
+        item.inkTool = .marker
+        item.opacity = InkTool.marker.opacity
+        XCTAssertNil(InkImageCache.content(of: item))
+        let marker = try XCTUnwrap(MarkupLayer.layer(markups: [item], selection: [], size: size, inkImage: render))
+        let markerShape = try XCTUnwrap(marker.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(markerShape.lineWidth, 1)
+        XCTAssertEqual(markerShape.opacity, Float(InkTool.marker.opacity), accuracy: 0.0001)
     }
 
     /// `layer` in `size` Punkten bei `scale` Pixeln je Punkt, erste Zeile oben.
