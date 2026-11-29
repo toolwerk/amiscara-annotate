@@ -330,7 +330,10 @@ impl LibraryStore {
             })
         };
         Ok(match waiting {
-            Some((path, at)) if now.saturating_sub(at) <= SNAPSHOT_WAIT_MS && logs_evicted() => {
+            // A clock set back before the first request ends the waiting as well.
+            Some((path, at))
+                if at != 0 && now >= at && now - at <= SNAPSHOT_WAIT_MS && logs_evicted() =>
+            {
                 Start::Waiting(path)
             }
             _ => Start::Logs,
@@ -550,10 +553,12 @@ impl LibraryStore {
 }
 
 /// Asks once in this process for the download of the compacted state at `path`, again
-/// while the request fails. Returns when it was first asked for.
+/// while the request fails. Returns when it was first asked for; `0` if that cannot be
+/// told, so the pass does not wait for it.
 fn ask_snapshot(files: &dyn LibraryFiles, state: &Path, path: &str, now: u64) -> u64 {
     let Ok(mut asked) = SNAPSHOT_ASKED.lock() else {
-        return now;
+        let _ = files.start_download(path);
+        return 0;
     };
     let entry = asked
         .entry((state.to_path_buf(), path.to_owned()))

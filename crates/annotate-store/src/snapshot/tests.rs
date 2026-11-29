@@ -265,3 +265,38 @@ fn the_name_of_a_compacted_state_names_its_device() {
         assert_eq!(state_file(other), None, "{other}");
     }
 }
+
+#[test]
+fn a_window_too_large_or_too_much_unpacked_is_not_usable() {
+    // A frame that asks for a window of 128 MiB (exponent 17), with one empty raw block.
+    let frame = |window: u8| vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, window, 0x01, 0x00, 0x00];
+    assert!(unusable(&frame(17 << 3)).starts_with("zstd"));
+    // A window of 1 KiB is fine; the frame is empty.
+    assert_eq!(unusable(&frame(0)), "empty");
+
+    let bytes = file();
+    let size = u64::try_from(unpack(&bytes).len()).expect("size");
+    let limited = |limit: u64| match read_limited(&bytes, limit, |_| Ok(()), |_| Ok(())) {
+        Err(SnapshotError::Unusable(detail)) => Some(detail),
+        Ok(_) => None,
+        Err(other) => panic!("{other:?}"),
+    };
+    assert_eq!(limited(size + 1), None);
+    assert!(limited(size / 2).is_some());
+    assert!(
+        limited(size).is_some(),
+        "the limit reached counts as too much"
+    );
+}
+
+#[test]
+fn only_an_anchor_has_a_parent() {
+    let text = unpack(&file());
+    let lines: Vec<&str> = text.lines().collect();
+    let with_parent = lines[1].replacen(
+        ",\"state\":",
+        &format!(",\"parent\":\"{}\",\"state\":", annotation(2)),
+        1,
+    );
+    assert!(unusable(&pack(&with_end(&[lines[0], &with_parent]))).ends_with("with parent"));
+}

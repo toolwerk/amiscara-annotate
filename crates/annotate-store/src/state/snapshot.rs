@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use annotate_model::document::hex;
-use annotate_model::{DeviceId, Hlc, LineError, LogLine, MAX_LINE_BYTES, ObjectId};
+use annotate_model::{DeviceId, Hlc, LineError, LogLine, ObjectId};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -41,15 +41,13 @@ pub(crate) struct Imported {
 }
 
 /// Checks a line that waits in quarantine as the reading of a log would have put it
-/// there: in a log, at most [`MAX_LINE_BYTES`] long, of a newer format version (or one
+/// there: in a log, at most [`annotate_model::MAX_LINE_BYTES`] long (`LogLine::decode`
+/// refuses a longer one), of a newer format version (or one
 /// this app reads already) for `newer`, a line that decodes for `future`. Whether it is
 /// due is decided by the next pass.
 fn check_deferred(deferred: &Deferred) -> Result<QuarantineReason, SnapshotError> {
     if log_file(&deferred.path).is_none() {
         return Err(unusable(format!("deferred line in {}", deferred.path)));
-    }
-    if deferred.line.len() > MAX_LINE_BYTES {
-        return Err(unusable("deferred line too long"));
     }
     // As the reading of a log decides: a line of a newer version (which this app may
     // already read), or a line that decodes; the rules of the format are checked once it
@@ -386,6 +384,23 @@ impl LocalState {
             }
             Ok(())
         })?;
+        // An anchor deleted with its annotation comes without state: its annotation must be
+        // deleted for good in the same compacted state, or the anchor would swallow every
+        // later line of it.
+        let orphans: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM objects a WHERE a.t = 'anchor' AND a.state IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM objects p WHERE p.t = 'annotation'
+                         AND p.id = a.parent AND p.status = 'purged')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(cache)?;
+        if orphans > 0 {
+            return Err(unusable(
+                "anchor without state whose annotation is not purged",
+            ));
+        }
         for log in &header.logs {
             if log_file(&log.path).is_none() {
                 return Err(unusable(format!("position in {}", log.path)));

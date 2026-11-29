@@ -436,3 +436,110 @@ fn a_compacted_state_with_fields_no_line_could_set_is_not_taken_over() {
         assert!(take(&bytes).is_ok(), "{reason}");
     }
 }
+
+#[test]
+fn every_rule_of_a_usable_compacted_state_has_its_reason() {
+    let files = library();
+    Writer::new(5).write(
+        &files,
+        change(
+            Op::Put,
+            ObjectType::Document,
+            doc(),
+            Some(object(json!({
+                "path": "Statistik/Skript.pdf",
+                "sha256": crate::testing::lines::SHA,
+                "size": 1234,
+                "pages": 3
+            }))),
+        ),
+        NOV,
+    );
+    let writer_folder = Folder::new("snapshot-reasons-writer");
+    let mut writer = open(&writer_folder, LIB);
+    writer.refresh(&files, None, NOV).expect("refresh");
+    let bytes = snapshot_of(&mut writer, device(2), NOV);
+    let reason = |bytes: &[u8]| -> String {
+        let folder = Folder::new("snapshot-reasons");
+        let mut state = open(&folder, LIB);
+        match state.import_snapshot(bytes, device(2), "2026-11-20", HORIZON) {
+            Err(SnapshotError::Unusable(detail)) => {
+                assert!(state.is_empty().expect("empty"), "{detail}");
+                detail
+            }
+            other => panic!("usable: {other:?}"),
+        }
+    };
+    let header = |from: &str, to: &str| {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        edited(&bytes, move |lines| {
+            lines[0] = lines[0].replacen(&from, &to, 1)
+        })
+    };
+    assert_eq!(
+        reason(&header("{\"v\":1,", "{\"v\":2,")),
+        "format version 2"
+    );
+    let schema = format!("\"schema\":{STATE_SCHEMA},");
+    assert_eq!(
+        reason(&header(
+            &schema,
+            &format!("\"schema\":{},", STATE_SCHEMA + 1)
+        )),
+        format!("schema {}", STATE_SCHEMA + 1)
+    );
+    let no_logs = edited(&bytes, |lines| {
+        let start = lines[0].find("\"logs\":[").expect("logs");
+        lines[0].replace_range(start.., "\"logs\":[]}");
+    });
+    assert_eq!(reason(&no_logs), "no log read");
+
+    let in_line = |start: &'static str, from: String, to: String| {
+        edited(&bytes, move |lines| {
+            let line = lines
+                .iter_mut()
+                .find(|line| line.starts_with(start) && line.contains(&from))
+                .expect("line");
+            *line = line.replacen(&from, &to, 1);
+        })
+    };
+    let sha = crate::testing::lines::SHA;
+    // An anchor whose file version does not give its id.
+    let anchor = in_line(
+        "{\"t\":\"anchor\"",
+        format!("\"value\":\"{sha}\""),
+        format!("\"value\":\"{}\"", "0".repeat(64)),
+    );
+    assert!(reason(&anchor).ends_with("id or annotation differ from the fields"));
+    // A known version of a document that is no SHA-256.
+    let version = in_line(
+        "{\"t\":\"document\"",
+        "\"elements\":[]".to_owned(),
+        "\"elements\":[[\"no-sha\",[1795183625000,0,\"01937b00-0000-7000-8000-000000000005\"]]]"
+            .to_owned(),
+    );
+    let detail = reason(&version);
+    assert!(
+        detail.starts_with("document") && detail.contains("sha"),
+        "{detail}"
+    );
+    // A document path that a patch could not set either.
+    let path = in_line(
+        "{\"t\":\"document\"",
+        "\"value\":\"Statistik/Skript.pdf\"".to_owned(),
+        "\"value\":\"/Statistik/Skript.pdf\"".to_owned(),
+    );
+    assert!(reason(&path).starts_with("document"));
+    // An anchor without state whose annotation lives.
+    let orphan = edited(&bytes, |lines| {
+        lines.push(format!(
+            "{{\"t\":\"anchor\",\"id\":\"{}\",\"parent\":\"{}\",\"state\":null}}",
+            annotation(8),
+            annotation(1)
+        ));
+    });
+    assert_eq!(
+        reason(&orphan),
+        "anchor without state whose annotation is not purged"
+    );
+}

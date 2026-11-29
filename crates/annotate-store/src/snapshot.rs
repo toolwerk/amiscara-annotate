@@ -244,11 +244,21 @@ fn json(value: &(impl Serialize + ?Sized)) -> Result<String, StoreError> {
 pub(crate) fn read_snapshot(
     bytes: &[u8],
     check: impl FnOnce(&Header) -> Result<(), SnapshotError>,
+    visit: impl FnMut(Item) -> Result<(), SnapshotError>,
+) -> Result<Header, SnapshotError> {
+    let limit = UNPACK_BASE.saturating_add((bytes.len() as u64).saturating_mul(UNPACK_RATIO));
+    read_limited(bytes, limit, check, visit)
+}
+
+/// [`read_snapshot`] with `limit` as the most bytes the file may unpack to.
+fn read_limited(
+    bytes: &[u8],
+    limit: u64,
+    check: impl FnOnce(&Header) -> Result<(), SnapshotError>,
     mut visit: impl FnMut(Item) -> Result<(), SnapshotError>,
 ) -> Result<Header, SnapshotError> {
     let decoder = StreamingDecoder::new_with_max_window_size(bytes, MAX_WINDOW)
         .map_err(|err| unusable(format!("zstd: {err}")))?;
-    let limit = UNPACK_BASE.saturating_add((bytes.len() as u64).saturating_mul(UNPACK_RATIO));
     let mut reader = BufReader::new(decoder.take(limit));
     let mut hash = Sha256::new();
     let mut buf = Vec::new();
@@ -300,6 +310,9 @@ pub(crate) fn read_snapshot(
 fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
     let object: ObjectLine =
         serde_json::from_slice(line).map_err(|err| unusable(format!("object: {err}")))?;
+    if object.parent.is_some() && object.t != ObjectType::Anchor.as_str() {
+        return Err(unusable(format!("{} {} with parent", object.t, object.id)));
+    }
     match &object.state {
         Some(state) => {
             if state.object_type().as_str() != object.t || state.id().to_string() != object.id {
