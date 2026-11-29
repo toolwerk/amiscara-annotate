@@ -9,8 +9,9 @@
 //! per point coded the same way: azimuth in 1/1000 rad from 0 to 6283 (counterclockwise
 //! from the x axis of the PDF page) and altitude in 1/1000 rad from 0 (flat) to 1571
 //! (upright). The width is one number per stroke in PDF points: the largest visible width of
-//! the line, across the broad side of the tip with the pencil upright; the height of a flat
-//! tip only where it differs from the width.
+//! the line with the pencil upright, for a marker and a fountain pen in the direction of
+//! drawing in which the line is widest; the height of a flat tip only where it differs from
+//! the width.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -142,7 +143,7 @@ fn delta(rows: impl Iterator<Item = Vec<i64>>) -> Vec<i64> {
 }
 
 impl InkStroke {
-    /// A stroke of `samples` with the tip `width` and `height` (PDF points). The tilt is
+    /// A stroke of `samples` with the visible `width` and `height` (PDF points). The tilt is
     /// written if the first sample has one; the height only where it differs from the
     /// width by more than 1/100 point.
     #[must_use]
