@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use annotate_engine::TileRequest;
-use annotate_model::Hlc;
+use annotate_model::{AnchorSource, Hlc};
 use annotate_store::FsFiles;
 
 use super::*;
@@ -2565,5 +2565,337 @@ fn a_library_in_a_newer_format_shows_its_markups_and_writes_nothing() -> TestRes
     assert_eq!(markups.sync_status()?.newer_format, Some(2));
     markups.refresh()?;
     assert_eq!(fixture.sizes(), sizes);
+    Ok(())
+}
+
+// Anchoring again in a new version of the file (#37).
+
+/// The anchors of `doc` in the version `sha256`.
+fn anchors_in(markups: &LibraryMarkups, doc: ObjectId, sha256: &str) -> Vec<Anchor> {
+    markups
+        .store
+        .anchors(doc)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|state| serde_json::from_value::<Anchor>(Value::Object(state.fields()?)).ok())
+        .filter(|anchor| anchor.sha256 == sha256)
+        .collect()
+}
+
+#[test]
+fn a_new_version_keeps_the_markups_that_are_found_again() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(!handle.is_new_version());
+    let first = handle.facts().sha256.clone();
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    // Nothing missing: one query, nothing written.
+    let before = fixture.sizes();
+    let same = markups.reanchor(&handle, &document)?;
+    assert_eq!((same.total, same.found, same.anchored), (1, 1, 0));
+    assert_eq!(fixture.sizes(), before);
+    drop(document);
+
+    // Another program writes the file anew, same PDF id, the word now on page 2.
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(
+            &["Ganz anders", "Noch ein Wort hier"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(handle.is_new_version());
+    let doc = doc_of(&handle)?;
+    let second = handle.facts().sha256.clone();
+    let document = fixture.document("Skript.pdf")?;
+    assert!(
+        markups.markups(&handle, &document)?.is_empty(),
+        "not on its page"
+    );
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found, result.anchored), (1, 1, 1));
+    assert!(result.orphans.is_empty());
+    assert!(result.new_version);
+    assert_eq!((result.pages_before, result.pages_now), (Some(1), 2));
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        (
+            shown[0].id,
+            shown[0].page,
+            shown[0].chars,
+            shown[0].quote.as_str()
+        ),
+        (created.markup.id, 1, [9, 13], "Wort")
+    );
+    let anchors = anchors_in(&markups, doc, &second);
+    assert_eq!(anchors.len(), 1);
+    assert_eq!(anchors[0].source, AnchorSource::Reanchored);
+    // The document points to the new version and knows both.
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert_eq!(row.sha256, second);
+    assert!(row.knows(&first) && row.knows(&second));
+    // Known from now on, and a second run writes nothing.
+    let again = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(!again.is_new_version());
+    assert_eq!(again.status(), DocumentStatus::Document(doc));
+    let before = fixture.sizes();
+    let second_run = markups.reanchor(&again, &document)?;
+    assert_eq!((second_run.found, second_run.anchored), (1, 0));
+    assert_eq!(second_run.pages_before, None);
+    assert_eq!(fixture.sizes(), before);
+    Ok(())
+}
+
+#[test]
+fn orphaned_markups_are_listed_and_can_be_placed_anew() -> TestResult {
+    let fixture = Fixture::new()?;
+    let old = text_pdf_with(
+        &["Die Varianz der Differenz zweier Mittelwerte und ein Wort"],
+        Some(&[0xb2, 0x01]),
+        None,
+    );
+    fs::write(fixture.root.join("Statistik.pdf"), &old)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let first = handle.facts().sha256.clone();
+    let document = fixture.document("Statistik.pdf")?;
+    let sentence = Selection {
+        page: 0,
+        start: 4,
+        end: 44,
+    };
+    let varianz = markups.create(
+        &handle,
+        &document,
+        sentence,
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    assert_eq!(
+        varianz.markup.quote,
+        "Varianz der Differenz zweier Mittelwerte"
+    );
+    let word = Selection {
+        page: 0,
+        start: 53,
+        end: 57,
+    };
+    let wort = markups.create(&handle, &document, word, StyleKind::Underline, "#0A84FF")?;
+    markups.set_note(wort.markup.id, Some("Wichtig"), &[])?;
+    drop(document);
+
+    fs::write(
+        fixture.root.join("Statistik.pdf"),
+        text_pdf_with(
+            &["Die Varianz der Differenzen zweier Mittelwerte und kein Satz"],
+            Some(&[0xb2, 0x01]),
+            None,
+        ),
+    )?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let doc = doc_of(&handle)?;
+    let second = handle.facts().sha256.clone();
+    let document = fixture.document("Statistik.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found, result.anchored), (2, 0, 0));
+    let mut orphans = result.orphans.clone();
+    orphans.sort_by_key(|orphan| orphan.id != varianz.markup.id);
+    assert_eq!(orphans.len(), 2);
+    let suggestion = orphans[0].suggestion.clone().ok_or("no suggestion")?;
+    assert_eq!(
+        suggestion.text,
+        "Varianz der Differenzen zweier Mittelwerte"
+    );
+    assert!(suggestion.similarity >= annotate_anchor::SIMILAR_MIN);
+    assert_eq!(orphans[0].reason, OrphanReason::NotFound);
+    assert_eq!(
+        (orphans[1].id, orphans[1].quote.as_deref(), orphans[1].note),
+        (wort.markup.id, Some("Wort"), true)
+    );
+    assert_eq!(orphans[1].suggestion, None);
+    // None found: the document does not take the version, so no other file with the same
+    // PDF id can take it over.
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert!(!row.knows(&second));
+    assert!(markups.markups(&handle, &document)?.is_empty());
+
+    // Taking the suggestion: quote and page become the new text, no step to take back.
+    let placed = markups.place_orphan(
+        &handle,
+        &document,
+        varianz.markup.id,
+        Selection {
+            page: suggestion.page,
+            start: suggestion.chars[0],
+            end: suggestion.chars[1],
+        },
+    )?;
+    assert_eq!(placed.undo, None);
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].quote, "Varianz der Differenzen zweier Mittelwerte");
+    let anchors = anchors_in(&markups, doc, &second);
+    assert_eq!(anchors.len(), 1);
+    assert_eq!(anchors[0].source, AnchorSource::Reanchored);
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found), (2, 1));
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].id, wort.markup.id);
+    // Now one is found: the document takes the version.
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert!(row.knows(&second) && row.knows(&first));
+    // Only markups on text of a document can be placed.
+    assert_eq!(
+        markups.place_orphan(&handle, &document, new_id(), sentence),
+        Err(MarkupError::UnknownMarkup)
+    );
+    drop(document);
+
+    // The old version keeps the old place, though the quote names the new text.
+    fs::write(fixture.root.join("Statistik.pdf"), &old)?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    assert!(!handle.is_new_version());
+    let document = fixture.document("Statistik.pdf")?;
+    let before = fixture.sizes();
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.found, result.anchored), (2, 0));
+    assert_eq!(fixture.sizes(), before, "known versions write nothing");
+    let shown = markups.markups(&handle, &document)?;
+    let old_place = shown
+        .iter()
+        .find(|markup| markup.id == varianz.markup.id)
+        .ok_or("old place")?;
+    assert_eq!(old_place.chars, [4, 44]);
+    Ok(())
+}
+
+#[test]
+fn going_back_to_a_known_version_writes_nothing() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(document);
+    let versions = [
+        text_pdf_with(&["Vorher ein Wort hier"], Some(&[0xa1, 0x07]), None),
+        text_pdf_with(&["Ganz vorher ein Wort hier"], Some(&[0xa1, 0x07]), None),
+    ];
+    for bytes in &versions {
+        fs::write(fixture.root.join("Skript.pdf"), bytes)?;
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        assert!(handle.is_new_version());
+        let document = fixture.document("Skript.pdf")?;
+        assert_eq!(markups.reanchor(&handle, &document)?.anchored, 1);
+    }
+    // Back to the second version (V3, then V2), then to the first one: all known.
+    for bytes in [
+        &versions[0],
+        &text_pdf_with(&["Ein Wort hier"], Some(&[0xa1, 0x07]), None),
+    ] {
+        fs::write(fixture.root.join("Skript.pdf"), bytes)?;
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        assert!(!handle.is_new_version());
+        let document = fixture.document("Skript.pdf")?;
+        let before = fixture.sizes();
+        let result = markups.reanchor(&handle, &document)?;
+        assert_eq!((result.found, result.anchored), (1, 0));
+        assert_eq!(fixture.sizes(), before);
+        assert_eq!(markups.markups(&handle, &document)?.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_only_library_anchors_again_without_writing() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop((markups, document));
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(
+            &["Ganz anders", "Noch ein Wort hier"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    set_library_format(&fixture, 2)?;
+    let sizes = fixture.sizes();
+    let markups = library(fixture.open(&device, "a-cache", false)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.found, result.anchored), (1, 1));
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!((shown.len(), shown[0].page), (1, 1));
+    // A second run keeps what it computed.
+    assert_eq!(markups.reanchor(&handle, &document)?.found, 1);
+    assert_eq!(fixture.sizes(), sizes, "nothing written");
+    Ok(())
+}
+
+#[test]
+fn markups_on_pages_the_version_lacks_are_orphaned() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(
+            &["Ein Wort hier", "Zweite Seite"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        1,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#30D158",
+        Some("Auf Seite 2"),
+        None,
+    )?;
+    drop(document);
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(&["Ein Wort hier und mehr"], Some(&[0xa1, 0x07]), None),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found), (1, 1));
+    assert_eq!(result.orphans.len(), 1);
+    let orphan = &result.orphans[0];
+    assert_eq!(
+        (
+            orphan.id,
+            orphan.reason,
+            orphan.page,
+            orphan.quote.as_deref()
+        ),
+        (note.markup.id, OrphanReason::PageMissing, 1, None)
+    );
+    assert!(orphan.note);
+    assert_eq!(
+        markups.place_orphan(&handle, &document, note.markup.id, WORD),
+        Err(MarkupError::UnknownMarkup)
+    );
     Ok(())
 }
