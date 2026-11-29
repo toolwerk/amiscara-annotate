@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
 # XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
-# Testkorpus, Anker-Korpus, Index-Messtest, cargo deny.
+# Testkorpus, Anker-Korpus, Index-Messtest, Praxistest-Skript, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -103,6 +103,8 @@ step "Korpus einlesen" cargo test -p annotate-core --lib --locked corpus_annotat
 step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ignored
 # Messtest des Index: 500 erzeugte Dokumente, jede Suche unter 200 ms (docs/index.md).
 step "Index-Messtest" cargo test -p annotate-index --release --test bench --locked -- --ignored
+# Hilfsmittel des Praxistests über Nextcloud (docs/praxistest-nextcloud.md).
+step "Praxistest-Skript" python3 tools/sync/praxistest.py selbsttest
 step "deny" cargo deny --locked check
 
 echo "Alle Prüfungen bestanden."
