@@ -17,14 +17,15 @@ final class CanvasKeyTests: XCTestCase {
         let document: FakeRenderer
         let queue: TileRenderQueue
         var isActive = true
+        var settings = ViewSettings(zoom: .free(1))
         var onActivate: () -> Void = {}
+        var onViewChange: (Int) -> Void = { _ in }
         @Environment(\.undoManager) private var undoManager
 
         var body: some View {
             DocumentCanvas(
-                document: document, settings: ViewSettings(zoom: .free(1)), style: .normal, isActive: isActive,
-                navigation: nil,
-                onViewChange: { _, _ in }, onUserZoom: { _ in }, onHistoryChange: { _, _ in },
+                document: document, settings: settings, style: .normal, isActive: isActive, navigation: nil,
+                onViewChange: { page, _ in onViewChange(page) }, onUserZoom: { _ in }, onHistoryChange: { _, _ in },
                 onTap: { tap in
                     model.tapped(
                         page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
@@ -122,7 +123,8 @@ final class CanvasKeyTests: XCTestCase {
     }
 
     private func withWindow(
-        _ model: MarkupModel, isActive: Bool = true, onActivate: @escaping () -> Void = {},
+        _ model: MarkupModel, isActive: Bool = true, settings: ViewSettings = ViewSettings(zoom: .free(1)),
+        onActivate: @escaping () -> Void = {}, onViewChange: @escaping (Int) -> Void = { _ in },
         _ body: (NSWindow, CanvasDocumentView) async -> Void
     ) async {
         let window = NSWindow(
@@ -132,7 +134,7 @@ final class CanvasKeyTests: XCTestCase {
         window.contentView = NSHostingView(
             rootView: Pane(
                 model: model, document: FakeRenderer(pages: 2), queue: TileRenderQueue(), isActive: isActive,
-                onActivate: onActivate))
+                settings: settings, onActivate: onActivate, onViewChange: onViewChange))
         window.orderFrontRegardless()
         settle(window)
         guard let content = window.contentView, let canvas = find(CanvasDocumentView.self, in: content) else {
@@ -189,6 +191,19 @@ final class CanvasKeyTests: XCTestCase {
         XCTAssertTrue(
             window.firstResponder is CanvasScrollView,
             "Erstantworter ist \(String(describing: window.firstResponder))", line: line)
+    }
+
+    /// Nach dem Öffnen hat die aktive Hälfte den Fokus ohne Klick, für die Tasten zum Blättern;
+    /// in der Einzelseite blättert → weiter.
+    func testOpeningGivesTheActiveHalfFocusAndArrowsFlip() async {
+        let model = await open(FakeLibraries())
+        var pages: [Int] = []
+        await withWindow(model, settings: ViewSettings(mode: .singlePage), onViewChange: { page in pages.append(page) }) {
+            window, _ in
+            assertCanvasHasFocus(window)
+            press(124, "\u{f703}", in: window)
+            await eventually(pages.last == 1)
+        }
     }
 
     /// Klick auf den Rand der Form wählt sie aus; Escape hebt Auswahl und Menü auf.
