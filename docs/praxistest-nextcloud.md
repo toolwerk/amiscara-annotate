@@ -11,7 +11,7 @@ Dauer: gut eine Woche, davon etwa zwei Stunden am Gerät.
 - **Mac A, Mac B:** die beiden Rechner. Mac A legt die Testdaten an.
 - **Bibliothek:** der Ordner `Praxistest Annotate` im Nextcloud-Ordner.
 - **Begleitordner:** `Amiscara Annotate/` in der Bibliothek. Ihn legt die App mit der ersten Markierung an: `library.json` (Kennung der Bibliothek), `LIESMICH.txt`, `devices/` (ein Eintrag je Gerät), `log/<gerät>/<jjjj-mm>.jsonl` (die Änderungen je Gerät) und `state/` (verdichteter Stand je Gerät).
-- **Prüfskript:** `tools/sync/praxistest.py` (nur Python 3, keine Pakete). Eine Kopie liegt nach Schritt V3 im Ordner `Praxistest Annotate-Material`, damit Mac B das Repo dafür nicht braucht.
+- **Prüfskript:** `tools/sync/praxistest.py` (nur Python 3, keine Pakete). Eine Kopie liegt nach Schritt V3 im Ordner `Praxistest Annotate-Material`, damit es auf beiden Macs am selben Ort liegt. Es prüft Form, Nummernfolge und Kennungen der Dateien, nicht die Prüfsumme jeder Zeile; maßgeblich für Zeilen in Quarantäne ist das Popover der Wolke in der App.
 
 ## Vorbereitung
 
@@ -54,20 +54,20 @@ Erwartet: „Noch kein Begleitordner“.
 
 ## Teil 1: eine Woche ohne Abgleich
 
-**1.1 Abgleich anhalten (Tag 0, beide Macs).** Im Nextcloud-Client „Synchronisierung pausieren“ (oder das Netzwerk ganz aus). Nach jedem Neustart des Macs in der Woche nachsehen, dass die Pause noch gilt.
+**1.1 Abgleich anhalten (Tag 0, beide Macs).** Im Nextcloud-Client „Synchronisierung pausieren“ (oder das Netzwerk ganz aus). Nach jedem Neustart des Macs in der Woche nachsehen, dass die Pause noch gilt; ein Neustart des Clients kann sie aufheben.
 
 **1.2 Erste Markierungen auf Mac A.**
 
-- `Skript Statistik.pdf`: genau zwei Markierungen, nur auf Mac A und bis Teil 3 keine weitere in diesem Dokument: Merksatz A auf Seite 2 (ganzer Satz über beide Zeilen, Gelb) und Merksatz B auf Seite 3 (ganzer Satz, Grün).
+- `Skript Statistik.pdf`: genau zwei Markierungen, nur auf Mac A und bis Teil 3 keine weitere in diesem Dokument: Merksatz A auf Seite 2 (ganzer Satz über beide Zeilen, Gelb) und Merksatz B auf Seite 3 (ganzer Satz über beide Zeilen, Grün).
 - `Artikel Lernen.pdf`: drei Markierungen in verschiedenen Arten, eine mit der Notiz „Notiz von Mac A“.
-- Bedeutung der Farbe Violett: Kontextmenü der Farbe › „Bedeutung ändern…“ › „Von Mac A“.
+- Bedeutung der Farbe Violett: eine Markierung anklicken, im Menü darüber den violetten Punkt mit der rechten Maustaste anklicken, „Bedeutung ändern…“ und „Von Mac A“ eingeben. Das geht erst nach der ersten Markierung.
 
 **1.3 Erste Markierungen auf Mac B.**
 
 - `Übungsblatt 1.pdf`: zwei Markierungen, eine mit der Notiz „Notiz von Mac B“.
 - `Kapitel 2/Skript Wahrscheinlichkeit.pdf`: zwei Markierungen.
 - `Artikel Lernen.pdf`: eine Markierung an einer anderen Stelle als auf Mac A.
-- Bedeutung von Violett: „Von Mac B“.
+- Bedeutung von Violett wie auf Mac A, aber „Von Mac B“.
 
 **1.4 Stand ansehen (beide Macs).** `python3 "$PT" pruefen "$PT_BIB"`: ein Gerät, keine Befunde. Die Kennung aus `library.json` notieren; sie ist auf beiden Macs verschieden, das ist hier richtig.
 
@@ -81,9 +81,9 @@ python3 "$PT" pruefen "$PT_BIB" > ~/Desktop/praxistest-vorher-$(hostname -s).txt
 
 ## Teil 2: Abgleich
 
-**2.1** Auf Mac A die Pause im Nextcloud-Client beenden und warten, bis er „synchronisiert“ zeigt. Dann auf Mac B. Auf einem Mac (erwartet Mac B, weil Mac A zuerst hochgeladen hat) meldet der Client einen Konflikt für `library.json`. **Den Konflikt nicht auflösen** und keine Fassung auswählen: Das würde die Kennung der Bibliothek ändern. Der Hinweis ist harmlos (`docs/store.md`, „Grenzen“).
+**2.1** Auf Mac A die Pause im Nextcloud-Client beenden und warten, bis er „synchronisiert“ zeigt. Dann auf Mac B. Auf einem Mac (erwartet Mac B, weil Mac A zuerst hochgeladen hat) meldet der Client einen Konflikt für `library.json`. **Den Konflikt nicht auflösen** und keine Fassung auswählen: Das würde die Kennung der Bibliothek ändern. Der Hinweis ist harmlos (`docs/store.md`, „Grenzen“). Bis der Client auf beiden Macs „synchronisiert“ zeigt, nichts markieren und die App nicht neu starten: Der Client benennt die eigene `library.json` erst um und lädt dann die andere; ein Öffnen dazwischen legte eine dritte Kennung an.
 
-**2.2** Beide Apps laufen lassen, zwei Minuten warten, dann auf beiden Macs prüfen und das Ergebnis sichern:
+**2.2** Die App auf beiden Macs beenden und neu starten (erst dann übernimmt der lokale Stand die gültige Kennung der Bibliothek), zwei Minuten warten, dann auf beiden Macs prüfen und das Ergebnis sichern:
 
 ```sh
 python3 "$PT" pruefen "$PT_BIB" | tee ~/Desktop/praxistest-nachher-$(hostname -s).txt
@@ -111,13 +111,13 @@ Zwischen den beiden Läufen nichts markieren; weicht die Prüfsumme ab, fünf Mi
 - Eine Minute warten, dann auf Mac B öffnen. Erwartet: Merksatz A auf Seite 3, im Reiter „Annotationen“ „Verwaist (1)“ mit Merksatz B. Zeigt Mac B den Hinweis selbst, ist das in Ordnung.
 - Auf Mac A „Hier verankern“. Erwartet auf beiden: Merksatz B auf Seite 4, nichts mehr verwaist. Prüfskript auf beiden: keine Befunde, gleiche Prüfsumme.
 
-**3.3 Verdichteter Stand (#38).** Jedes Gerät legt höchstens einmal am Tag nach einem vollständigen Abgleich seinen Stand ab. Am Tag nach Teil 2 (App auf beiden Macs einmal geöffnet) nennt das Prüfskript für beide Geräte „verdichteter Stand“. Dann auf Mac B die App beenden, ihren Zwischenstand löschen und die App neu starten:
+**3.3 Verdichteter Stand (#38).** Jedes Gerät legt höchstens einmal am Tag nach einem vollständigen Abgleich und einer Änderung seinen Stand ab, auch schon in der Woche ohne Abgleich. Das Prüfskript zeigt die Änderungszeit der Datei auf diesem Mac, für das andere Gerät also die Zeit der Übertragung. Am Tag nach Teil 2 auf beiden Macs etwas markieren und die App offen lassen, bis der Abgleich durch ist. Erwartet danach: Für beide Geräte nennt das Skript einen verdichteten Stand mit einer Zeit nach Teil 2, und es gibt keinen Hinweis „gehört zur Bibliothek …“ (den Kopf liest das Skript nur mit Python ab 3.14). Dann auf Mac B die App beenden, ihren Zwischenstand löschen (das betrifft alle Bibliotheken der App auf diesem Mac, sie werden neu aufgebaut) und die App neu starten:
 
 ```sh
 rm -rf ~/Library/Caches/net.staude.amiscara.annotate/state
 ```
 
-Erwartet: dieselben Markierungen, Notizen, Farben und Verwaisten wie vorher, Prüfskript ohne Befunde. Ob die App dabei vom verdichteten Stand gestartet ist, zeigt sie nicht an.
+Erwartet: dieselben Markierungen, Notizen, Farben und Verwaisten wie vorher, Prüfskript ohne Befunde. Ob die App dabei vom verdichteten Stand gestartet ist, zeigt sie nicht an. Wer auch den Stand von Mac B als Quelle prüfen will, wiederholt das auf Mac A.
 
 **3.4 Nur zum Lesen (#158).** Prüfsumme notieren, dann auf Mac A:
 
@@ -133,7 +133,7 @@ Warten, bis der Client synchronisiert hat. Erwartet auf beiden Macs nach dem nä
 
 - [ ] V1 bis V5: Commit, Versionen und Gerätekennungen notiert, Kennungen verschieden
 - [ ] 1.1 bis 1.4: Abgleich angehalten, erste Markierungen auf beiden Macs, je ein Gerät und eine eigene Kennung der Bibliothek
-- [ ] 1.5: an mindestens drei Tagen auf jedem Mac markiert, geändert, gelöscht
+- [ ] 1.5: an mindestens drei Tagen auf jedem Mac markiert, geändert, gelöscht; Pause nach jedem Neustart geprüft
 - [ ] 1.6: Zahlen eingetragen, Stand vorher gesichert
 - [ ] 2.2: alle Markierungen beider Geräte auf beiden Macs, gleiche Farben, Popover ohne Hinweis
 - [ ] 2.2: Prüfskript auf beiden ohne Befunde, gleiche Prüfsumme, Konfliktkopie von `library.json` vermerkt

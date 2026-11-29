@@ -99,7 +99,7 @@ def filler(topic, page, count=3):
     out = []
     for i in range(count):
         picked = " ".join(sentences[(page + i + k) % len(sentences)] for k in range(3))
-        out.append("%s, Seite %d, Absatz %d: %s" % (topic, page, i + 1, picked))
+        out.append("%s, Absatz %d.%d: %s" % (topic, page, i + 1, picked))
     return out
 
 
@@ -294,10 +294,15 @@ def check_logs(comp, report):
                     hlc = line["hlc"]
                     ms, counter, owner = hlc
                 except (UnicodeDecodeError, ValueError, KeyError, TypeError):
-                    report.finding("%s ist keine gültige Logzeile." % where)
+                    # Rest eines abgebrochenen Schreibens, den der Store beim nächsten
+                    # Öffnen abschließt; verloren ist nur etwas, wenn danach eine
+                    # Nummer fehlt (Befund „Lücke“).
+                    report.hint("%s ist keine gültige Logzeile (Rest eines abgebrochenen Schreibens?)." % where)
                     continue
                 if owner != device:
                     report.finding("%s trägt die Kennung %s eines anderen Geräts." % (where, owner))
+                if previous is None and seq != 1:
+                    report.finding("%s: Anfang fehlt (erste Nummer %s statt 1)." % (where, seq))
                 if previous is not None and seq != previous + 1:
                     kind = "Lücke" if seq > previous + 1 else "doppelte oder fallende Nummer"
                     report.finding("%s: %s (%s nach %s)." % (where, kind, seq, previous))
@@ -313,7 +318,21 @@ def check_logs(comp, report):
     return logs, files
 
 
-def check_states(comp, report):
+def state_head(path):
+    """Kopf eines verdichteten Stands, wenn Python zstd kann (ab 3.14), sonst None."""
+    try:
+        from compression import zstd
+    except ImportError:
+        return None
+    try:
+        data = zstd.decompress(path.read_bytes())
+        head = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+    except Exception:  # noqa: BLE001 - jeder Fehler heißt: Kopf nicht lesbar
+        return {}
+    return head if isinstance(head, dict) else {}
+
+
+def check_states(comp, report, library_id):
     states = {}
     folder = comp / "state"
     if not folder.is_dir():
@@ -325,6 +344,14 @@ def check_states(comp, report):
             continue
         stat = path.stat()
         states[match.group(1)] = (stat.st_size, stat.st_mtime)
+        head = state_head(path)
+        if head is None:
+            continue
+        if not head:
+            report.finding("Kopf von state/%s ist nicht lesbar." % path.name)
+        elif head.get("library") != library_id or head.get("device") != match.group(1):
+            report.hint("state/%s gehört zur Bibliothek %s, nicht zur gültigen (Stand von vor dem Abgleich?)."
+                        % (path.name, head.get("library")))
     return states
 
 
@@ -337,10 +364,10 @@ def cmd_pruefen(library):
         print("Noch kein Begleitordner „%s“: Er entsteht mit der ersten Markierung." % COMPANION)
         return 0
     report = Report()
-    check_library_file(comp, report)
+    library_id = check_library_file(comp, report)
     devices = check_devices(comp, report)
     logs, files = check_logs(comp, report)
-    states = check_states(comp, report)
+    states = check_states(comp, report, library_id)
     known = {"library.json", "LIESMICH.txt", "devices", "log", "state"}
     for other in visible(comp):
         low = other.name.lower()
@@ -366,7 +393,7 @@ def cmd_pruefen(library):
             head += "; keine Logzeilen"
         if device in states:
             size, mtime = states[device]
-            head += "; verdichteter Stand %s (%d Bytes)" % (utc(mtime * 1000), size)
+            head += "; verdichteter Stand, Datei geändert %s (%d Bytes)" % (utc(mtime * 1000), size)
         print(head)
         if entry is None and info and info["lines"]:
             report.hint("Gerät …%s hat Logs, aber keinen Geräteeintrag." % short(device))
@@ -493,8 +520,32 @@ def cmd_selbsttest():
         code, out = run(["pruefen", str(library)])
         assert code == 0 and "ohne Zeilenende" in out, out
         log_a.write_text(log_a.read_text() + "\n" + line(device_a, 3, 1795180250000))
+        (comp / "log" / device_a / "2026-12.jsonl").write_text(line(device_a, 4, 1795180300000))
         code, out = run(["pruefen", str(library)])
-        assert code == 1 and "keine gültige Logzeile" in out, out
+        assert code == 0 and "keine gültige Logzeile" in out, out
+        log_a.write_text(log_a.read_text() + line(device_a, 5, 1795180260000))
+        code, out = run(["pruefen", str(library)])
+        assert code == 1 and "Lücke (5 nach 3)" in out, out
+        log_a.write_text(line(device_a, 1, 1795180100000) + line(device_a, 2, 1795180200000))
+        (comp / "log" / device_a / "2026-12.jsonl").write_text(line(device_a, 3, 1795180300000))
+        (comp / "log" / device_b / "2026-11.jsonl").write_text(line(device_b, 2, 1795180100000))
+        code, out = run(["pruefen", str(library)])
+        assert code == 1 and "Anfang fehlt" in out, out
+        (comp / "log" / device_b / "2026-11.jsonl").write_text(line(device_b, 1, 1795180100000))
+        assert run(["pruefen", str(library)])[0] == 0
+        try:
+            from compression import zstd
+        except ImportError:
+            zstd = None
+        if zstd is not None:
+            (comp / "state").mkdir()
+            state = comp / "state" / (device_a + ".jsonl.zst")
+            state.write_bytes(zstd.compress(json.dumps(
+                {"v": 1, "library": "01937b00-0000-7000-8000-00000000000b", "device": device_a}).encode() + b"\n"))
+            code, out = run(["pruefen", str(library)])
+            assert code == 0 and "gehört zur Bibliothek" in out, out
+            state.write_bytes(b"kaputt")
+            assert run(["pruefen", str(library)])[0] == 1
 
         assert run(["format", str(library), "2"])[0] == 0
         value, count = first_line_json(comp / "library.json")
