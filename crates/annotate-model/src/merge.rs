@@ -482,6 +482,35 @@ impl ObjectState {
             .collect()
     }
 
+    /// The latest time this state holds per device, over every time it keeps (`put`,
+    /// fields, tags and their removals, trash, note versions, replaced versions, the
+    /// latest version per device and `purge`). A device that takes the state over
+    /// without its lines lets its clock run past these times, so its next change wins
+    /// against them (#38, compacted state).
+    #[must_use]
+    pub fn latest_times(&self) -> BTreeMap<DeviceId, Hlc> {
+        let mut latest: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
+        let times = self
+            .put
+            .iter()
+            .chain(self.fields.values().map(|register| &register.hlc))
+            .chain(self.tags.elements.iter().map(|(_, hlc)| hlc))
+            .chain(self.tags.removed.iter().map(|(_, hlc)| hlc))
+            .chain(self.tags.whole.iter())
+            .chain(self.trash.iter().map(|trash| &trash.hlc))
+            .chain(self.versions.keys())
+            .chain(self.replaced.iter())
+            .chain(self.latest.values())
+            .chain(self.purged.iter());
+        for hlc in times {
+            latest
+                .entry(hlc.device)
+                .and_modify(|at| *at = (*at).max(*hlc))
+                .or_insert(*hlc);
+        }
+        latest
+    }
+
     /// Whether a version is the valid one or has its text.
     fn is_valid_version(&self, hlc: Hlc, value: Option<&Value>) -> bool {
         let current = self.fields.get(BODY);

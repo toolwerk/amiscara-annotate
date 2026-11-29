@@ -891,3 +891,40 @@ fn hidden_versions_with_the_valid_text_do_not_come_back_after_the_next_edit() {
         [(at(20, 1), Some(body("Gleich")))]
     );
 }
+
+#[test]
+fn latest_times_names_the_latest_time_per_device() {
+    // A field set later by device 2, a tag of device 3 removed by device 4, a note of
+    // device 1 and the trash of device 5: each device with its latest time the state
+    // keeps.
+    let mut lines = vec![
+        put(at(10, 1), annotation("#FFD60A", &[], Some("Erste"))),
+        patch(at(40, 2), json!({ "aa:style": style("#30D158") })),
+        add(at(20, 3), "klausur"),
+        remove(at(50, 4), "klausur", &[at(20, 3)]),
+        note(at(30, 1), "Zweite", &[at(10, 1)]),
+        op(Op::Del, at(60, 5)),
+    ];
+    let state = merged(&lines);
+    let times = state.latest_times();
+    assert_eq!(times.get(&device(1)), Some(&at(30, 1)));
+    assert_eq!(times.get(&device(2)), Some(&at(40, 2)));
+    assert_eq!(times.get(&device(3)), Some(&at(20, 3)));
+    assert_eq!(times.get(&device(5)), Some(&at(60, 5)));
+    // A `remove` keeps the times of the additions it names, not its own: no later
+    // change has to win against it.
+    assert_eq!(times.get(&device(4)), None);
+    assert_eq!(times.len(), 4, "{times:?}");
+
+    // After `purge` only the tombstone keeps its time.
+    lines.push(op(Op::Purge, at(70, 6)));
+    let purged = merged(&lines).latest_times();
+    assert_eq!(purged.get(&device(6)), Some(&at(70, 6)));
+    assert!(purged.values().all(|hlc| hlc.millis <= 70));
+
+    assert!(
+        ObjectState::new(ObjectType::Annotation, id(ANNOTATION))
+            .latest_times()
+            .is_empty()
+    );
+}
