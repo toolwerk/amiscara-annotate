@@ -6,8 +6,11 @@
 //! always be built again from the logs: deleting the file loses nothing. The rules are
 //! described in `docs/store.md`, section "Lokaler Stand".
 //!
-//! The JSON of [`ObjectState`] in the column `state` is a format of the cache. Every change
-//! to it and every new column raises [`STATE_SCHEMA`], so the cache is built again.
+//! The JSON of [`ObjectState`] in the column `state` is a format of the cache and of the
+//! compacted state ([`crate::snapshot`]). Every change to it, every new column and every
+//! change to the merge rules, the known types and operations or the rules of this state
+//! raises [`STATE_SCHEMA`], so the cache is built again and no compacted state of another
+//! version is taken over.
 //!
 //! Live documents also stand in the table `documents` with their known versions in
 //! `doc_versions`, so that recognizing a file (#25) needs no pass over all objects. A
@@ -34,8 +37,9 @@ use crate::log::{Appended, LogKind, MAX_AHEAD_MS, StoreError, log_file};
 /// Name of the local state in its cache folder.
 pub const STATE_FILE: &str = "state.sqlite";
 
-/// Version of the tables and of the JSON in `state`. A cache with another version is
-/// built again.
+/// Version of the tables, of the JSON in `state` and of the rules that fill them. A cache
+/// with another version is built again; a compacted state with another version is not
+/// taken over (#38).
 pub const STATE_SCHEMA: i64 = 4;
 
 /// Lines applied in one transaction, together with the positions.
