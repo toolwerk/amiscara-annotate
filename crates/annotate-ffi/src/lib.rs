@@ -2687,6 +2687,33 @@ impl From<annotate_core::DocumentStatus> for DocumentStatus {
     }
 }
 
+/// A document an ambiguous file may be, mirrors `annotate_core::Candidate` (#164).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentCandidate {
+    /// The id that counts, as `urn:uuid:`.
+    pub id: String,
+    /// Its path in the library.
+    pub path: String,
+    /// Pages of its version as stored.
+    pub pages: Option<u32>,
+    /// Its annotations outside the trash.
+    pub annotations: u32,
+    /// A file of it still lies at its path: choosing it makes this file a copy.
+    pub present: bool,
+}
+
+impl From<annotate_core::Candidate> for DocumentCandidate {
+    fn from(candidate: annotate_core::Candidate) -> Self {
+        Self {
+            id: candidate.doc.to_string(),
+            path: candidate.path,
+            pages: candidate.pages,
+            annotations: candidate.annotations,
+            present: candidate.present,
+        }
+    }
+}
+
 /// The id of this device and the clock of the markups, wraps `annotate_core::Annotator`.
 /// One for the app.
 #[derive(uniffi::Object)]
@@ -2920,6 +2947,45 @@ impl AnnotateLibraryMarkups {
         Ok(Arc::new(AnnotateDocumentHandle {
             inner: self.inner.identify(&session.inner, &path)?,
         }))
+    }
+
+    /// Which document the file `name` in the folder of `files` is, for a file outside
+    /// every library; `self` is the store of single files (#164). Reads the file only.
+    pub fn identify_single(
+        &self,
+        session: Arc<AnnotateSession>,
+        files: Arc<dyn LibraryFiles>,
+        name: String,
+    ) -> Result<Arc<AnnotateDocumentHandle>, MarkupError> {
+        Ok(Arc::new(AnnotateDocumentHandle {
+            inner: self
+                .inner
+                .identify_single(&session.inner, &ForeignFiles { files }, &name)?,
+        }))
+    }
+
+    /// The documents an ambiguous file may be; empty for any other file (#164).
+    pub fn candidates(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+    ) -> Result<Vec<DocumentCandidate>, MarkupError> {
+        Ok(self
+            .inner
+            .candidates(&handle.inner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Makes the ambiguous file of `handle` the document `doc` (`urn:uuid:`), or with
+    /// `None` a new document, and returns its status afterwards (#164).
+    pub fn choose(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        doc: Option<String>,
+    ) -> Result<DocumentStatus, MarkupError> {
+        let doc = doc.as_deref().map(markup_id).transpose()?;
+        Ok(self.inner.choose(&handle.inner, doc)?.into())
     }
 
     /// The markups of the file of `handle`, opened as `document`; never writes.

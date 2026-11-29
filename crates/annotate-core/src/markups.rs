@@ -9,7 +9,10 @@
 //! `Amiscara Annotate/` comes into being only with the first markup of a library
 //! (`create`). [`LibraryMarkups::identify`] tells which document an open file is
 //! ([`DocumentHandle`]); every change goes through the store into the own log and is on
-//! the disk before the call returns.
+//! the disk before the call returns. A file outside every library gets its markups in the
+//! store of single files in the data folder of the app ([`LibraryMarkups::identify_single`],
+//! data concept 10), and of several documents a file may be the user chooses one
+//! ([`LibraryMarkups::choose`], #164).
 //!
 //! Reading never writes: a markup whose anchor belongs to another version of the file is
 //! found again by its quote on its page, without a new anchor. Anchoring again in a new
@@ -18,7 +21,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use annotate_anchor::{AnchorError, Resolution, mark, resolve};
 use annotate_engine::{EngineError, PDFIUM_VERSION, PageText};
@@ -42,6 +46,7 @@ use crate::removed_devices::RemovedDevices;
 use crate::session::{Document, Session};
 
 mod bookmarks;
+mod choose;
 mod import;
 mod ink;
 mod list;
@@ -52,6 +57,7 @@ mod tags;
 mod undo;
 
 pub use bookmarks::{Bookmark, CreatedBookmark};
+pub use choose::Candidate;
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
@@ -314,7 +320,8 @@ pub enum DocumentStatus {
     /// A second file of a document whose original still lies at its path. It gets
     /// markups once it is taken over ([`LibraryMarkups::adopt_copy`]).
     Copy { original: ObjectId },
-    /// May be one of several documents; choosing among them follows with M4.
+    /// May be one of several documents: the user chooses one
+    /// ([`LibraryMarkups::candidates`], [`LibraryMarkups::choose`]).
     Ambiguous { candidates: Vec<ObjectId> },
 }
 
@@ -322,17 +329,21 @@ pub enum DocumentStatus {
 pub struct DocumentHandle {
     facts: DocumentFacts,
     status: Mutex<DocumentStatus>,
-    /// Recognized as a version of the document that no version had before (#37).
-    new_version: bool,
+    /// Recognized as a version of the document that no version had before (#37), or
+    /// chosen as the new version of a missing document (#164).
+    new_version: AtomicBool,
+    /// Pages of the document before it was chosen for this file (#164).
+    chosen_from: OnceLock<u32>,
 }
 
 impl DocumentHandle {
     /// Whether the file was recognized as a new version of its document: changed by
     /// another program, found by PDF id, fingerprint, embedded id or path with a hash no
-    /// version had. [`LibraryMarkups::reanchor`] anchors its markups again.
+    /// version had, or chosen as the new version of a missing document
+    /// ([`LibraryMarkups::choose`]). [`LibraryMarkups::reanchor`] anchors its markups again.
     #[must_use]
-    pub const fn is_new_version(&self) -> bool {
-        self.new_version
+    pub fn is_new_version(&self) -> bool {
+        self.new_version.load(Ordering::Relaxed)
     }
 
     /// Which document the file is.
@@ -350,6 +361,31 @@ impl DocumentHandle {
     /// The status is a plain value that a panic cannot leave half written.
     fn lock(&self) -> MutexGuard<'_, DocumentStatus> {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn new(facts: DocumentFacts, recognition: Recognition) -> Self {
+        let new_version = matches!(
+            recognition,
+            Recognition::NewVersion { .. }
+                | Recognition::Moved {
+                    new_version: true,
+                    ..
+                }
+        );
+        let status = match recognition {
+            Recognition::Known { doc }
+            | Recognition::Moved { doc, .. }
+            | Recognition::NewVersion { doc } => DocumentStatus::Document(doc),
+            Recognition::Copy { original } => DocumentStatus::Copy { original },
+            Recognition::Ambiguous { candidates } => DocumentStatus::Ambiguous { candidates },
+            Recognition::Unknown => DocumentStatus::Unknown,
+        };
+        Self {
+            facts,
+            status: Mutex::new(status),
+            new_version: AtomicBool::new(new_version),
+            chosen_from: OnceLock::new(),
+        }
     }
 }
 
@@ -581,27 +617,28 @@ impl LibraryMarkups {
         let facts = session.document_facts(&*self.files, path)?;
         let listing = self.files.list().map_err(DocumentError::File)?;
         let recognition = self.store.recognize(&facts, &listing)?;
-        let new_version = matches!(
-            recognition,
-            Recognition::NewVersion { .. }
-                | Recognition::Moved {
-                    new_version: true,
-                    ..
-                }
-        );
-        let status = match recognition {
-            Recognition::Known { doc }
-            | Recognition::Moved { doc, .. }
-            | Recognition::NewVersion { doc } => DocumentStatus::Document(doc),
-            Recognition::Copy { original } => DocumentStatus::Copy { original },
-            Recognition::Ambiguous { candidates } => DocumentStatus::Ambiguous { candidates },
-            Recognition::Unknown => DocumentStatus::Unknown,
-        };
-        Ok(DocumentHandle {
-            facts,
-            status: Mutex::new(status),
-            new_version,
-        })
+        Ok(DocumentHandle::new(facts, recognition))
+    }
+
+    /// Which document the file `name` read through `file` is, for a file outside every
+    /// library: `self` is then the store of single files in the data folder of the app
+    /// (data concept 10, `single/`). The path of its document is the name alone (data
+    /// concept 4), so a file renamed outside the app keeps its markups and no path of the
+    /// device goes into the log. It is never a copy: two equal single files share their
+    /// markups. A renamed file gets its new name in the log; nothing else is written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::identify`].
+    pub fn identify_single(
+        &self,
+        session: &Session,
+        file: &dyn LibraryFiles,
+        name: &str,
+    ) -> Result<DocumentHandle, MarkupError> {
+        let facts = session.document_facts(file, name)?;
+        let recognition = self.store.recognize_single(&facts)?;
+        Ok(DocumentHandle::new(facts, recognition))
     }
 
     /// The markups of the document of `handle` on the pages of `document`, the open file:

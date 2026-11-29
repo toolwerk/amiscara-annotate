@@ -439,6 +439,9 @@ impl LibraryMarkups {
             if !read_only && result.found > 0 {
                 self.take_version(handle, doc)?;
             }
+        } else if result.new_version {
+            // Chosen for this file: the version is known since the choice (#164).
+            result.pages_before = handle.chosen_from.get().copied();
         }
         result.written.device_changed = self.identity.id() != before;
         Ok(result)
@@ -454,7 +457,7 @@ impl LibraryMarkups {
     }
 
     /// Pages of the document as stored.
-    fn pages_of(&self, doc: ObjectId) -> Result<Option<u32>, MarkupError> {
+    pub(super) fn pages_of(&self, doc: ObjectId) -> Result<Option<u32>, MarkupError> {
         Ok(self
             .store
             .object(&ObjectType::Document, doc)?
@@ -467,8 +470,13 @@ impl LibraryMarkups {
     /// to the file of `handle` and counts its version as known: `patch` of each with hash,
     /// size, pages, the path if it differs (in normalization form C) and the PDF id and
     /// fingerprint if the file has them, then `add` of the hash to `doc`. A library open
-    /// read-only writes nothing.
-    fn take_version(&self, handle: &DocumentHandle, doc: ObjectId) -> Result<(), MarkupError> {
+    /// read-only writes nothing. Also for a document the user chose for the file
+    /// ([`LibraryMarkups::choose`], #164).
+    pub(super) fn take_version(
+        &self,
+        handle: &DocumentHandle,
+        doc: ObjectId,
+    ) -> Result<(), MarkupError> {
         let facts = &handle.facts;
         let here = annotate_store::normalize_path(&facts.path);
         // Every live document of the group gets the facts, as a move in `recognize` gives
