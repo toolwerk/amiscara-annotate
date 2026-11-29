@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import PencilKit
 import QuartzCore
@@ -8,7 +9,8 @@ import XCTest
 /// Probe nimmt die quadratische, bei der er am meisten wirkt.
 private enum Sample {
     static func pkStroke(_ tool: InkTool, color: String = "#1C1C1E") -> PKStroke {
-        let base = tool.width
+        // Spitzen, die PencilKit sichtbar malt: bis zur doppelten Breite des Werkzeugs.
+        let base = InkCodec.tipSize(forLine: 2 * tool.width, tool: tool)
         let points = (0..<48).map { index -> PKStrokePoint in
             let t = CGFloat(index)
             let size = base * (0.5 + 0.5 * abs(sin(t / 7)))
@@ -55,6 +57,54 @@ private enum Sample {
         return data
     }
 
+    /// Ein gerader Strich mit der Maus durch die Mitte von 0, 0, 200 x 200, waagerecht oder
+    /// senkrecht, wie `DocumentCanvas` ihn aufnimmt: voller Druck, die Richtung der Maus.
+    static func mouseStroke(_ tool: InkTool, width: CGFloat, vertical: Bool) -> InkStroke {
+        InkStroke(
+            points: (0..<41).map { index in
+                let t = 20 + CGFloat(index) * 4
+                return InkPoint(
+                    location: vertical ? CGPoint(x: 100, y: t) : CGPoint(x: t, y: 100), pressure: 1,
+                    time: Double(index) * 8, azimuth: InkCodec.mouseAzimuth(tool))
+            }, width: width, height: width)
+    }
+
+    /// Sichtbare Breite eines geraden Strichs durch die Mitte von 0, 0, 200 x 200 in Punkten,
+    /// aus dem Bild bei 8 Pixeln je Punkt: die Deckung der Pixel im mittleren Stück, geteilt
+    /// durch die größte Deckung (der Marker scheint durch) und durch seine Länge.
+    static func lineWidth(_ drawing: PKDrawing, vertical: Bool) -> CGFloat {
+        let scale: CGFloat = 8
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        var cgImage: CGImage?
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            let image = drawing.image(from: rect, scale: scale)
+            var proposed = CGRect(origin: .zero, size: image.size)
+            cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
+        }
+        guard let cgImage else { return -1 }
+        let side = Int(rect.width * scale)
+        var data = [UInt8](repeating: 0, count: side * side * 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        // Das mittlere Stück von 60 bis 140 Punkten entlang des Strichs.
+        let along = Int(60 * scale)..<Int(140 * scale)
+        var sum = 0
+        var largest = 0
+        for a in along {
+            for across in 0..<side {
+                let alpha = Int(data[((vertical ? a : across) * side + (vertical ? across : a)) * 4 + 3])
+                sum += alpha
+                largest = max(largest, alpha)
+            }
+        }
+        guard largest > 0 else { return 0 }
+        return CGFloat(sum) / CGFloat(largest) / CGFloat(along.count) / scale
+    }
+
     /// Anteil der Pixel mit Tinte, deren Kanäle um mehr als 48 abweichen.
     static func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
         var inked = 0
@@ -93,6 +143,76 @@ final class InkCodecTests: XCTestCase {
                 XCTAssertLessThanOrEqual(difference, 0.01, "\(tool) braucht keine Neigung")
             }
         }
+    }
+
+    /// Ein Mausstrich ist in jeder Breite der Werkzeugleiste (fein, mittel, kräftig) so breit
+    /// wie gewählt, gemessen im Bild von PencilKit (#212): der Stift in jeder Richtung, der
+    /// Marker waagerecht über einer Zeile, der Füller an der breiten Seite (senkrecht);
+    /// quer dazu malt der Füller ein Viertel, der Marker gut ein Drittel. Gespeichert und
+    /// wieder geladen sieht er aus wie der laufende Strich. Vorher war die Breite die Größe
+    /// der Spitze: Der Stift fein (1 Punkt) und mittel (2 Punkte) malte nichts.
+    func testMouseStrokesAreAsWideAsChosen() {
+        for tool in InkTool.choices {
+            for factor in [0.5, 1, 2] as [CGFloat] {
+                let width = tool.width * factor
+                let broad = tool == .fountainPen
+                let stroke = Sample.mouseStroke(tool, width: width, vertical: broad)
+                let drawing = PKDrawing(strokes: [InkCodec.pkStroke(stroke, tool: tool, color: "#000000")])
+                let measured = Sample.lineWidth(drawing, vertical: broad)
+                XCTAssertEqual(measured, width, accuracy: max(0.1, width * 0.05), "\(tool) \(width)")
+
+                let across = Sample.mouseStroke(tool, width: width, vertical: !broad)
+                let narrow = Sample.lineWidth(
+                    PKDrawing(strokes: [InkCodec.pkStroke(across, tool: tool, color: "#000000")]), vertical: !broad)
+                switch tool {
+                case .pen: XCTAssertEqual(narrow, width, accuracy: max(0.1, width * 0.05), "Stift quer \(width)")
+                case .fountainPen: XCTAssertEqual(narrow, width / 4, accuracy: max(0.1, width * 0.02), "Füller quer")
+                default: XCTAssertEqual(narrow, width * 0.38, accuracy: width * 0.03, "Marker quer \(width)")
+                }
+
+                // Laufend (so malt `DocumentCanvas` ihn) und gespeichert gleich.
+                let before = Sample.pixels(drawing)
+                let stored = Sample.stored(stroke, tilt: tool.storesTilt)
+                let after = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(stored, tool: tool, color: "#000000")]))
+                XCTAssertLessThanOrEqual(Sample.difference(before, after), 0.01, "\(tool) \(width) gespeichert")
+            }
+        }
+        // Die Ursache: die Breite des Werkzeugs als Größe der Spitze.
+        for width in [1, 2] as [CGFloat] {
+            let stroke = Sample.mouseStroke(.pen, width: width, vertical: false)
+            let points = stroke.points.map {
+                PKStrokePoint(
+                    location: $0.location, timeOffset: $0.time / 1000, size: CGSize(width: width, height: width),
+                    opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            let old = PKStroke(
+                ink: PKInk(.pen, color: .black),
+                path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 0)))
+            XCTAssertLessThan(Sample.lineWidth(PKDrawing(strokes: [old]), vertical: false), width / 4, "vorher \(width)")
+        }
+    }
+
+    /// Sichtbare Breite und Größe der Spitze sind zueinander umkehrbar; ein Strich von
+    /// PencilKit kommt mit seiner sichtbaren Breite an und malt danach dieselben Spitzen.
+    func testTipsOfPencilKitBecomeLineWidthsAndBack() {
+        for tool in InkTool.choices {
+            for width in stride(from: 0.1, through: 100, by: 0.7) as StrideThrough<CGFloat> {
+                let tip = InkCodec.tipSize(forLine: width, tool: tool)
+                XCTAssertEqual(InkCodec.lineWidth(ofTip: tip, tool: tool), width, accuracy: 0.0001, "\(tool) \(width)")
+            }
+            let original = Sample.pkStroke(tool)
+            let encoded = InkCodec.stroke(from: original)
+            let largest = Array(original.path).map(\.size.width).max() ?? 0
+            XCTAssertEqual(encoded.width, InkCodec.lineWidth(ofTip: largest, tool: tool), accuracy: 0.0001)
+            let back = Array(InkCodec.pkStroke(encoded, tool: tool, color: "#000000").path)
+            for (a, b) in zip(Array(original.path), back) {
+                XCTAssertEqual(a.size.width, b.size.width, accuracy: 0.0001, "\(tool)")
+            }
+        }
+        // Eine Spitze, die PencilKit nicht malt, hat keine Breite; ohne Breite die größte davon.
+        XCTAssertEqual(InkCodec.lineWidth(ofTip: 1.5, tool: .pen), 0)
+        XCTAssertEqual(InkCodec.tipSize(forLine: 0, tool: .pen), 2)
+        XCTAssertEqual(InkCodec.tipSize(forLine: 0, tool: .marker), 0)
     }
 
     /// Kraft und Zeit ändern das Bild nicht; der Druck trägt die Breite je Punkt.
@@ -215,10 +335,10 @@ final class InkLayerTests: XCTestCase {
     }
 
     /// Freihand aus dem PDF (#205, wie die rote Welle in `annots_many.pdf`: Breite 1 Punkt
-    /// aus dem PDF, voller Druck, keine Zeit) ist auf der Seite zu sehen. PencilKit malt die
-    /// Spitze eines Stifts von 1 Punkt gar nicht: Der Bild-Cache liefert für sie deshalb kein
-    /// Bild, und die Ebene zeichnet sie als Weg in der Breite und Deckkraft aus dem PDF, auch
-    /// nach einem Wechsel der Stiftart.
+    /// aus dem PDF, voller Druck, keine Zeit) ist auf der Seite zu sehen: Der Bild-Cache
+    /// liefert für sie kein Bild, und die Ebene zeichnet sie als Weg in der Breite und
+    /// Deckkraft aus dem PDF, auch nach einem Wechsel der Stiftart. Seit `width` die sichtbare
+    /// Breite ist (#212), malt PencilKit dieselbe Welle als eigene Freihand ebenso breit.
     func testInkFromThePDFIsDrawnInTheWidthOfThePDF() throws {
         let points = (0..<29).map { index -> InkPoint in
             let x = 10 + CGFloat(index) * 10
@@ -234,9 +354,9 @@ final class InkLayerTests: XCTestCase {
                 InkCodec.image(of: $0.strokes, tool: $0.tool, color: $0.color, scale: 2)
             }
         }
-        // Die Ursache: Das Bild von PencilKit hat keine Tinte.
+        // Als eigene Freihand malt PencilKit die Welle 1 Punkt breit (vor #212 gar nicht).
         let pencilKit = try XCTUnwrap(render(item))
-        XCTAssertEqual(Self.inkPixels(in: pencilKit.image), 0)
+        let painted = Self.inkPixels(in: pencilKit.image)
 
         item.fromPDF = true
         XCTAssertNil(InkImageCache.content(of: item))
@@ -245,8 +365,11 @@ final class InkLayerTests: XCTestCase {
         XCTAssertEqual(shape.lineWidth, 1)
         XCTAssertEqual(shape.opacity, 1)
         let image = try XCTUnwrap(Self.image(of: layer, size: size, scale: 2))
-        // Ein Strich von etwa 1 Punkt Breite und gut 340 Punkten Länge, bei Skala 2.
-        XCTAssertGreaterThan(Self.inkPixels(in: image), 600)
+        // Ein Strich von etwa 1 Punkt Breite und gut 340 Punkten Länge, bei Skala 2, etwa so
+        // viel Tinte wie im Bild von PencilKit (dessen Kanten sind etwas weicher).
+        let drawn = Self.inkPixels(in: image)
+        XCTAssertGreaterThan(drawn, 600)
+        XCTAssertEqual(Double(painted), Double(drawn), accuracy: Double(drawn) * 0.2)
 
         // Mit der Deckkraft aus dem PDF.
         item.opacity = 0.5
@@ -321,7 +444,9 @@ final class InkLayerTests: XCTestCase {
         var moved = item
         moved.color = "#FF453A"
         let now = cache.image(for: moved, scale: 2, now: true)
-        XCTAssertEqual(now?.frame.minX, item.inkBounds.map { floor($0.minX) })
+        // Der Rahmen des Bilds umfasst den sichtbaren Strich (PencilKit rechnet mit der
+        // größeren Spitze, #212).
+        XCTAssertTrue(item.inkBounds.map { now?.frame.contains($0) ?? false } ?? false)
         XCTAssertEqual(counter.value, 2)
         XCTAssertEqual(cache.image(for: moved, scale: 4)?.scale, 2)
         await eventually(cache.image(for: moved, scale: 4)?.scale == 4)
