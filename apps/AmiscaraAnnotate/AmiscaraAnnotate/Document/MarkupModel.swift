@@ -179,6 +179,20 @@ final class MarkupModel {
     private(set) var placing: OrphanItem?
     /// Ob die Liste der Verwaisten am Hinweis offen ist.
     var showsOrphans = false
+    /// Die jüngste Lesestelle der Datei über alle Geräte (#40, docs/app.md, Abschnitt
+    /// „Lesestelle“); nil ohne oder für eine Datei, die kein Dokument der Bibliothek ist.
+    private(set) var readingNews: SyncedReadingPlace?
+    /// Seite, an der die Hälfte gerade steht; setzt `DocumentModel`.
+    var readingPage = 0
+    /// Die ausgeblendete oder angenommene Lesestelle; dieselbe kommt nicht wieder.
+    private var dismissedReading: SyncedReadingPlace?
+    /// Ob die Lesestelle dieses Geräts für den Pfad der Datei bekannt war (`reading.json`).
+    @ObservationIgnored private var localPlace = false
+    /// Springt an eine angebotene Lesestelle; setzt `DocumentModel`.
+    @ObservationIgnored var onContinueReading: (@MainActor (SyncedReadingPlace) -> Void)?
+    /// Letztes Schreiben einer Lesestelle; das nächste wartet darauf, damit nie eine ältere
+    /// Stelle zuletzt ankommt.
+    @ObservationIgnored private var readingWrites: Task<Void, Never>?
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
     var menu: Menu?
@@ -355,7 +369,8 @@ final class MarkupModel {
 
     /// Ein anderes Dokument (oder keins) in der Hälfte: eine offene Notiz wird geschrieben,
     /// alles andere verworfen, dann die neue Datei erkannt.
-    func setDocument(_ document: (any OpenedDocument)?, url: URL?) {
+    /// `localPlace`: ob `reading.json` für den Pfad eine Stelle hatte (#40).
+    func setDocument(_ document: (any OpenedDocument)?, url: URL?, localPlace: Bool = false) {
         saveNoteNow(closing: true)
         closeTextBox()
         generation += 1
@@ -380,6 +395,9 @@ final class MarkupModel {
         showsOrphans = false
         noticeDismissed = false
         anchoredHere = false
+        readingNews = nil
+        dismissedReading = nil
+        self.localPlace = localPlace
         colors = MarkupColor.defaults
         self.url = url
         guard document != nil, let url else {
@@ -467,6 +485,7 @@ final class MarkupModel {
             bookmarks = marks
             if ref.state == .document {
                 await reanchor(store: store, ref: ref, document: document, generation: generation)
+                await loadReadingNews(store: store, ref: ref, generation: generation)
             }
         } catch {
             guard generation == self.generation else { return }
@@ -476,6 +495,105 @@ final class MarkupModel {
             default: availability = .failed(error.message)
             }
         }
+    }
+
+    // MARK: Lesestelle über alle Geräte
+
+    /// Die angebotene Lesestelle (#40): die jüngste über alle Geräte, wenn sie von einem
+    /// anderen Gerät kommt oder dieses Gerät für den Pfad keine kannte (umbenannt, verschoben),
+    /// sie auf einer anderen Seite steht und nicht ausgeblendet ist.
+    var readingOffer: SyncedReadingPlace? {
+        guard let news = readingNews, news != dismissedReading, news.page != readingPage,
+            !news.own || !localPlace
+        else { return nil }
+        return news
+    }
+
+    /// Blendet die angebotene Lesestelle aus, bis eine neuere kommt.
+    func dismissReadingOffer() {
+        dismissedReading = readingNews
+    }
+
+    /// Springt an die angebotene Lesestelle; danach kommt sie nicht wieder.
+    func continueReading() {
+        guard let offer = readingOffer else { return }
+        dismissedReading = offer
+        onContinueReading?(offer)
+    }
+
+    /// Liest die jüngste Lesestelle neu; ein Fehler steht im Log, die bisherige bleibt.
+    private func loadReadingNews(store: any MarkupStore, ref: any MarkupDocumentRef, generation: Int) async {
+        do throws(MarkupFailure) {
+            let news = try await store.readingNews(of: ref)
+            guard generation == self.generation else { return }
+            readingNews = news
+        } catch {
+            Self.readingLogger.notice("Lesestelle anderer Geräte nicht lesbar: \(error.message, privacy: .public)")
+        }
+    }
+
+    static let readingLogger = Logger(subsystem: "net.staude.amiscara.annotate", category: "reading")
+
+    /// Schreibt die Lesestelle `place` als Lesestelle über alle Geräte, wenn der Kern es
+    /// verlangt (#40); `final` beim Verlassen des Dokuments, mit `wait` im Thread des
+    /// Aufrufers (Hintergrund, Beenden). Ohne Bibliothek, für eine Kopie und eine mehrdeutige
+    /// Datei nichts. Fehler stehen nur im Log `reading`, nie als Meldung.
+    func saveReading(_ place: ReadingPlace, final: Bool, wait: Bool = false) {
+        guard self.place != nil, libraries != nil, document != nil else { return }
+        // Die Stelle steht jetzt auch in `reading.json`: die eigene ist kein Angebot mehr.
+        localPlace = true
+        if let state = ref?.state, state == .copy || state == .ambiguous { return }
+        if wait {
+            // Nur mit schon erkannter Datei: beim Beenden kann nichts mehr warten.
+            guard let store, let ref else { return }
+            store.setReadingNow(in: ref, place: place)
+            return
+        }
+        // Store und Datei gelten für das Dokument jetzt; beim Wechsel ist danach schon das
+        // nächste da.
+        let current: (store: any MarkupStore, ref: any MarkupDocumentRef)? = store.flatMap { store in ref.map { (store, $0) } }
+        // Erst jenseits der ersten Seite darf das Lesen den Begleitordner anlegen.
+        guard current != nil || (!final && place.page > 0) else { return }
+        let generation = generation
+        let previous = readingWrites
+        readingWrites = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do throws(MarkupFailure) {
+                let target: (store: any MarkupStore, ref: any MarkupDocumentRef)?
+                if let current { target = current } else { target = try await self.readingTarget(generation) }
+                guard let (store, ref) = target else { return }
+                let wrote = try await store.setReading(in: ref, place: place, final: final)
+                guard wrote, generation == self.generation else { return }
+                await self.loadReadingNews(store: store, ref: ref, generation: generation)
+            } catch {
+                Self.readingLogger.notice("Lesestelle nicht im Log: \(error.message, privacy: .public)")
+            }
+        }
+    }
+
+    /// Store und Datei zum Schreiben der Lesestelle, wie `writableTarget`, ohne Verfügbarkeit,
+    /// Menü oder Meldung zu ändern; nil, wenn das Dokument wechselte oder die Datei eine Kopie
+    /// oder mehrdeutig ist.
+    private func readingTarget(_ generation: Int) async throws(MarkupFailure)
+        -> (store: any MarkupStore, ref: any MarkupDocumentRef)?
+    {
+        guard let place, let libraries, generation == self.generation else { return nil }
+        if store == nil {
+            let opened = try await libraries.markupStore(library: place.library, create: true)
+            guard generation == self.generation else { return nil }
+            if store == nil { store = opened }
+        }
+        guard let store, generation == self.generation else { return nil }
+        if ref == nil {
+            let identified = try await store.identify(path: place.path)
+            guard generation == self.generation else { return nil }
+            if ref == nil { ref = identified }
+        }
+        guard let ref, generation == self.generation, ref.state == .document || ref.state == .unknown else {
+            return nil
+        }
+        return (store, ref)
     }
 
     /// Übernimmt die Annotationen des PDFs einmal je geöffnetem Dokument, nur in einer

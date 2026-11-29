@@ -492,6 +492,48 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     // MARK: Tags und Lesezeichen
 
+    private var news: SyncedReadingPlace?
+    private var readingLog: [String] = []
+    private var writesReading = true
+
+    /// Die jüngste Lesestelle über alle Geräte, wie `readingNews` sie meldet.
+    var reading: SyncedReadingPlace? {
+        get { lock.withLock { news } }
+        set { lock.withLock { news = newValue } }
+    }
+
+    /// Ob `setReading` schreibt (true) oder der Kern nichts verlangt.
+    var readingWrites: Bool {
+        get { lock.withLock { writesReading } }
+        set { lock.withLock { writesReading = newValue } }
+    }
+
+    /// Die Aufrufe von `setReading` und `setReadingNow`, getrennt von `calls`.
+    var readingCalls: [String] { lock.withLock { readingLog } }
+
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool) async throws(MarkupFailure)
+        -> Bool
+    {
+        let wrote = lock.withLock { () -> Bool in
+            readingLog.append("reading \(place.page) \(final ? "final" : "on")")
+            guard writesReading else { return false }
+            news = SyncedReadingPlace(
+                page: place.page, offset: place.offset, mode: place.settings.mode, device: "dieses", own: true,
+                deviceName: "Mac", timeMs: 1)
+            return true
+        }
+        if wrote { (ref as? FakeMarkupDocument)?.state = .document }
+        return wrote
+    }
+
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace) {
+        lock.withLock { readingLog.append("readingNow \(place.page)") }
+    }
+
+    func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace? {
+        lock.withLock { news }
+    }
+
     /// Was der Store an Lesezeichen hält.
     var currentBookmarks: [BookmarkItem] { lock.withLock { marks } }
 

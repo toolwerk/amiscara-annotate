@@ -358,14 +358,18 @@ final class CoreReadingStore: ReadingPlaceStore {
         if wait { queue.sync(execute: work) } else { queue.async(execute: work) }
     }
 
+    /// Die Ansicht der App zu einer Ansicht des Kerns.
+    static func mode(_ view: ReadingView) -> ViewMode {
+        switch view {
+        case .continuous: .continuous
+        case .continuousHorizontal: .continuousHorizontal
+        case .singlePage: .singlePage
+        case .twoPages: .twoPages
+        }
+    }
+
     private static func position(_ record: ReadingPosition) -> ReadingPlace {
-        let mode: ViewMode =
-            switch record.view {
-            case .continuous: .continuous
-            case .continuousHorizontal: .continuousHorizontal
-            case .singlePage: .singlePage
-            case .twoPages: .twoPages
-            }
+        let mode = Self.mode(record.view)
         let zoom: ZoomMode =
             switch record.zoom {
             case .fitWidth: .fitWidth
@@ -377,7 +381,7 @@ final class CoreReadingStore: ReadingPlaceStore {
             settings: ViewSettings(mode: mode, coverAlone: record.coverAlone, zoom: zoom))
     }
 
-    private static func record(_ position: ReadingPlace) -> ReadingPosition {
+    static func record(_ position: ReadingPlace) -> ReadingPosition {
         let view: ReadingView =
             switch position.settings.mode {
             case .continuous: .continuous
@@ -1581,6 +1585,41 @@ final class CoreMarkupStore: MarkupStore {
     }
 
     // MARK: Liste, Tags und Lesezeichen
+
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool) async throws(MarkupFailure)
+        -> Bool
+    {
+        guard let ref = ref as? CoreMarkupDocument else { return false }
+        let handle = ref.handle
+        let record = CoreReadingStore.record(place)
+        return try await run {
+            try $0.setReading(
+                handle: handle, page: record.page, offset: record.offset, view: record.view, finalSave: final)
+        }
+    }
+
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace) {
+        guard let ref = ref as? CoreMarkupDocument else { return }
+        let record = CoreReadingStore.record(place)
+        do {
+            _ = try markups.setReading(
+                handle: ref.handle, page: record.page, offset: record.offset, view: record.view, finalSave: true)
+        } catch {
+            CoreReadingStore.logger.error(
+                "Lesestelle beim Beenden nicht im Log: \(String(describing: error), privacy: .public)")
+        }
+        annotator.checkDevice()
+    }
+
+    func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace? {
+        guard let ref = ref as? CoreMarkupDocument else { return nil }
+        let handle = ref.handle
+        guard let news = try await run({ try $0.readingNews(handle: handle) }) else { return nil }
+        return SyncedReadingPlace(
+            page: Int(news.page), offset: CGFloat(news.offset), mode: news.view.map(CoreReadingStore.mode),
+            device: news.device, own: news.own, deviceName: SyncSnapshot.systemName(news.platform),
+            timeMs: news.timeMs)
+    }
 
     func bookmarks(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [BookmarkItem] {
         guard let ref = ref as? CoreMarkupDocument else { return [] }

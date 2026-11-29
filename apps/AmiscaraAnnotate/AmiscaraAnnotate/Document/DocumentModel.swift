@@ -29,7 +29,9 @@ final class DocumentModel {
     /// Warum sich die gemerkte Datei nicht öffnen ließ, wenn sie da ist (etwa kein PDF).
     private(set) var missingReason: String?
     /// Aktuelle Seite, Index ab 0.
-    var currentPage = 0
+    var currentPage = 0 {
+        didSet { if currentPage != oldValue { markups.readingPage = currentPage } }
+    }
     /// Ansicht und Zoom der Hälfte; mit der Lesestelle je Dokument gemerkt.
     var settings = ViewSettings() {
         didSet { if settings != oldValue { scheduleSave() } }
@@ -152,6 +154,7 @@ final class DocumentModel {
             self.session = nil
             sessionError = Self.message(for: error)
         }
+        markups.onContinueReading = { [weak self] place in self?.continueReading(at: place) }
     }
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
@@ -429,7 +432,7 @@ final class DocumentModel {
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
         highlight = nil
         list.reset()
-        markups.setDocument(document, url: url)
+        markups.setDocument(document, url: url, localPlace: stored != nil)
         if let target {
             // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
             // Leserichtung; Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
@@ -622,7 +625,7 @@ final class DocumentModel {
     func flush(wait: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
-        save(wait: wait)
+        save(wait: wait, final: true)
         markups.flushNote(wait: wait)
     }
 
@@ -637,9 +640,14 @@ final class DocumentModel {
         }
     }
 
-    private func save(wait: Bool = false) {
-        guard let readingStore, document != nil, let path = filePath else { return }
+    /// Merkt die Stelle in `reading.json` und gibt sie an die Markierungen für die Lesestelle
+    /// über alle Geräte (#40); `final` beim Verlassen des Dokuments, der Kern entscheidet, ob
+    /// eine Zeile entsteht.
+    private func save(wait: Bool = false, final: Bool = false) {
+        guard document != nil, let path = filePath else { return }
         let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
+        markups.saveReading(place, final: final, wait: wait)
+        guard let readingStore else { return }
         if let lastSaved, lastSaved.path == path, lastSaved.place == place {
             // Schon angestoßen, vielleicht aber noch nicht geschrieben.
             if wait { readingStore.waitForPendingSaves() }
@@ -647,6 +655,17 @@ final class DocumentModel {
         }
         lastSaved = (path, place)
         readingStore.save(place, for: path, wait: wait)
+    }
+
+    /// Springt an die Lesestelle eines anderen Geräts (#40): auf ihre Seite, senkrecht in
+    /// beiden Ansichten auch an die Stelle in der Seite; der Sprung kommt in den Verlauf für
+    /// Zurück. Ansicht und Zoom bleiben.
+    func continueReading(at place: SyncedReadingPlace) {
+        guard let document, !document.pageSizes.isEmpty else { return }
+        let page = min(max(place.page, 0), document.pageSizes.count - 1)
+        let vertical = settings.mode.axis == .vertical && (place.mode?.axis ?? .vertical) == .vertical
+        let top = vertical && place.offset > 0 ? place.offset * document.pageSizes[page].height : nil
+        jump(page: page, top: top)
     }
 
     /// Eine Geste hat den Zoom gesetzt.

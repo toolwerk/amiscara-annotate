@@ -47,6 +47,28 @@ final class MemoryReadingStore: ReadingPlaceStore, @unchecked Sendable {
     func waitForPendingSaves() {}
 }
 
+/// Eine Bibliothek, in der jede Datei liegt; ihr Store entsteht ohne Begleitordner erst mit
+/// `create`, wie bei `FakeLibraries`.
+@MainActor
+final class AnyFolderLibraries: MarkupLibraries {
+    let store = FakeMarkupStore()
+    var exists = true
+    private(set) var opened: [Bool] = []
+
+    func markupPlace(of url: URL) -> (library: String, path: String)? {
+        ("lib", url.lastPathComponent)
+    }
+
+    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        opened.append(create)
+        guard exists || create else { return nil }
+        exists = true
+        return store
+    }
+
+    func markupsChanged() {}
+}
+
 @MainActor
 final class DocumentModelReadingTests: XCTestCase {
     private var folder: URL!
@@ -197,6 +219,122 @@ final class DocumentModelReadingTests: XCTestCase {
         await model.open(file, target: SearchTarget(page: 1, charStart: 0, charCount: 4))
         model.close()
         XCTAssertNil(model.highlight)
+    }
+
+    // MARK: Lesestelle über alle Geräte (#40)
+
+    private func model(_ store: MemoryReadingStore, libraries: AnyFolderLibraries) -> DocumentModel {
+        DocumentModel(
+            session: .success(FakeOpener()), passwordStore: MemoryPasswordStore(), readingStore: store,
+            markupLibraries: libraries)
+    }
+
+    private func news(page: Int, offset: CGFloat = 0.5, own: Bool = false, time: UInt64 = 1) -> SyncedReadingPlace {
+        SyncedReadingPlace(
+            page: page, offset: offset, mode: .continuous, device: own ? "dieses" : "mac", own: own,
+            deviceName: "Mac", timeMs: time)
+    }
+
+    /// Wartet, bis `condition` gilt, höchstens drei Sekunden.
+    private func eventually(
+        _ condition: @autoclosure () -> Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTFail("Bedingung nicht erfüllt", file: file, line: line)
+    }
+
+    /// Die Stelle eines anderen Geräts wird angeboten; „Weiterlesen“ springt auf ihre Seite
+    /// an die Stelle in der Seite, danach kommt sie nicht wieder.
+    func testOfferOfAnotherDeviceJumpsThere() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        libraries.store.reading = news(page: 16, offset: 0.5)
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.readingOffer != nil)
+        XCTAssertEqual(model.markups.readingOffer?.page, 16)
+        XCTAssertEqual(model.currentPage, 0, "das Dokument bleibt an der eigenen Stelle")
+
+        model.markups.continueReading()
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 16, top: 0.5 * 792)))
+        XCTAssertNil(model.markups.readingOffer)
+    }
+
+    /// Kein Angebot auf derselben Seite und für die eigene Stelle, wenn dieses Gerät die
+    /// Datei am Pfad kannte; ohne gemerkte Stelle (umbenannt) wird die eigene angeboten.
+    func testNoOfferOnTheSamePageOrForTheOwnKnownPlace() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        let store = MemoryReadingStore()
+        let path = file.standardizedFileURL.path
+        store.save(ReadingPlace(page: 7, offset: 0, settings: ViewSettings()), for: path, wait: true)
+
+        libraries.store.reading = news(page: 7)
+        let same = model(store, libraries: libraries)
+        await same.open(file)
+        await eventually(same.markups.readingNews != nil)
+        XCTAssertNil(same.markups.readingOffer, "dieselbe Seite")
+        same.currentPage = 9
+        XCTAssertEqual(same.markups.readingOffer?.page, 7, "auf einer anderen Seite schon")
+
+        libraries.store.reading = news(page: 15, own: true)
+        let own = model(store, libraries: libraries)
+        await own.open(file)
+        await eventually(own.markups.readingNews != nil)
+        XCTAssertNil(own.markups.readingOffer)
+
+        let renamed = model(MemoryReadingStore(), libraries: libraries)
+        await renamed.open(file)
+        await eventually(renamed.markups.readingOffer != nil)
+        XCTAssertEqual(renamed.markups.readingOffer?.page, 15)
+    }
+
+    /// Ausgeblendet bleibt die Stelle weg, bis eine neuere kommt.
+    func testDismissedOfferComesBackOnlyWhenNewer() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        libraries.store.reading = news(page: 12)
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.readingOffer != nil)
+        model.markups.dismissReadingOffer()
+        XCTAssertNil(model.markups.readingOffer)
+
+        model.markups.reload()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(model.markups.readingOffer, "dieselbe Stelle")
+
+        libraries.store.reading = news(page: 14, time: 2)
+        model.markups.reload()
+        await eventually(model.markups.readingOffer?.page == 14)
+    }
+
+    /// Die gemeldete Stelle geht nach der Pause an die Markierungen, beim Schließen als
+    /// letzte; die erste Seite allein legt keinen Begleitordner an, eine spätere schon.
+    func testSavingPassesThePlaceToTheMarkups() async {
+        let libraries = AnyFolderLibraries()
+        libraries.exists = false
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        model.positionChanged(page: 0, offset: 0.3, from: document)
+        try? await Task.sleep(for: DocumentModel.saveDelay + .milliseconds(200))
+        XCTAssertFalse(libraries.opened.contains(true), "Seite 1 legt nichts an")
+        XCTAssertTrue(libraries.store.readingCalls.isEmpty)
+
+        model.positionChanged(page: 3, offset: 0.25, from: document)
+        await eventually(libraries.store.readingCalls == ["reading 3 on"])
+        XCTAssertTrue(libraries.opened.contains(true))
+        // Die eigene Stelle ist jetzt die jüngste: kein Angebot.
+        await eventually(model.markups.readingNews?.page == 3)
+        XCTAssertNil(model.markups.readingOffer)
+
+        model.close()
+        await eventually(libraries.store.readingCalls == ["reading 3 on", "reading 3 final"])
     }
 
     /// Eine späte Meldung eines vorigen Dokuments zählt nicht.
