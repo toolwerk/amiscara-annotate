@@ -91,11 +91,13 @@ impl ReadPos {
         ObjectId::from_uuid(Uuid::new_v5(&READPOS_NAMESPACE, name.as_bytes()))
     }
 
-    /// The position a state holds, if it has one that reads.
+    /// The position a state holds, if it has one that reads and follows the rules (a
+    /// compacted state of another device may bring one a line could not).
     #[must_use]
     pub fn of(state: &ObjectState) -> Option<Self> {
         let fields = state.fields()?;
-        serde_json::from_value(Value::Object(fields)).ok()
+        let position: Self = serde_json::from_value(Value::Object(fields)).ok()?;
+        position.validate().is_ok().then_some(position)
     }
 
     /// Checks the rules the types alone do not express.
@@ -137,13 +139,13 @@ impl ReadPos {
     }
 }
 
-/// The latest live reading position among `states`, by the time its page was set; that
-/// time names the device that wrote it. `None` without a live one.
+/// The latest live reading position among `states` that reads ([`ReadPos::of`]), by the
+/// time its page was set; that time names the device that wrote it. `None` without one.
 #[must_use]
 pub fn latest<'a>(states: impl IntoIterator<Item = &'a ObjectState>) -> Option<&'a ObjectState> {
     states
         .into_iter()
-        .filter(|state| state.status() == ObjectStatus::Live)
+        .filter(|state| state.status() == ObjectStatus::Live && ReadPos::of(state).is_some())
         .filter_map(|state| state.field_time(READPOS_PAGE).map(|hlc| (hlc, state)))
         .max_by(|(a, _), (b, _)| a.cmp(b))
         .map(|(_, state)| state)
