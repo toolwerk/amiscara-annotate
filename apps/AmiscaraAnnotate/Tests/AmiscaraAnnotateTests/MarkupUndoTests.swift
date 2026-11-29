@@ -126,7 +126,7 @@ final class MarkupUndoTests: XCTestCase {
     }
 
     /// Hat ein anderes Gerät inzwischen geändert, lässt Widerrufen den Schritt aus und meldet
-    /// es; ein Gegenschritt entsteht nicht.
+    /// es; ein Gegenschritt entsteht nicht, und die Knöpfe erfahren davon (`historyChanged`).
     func testAnOutdatedStepIsLeftOutWithAMessage() async {
         let libraries = FakeLibraries()
         let model = await model(libraries)
@@ -139,8 +139,10 @@ final class MarkupUndoTests: XCTestCase {
         XCTAssertEqual(manager.undoActionName, "Farbe ändern")
 
         libraries.store.outdated = true
+        let changed = expectation(forNotification: MarkupUndo.historyChanged, object: manager)
         manager.undo()
         await undo.settle()
+        await fulfillment(of: [changed], timeout: 1)
         XCTAssertEqual(model.message, MarkupUndo.outdatedMessage)
         XCTAssertEqual(libraries.store.current.first?.color, MarkupColor.defaults[2].hex)
         XCTAssertEqual(libraries.changes, 0)
