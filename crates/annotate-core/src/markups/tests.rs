@@ -2971,3 +2971,110 @@ fn markups_on_pages_the_version_lacks_are_orphaned() -> TestResult {
     );
     Ok(())
 }
+
+fn place(page: u32, offset: f32) -> ReadPlace {
+    ReadPlace {
+        page,
+        offset,
+        view: crate::reading::ReadingView::Continuous,
+    }
+}
+
+/// Reading positions in the log of `device`.
+fn readpos_lines(fixture: &Fixture, device: DeviceId) -> usize {
+    fixture
+        .logs_of(device)
+        .lines()
+        .filter(|line| line.contains(r#""t":"readpos""#))
+        .count()
+}
+
+#[test]
+fn a_reading_position_is_written_beyond_the_first_page_and_on_a_new_page() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Unknown);
+
+    // On the first page nothing is written, not even when leaving: the file stays unknown.
+    assert!(!markups.set_reading(&handle, place(0, 0.4), false)?);
+    assert!(!markups.set_reading(&handle, place(0, 0.4), true)?);
+    assert_eq!(handle.status(), DocumentStatus::Unknown);
+    assert_eq!(markups.reading_news(&handle)?, None);
+
+    // Beyond it the file becomes a document with the position of this device.
+    assert!(markups.set_reading(&handle, place(2, 0.25), false)?);
+    assert!(matches!(handle.status(), DocumentStatus::Document(_)));
+    let news = markups.reading_news(&handle)?.ok_or("no news")?;
+    assert_eq!((news.page, news.offset, news.own), (2, 0.25, true));
+    assert_eq!(news.device, device.device());
+    assert_eq!(news.view, Some(crate::reading::ReadingView::Continuous));
+    assert_eq!(news.platform.as_deref(), Some(std::env::consts::OS));
+
+    // The same page writes nothing while reading; leaving writes a moved place once.
+    assert!(!markups.set_reading(&handle, place(2, 0.6), false)?);
+    assert!(markups.set_reading(&handle, place(2, 0.6), true)?);
+    assert!(!markups.set_reading(&handle, place(2, 0.603), true)?);
+    assert!(markups.set_reading(
+        &handle,
+        ReadPlace {
+            view: crate::reading::ReadingView::TwoPages,
+            ..place(2, 0.6)
+        },
+        true
+    )?);
+    // A new page is written at once, also back to the first one.
+    assert!(markups.set_reading(&handle, place(0, 0.0), false)?);
+    assert_eq!(readpos_lines(&fixture, device.device()), 4);
+    let news = markups.reading_news(&handle)?.ok_or("no news")?;
+    assert_eq!((news.page, news.offset), (0, 0.0));
+    Ok(())
+}
+
+#[test]
+fn a_copy_gets_no_reading_position() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(markups.set_reading(&handle, place(1, 0.0), false)?);
+    fs::copy(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kopie.pdf"),
+    )?;
+    let copy = markups.identify(&fixture.session, "Kopie.pdf")?;
+    assert!(matches!(copy.status(), DocumentStatus::Copy { .. }));
+    assert!(!markups.set_reading(&copy, place(3, 0.0), true)?);
+    assert_eq!(markups.reading_news(&copy)?, None);
+    assert_eq!(readpos_lines(&fixture, device.device()), 1);
+    Ok(())
+}
+
+#[test]
+fn the_latest_reading_position_of_another_device_is_news() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mac = fixture.device("mac")?;
+    let first = library(fixture.open(&mac, "mac-cache", true)?)?;
+    let on_mac = first.identify(&fixture.session, "Skript.pdf")?;
+    assert!(first.set_reading(&on_mac, place(11, 0.0), false)?);
+
+    let ipad = fixture.device("ipad")?;
+    let second = library(fixture.open(&ipad, "ipad-cache", false)?)?;
+    let on_ipad = second.identify(&fixture.session, "Skript.pdf")?;
+    let news = second.reading_news(&on_ipad)?.ok_or("no news")?;
+    assert_eq!((news.page, news.own), (11, false));
+    assert_eq!(news.device, mac.device());
+    assert_eq!(news.platform.as_deref(), Some(std::env::consts::OS));
+
+    // The iPad reads on: now its own position is the latest, on the Mac it is news.
+    assert!(second.set_reading(&on_ipad, place(46, 0.5), false)?);
+    let own = second.reading_news(&on_ipad)?.ok_or("no news")?;
+    assert_eq!((own.page, own.own), (46, true));
+    first.refresh()?;
+    let news = first.reading_news(&on_mac)?.ok_or("no news")?;
+    assert_eq!((news.page, news.offset, news.own), (46, 0.5, false));
+    assert_eq!(news.device, ipad.device());
+    assert!(news.time_ms > 0);
+    Ok(())
+}
