@@ -428,6 +428,30 @@ final class InkLayerTests: XCTestCase {
     }
 
     /// Pixel von `image` mit sichtbarer Tinte (Deckung über 10 %).
+    /// Rahmen der Pixel mit sichtbarer Tinte (Deckung über 10 %) in Punkten der Seite.
+    private static func inkBounds(of image: InkImage) -> CGRect? {
+        let width = image.image.width
+        let height = image.image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image.image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        var rect = CGRect.null
+        for row in 0..<height {
+            for column in 0..<width where data[(row * width + column) * 4 + 3] > 25 {
+                // Die erste Zeile im Speicher ist die obere Kante (`testImageRowsStartAtTheTop`).
+                rect = rect.union(CGRect(x: column, y: row, width: 1, height: 1))
+            }
+        }
+        guard !rect.isNull else { return nil }
+        return CGRect(
+            x: image.frame.minX + rect.minX / image.scale, y: image.frame.minY + rect.minY / image.scale,
+            width: rect.width / image.scale, height: rect.height / image.scale)
+    }
+
     private static func inkPixels(in image: CGImage) -> Int {
         let width = image.width
         let height = image.height
@@ -470,9 +494,16 @@ final class InkLayerTests: XCTestCase {
         var moved = item
         moved.color = "#FF453A"
         let now = cache.image(for: moved, scale: 2, now: true)
-        // Der Rahmen des Bilds umfasst den sichtbaren Strich (PencilKit rechnet mit der
-        // größeren Spitze, #212).
-        XCTAssertTrue(item.inkBounds.map { now?.frame.contains($0) ?? false } ?? false)
+        // Die gemalte Tinte liegt im Rahmen der Freihand aus der sichtbaren Breite (Treffer,
+        // Radierer, Auswahl), bis auf einen Punkt Kantenglättung, und füllt ihn quer zum
+        // Strich (#212).
+        let bounds = try? XCTUnwrap(item.inkBounds)
+        let ink = now.flatMap { Self.inkBounds(of: $0) }
+        XCTAssertNotNil(ink)
+        if let bounds, let ink {
+            XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(ink), "\(ink) in \(bounds)")
+            XCTAssertGreaterThanOrEqual(ink.height, bounds.height - 1)
+        }
         XCTAssertEqual(counter.value, 2)
         XCTAssertEqual(cache.image(for: moved, scale: 4)?.scale, 2)
         await eventually(cache.image(for: moved, scale: 4)?.scale == 4)
