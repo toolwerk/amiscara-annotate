@@ -80,6 +80,9 @@ impl LibraryMarkups {
     ///
     /// Each annotation taken over or known is hidden in the engine; the file stays as it is.
     ///
+    /// In a library open read-only (#158) nothing is written: the known ones are hidden as
+    /// before, every new one stays part of the PDF and counts as skipped.
+    ///
     /// # Errors
     ///
     /// [`MarkupError::Store`] if reading the local state or writing fails. What was written
@@ -116,6 +119,10 @@ impl LibraryMarkups {
         let before = self.identity.id();
         let doc = if let Some(doc) = existing {
             doc
+        } else if self.store.newer_format().is_some() {
+            // Read-only (#158): no document, so the annotations stay part of the PDF.
+            result.skipped += count(items.len());
+            return Ok(result);
         } else {
             // A file without companion data becomes a document only for something new.
             let probe = ObjectId::from_uuid(Uuid::nil());
@@ -165,6 +172,7 @@ impl LibraryMarkups {
             None => false,
         };
         let sha256 = &handle.facts().sha256;
+        let read_only = self.store.newer_format().is_some();
         for item in items {
             let id = ObjectId::of_pdf_annotation(canonical, &item.key);
             let known = self.store.object(&ObjectType::Annotation, id)?.is_some()
@@ -173,6 +181,10 @@ impl LibraryMarkups {
             if known {
                 result.known += 1;
                 hide.push((item.page, item.pdf.index));
+                continue;
+            }
+            if read_only {
+                result.skipped += 1;
                 continue;
             }
             let Some((mut annotation, anchor)) = convert(item, id, doc, sha256, document) else {

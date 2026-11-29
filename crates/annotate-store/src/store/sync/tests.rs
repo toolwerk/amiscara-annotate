@@ -362,3 +362,24 @@ fn refreshing_writes_the_entry_and_reports_a_failure() {
     assert_eq!(refreshed.entry_error, None);
     assert!(setup.files.content(&path).contains("2026-11-21"));
 }
+
+#[test]
+fn the_status_names_a_newer_format() {
+    let setup = Setup::new("sync-newer-format");
+    let store = setup.open();
+    assert_eq!(status(&store).newer_format, None);
+    let id = crate::read_library_id(&*setup.files)
+        .expect("id")
+        .expect("some");
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":2,\"id\":\"{id}\"}}\n").as_bytes(),
+    );
+    // Looking at the view is enough, without a pass in between.
+    let status = status(&store);
+    assert_eq!(status.newer_format, Some(2));
+    assert_eq!(store.newer_format(), Some(2));
+    // This device is still listed, with the day it was last active.
+    assert!(status.devices[0].this);
+    assert_eq!(status.devices[0].active.as_deref(), Some("2026-11-20"));
+}

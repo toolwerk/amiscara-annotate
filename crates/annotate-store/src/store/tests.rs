@@ -463,6 +463,118 @@ fn an_evicted_library_json_is_asked_for() {
     );
 }
 
+/// Sets the format version in `library.json`, keeping its id.
+fn set_format(setup: &Setup, v: u64) {
+    let id = crate::read_library_id(&*setup.files)
+        .expect("id")
+        .expect("some");
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":{v},\"id\":\"{id}\"}}\n").as_bytes(),
+    );
+}
+
+/// Files written so far: appends, created and replaced files.
+fn writes(setup: &Setup) -> (usize, usize, usize) {
+    setup
+        .files
+        .with(|fake| (fake.appends, fake.creates, fake.replaces))
+}
+
+#[test]
+fn a_library_in_a_newer_format_is_read_but_not_written() {
+    let setup = Setup::new("store-newer-format");
+    let store = setup.open();
+    let (a, b) = (annotation(1), annotation(2));
+    store.write(put(a, None)).expect("put a");
+    store
+        .delete(ObjectType::Annotation, a, Some(doc()))
+        .expect("delete a");
+    drop(store);
+    set_format(&setup, 2);
+    // Another device writes in the new format; its lines of this version are still read.
+    let mut mac = Writer::new(2);
+    mac.write(&*setup.files, put(b, None), NOV);
+
+    setup.clock.set(NOV + 31 * DAY);
+    let before = writes(&setup);
+    let store = setup.open();
+    assert_eq!(store.newer_format(), Some(2));
+    assert_eq!(
+        store
+            .annotations(doc())
+            .expect("live")
+            .iter()
+            .map(ObjectState::id)
+            .collect::<Vec<_>>(),
+        [b]
+    );
+    // Out of the trash only after an update: the purge would be a write.
+    let refreshed = store.refresh().expect("refresh");
+    assert_eq!((refreshed.purged, refreshed.purge_error), (0, None));
+    assert_eq!(store.trash(None).expect("trash").len(), 1);
+    assert_eq!(
+        store.write(put(annotation(3), None)),
+        Err(StoreError::ReadOnly(2))
+    );
+    assert_eq!(
+        store.restore(ObjectType::Annotation, a, Some(doc())),
+        Err(StoreError::ReadOnly(2))
+    );
+    assert_eq!(writes(&setup), before);
+}
+
+#[test]
+fn an_evicted_library_json_holds_up_the_trash() {
+    let setup = Setup::new("store-evicted-library-trash");
+    let store = setup.open();
+    let a = annotation(1);
+    store.write(put(a, None)).expect("put");
+    store
+        .delete(ObjectType::Annotation, a, Some(doc()))
+        .expect("delete");
+    setup.clock.set(NOV + 31 * DAY);
+    // It may name a newer version by now: nothing that cannot be taken back.
+    setup
+        .files
+        .set_state(crate::LIBRARY_FILE, FileState::NotDownloaded);
+    let refreshed = store.refresh().expect("evicted");
+    assert_eq!(refreshed.purged, 0);
+    assert_eq!(store.trash(None).expect("trash").len(), 1);
+    assert!(
+        setup
+            .files
+            .with(|fake| fake.downloads.contains(&crate::LIBRARY_FILE.to_owned()))
+    );
+    setup.files.set_state(crate::LIBRARY_FILE, FileState::Local);
+    assert_eq!(store.refresh().expect("local").purged, 1);
+}
+
+#[test]
+fn a_library_moved_to_a_newer_format_turns_read_only_on_the_next_pass() {
+    let setup = Setup::new("store-newer-format-later");
+    let store = setup.open();
+    store.write(put(annotation(1), None)).expect("put");
+    set_format(&setup, 2);
+    assert_eq!(store.newer_format(), None);
+    store.refresh().expect("refresh");
+    assert_eq!(store.newer_format(), Some(2));
+    assert_eq!(
+        store.write(put(annotation(2), None)),
+        Err(StoreError::ReadOnly(2))
+    );
+    // Back to version 1 the store stays read-only until it is opened again.
+    set_format(&setup, 1);
+    store.refresh().expect("again");
+    assert_eq!(store.newer_format(), Some(2));
+    drop(store);
+    let store = setup.open();
+    assert_eq!(store.newer_format(), None);
+    store
+        .write(put(annotation(2), None))
+        .expect("writable again");
+}
+
 #[test]
 fn recording_a_change_takes_less_than_10_ms() {
     let folder = Folder::new("store-timing");

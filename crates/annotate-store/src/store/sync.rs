@@ -85,6 +85,9 @@ pub struct SyncStatus {
     pub devices: Vec<DeviceStatus>,
     /// The lines in quarantine, latest first ([`LibraryStore::quarantine`]).
     pub quarantine: Vec<QuarantineEntry>,
+    /// The newer format version of `library.json` if the library is open read-only
+    /// ([`LibraryStore::newer_format`], #158).
+    pub newer_format: Option<u64>,
 }
 
 /// Device of an entry `devices/<device>.json` with the id written as the store writes it.
@@ -151,10 +154,14 @@ impl LibraryStore {
     /// log; one that another entry names as `replaces` is left out unless it was active
     /// in the last [`SILENT_DAYS`] days. An evicted entry is asked for. Writes nothing.
     ///
+    /// Reads the format version of `library.json` again first, as [`LibraryStore::refresh`]
+    /// does: a newer one makes the library read-only at once ([`SyncStatus::newer_format`]).
+    ///
     /// # Errors
     ///
     /// The error of listing a folder, [`StoreError::Cache`] if the local state fails.
     pub fn sync_status(&self) -> Result<SyncStatus, StoreError> {
+        self.log.check_format();
         let now = self.clock.now_ms();
         let today = now / DAY_MS;
         let this = self.log.device()?;
@@ -303,6 +310,7 @@ impl LibraryStore {
         Ok(SyncStatus {
             devices,
             quarantine,
+            newer_format: self.newer_format(),
         })
     }
 }

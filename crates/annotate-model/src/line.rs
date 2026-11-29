@@ -122,7 +122,8 @@ pub enum LineError {
     },
     /// The text is not a JSON object.
     Json(String),
-    /// The line is from a newer format version; the library opens read-only.
+    /// The line is from a newer format version; the store puts it into quarantine. A
+    /// library opens read-only only through the version in `library.json` (#158).
     NewerVersion(u64),
     /// The line breaks a rule of the format.
     Invalid(String),

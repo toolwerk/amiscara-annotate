@@ -895,6 +895,7 @@ extension MarkupFailure {
         case .NotMarkable: self = .notMarkable
         case .UnknownMarkup: self = .unknownMarkup
         case .EmptySelection: self = .emptySelection
+        case .ReadOnly: self = .readOnly
         case .Failed(let message): self = .failed(message)
         }
     }
@@ -1384,7 +1385,8 @@ final class CoreMarkupStore: MarkupStore {
                 SyncQuarantineLine(
                     path: line.path, device: line.device, offset: line.offset, reason: Self.reason(line.reason),
                     sinceMs: line.sinceMs)
-            })
+            },
+            newerFormat: status.newerFormat)
     }
 
     func removeDevice(_ device: String) async throws(MarkupFailure) {

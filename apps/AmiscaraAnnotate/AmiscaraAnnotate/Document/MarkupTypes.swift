@@ -577,6 +577,9 @@ enum MarkupFailure: Error, Equatable, Sendable {
     case unknownMarkup
     /// In der Auswahl steht kein gezeichnetes Zeichen.
     case emptySelection
+    /// Die Bibliothek stammt aus einer neueren Version des Formats und ist nur zum Lesen offen
+    /// (#158); nichts wurde geschrieben.
+    case readOnly
     /// Jeder andere Fehler, mit dem Text des Kerns.
     case failed(String)
 
@@ -587,6 +590,11 @@ enum MarkupFailure: Error, Equatable, Sendable {
         case .notMarkable: String(localized: "Diese Datei kann noch keine Markierungen bekommen.")
         case .unknownMarkup: String(localized: "Die Markierung gibt es nicht mehr.")
         case .emptySelection: String(localized: "In der Auswahl steht kein Text.")
+        case .readOnly:
+            String(
+                localized:
+                    "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern."
+            )
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }
     }

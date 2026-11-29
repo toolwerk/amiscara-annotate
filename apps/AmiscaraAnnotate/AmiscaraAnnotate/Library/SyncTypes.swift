@@ -80,7 +80,10 @@ struct SyncQuarantineLine: Equatable, Sendable, Identifiable {
 
 /// Zustand der Wolke am Knopf der Bibliothek.
 enum SyncState: Equatable, Sendable {
-    case synced, loading, waiting, attention, unreachable, noData
+    case synced, loading, waiting, attention, readOnly, unreachable, noData
+
+    /// Ob die Wolke orange erscheint: ein Hinweis oder eine Bibliothek nur zum Lesen.
+    var isWarning: Bool { self == .attention || self == .readOnly }
 
     var symbol: String {
         switch self {
@@ -88,6 +91,7 @@ enum SyncState: Equatable, Sendable {
         case .loading: "arrow.clockwise.icloud"
         case .waiting: "clock.arrow.circlepath"
         case .attention: "exclamationmark.icloud"
+        case .readOnly: "lock.icloud"
         case .unreachable: "icloud.slash"
         case .noData: "icloud"
         }
@@ -99,6 +103,7 @@ enum SyncState: Equatable, Sendable {
         case .loading: String(localized: "Lädt")
         case .waiting: String(localized: "Wartet auf Übertragung")
         case .attention: String(localized: "Hinweis")
+        case .readOnly: String(localized: "Nur lesen")
         case .unreachable: String(localized: "Ordner nicht erreichbar")
         case .noData: String(localized: "Keine Begleitdaten")
         }
@@ -109,11 +114,15 @@ enum SyncState: Equatable, Sendable {
 struct SyncSnapshot: Equatable, Sendable {
     var devices: [SyncDevice]
     var quarantine: [SyncQuarantineLine]
+    /// Neuere Formatversion von `library.json`: Die Bibliothek ist nur zum Lesen offen (#158).
+    var newerFormat: UInt64? = nil
 
     static let empty = SyncSnapshot(devices: [], quarantine: [])
 
-    /// Hinweis, Lücke oder Quarantäne außer einem Rest: Achtung; sonst wartend, dann ladend.
+    /// Nur zum Lesen vor allem anderen; Hinweis, Lücke oder Quarantäne außer einem Rest:
+    /// Achtung; sonst wartend, dann ladend.
     var state: SyncState {
+        if newerFormat != nil { return .readOnly }
         if devices.contains(where: { $0.silent || !$0.gaps.isEmpty })
             || quarantine.contains(where: \.reason.needsAttention)
         {

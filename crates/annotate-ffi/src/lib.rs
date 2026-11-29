@@ -834,6 +834,8 @@ pub struct AnnotateSyncStatus {
     pub devices: Vec<AnnotateDeviceStatus>,
     /// Latest first.
     pub quarantine: Vec<AnnotateQuarantineEntry>,
+    /// The newer format version of `library.json` if the library is open read-only (#158).
+    pub newer_format: Option<u64>,
 }
 
 impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
@@ -841,6 +843,7 @@ impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
         Self {
             devices: status.devices.into_iter().map(Into::into).collect(),
             quarantine: status.quarantine.into_iter().map(Into::into).collect(),
+            newer_format: status.newer_format,
         }
     }
 }
@@ -1866,6 +1869,9 @@ pub enum MarkupError {
     UnknownMarkup { detail: String },
     /// The selection holds no drawn character.
     EmptySelection { detail: String },
+    /// The library is open read-only: `library.json` names a newer format version (#158).
+    /// Nothing was written; the markups can be changed after an update of the app.
+    ReadOnly { detail: String },
     /// Any other failure (store, engine, device id, format).
     Failed { detail: String },
 }
@@ -1878,6 +1884,9 @@ impl From<annotate_core::MarkupError> for MarkupError {
         }
         if err.is_empty_selection() {
             return Self::EmptySelection { detail };
+        }
+        if err.is_read_only() {
+            return Self::ReadOnly { detail };
         }
         match err {
             annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
@@ -1894,6 +1903,7 @@ impl std::fmt::Display for MarkupError {
             | Self::NotMarkable { detail }
             | Self::UnknownMarkup { detail }
             | Self::EmptySelection { detail }
+            | Self::ReadOnly { detail }
             | Self::Failed { detail } => f.write_str(detail),
         }
     }

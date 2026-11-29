@@ -484,7 +484,7 @@ struct LibraryView: View {
         } label: {
             Label("Sync: \(state.label)", systemImage: state.symbol)
                 .labelStyle(.iconOnly)
-                .foregroundStyle(state == .attention ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+                .foregroundStyle(state.isWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.borderless)
         .help("Sync: \(state.label)")

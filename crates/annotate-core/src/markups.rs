@@ -129,6 +129,14 @@ impl MarkupError {
     pub const fn is_empty_selection(&self) -> bool {
         matches!(self, Self::Anchor(AnchorError::EmptySelection))
     }
+
+    /// Whether the library is open read-only: `library.json` names a newer format version
+    /// (#158), and nothing was written. The markups can be shown, but changed only after an
+    /// update of the app.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        matches!(self, Self::Store(StoreError::ReadOnly(_)))
+    }
 }
 
 impl From<StoreError> for MarkupError {
