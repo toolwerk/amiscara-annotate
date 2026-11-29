@@ -523,7 +523,9 @@ final class CanvasScrollView: NSScrollView {
         refresh()
     }
 
-    /// Klicks in die Seite und daneben kommen über die Responder-Kette hier an.
+    /// Klicks neben die Seite und solche, die die Seite weiterreicht, kommen über die
+    /// Responder-Kette hier an; ein einfacher Klick in die Seite und die Freihand nicht, sie
+    /// aktivieren die Hälfte über `becomeFirstResponder`.
     override func mouseDown(with event: NSEvent) {
         onActivate()
         super.mouseDown(with: event)
