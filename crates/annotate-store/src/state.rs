@@ -155,6 +155,14 @@ pub struct Refreshed {
     /// Why pointing documents to each other stopped, if it did. The rest follows with the
     /// next pass.
     pub join_error: Option<StoreError>,
+    /// The compacted state this pass started from, `state/<device>.jsonl.zst`
+    /// ([`crate::LibraryStore::refresh`], #38): only an empty local state takes one over.
+    pub started_from: Option<String>,
+    /// Whether this pass wrote the compacted state of this device (at most once a day).
+    pub snapshot_written: bool,
+    /// Why the compacted state of this device could not be written, if it could not. The
+    /// next pass tries again.
+    pub snapshot_error: Option<StoreError>,
 }
 
 /// An object in the trash.
@@ -889,6 +897,38 @@ fn upsert(
     Ok(())
 }
 
+/// Stores the state of an object as its row, a document also in `documents`. Returns the
+/// status as stored.
+fn store_state(
+    conn: &Connection,
+    id: &str,
+    parent: Option<&str>,
+    state: &ObjectState,
+) -> Result<&'static str, StoreError> {
+    let (text, deleted_ms) = match state.status() {
+        ObjectStatus::Live => (LIVE, None),
+        ObjectStatus::Incomplete => (INCOMPLETE, None),
+        ObjectStatus::Deleted { since } => (DELETED, Some(millis(since.millis))),
+        ObjectStatus::Purged { .. } => (PURGED, None),
+    };
+    let json = serde_json::to_string(state).map_err(cache)?;
+    upsert(
+        conn,
+        state.object_type().as_str(),
+        id,
+        state.doc().map(|doc| doc.to_string()),
+        text,
+        deleted_ms,
+        parent,
+        pdf_nm(state),
+        Some(json),
+    )?;
+    if *state.object_type() == ObjectType::Document {
+        sync_document(conn, id, state)?;
+    }
+    Ok(text)
+}
+
 /// Applies one line to the stored state of its object.
 ///
 /// Lines that break a rule of the format or that the merge rejects change nothing. An
@@ -969,27 +1009,7 @@ fn apply_line(conn: &Connection, line: &LogLine) -> Result<Applied, StoreError> 
             state: before,
         });
     }
-    let (text, deleted_ms) = match state.status() {
-        ObjectStatus::Live => (LIVE, None),
-        ObjectStatus::Incomplete => (INCOMPLETE, None),
-        ObjectStatus::Deleted { since } => (DELETED, Some(millis(since.millis))),
-        ObjectStatus::Purged { .. } => (PURGED, None),
-    };
-    let json = serde_json::to_string(&state).map_err(cache)?;
-    upsert(
-        conn,
-        t,
-        &id,
-        state.doc().map(|doc| doc.to_string()),
-        text,
-        deleted_ms,
-        parent.as_deref(),
-        pdf_nm(&state),
-        Some(json),
-    )?;
-    if line.t == ObjectType::Document {
-        sync_document(conn, &id, &state)?;
-    }
+    let text = store_state(conn, &id, parent.as_deref(), &state)?;
     if line.t == ObjectType::Annotation && text == PURGED && status.as_deref() != Some(PURGED) {
         conn.prepare_cached(
             "UPDATE objects SET doc = NULL, status = 'purged', deleted_ms = NULL,
@@ -1899,5 +1919,6 @@ impl LocalState {
 
 #[cfg(test)]
 mod fuzz;
+mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;

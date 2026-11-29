@@ -97,6 +97,8 @@ pub(crate) struct FakeState {
     pub(crate) replaces: usize,
     /// The next replaces fail like this and change nothing, one entry per replace.
     pub(crate) replace_faults: VecDeque<FileError>,
+    /// Time of the last change the listing reports per path, `0` for the others.
+    pub(crate) modified: BTreeMap<String, u64>,
 }
 
 /// A library in memory.
@@ -175,7 +177,7 @@ impl FakeFiles {
                 } else {
                     0
                 },
-                modified: 0,
+                modified: fake.modified.get(path).copied().unwrap_or(0),
                 state: *state,
             })
             .collect()
