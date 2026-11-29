@@ -908,6 +908,7 @@ final class MarkupModel {
             orphans.removeAll { $0.id == id }
             reanchorNotice?.orphans.removeAll { $0.id == id }
             if placing?.id == id { placing = nil }
+            if orphans.isEmpty { showsOrphans = false }
             register(
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)

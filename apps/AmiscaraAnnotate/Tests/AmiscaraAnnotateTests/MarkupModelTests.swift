@@ -268,6 +268,9 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             let step = snapshot([id])
             items.removeAll { $0.id == id }
             marks.removeAll { $0.id == id }
+            if reanchorSummary.orphans.contains(where: { $0.id == id && $0.quote != nil }) {
+                reanchorSummary.total -= 1
+            }
             reanchorSummary.orphans.removeAll { $0.id == id }
             return step
         }
@@ -430,6 +433,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     ) async throws(MarkupFailure) {
         try record("place \(id) \(page) \(range)")
         lock.withLock {
+            if reanchorSummary.orphans.contains(where: { $0.id == id }) { reanchorSummary.found += 1 }
             reanchorSummary.orphans.removeAll { $0.id == id }
             reanchorSummary.anchored = 0
         }
@@ -1611,6 +1615,43 @@ final class MarkupModelTests: XCTestCase {
         libraries.store.reanchorResult.orphans = [page]
         model.setDocument(FakeRenderer(pages: 3), url: file)
         await eventually(model.reanchorNotice != nil)
+    }
+
+    /// Der Hinweis bleibt nach einem Neu-Verankern in diesem Öffnen auch ohne Verwaiste stehen;
+    /// Setzen zählt eine Markierung zu den wiedergefundenen, Löschen nimmt sie aus der Summe.
+    func testReanchorNoticeCountsFollowPlacingAndDeleting() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let first = orphan("o1", quote: "Satz")
+        let second = orphan("o2", quote: "Wort")
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 3, found: 1, anchored: 1, orphans: [first, second], newVersion: true, pagesNow: 3)
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice?.orphans.count == 2)
+        XCTAssertEqual(model.reanchorNotice?.found, 1)
+        libraries.store.reanchorResult.anchored = 0
+
+        model.startPlacing(first)
+        await select(model)
+        await eventually(libraries.store.calls.contains("place o1 1 2..<6"))
+        await eventually(model.reanchorNotice?.found == 2)
+        XCTAssertEqual(model.reanchorNotice?.orphans.map(\.id), ["o2"])
+
+        model.showsOrphans = true
+        await model.deleteAnnotation("o2")
+        XCTAssertEqual(model.reanchorNotice?.total, 2, "die gelöschte zählt nicht mehr mit")
+        XCTAssertEqual(model.reanchorNotice?.orphans, [])
+        XCTAssertFalse(model.showsOrphans, "ohne Verwaiste schließt die Liste")
+
+        // Ohne Verwaiste bleibt der Hinweis, weil dieses Öffnen neu verankert hat.
+        let runs = libraries.store.reanchorCount
+        model.reload()
+        await eventually(libraries.store.reanchorCount > runs)
+        XCTAssertEqual(model.reanchorNotice?.found, 2)
+        XCTAssertEqual(model.reanchorNotice?.total, 2)
+        XCTAssertNotNil(model.reanchorNotice)
     }
 
     /// Escape und ein Werkzeug brechen das Setzen ab; ohne Neues und ohne Verwaiste gibt es
