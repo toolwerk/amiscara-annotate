@@ -41,7 +41,14 @@ fn schemas() -> Schemas {
     let dir = crate_dir().join("../../schema/v1");
     let mut builder = Registry::new();
     let mut loaded = Vec::new();
-    for name in ["logline", "annotation", "anchor", "document", "library"] {
+    for name in [
+        "logline",
+        "annotation",
+        "anchor",
+        "document",
+        "library",
+        "readpos",
+    ] {
         let schema = read_json(&dir.join(format!("{name}.schema.json")));
         let id = format!("{BASE}{name}.schema.json");
         assert_eq!(schema["$id"], Value::from(id.clone()), "$id of {name}");
@@ -363,6 +370,11 @@ fn kind(error: &LineError) -> Error {
 
 const INVALID: &[(&str, Error, Schema)] = &[
     ("add-value-empty", Error::Invalid, Schema::Rejects),
+    ("add-readpos", Error::Invalid, Schema::Rejects),
+    ("patch-readpos-page-null", Error::Invalid, Schema::Rejects),
+    ("put-readpos-offset", Error::Invalid, Schema::Rejects),
+    ("put-readpos-page-zero", Error::Invalid, Schema::Rejects),
+    ("readpos-without-doc", Error::Invalid, Schema::Rejects),
     ("add-document-not-sha", Error::Invalid, Schema::Rejects),
     ("add-without-data", Error::Invalid, Schema::Rejects),
     ("anchor-without-doc", Error::Invalid, Schema::Rejects),

@@ -16,6 +16,7 @@ pub mod ink;
 pub mod library;
 pub mod line;
 pub mod merge;
+pub mod readpos;
 mod serde_util;
 
 pub use anchor::{ANCHOR_NAMESPACE, Anchor, AnchorSource, InvalidAnchor};
@@ -34,6 +35,7 @@ pub use ink::{
 pub use library::{ColorMeaning, InvalidLibrary, LibrarySettings, MAX_COLORS, MAX_MEANING_CHARS};
 pub use line::{LineError, LogLine, ObjectType, Op};
 pub use merge::{MergeError, ObjectState, ObjectStatus};
+pub use readpos::{InvalidReadPos, READPOS_NAMESPACE, ReadPos, ReadView};
 
 /// Format version of a log line (`v`). Stays 1 as long as fields are only added.
 pub const FORMAT_VERSION: u32 = 1;

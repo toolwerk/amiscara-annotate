@@ -17,6 +17,7 @@ use crate::document::{Document, is_sha256};
 use crate::hlc::Hlc;
 use crate::id::ObjectId;
 use crate::library::LibrarySettings;
+use crate::readpos::ReadPos;
 use crate::serde_util::WholeNumber;
 use crate::{FORMAT_VERSION, MAX_LINE_BYTES};
 
@@ -92,7 +93,7 @@ pub struct LogLine {
     pub t: ObjectType,
     /// Id of the object.
     pub id: ObjectId,
-    /// Id of the document, required for annotations and anchors.
+    /// Id of the document, required for annotations, anchors and reading positions.
     pub doc: Option<ObjectId>,
     /// Time of the change.
     pub hlc: Hlc,
@@ -302,7 +303,10 @@ impl LogLine {
         if matches!(self.op, Op::Other(_)) || matches!(self.t, ObjectType::Other(_)) {
             return Ok(());
         }
-        let doc = if matches!(self.t, ObjectType::Annotation | ObjectType::Anchor) {
+        let doc = if matches!(
+            self.t,
+            ObjectType::Annotation | ObjectType::Anchor | ObjectType::Readpos
+        ) {
             Some(
                 self.doc
                     .ok_or_else(|| invalid(format!("{} without doc", self.t.as_str())))?,
@@ -366,6 +370,21 @@ impl LogLine {
             }
             (Op::Patch, ObjectType::Library, _) => {
                 LibrarySettings::validate_patch(data).map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Put, ObjectType::Readpos, _) => {
+                let position: ReadPos = from_value("data", Value::Object(data.clone()))?;
+                position
+                    .validate()
+                    .map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Patch, ObjectType::Readpos, _) => {
+                ReadPos::validate_patch(data).map_err(|err| invalid(err.to_string()))?;
+            }
+            (Op::Add | Op::Remove, ObjectType::Readpos, _) => {
+                return Err(invalid(format!(
+                    "{} on a reading position, which has no set",
+                    self.op.as_str()
+                )));
             }
             (Op::Add | Op::Remove, ObjectType::Document, _) => {
                 let element = set_element(&self.op, data).map_err(invalid)?;
