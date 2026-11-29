@@ -12,7 +12,7 @@ struct UndoButton: View {
 
     /// Meldungen, nach denen sich der Knopf neu prüft: Eine neue Gruppe meldet ihr Schließen,
     /// Widerrufen und Wiederholen melden sich selbst, einen wieder ausgetragenen Gegenschritt
-    /// meldet `MarkupUndo`. Nie `NSUndoManagerCheckpoint`: Die sendet der UndoManager auch,
+    /// meldet `MarkupUndo`, das ausgetragene Tippen eines Felds `ReportsRemovedTyping`. Nie `NSUndoManagerCheckpoint`: Die sendet der UndoManager auch,
     /// wenn man ihn nach `canRedo` fragt, und so fragte der Knopf ohne Ende neu (#200).
     static let refreshNotifications: [Notification.Name] = [
         .NSUndoManagerDidCloseUndoGroup,
