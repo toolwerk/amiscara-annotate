@@ -39,8 +39,8 @@ pub const STATE_FILE: &str = "state.sqlite";
 
 /// Version of the tables, of the JSON in `state` and of the rules that fill them. A cache
 /// with another version is built again; a compacted state with another version is not
-/// taken over (#38).
-pub const STATE_SCHEMA: i64 = 4;
+/// taken over (#38). 5 since reading positions are known (#40).
+pub const STATE_SCHEMA: i64 = 5;
 
 /// Lines applied in one transaction, together with the positions.
 const BLOCK_LINES: usize = 500;
@@ -1608,6 +1608,24 @@ impl LocalState {
             &format!(
                 "{GROUP} SELECT state FROM objects
                  WHERE doc IN grp AND t = 'annotation' AND status = 'live'
+                 ORDER BY id"
+            ),
+            &[&root.to_string()],
+        )
+    }
+
+    /// The reading positions of all devices in a document and in the documents of its
+    /// group that are not in the trash, ordered by id (#40).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn readpos(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        let root = self.root(doc)?;
+        self.states(
+            &format!(
+                "{GROUP} SELECT state FROM objects
+                 WHERE doc IN grp AND t = 'readpos' AND status = 'live'
                  ORDER BY id"
             ),
             &[&root.to_string()],
