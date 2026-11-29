@@ -332,8 +332,16 @@ pub struct DocumentHandle {
     /// Recognized as a version of the document that no version had before (#37), or
     /// chosen as the new version of a missing document (#164).
     new_version: AtomicBool,
-    /// Pages of the document before it was chosen for this file (#164).
-    chosen_from: OnceLock<u32>,
+    /// The document as it was before it was chosen for this file (#164).
+    chosen: OnceLock<Chosen>,
+}
+
+/// Pages and hash of a document before [`LibraryMarkups::choose`] pointed it to a file:
+/// [`LibraryMarkups::reanchor`] starts from that version.
+#[derive(Debug, Clone)]
+struct Chosen {
+    pages: Option<u32>,
+    sha256: Option<String>,
 }
 
 impl DocumentHandle {
@@ -384,7 +392,7 @@ impl DocumentHandle {
             facts,
             status: Mutex::new(status),
             new_version: AtomicBool::new(new_version),
-            chosen_from: OnceLock::new(),
+            chosen: OnceLock::new(),
         }
     }
 }

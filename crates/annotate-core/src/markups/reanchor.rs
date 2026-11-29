@@ -292,7 +292,13 @@ impl LibraryMarkups {
             .unwrap_or_else(PoisonError::into_inner);
         let sha256 = handle.facts.sha256.clone();
         let row = self.store.document(doc)?;
-        let current = row.as_ref().map(|row| row.sha256.clone());
+        // The version the document pointed to: before a choice for this file, the one it
+        // pointed to then (#164).
+        let current = handle
+            .chosen
+            .get()
+            .and_then(|chosen| chosen.sha256.clone())
+            .or_else(|| row.as_ref().map(|row| row.sha256.clone()));
         let anchors: Vec<Anchor> = self
             .store
             .anchors(doc)?
@@ -441,7 +447,7 @@ impl LibraryMarkups {
             }
         } else if result.new_version {
             // Chosen for this file: the version is known since the choice (#164).
-            result.pages_before = handle.chosen_from.get().copied();
+            result.pages_before = handle.chosen.get().and_then(|chosen| chosen.pages);
         }
         result.written.device_changed = self.identity.id() != before;
         Ok(result)
