@@ -52,8 +52,8 @@ enum InkCodec {
     /// Breite für das Werkzeug von PencilKit, mit der der laufende Strich ohne Druck so breit
     /// ist wie `width` (an der breitesten Stelle): Der Stift malt etwa die Breite des
     /// Werkzeugs, der Marker gut vier Fünftel, der Füller das Doppelte, gemessen im
-    /// iPad-Simulator (#212). PencilKit klemmt auf seinen Bereich (Marker ab 7,5, Füller ab
-    /// 1,5): Marker fein wird so gut 6, Füller fein 3 Punkte breit.
+    /// iPad-Simulator (#212). Den Marker klemmt PencilKit ab 7,5: Marker fein wird so gut
+    /// 6 Punkte breit.
     static func toolWidth(forLine width: CGFloat, tool: InkTool) -> CGFloat {
         switch tool {
         case .pen, .other: width
@@ -70,24 +70,33 @@ enum InkCodec {
         tool == .marker ? .pi / 2 : 0
     }
 
+    /// Unterhalb dieser sichtbaren Breite malen Stift und Füller praktisch nichts; bis dahin
+    /// steht sie für die Spitzen von 0 bis `thinTip`, die PencilKit nur im Übergang zu
+    /// dickeren Nachbarn zeigt (auslaufende Enden eines Pencil-Strichs). So überstehen auch
+    /// sie den Hin- und Rückweg.
+    static let thinLine: CGFloat = 0.1
+    /// Die Spitze, die Stift und Füller `thinLine` breit malen.
+    static let thinTip: CGFloat = thinLine / 2 + 2
+
     /// Wie breit PencilKit eine Spitze der Größe `size` malt, an der breitesten Stelle bei
     /// senkrechtem Stift: Stift und Füller genau `2 × size - 4`, unter 2 Punkten nichts (der
-    /// Füller quer zur breiten Seite ein Viertel davon), der Marker an der breiten Seite gut
+    /// Füller quer zur breiten Seite ein Viertel davon; Spitzen unter `thinTip` stehen
+    /// verhältnisgleich für Breiten unter `thinLine`), der Marker an der breiten Seite gut
     /// ein Viertel mehr als die Größe (#212).
     static func lineWidth(ofTip size: CGFloat, tool: InkTool) -> CGFloat {
         guard size > 0 else { return 0 }
         switch tool {
-        case .pen, .fountainPen, .other: return max(0, 2 * size - 4)
+        case .pen, .fountainPen, .other: return size < thinTip ? size * thinLine / thinTip : 2 * size - 4
         case .marker: return interpolate(size, from: \.tip, to: \.line)
         }
     }
 
     /// Die Größe der Spitze, die PencilKit `width` breit malt (Umkehrung von
-    /// `lineWidth(ofTip:tool:)`); ohne Breite die größte Spitze, die nichts malt.
+    /// `lineWidth(ofTip:tool:)`).
     static func tipSize(forLine width: CGFloat, tool: InkTool) -> CGFloat {
         let width = max(0, width)
         switch tool {
-        case .pen, .fountainPen, .other: return width / 2 + 2
+        case .pen, .fountainPen, .other: return width < thinLine ? width * thinTip / thinLine : width / 2 + 2
         case .marker: return interpolate(width, from: \.line, to: \.tip)
         }
     }

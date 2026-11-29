@@ -209,10 +209,36 @@ final class InkCodecTests: XCTestCase {
                 XCTAssertEqual(a.size.width, b.size.width, accuracy: 0.0001, "\(tool)")
             }
         }
-        // Eine Spitze, die PencilKit nicht malt, hat keine Breite; ohne Breite die größte davon.
-        XCTAssertEqual(InkCodec.lineWidth(ofTip: 1.5, tool: .pen), 0)
-        XCTAssertEqual(InkCodec.tipSize(forLine: 0, tool: .pen), 2)
+        // Spitzen, die PencilKit für sich nicht malt, stehen für Breiten unter 0,1 Punkt.
+        XCTAssertEqual(InkCodec.lineWidth(ofTip: 1.5, tool: .pen), 1.5 * InkCodec.thinLine / InkCodec.thinTip, accuracy: 1e-9)
+        XCTAssertLessThan(InkCodec.lineWidth(ofTip: 2, tool: .pen), InkCodec.thinLine)
+        XCTAssertEqual(InkCodec.tipSize(forLine: 0, tool: .pen), 0)
         XCTAssertEqual(InkCodec.tipSize(forLine: 0, tool: .marker), 0)
+    }
+
+    /// Ein Pencil-Strich mit auslaufenden Enden (Spitzen von 0,3 Punkten bis zur größten und
+    /// zurück) sieht nach dem Speichern aus wie vorher, auch beim Stift fein: Spitzen unter 2
+    /// Punkten malt PencilKit nur im Übergang zu den Nachbarn, sie bleiben trotzdem erhalten.
+    func testTaperedEndsSurviveTheRoundTrip() {
+        for tool in InkTool.choices {
+            for largest in [2.5, 3, 4, InkCodec.tipSize(forLine: tool.width, tool: tool)] as [CGFloat] {
+                let points = (0..<40).map { index -> PKStrokePoint in
+                    let t = CGFloat(index) / 39
+                    let size = 0.3 + (largest - 0.3) * sin(t * .pi)
+                    return PKStrokePoint(
+                        location: CGPoint(x: 20 + CGFloat(index) * 4.5, y: 70), timeOffset: Double(index) * 0.008,
+                        size: CGSize(width: size, height: size), opacity: 1, force: 1, azimuth: 0.3,
+                        altitude: .pi / 2)
+                }
+                let original = PKStroke(
+                    ink: PKInk(InkCodec.inkType(tool), color: .black),
+                    path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 0)))
+                let stored = Sample.stored(InkCodec.stroke(from: original), tilt: true)
+                let before = Sample.pixels(PKDrawing(strokes: [original]))
+                let after = Sample.pixels(PKDrawing(strokes: [InkCodec.pkStroke(stored, tool: tool, color: "#000000")]))
+                XCTAssertLessThanOrEqual(Sample.difference(before, after), 0.01, "\(tool) bis \(largest)")
+            }
+        }
     }
 
     /// Kraft und Zeit ändern das Bild nicht; der Druck trägt die Breite je Punkt.
