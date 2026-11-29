@@ -525,6 +525,32 @@ fn a_library_in_a_newer_format_is_read_but_not_written() {
 }
 
 #[test]
+fn an_evicted_library_json_holds_up_the_trash() {
+    let setup = Setup::new("store-evicted-library-trash");
+    let store = setup.open();
+    let a = annotation(1);
+    store.write(put(a, None)).expect("put");
+    store
+        .delete(ObjectType::Annotation, a, Some(doc()))
+        .expect("delete");
+    setup.clock.set(NOV + 31 * DAY);
+    // It may name a newer version by now: nothing that cannot be taken back.
+    setup
+        .files
+        .set_state(crate::LIBRARY_FILE, FileState::NotDownloaded);
+    let refreshed = store.refresh().expect("evicted");
+    assert_eq!(refreshed.purged, 0);
+    assert_eq!(store.trash(None).expect("trash").len(), 1);
+    assert!(
+        setup
+            .files
+            .with(|fake| fake.downloads.contains(&crate::LIBRARY_FILE.to_owned()))
+    );
+    setup.files.set_state(crate::LIBRARY_FILE, FileState::Local);
+    assert_eq!(store.refresh().expect("local").purged, 1);
+}
+
+#[test]
 fn a_library_moved_to_a_newer_format_turns_read_only_on_the_next_pass() {
     let setup = Setup::new("store-newer-format-later");
     let store = setup.open();

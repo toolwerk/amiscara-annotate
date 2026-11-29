@@ -600,15 +600,21 @@ impl LogStore {
     /// and a file without a version, leave everything as it is; an evicted file is asked
     /// for, so the next check can read it. Once read-only, the store stays so until the
     /// app restarts.
-    pub(crate) fn check_format(&self) {
+    ///
+    /// Returns whether the file could be read: if not, a newer version may stand in it,
+    /// and [`crate::LibraryStore::refresh`] holds back what it cannot take back.
+    pub(crate) fn check_format(&self) -> bool {
         match newer_library_format(&*self.files) {
             Ok(Some(newer)) => {
                 self.newer.fetch_max(newer, Ordering::Relaxed);
+                true
             }
+            Ok(None) => true,
             Err(FileError::NotDownloaded) => {
                 let _ = self.files.start_download(LIBRARY_FILE);
+                false
             }
-            Ok(None) | Err(_) => {}
+            Err(_) => false,
         }
     }
 

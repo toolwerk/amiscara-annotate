@@ -153,7 +153,8 @@ impl LibraryStore {
     /// First of all the format version in `library.json` is read again: a newer one makes
     /// the library read-only until the app restarts ([`Self::newer_format`], #158). Then the
     /// logs are still read, but nothing is written: no device entry, no new id, no joining
-    /// and no deleting for good. Otherwise the device entry is brought up to date once a
+    /// and no deleting for good. While `library.json` cannot be read (evicted, its download
+    /// is asked for), joining and deleting for good wait as well. Otherwise the device entry is brought up to date once a
     /// day ([`LogStore::touch`], #36); if that fails, [`Refreshed::entry_error`] says why
     /// and the pass goes on.
     ///
@@ -164,7 +165,9 @@ impl LibraryStore {
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
-        self.log.check_format();
+        // While `library.json` cannot be read, it may name a newer version: joining and
+        // deleting for good wait, as for an evicted log.
+        let format_read = self.log.check_format();
         // An evicted entry waits for its download, which is no error.
         let entry_error = self
             .log
@@ -190,6 +193,7 @@ impl LibraryStore {
         if !result.evicted.is_empty()
             || !result.unreadable.is_empty()
             || !result.waiting.is_empty()
+            || !format_read
             || self.newer_format().is_some()
         {
             return Ok(result);
