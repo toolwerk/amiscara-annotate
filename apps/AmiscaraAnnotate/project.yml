@@ -114,7 +114,8 @@ targets:
     # Notiz mit einem Store als Attrappe, das Anhängen an und Lesen von Dateien der Bibliothek und der
     # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern, dazu
     # Rückgängig mit echtem UndoManager samt den Knöpfen Widerrufen und Wiederholen und der
-    # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen.
+    # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen,
+    # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -154,6 +155,11 @@ targets:
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
       - path: AmiscaraAnnotate/TileView/InkImageCache.swift
       - path: AmiscaraAnnotate/Document/InkCodec.swift
+      - path: AmiscaraAnnotate/TileView/DocumentCanvas.swift
+      - path: AmiscaraAnnotate/Views/MarkupMenu.swift
+      - path: AmiscaraAnnotate/Views/NotePopover.swift
+      - path: AmiscaraAnnotate/Views/TextBoxEditor.swift
+      - path: AmiscaraAnnotate/Views/TagEditor.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

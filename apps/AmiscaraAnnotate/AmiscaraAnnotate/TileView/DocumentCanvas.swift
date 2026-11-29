@@ -673,6 +673,10 @@ final class CanvasScrollView: NSScrollView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// `NSScrollView` lehnt den Fokus selbst ab (gibt ihn nur an eine Dokumentansicht weiter,
+    /// die ihn annimmt); dann bekäme ihn das Fenster und keine Taste käme hier an (#208).
+    override func becomeFirstResponder() -> Bool { true }
+
     override func keyDown(with event: NSEvent) {
         // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
         // Form auf.
