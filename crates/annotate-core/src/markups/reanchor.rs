@@ -437,7 +437,7 @@ impl LibraryMarkups {
         {
             result.pages_before = self.pages_of(doc)?;
             if !read_only && result.found > 0 {
-                self.take_version(handle, doc, &row.path_nfc)?;
+                self.take_version(handle, doc)?;
             }
         }
         result.written.device_changed = self.identity.id() != before;
@@ -463,37 +463,44 @@ impl LibraryMarkups {
             .and_then(|pages| u32::try_from(pages).ok()))
     }
 
-    /// Points the document `doc` to the file of `handle` and counts its version as known:
-    /// `patch` with hash, size, pages, the path if it differs (in normalization form C) and
-    /// the PDF id and fingerprint if the file has them, then `add` of the hash. A library
-    /// open read-only writes nothing.
-    fn take_version(
-        &self,
-        handle: &DocumentHandle,
-        doc: ObjectId,
-        path_nfc: &str,
-    ) -> Result<(), MarkupError> {
+    /// Points the document `doc` (the id that counts) and every live document of its group
+    /// to the file of `handle` and counts its version as known: `patch` of each with hash,
+    /// size, pages, the path if it differs (in normalization form C) and the PDF id and
+    /// fingerprint if the file has them, then `add` of the hash to `doc`. A library open
+    /// read-only writes nothing.
+    fn take_version(&self, handle: &DocumentHandle, doc: ObjectId) -> Result<(), MarkupError> {
         let facts = &handle.facts;
-        let mut data = Map::new();
-        data.insert("sha256".into(), Value::from(facts.sha256.clone()));
-        data.insert("size".into(), Value::from(facts.size));
-        data.insert("pages".into(), Value::from(facts.pages));
-        if annotate_store::normalize_path(&facts.path) != path_nfc {
-            data.insert("path".into(), Value::from(facts.path.clone()));
-        }
-        if let Some(pdfid) = &facts.pdfid {
-            data.insert("pdfid".into(), Value::from(pdfid.clone()));
-        }
-        if let Some(fingerprint) = &facts.fingerprint {
-            data.insert("fingerprint".into(), Value::from(fingerprint.clone()));
+        let here = annotate_store::normalize_path(&facts.path);
+        // Every live document of the group gets the facts, as a move in `recognize` gives
+        // each the new path: no member keeps an old path or hash to be taken for a file later.
+        let mut changes = Vec::new();
+        for row in self.store.documents()? {
+            if self.store.canonical(row.id)? != doc {
+                continue;
+            }
+            let mut data = Map::new();
+            data.insert("sha256".into(), Value::from(facts.sha256.clone()));
+            data.insert("size".into(), Value::from(facts.size));
+            data.insert("pages".into(), Value::from(facts.pages));
+            if row.path_nfc != here {
+                data.insert("path".into(), Value::from(facts.path.clone()));
+            }
+            if let Some(pdfid) = &facts.pdfid {
+                data.insert("pdfid".into(), Value::from(pdfid.clone()));
+            }
+            if let Some(fingerprint) = &facts.fingerprint {
+                data.insert("fingerprint".into(), Value::from(fingerprint.clone()));
+            }
+            changes.push((Op::Patch, row.id, data));
         }
         let mut added = Map::new();
         added.insert("value".into(), Value::from(facts.sha256.clone()));
-        for (op, data) in [(Op::Patch, data), (Op::Add, added)] {
+        changes.push((Op::Add, doc, added));
+        for (op, id, data) in changes {
             match self.store.write(Change {
                 op,
                 t: ObjectType::Document,
-                id: doc,
+                id,
                 doc: None,
                 base: None,
                 data: Some(data),

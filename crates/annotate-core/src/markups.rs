@@ -645,16 +645,14 @@ impl LibraryMarkups {
             let Some(annotation) = state.annotation() else {
                 continue;
             };
-            let anchor = match anchors
-                .iter()
-                .find(|anchor| anchor.annotation == annotation.id)
-            {
-                Some(anchor) => Some(anchor),
-                None => match computed.get(&annotation.id) {
-                    Some(Placed::Anchor { anchor, .. }) => Some(anchor),
-                    Some(Placed::Orphan { .. }) => continue,
-                    None => None,
-                },
+            // What `reanchor` computed exists only where no stored anchor holds, so it goes
+            // first.
+            let anchor = match computed.get(&annotation.id) {
+                Some(Placed::Anchor { anchor, .. }) => Some(anchor),
+                Some(Placed::Orphan { .. }) => continue,
+                None => anchors
+                    .iter()
+                    .find(|anchor| anchor.annotation == annotation.id),
             };
             let placed = self
                 .place(&state, &annotation, anchor, document, device)
