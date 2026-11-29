@@ -591,8 +591,9 @@ fn at_path<'a>(found: &Groups<'a>, here: &str) -> Option<Groups<'a>> {
 /// Whether `members` of a group whose file is found at `here` by PDF id or fingerprint
 /// still lie at another path: then the file is a copy of it, else a new version. One rule
 /// for recognizing (the members that matched) and for the choice among candidates (every
-/// live member, [`LibraryStore::lies_elsewhere`], #164); the members of a group share their
-/// path and PDF id once moved or chosen, so both see the same.
+/// live member, [`LibraryStore::lies_elsewhere`], #164). Moving and choosing write the
+/// path and PDF id to every member, so both usually see the same; two devices moving one
+/// group at once can leave its members at different paths until the next move.
 fn lies_elsewhere(members: &[&DocumentRow], here: &str, present: &HashSet<String>) -> bool {
     !members.iter().any(|row| row.path_nfc == here)
         && members.iter().any(|row| present.contains(&row.path_nfc))
