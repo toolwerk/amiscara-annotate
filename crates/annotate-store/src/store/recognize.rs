@@ -7,7 +7,9 @@
 //! sure: at the path of the document it is known, with the document gone from all its
 //! paths it moved, with the document still in place it is a copy. A hit by PDF id or
 //! fingerprint has an unknown hash: it is a new version, or a copy if the document still
-//! lies at its path. Every answer names the id that counts ([`LibraryStore::canonical`]).
+//! lies at its path. Of several documents found by PDF id or fingerprint, the one at the
+//! path of the file counts if exactly one lies there (#164). Every answer names the id that
+//! counts ([`LibraryStore::canonical`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -93,6 +95,28 @@ impl LibraryStore {
         facts: &DocumentFacts,
         listing: &[FileEntry],
     ) -> Result<Recognition, StoreError> {
+        self.recognize_with(facts, listing, true)
+    }
+
+    /// Which document a file outside every library is (data concept, sections 4 and 10;
+    /// #164): its path is only its name, and there is no listing, so a file never is a copy,
+    /// and a renamed one moved. The name alone recognizes no file: two unrelated files of
+    /// the same name (`scan.pdf` in Downloads) would take the markups of each other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recognize`].
+    pub fn recognize_single(&self, facts: &DocumentFacts) -> Result<Recognition, StoreError> {
+        self.recognize_with(facts, &[], false)
+    }
+
+    /// [`Self::recognize`]; `by_path`: the path alone counts as the last rule.
+    fn recognize_with(
+        &self,
+        facts: &DocumentFacts,
+        listing: &[FileEntry],
+        by_path: bool,
+    ) -> Result<Recognition, StoreError> {
         let mut state = self.lock()?;
         let here = normalize_path(&facts.path);
         let present = listed(listing);
@@ -157,6 +181,9 @@ impl LibraryStore {
                 if decided.len() == 1 {
                     return weak_hit(&state, &decided, &here, &present);
                 }
+                if let Some(placed) = at_path(&found, &here) {
+                    return weak_hit(&state, &placed, &here, &present);
+                }
                 return candidates(&state, found);
             }
         }
@@ -166,9 +193,15 @@ impl LibraryStore {
             if found.len() == 1 {
                 return weak_hit(&state, &found, &here, &present);
             }
+            if let Some(placed) = at_path(&found, &here) {
+                return weak_hit(&state, &placed, &here, &present);
+            }
             if found.len() > 1 {
                 return candidates(&state, found);
             }
+        }
+        if !by_path {
+            return Ok(Recognition::Unknown);
         }
         // Nothing but the path: another program rewrote the file beyond recognition (a scan
         // with a new `/ID`, no text). It is a new version of the document there, so it gets
@@ -504,6 +537,22 @@ impl LibraryStore {
         }
         Ok(false)
     }
+}
+
+/// Of several groups, the one with a member at `here`, if exactly one has one: then the
+/// place decides, as the path alone does at the end (#164).
+fn at_path<'a>(found: &Groups<'a>, here: &str) -> Option<Groups<'a>> {
+    if found.len() < 2 {
+        return None;
+    }
+    let mut placed = found
+        .iter()
+        .filter(|(_, members)| members.iter().any(|row| row.path_nfc == here));
+    let (root, members) = placed.next()?;
+    if placed.next().is_some() {
+        return None;
+    }
+    Some(BTreeMap::from([(*root, members.clone())]))
 }
 
 /// A hit by PDF id or fingerprint, with exactly one group: a new version, or a copy if the

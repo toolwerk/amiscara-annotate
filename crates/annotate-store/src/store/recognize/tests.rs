@@ -396,6 +396,122 @@ fn a_pdf_id_shared_by_templates_asks_unless_the_fingerprint_decides() {
 }
 
 #[test]
+fn of_several_documents_the_one_at_the_path_counts() {
+    let setup = Setup::new("doc-at-path");
+    let store = setup.open();
+    let template = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let one = store
+        .register(&template("Blatt 1.pdf", SHA, FINGERPRINT))
+        .expect("one");
+    store
+        .register(&template("Blatt 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("two");
+    let all = listing(&["Blatt 1.pdf", "Blatt 2.pdf"]);
+    let lines = setup.own_lines();
+    // A changed "Blatt 1" with another fingerprint at its path: by PDF id the place decides.
+    let changed = template("Blatt 1.pdf", SHA3, &"6".repeat(64));
+    assert_eq!(
+        store.recognize(&changed, &all).expect("pdf id"),
+        Recognition::NewVersion { doc: one }
+    );
+    // The same by fingerprint alone, without a PDF id.
+    let mut by_fingerprint = changed.clone();
+    by_fingerprint.pdfid = None;
+    by_fingerprint.fingerprint = Some(FINGERPRINT.into());
+    store
+        .register(&{
+            let mut other = facts("Blatt 4.pdf", &"7".repeat(64));
+            other.fingerprint = Some(FINGERPRINT.into());
+            other
+        })
+        .expect("same fingerprint");
+    assert_eq!(
+        store
+            .recognize(&by_fingerprint, &listing(&["Blatt 1.pdf", "Blatt 4.pdf"]))
+            .expect("fingerprint"),
+        Recognition::NewVersion { doc: one }
+    );
+    // At a third path it still asks; nothing is written.
+    let elsewhere = template("Blatt 3.pdf", SHA3, &"6".repeat(64));
+    assert!(matches!(
+        store.recognize(&elsewhere, &all).expect("ambiguous"),
+        Recognition::Ambiguous { .. }
+    ));
+    assert_eq!(setup.own_lines(), lines + 1);
+}
+
+#[test]
+fn two_documents_at_the_path_stay_ambiguous() {
+    let setup = Setup::new("doc-two-at-path");
+    let store = setup.open();
+    let template = |sha: &str, fingerprint: &str| {
+        let mut facts = facts("Blatt.pdf", sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let one = store.register(&template(SHA, FINGERPRINT)).expect("one");
+    let two = store
+        .register(&template(SHA2, &"5".repeat(64)))
+        .expect("two");
+    let mut candidates = vec![one, two];
+    candidates.sort();
+    assert_eq!(
+        store
+            .recognize(&template(SHA3, &"6".repeat(64)), &listing(&["Blatt.pdf"]))
+            .expect("ambiguous"),
+        Recognition::Ambiguous { candidates }
+    );
+}
+
+#[test]
+fn a_single_file_is_recognized_by_its_content_not_its_name() {
+    let setup = Setup::new("doc-single");
+    let store = setup.open();
+    let doc = store.register(&facts("Skript.pdf", SHA)).expect("register");
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript.pdf", SHA))
+            .expect("known"),
+        Recognition::Known { doc }
+    );
+    // Renamed: without a listing it moved, never a copy.
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript (1).pdf", SHA))
+            .expect("renamed"),
+        Recognition::Moved {
+            doc,
+            from: "Skript.pdf".into(),
+            new_version: false
+        }
+    );
+    assert_eq!(path_of(&store, doc), "Skript (1).pdf");
+    // Another file of the same name is no new version of it.
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript (1).pdf", SHA2))
+            .expect("other file"),
+        Recognition::Unknown
+    );
+    // A library file there is a new version by its path alone.
+    assert_eq!(
+        store
+            .recognize(
+                &facts("Skript (1).pdf", SHA2),
+                &listing(&["Skript (1).pdf"])
+            )
+            .expect("library"),
+        Recognition::NewVersion { doc }
+    );
+}
+
+#[test]
 fn the_embedded_id_finds_the_document_first() {
     let setup = Setup::new("doc-embedded");
     let store = setup.open();
