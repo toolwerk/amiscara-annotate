@@ -1,8 +1,9 @@
 // Striche der Freihand und PencilKit, auf Mac und iPad gleich (docs/app.md, Abschnitt
 // „Freihand“; docs/datenkonzept.md 5.3). PencilKit zeichnet einen gespeicherten Strich nur
 // nach Lage, Größe der Spitze und Neigung je Punkt, Kraft und Zeit ändern das Bild nicht:
-// Gespeichert wird deshalb je Strich die größte Breite und je Punkt ihr Anteil daran als
-// Druck, dazu die Neigung bei Marker und Füller.
+// Gespeichert wird deshalb je Strich die größte sichtbare Breite und je Punkt ihr Anteil
+// daran als Druck, dazu die Neigung bei Marker und Füller. Sichtbare Breite und Größe der
+// Spitze rechnen `lineWidth(ofTip:tool:)` und `tipSize(forLine:tool:)` ineinander um (#212).
 import CoreGraphics
 import Foundation
 import PencilKit
@@ -40,21 +41,98 @@ enum InkCodec {
         }
     }
 
+    /// Sichtbare Breite und Größe der Spitze des Markers, gemessen an der breiten Seite eines
+    /// geraden Strichs bei senkrechtem Stift (`InkCodecTests`): darüber wächst die Breite mit
+    /// der letzten Steigung weiter.
+    private static let markerTips: [(tip: CGFloat, line: CGFloat)] = [
+        (0, 0), (1, 1.25), (2, 2.5), (4, 4.97), (8, 9.97), (12, 15.07), (16, 20.22), (20, 25.53),
+        (24, 31.17), (28, 36.83), (32, 42.35), (48, 63.53), (64, 84.7),
+    ]
+
+    /// Breite für das Werkzeug von PencilKit, mit der der laufende Strich ohne Druck so breit
+    /// ist wie `width` (an der breitesten Stelle): Der Stift malt etwa die Breite des
+    /// Werkzeugs, der Marker gut vier Fünftel, der Füller das Doppelte, gemessen im
+    /// iPad-Simulator (#212). Den Marker klemmt PencilKit ab 7,5: Marker fein wird so gut
+    /// 6 Punkte breit.
+    static func toolWidth(forLine width: CGFloat, tool: InkTool) -> CGFloat {
+        switch tool {
+        case .pen, .other: width
+        case .marker: width * 1.2
+        case .fountainPen: width / 2
+        }
+    }
+
+    /// Richtung des Stifts für Maus und Trackpad, die keine haben: Der Marker liegt quer, so
+    /// ist ein waagerechter Strich über einer Zeile so breit wie gewählt (bei 0 wäre er nur
+    /// gut ein Drittel davon); Stift und Füller bleiben bei 0, der Füller malt damit
+    /// senkrechte Striche in voller Breite und waagerechte in einem Viertel (#212).
+    static func mouseAzimuth(_ tool: InkTool) -> CGFloat {
+        tool == .marker ? .pi / 2 : 0
+    }
+
+    /// Unterhalb dieser sichtbaren Breite malen Stift und Füller praktisch nichts; bis dahin
+    /// steht sie für die Spitzen von 0 bis `thinTip`, die PencilKit nur im Übergang zu
+    /// dickeren Nachbarn zeigt (auslaufende Enden eines Pencil-Strichs). So überstehen auch
+    /// sie den Hin- und Rückweg.
+    static let thinLine: CGFloat = 0.1
+    /// Die Spitze, die Stift und Füller `thinLine` breit malen.
+    static let thinTip: CGFloat = thinLine / 2 + 2
+
+    /// Wie breit PencilKit eine Spitze der Größe `size` malt, an der breitesten Stelle bei
+    /// senkrechtem Stift: Stift und Füller genau `2 × size - 4`, unter 2 Punkten nichts (der
+    /// Füller quer zur breiten Seite ein Viertel davon; Spitzen unter `thinTip` stehen
+    /// verhältnisgleich für Breiten unter `thinLine`), der Marker an der breiten Seite gut
+    /// ein Viertel mehr als die Größe (#212).
+    static func lineWidth(ofTip size: CGFloat, tool: InkTool) -> CGFloat {
+        guard size > 0 else { return 0 }
+        switch tool {
+        case .pen, .fountainPen, .other: return size < thinTip ? size * thinLine / thinTip : 2 * size - 4
+        case .marker: return interpolate(size, from: \.tip, to: \.line)
+        }
+    }
+
+    /// Die Größe der Spitze, die PencilKit `width` breit malt (Umkehrung von
+    /// `lineWidth(ofTip:tool:)`).
+    static func tipSize(forLine width: CGFloat, tool: InkTool) -> CGFloat {
+        let width = max(0, width)
+        switch tool {
+        case .pen, .fountainPen, .other: return width < thinLine ? width * thinTip / thinLine : width / 2 + 2
+        case .marker: return interpolate(width, from: \.line, to: \.tip)
+        }
+    }
+
+    /// `value` stückweise linear in der Tabelle des Markers, über ihr Ende hinaus mit der
+    /// letzten Steigung.
+    private static func interpolate(
+        _ value: CGFloat, from source: KeyPath<(tip: CGFloat, line: CGFloat), CGFloat>,
+        to target: KeyPath<(tip: CGFloat, line: CGFloat), CGFloat>
+    ) -> CGFloat {
+        let table = markerTips
+        let upper = table.firstIndex { $0[keyPath: source] >= value } ?? table.count - 1
+        let a = table[max(upper - 1, 0)]
+        let b = table[max(upper, 1)]
+        let span = b[keyPath: source] - a[keyPath: source]
+        let share = span > 0 ? (value - a[keyPath: source]) / span : 0
+        return max(0, a[keyPath: target] + share * (b[keyPath: target] - a[keyPath: target]))
+    }
+
     /// Ein Strich von PencilKit in Punkten der Seite: `transform` bildet die Zeichenfläche
-    /// auf die Seite ab. Die Breite des Strichs ist die größte Breite der Spitze, der Druck
-    /// je Punkt ihr Anteil daran. Über `maximumPoints` fällt jeder zweite innere Punkt weg,
-    /// bis es passt.
+    /// auf die Seite ab. Die Breite des Strichs ist die größte sichtbare Breite seiner
+    /// Spitzen, der Druck je Punkt ihr Anteil daran. Über `maximumPoints` fällt jeder zweite
+    /// innere Punkt weg, bis es passt.
     static func stroke(from pkStroke: PKStroke, toPage transform: CGAffineTransform = .identity) -> InkStroke {
         let full = pkStroke.transform.concatenating(transform)
         let scale = sqrt(abs(full.a * full.d - full.b * full.c))
         let turn = atan2(full.b, full.a)
+        let tool = tool(pkStroke.ink.inkType) ?? .pen
         let controls = Array(pkStroke.path)
-        let width = (controls.map(\.size.width).max() ?? 0) * scale
-        let height = (controls.map(\.size.height).max() ?? 0) * scale
-        let points = controls.map { point in
+        let lines = controls.map { lineWidth(ofTip: $0.size.width, tool: tool) * scale }
+        let width = lines.max() ?? 0
+        let height = (controls.map { lineWidth(ofTip: $0.size.height, tool: tool) }.max() ?? 0) * scale
+        let points = zip(controls, lines).map { point, line in
             InkPoint(
                 location: point.location.applying(full),
-                pressure: width > 0 ? min(1, point.size.width * scale / width) : 1,
+                pressure: width > 0 ? min(1, line / width) : 1,
                 time: max(0, point.timeOffset * 1000),
                 azimuth: normalized(point.azimuth + turn),
                 altitude: min(max(point.altitude, 0), .pi / 2))
@@ -76,13 +154,15 @@ enum InkCodec {
         return points
     }
 
-    /// Ein Strich für PencilKit: Größe der Spitze aus Breite und Druck, die Farbe deckend
-    /// (der Marker scheint selbst durch).
+    /// Ein Strich für PencilKit: Größe der Spitze aus sichtbarer Breite und Druck, die Farbe
+    /// deckend (der Marker scheint selbst durch).
     static func pkStroke(_ stroke: InkStroke, tool: InkTool, color: String) -> PKStroke {
         let points = stroke.points.map { point in
             PKStrokePoint(
                 location: point.location, timeOffset: point.time / 1000,
-                size: CGSize(width: stroke.width * point.pressure, height: stroke.height * point.pressure),
+                size: CGSize(
+                    width: tipSize(forLine: stroke.width * point.pressure, tool: tool),
+                    height: tipSize(forLine: stroke.height * point.pressure, tool: tool)),
                 opacity: 1, force: point.pressure * maximumForce, azimuth: point.azimuth,
                 altitude: point.altitude)
         }

@@ -154,8 +154,8 @@ enum MarkupLayer {
     }
 
     /// Freihand: das Bild ihrer Striche, ohne Bild (es entsteht noch, oder die Freihand kommt
-    /// aus dem PDF und hat nie eins, `InkImageCache.content(of:)`) der Weg in der Breite der
-    /// Spitze; mit Notiz das kleine Notizsymbol oben
+    /// aus dem PDF und hat nie eins, `InkImageCache.content(of:)`) der Weg in der sichtbaren
+    /// Breite; mit Notiz das kleine Notizsymbol oben
     /// rechts. Der Marker scheint im Bild selbst durch, eine unbekannte Stiftart und eine
     /// Freihand aus dem PDF nehmen die Deckkraft der Annotation.
     @MainActor

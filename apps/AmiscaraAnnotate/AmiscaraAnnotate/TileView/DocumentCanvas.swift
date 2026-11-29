@@ -417,7 +417,8 @@ final class CanvasScrollView: NSScrollView {
         cancelInk()
         guard let style = inkStyle, let hit = controller.layout?.page(at: point) else { return }
         inkSerial += 1
-        ink = (hit.page, style, [InkPoint(location: hit.point, pressure: 1, time: 0)], time)
+        let point = InkPoint(location: hit.point, pressure: 1, time: 0, azimuth: InkCodec.mouseAzimuth(style.tool))
+        ink = (hit.page, style, [point], time)
         controller.tiled.pauseRendering()
         inkLink?.invalidate()
         let link = canvas.displayLink(target: self, selector: #selector(inkFrame))
@@ -428,7 +429,10 @@ final class CanvasScrollView: NSScrollView {
 
     private func inkMoved(to point: CGPoint, time: TimeInterval) {
         guard var current = ink, let location = pagePoint(point, page: current.page) else { return }
-        current.points.append(InkPoint(location: location, pressure: 1, time: max(0, (time - current.start) * 1000)))
+        current.points.append(
+            InkPoint(
+                location: location, pressure: 1, time: max(0, (time - current.start) * 1000),
+                azimuth: InkCodec.mouseAzimuth(current.style.tool)))
         ink = current
         inkDirty = true
     }

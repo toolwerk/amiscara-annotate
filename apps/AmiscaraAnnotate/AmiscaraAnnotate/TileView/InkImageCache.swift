@@ -44,8 +44,9 @@ final class InkImageCache {
     }
 
     /// Was das Bild der Freihand `markup` zeigt; nil ohne Freihand und für eine aus dem PDF:
-    /// Sie ist eine Linie in der Breite aus dem PDF und bleibt in der Ebene ein Weg, weil
-    /// PencilKit die Spitze eines Stifts viel schmaler malt, unter 2 Punkten gar nicht (#205).
+    /// Sie ist eine Linie in der Breite und Deckkraft aus dem PDF und bleibt in der Ebene ein
+    /// Weg (#205). Seit `width` die sichtbare Breite ist, malte PencilKit sie gleich breit
+    /// (#212); der Weg bleibt, weil er die Deckkraft aus dem PDF einmal trägt.
     static func content(of markup: MarkupItem) -> Content? {
         guard let ink = markup.ink, !markup.fromPDF else { return nil }
         return Content(strokes: ink, tool: markup.inkTool ?? .pen, color: markup.color)
