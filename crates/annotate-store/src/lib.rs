@@ -14,6 +14,7 @@ pub mod files;
 pub mod fs;
 pub mod library;
 pub mod log;
+pub mod snapshot;
 pub mod state;
 pub mod store;
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub use library::{
     read_library_id,
 };
 pub use log::{Appended, Change, DeviceEntry, LogStore, StoreError, device_entry_path, log_path};
+pub use snapshot::{SNAPSHOT_FORMAT, STATE_FOLDER, SnapshotError, state_path};
 pub use state::{
     DocumentRow, KnownLog, LocalState, QuarantineEntry, QuarantineReason, Refreshed, STATE_FILE,
     STATE_SCHEMA, TrashEntry,
