@@ -375,9 +375,10 @@ fn the_status_names_a_newer_format() {
         crate::LIBRARY_FILE,
         format!("{{\"v\":2,\"id\":\"{id}\"}}\n").as_bytes(),
     );
-    store.refresh().expect("refresh");
+    // Looking at the view is enough, without a pass in between.
     let status = status(&store);
     assert_eq!(status.newer_format, Some(2));
+    assert_eq!(store.newer_format(), Some(2));
     // This device is still listed, with the day it was last active.
     assert!(status.devices[0].this);
     assert_eq!(status.devices[0].active.as_deref(), Some("2026-11-20"));
