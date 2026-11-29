@@ -27,6 +27,7 @@ private struct AnnotationHint: View {
             } description: {
                 Text(text)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -58,6 +59,7 @@ struct AnnotationPane: View {
                 Divider()
                 if list.total == 0 {
                     ContentUnavailableView("Keine Annotationen", systemImage: "highlighter")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if rows.isEmpty {
                     ContentUnavailableView {
                         Label("Keine Treffer", systemImage: "line.3.horizontal.decrease.circle")
@@ -66,6 +68,7 @@ struct AnnotationPane: View {
                     } actions: {
                         Button("Filter zurücksetzen") { list.reset() }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     AnnotationRows(model: model, rows: rows)
                 }
@@ -371,6 +374,7 @@ struct BookmarkPane: View {
                 } description: {
                     Text("„+“ setzt ein Lesezeichen für die aktuelle Seite.")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
                     ForEach(markups.bookmarks) { bookmark in

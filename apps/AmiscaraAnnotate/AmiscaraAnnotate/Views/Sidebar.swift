@@ -9,7 +9,15 @@ struct Sidebar: View {
     let document: any TileRenderer
     let style: TileStyle
 
-    @State private var section: Section = .thumbnails
+    @State private var section: Section
+
+    /// `section` ist der Reiter zu Beginn; die Tests setzen ihn, die App beginnt mit den Miniaturen.
+    init(model: DocumentModel, document: any TileRenderer, style: TileStyle, section: Section = .thumbnails) {
+        self.model = model
+        self.document = document
+        self.style = style
+        _section = State(initialValue: section)
+    }
 
     enum Section: Hashable, CaseIterable {
         case thumbnails
@@ -64,26 +72,31 @@ struct Sidebar: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            switch section {
-            case .thumbnails:
-                ThumbnailList(
-                    document: document, store: model.thumbnails, style: style,
-                    currentPage: model.currentPage
-                ) { page in
-                    model.jump(page: page)
-                }
-                // Neues Dokument, neue Zellen: sonst meldet keine ihr Erscheinen und es
-                // würde keine Miniatur angefragt.
-                .id(ObjectIdentifier(document))
-            case .contents:
-                // Je Dokument neu, damit das Laden für ein neues Dokument wieder startet.
-                OutlinePane(model: model)
+            // Der Reiter füllt den Rest und beginnt oben: Ein Inhalt, der kleiner ist (etwa
+            // ein Hinweis ohne Inhaltsverzeichnis), schiebt sonst die Reiter in die Mitte.
+            Group {
+                switch section {
+                case .thumbnails:
+                    ThumbnailList(
+                        document: document, store: model.thumbnails, style: style,
+                        currentPage: model.currentPage
+                    ) { page in
+                        model.jump(page: page)
+                    }
+                    // Neues Dokument, neue Zellen: sonst meldet keine ihr Erscheinen und es
+                    // würde keine Miniatur angefragt.
                     .id(ObjectIdentifier(document))
-            case .annotations:
-                AnnotationPane(model: model)
-            case .bookmarks:
-                BookmarkPane(model: model)
+                case .contents:
+                    // Je Dokument neu, damit das Laden für ein neues Dokument wieder startet.
+                    OutlinePane(model: model)
+                        .id(ObjectIdentifier(document))
+                case .annotations:
+                    AnnotationPane(model: model)
+                case .bookmarks:
+                    BookmarkPane(model: model)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 }
@@ -204,8 +217,10 @@ private struct OutlinePane: View {
             } description: {
                 Text(message)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let outline) where outline.isEmpty:
             ContentUnavailableView("Kein Inhaltsverzeichnis", systemImage: "list.bullet.indent")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let outline):
             OutlineTree(outline: outline, currentPage: model.currentPage) { item in
                 guard let page = item.page else { return }
