@@ -47,6 +47,31 @@ pub(crate) fn exists(files: &dyn LibraryFiles, path: &str) -> Result<bool, FileE
 ///
 /// [`FileError::NotDownloaded`] if the file is evicted, otherwise the error of reading it.
 pub fn read_library_id(files: &dyn LibraryFiles) -> Result<Option<String>, FileError> {
+    let id = first_line(files)?
+        .and_then(|value| value.get("id")?.as_str().map(str::to_owned))
+        .filter(|id| !id.is_empty());
+    Ok(id)
+}
+
+/// The format version `v` in the first line of `library.json`; `None` if the file is
+/// missing or its first line holds no whole number of 1 or more in `v` (a half or broken
+/// line, a version as text). Only such a number counts, so a damaged file never shuts a
+/// library for good (#158). A version above [`LIBRARY_FORMAT`] is newer than this app:
+/// the store opens the library read-only ([`crate::LogStore::newer_format`]).
+///
+/// # Errors
+///
+/// [`FileError::NotDownloaded`] if the file is evicted, otherwise the error of reading it.
+pub fn read_library_format(files: &dyn LibraryFiles) -> Result<Option<u64>, FileError> {
+    let format = first_line(files)?
+        .and_then(|value| value.get("v")?.as_u64())
+        .filter(|v| *v >= 1);
+    Ok(format)
+}
+
+/// The first line of `library.json` as JSON, `None` if the file is missing or the line is
+/// no JSON.
+fn first_line(files: &dyn LibraryFiles) -> Result<Option<serde_json::Value>, FileError> {
     let bytes = match files.read_from(LIBRARY_FILE, 0) {
         Ok(bytes) => bytes,
         Err(FileError::NotFound) => return Ok(None),
@@ -56,11 +81,7 @@ pub fn read_library_id(files: &dyn LibraryFiles) -> Result<Option<String>, FileE
         .split(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
-    let id = serde_json::from_slice::<serde_json::Value>(first)
-        .ok()
-        .and_then(|value| value.get("id")?.as_str().map(str::to_owned))
-        .filter(|id| !id.is_empty());
-    Ok(id)
+    Ok(serde_json::from_slice(first).ok())
 }
 
 /// Creates `LIESMICH.txt` and `library.json` with a new id (UUIDv7), unless `library.json`
@@ -340,6 +361,44 @@ mod tests {
         files.put(LIBRARY_FILE, b"{}\n");
         files.set_state(LIBRARY_FILE, FileState::NotDownloaded);
         assert_eq!(read_library_id(&files), Err(FileError::NotDownloaded));
+    }
+
+    #[test]
+    fn the_format_comes_from_a_whole_number_in_the_first_line() {
+        let files = FakeFiles::default();
+        assert_eq!(read_library_format(&files), Ok(None));
+        create_library_files(&files).expect("create");
+        assert_eq!(
+            read_library_format(&files),
+            Ok(Some(u64::from(LIBRARY_FORMAT)))
+        );
+
+        let id = "01937b00-0000-7000-8000-00000000000a";
+        for (content, expected) in [
+            (format!("{{\"v\":1,\"id\":\"{id}\"}}\n"), Some(1)),
+            (format!("{{\"v\":2,\"id\":\"{id}\",\"neu\":true}}"), Some(2)),
+            (
+                format!("{{\"v\":1,\"id\":\"{id}\"}}\n{{\"v\":3,\"id\":\"{id}\"}}\n"),
+                Some(1),
+            ),
+            (format!("{{\"v\":2.5,\"id\":\"{id}\"}}\n"), None),
+            (format!("{{\"v\":\"2\",\"id\":\"{id}\"}}\n"), None),
+            (format!("{{\"v\":0,\"id\":\"{id}\"}}\n"), None),
+            (format!("{{\"v\":-2,\"id\":\"{id}\"}}\n"), None),
+            (format!("{{\"id\":\"{id}\"}}\n"), None),
+            ("{\"v\":2,\"id\":\"0193".to_owned(), None),
+            ("kein json".to_owned(), None),
+            (String::new(), None),
+        ] {
+            let files = FakeFiles::default();
+            files.put(LIBRARY_FILE, content.as_bytes());
+            assert_eq!(read_library_format(&files), Ok(expected), "{content}");
+        }
+
+        let files = FakeFiles::default();
+        files.put(LIBRARY_FILE, b"{\"v\":2}\n");
+        files.set_state(LIBRARY_FILE, FileState::NotDownloaded);
+        assert_eq!(read_library_format(&files), Err(FileError::NotDownloaded));
     }
 
     #[test]

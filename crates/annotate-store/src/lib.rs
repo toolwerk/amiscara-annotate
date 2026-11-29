@@ -30,7 +30,8 @@ pub use files::{
 };
 pub use fs::FsFiles;
 pub use library::{
-    LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_id,
+    LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_format,
+    read_library_id,
 };
 pub use log::{Appended, Change, DeviceEntry, LogStore, StoreError, device_entry_path, log_path};
 pub use state::{

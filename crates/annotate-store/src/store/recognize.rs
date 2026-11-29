@@ -225,8 +225,14 @@ impl LibraryStore {
             None => members[0].path.clone(),
         };
         // Every live document of the group gets the new path, so no old path of the group
-        // stays behind to be taken for this file later.
-        for id in state.group(*root)? {
+        // stays behind to be taken for this file later. A library open read-only (#158)
+        // keeps the old paths: the move is found again on every opening.
+        let ids = if self.newer_format().is_some() {
+            Vec::new()
+        } else {
+            state.group(*root)?
+        };
+        for id in ids {
             let Some(row) = state.document(id)? else {
                 continue;
             };

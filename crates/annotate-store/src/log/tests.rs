@@ -351,6 +351,101 @@ fn a_store_on_a_library_of_another_device_has_not_created_it() {
     assert_eq!(setup.files.content(crate::LIBRARY_FILE), foreign);
 }
 
+/// Files written so far: appends, created and replaced files.
+fn writes(setup: &Setup) -> (usize, usize, usize) {
+    setup
+        .files
+        .with(|fake| (fake.appends, fake.creates, fake.replaces))
+}
+
+#[test]
+fn a_library_in_a_newer_format_is_opened_read_only() {
+    let setup = Setup::new("newer-format");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    drop(store);
+    assert_eq!(setup.open().newer_format(), None);
+    // A newer app moved the library on; the own log ends in a half line, the device entry
+    // is from yesterday.
+    let id = crate::read_library_id(&*setup.files)
+        .expect("id")
+        .expect("some");
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":2,\"id\":\"{id}\"}}\n").as_bytes(),
+    );
+    setup.files.add(&first.path, b"{\"v\":1,\"seq\":2");
+    let entry = device_entry_path(setup.device());
+    setup
+        .files
+        .put(&entry, entry_text(NOV - DAY, None).as_bytes());
+    let log = setup.files.content(&first.path);
+    let before = writes(&setup);
+
+    let store = setup.open();
+    assert_eq!(store.newer_format(), Some(2));
+    assert_eq!(store.device().expect("device"), setup.device());
+    assert_eq!(store.append(change()), Err(StoreError::ReadOnly(2)));
+    setup.clock.set(NOV + DAY);
+    store.touch().expect("touch");
+    assert_eq!(store.verify(setup.device(), Some(99)), Ok(false));
+    // A version that is no longer there does not unlock the store.
+    store.check_format();
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":1,\"id\":\"{id}\"}}\n").as_bytes(),
+    );
+    store.check_format();
+    assert_eq!(store.append(change()), Err(StoreError::ReadOnly(2)));
+    assert_eq!(writes(&setup), before);
+    assert_eq!(setup.files.content(&first.path), log);
+    assert_eq!(setup.files.content(&entry), entry_text(NOV - DAY, None));
+    assert!(
+        StoreError::ReadOnly(2).to_string().contains("read-only"),
+        "{}",
+        StoreError::ReadOnly(2)
+    );
+}
+
+#[test]
+fn an_open_store_turns_read_only_when_the_format_moves_on() {
+    let setup = Setup::new("newer-format-later");
+    let store = setup.open();
+    store.append(change()).expect("one");
+    let id = crate::read_library_id(&*setup.files)
+        .expect("id")
+        .expect("some");
+    // Broken or without a version: nothing changes.
+    for content in ["kein json".to_owned(), format!("{{\"id\":\"{id}\"}}\n")] {
+        setup.files.put(crate::LIBRARY_FILE, content.as_bytes());
+        store.check_format();
+        assert_eq!(store.newer_format(), None);
+    }
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":3,\"id\":\"{id}\"}}\n").as_bytes(),
+    );
+    store.check_format();
+    assert_eq!(store.newer_format(), Some(3));
+    assert_eq!(store.append(change()), Err(StoreError::ReadOnly(3)));
+}
+
+#[test]
+fn an_evicted_library_json_stops_opening_before_anything_is_written() {
+    let setup = Setup::new("newer-format-evicted");
+    drop(setup.open());
+    setup
+        .files
+        .set_state(crate::LIBRARY_FILE, FileState::NotDownloaded);
+    setup.clock.set(NOV + DAY);
+    let before = writes(&setup);
+    assert_eq!(
+        setup.try_open().err(),
+        Some(StoreError::NotDownloaded(crate::LIBRARY_FILE.to_owned()))
+    );
+    assert_eq!(writes(&setup), before);
+}
+
 #[test]
 fn the_first_line_has_seq_1_and_lies_in_the_month_file() {
     let setup = Setup::new("first");

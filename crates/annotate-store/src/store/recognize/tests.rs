@@ -860,3 +860,39 @@ fn a_file_with_an_embedded_id_replacing_another_document_moved_there() {
     // Different hashes: the two are not joined.
     assert_eq!(store.refresh().expect("refresh").joined, 0);
 }
+
+#[test]
+fn a_library_in_a_newer_format_finds_a_move_without_writing_it() {
+    let setup = Setup::new("doc-moved-read-only");
+    let store = setup.open();
+    let doc = store.register(&facts("a.pdf", SHA)).expect("register");
+    annotate(&store, doc, 1);
+    let library = crate::read_library_id(&*setup.files)
+        .expect("id")
+        .expect("some");
+    setup.files.put(
+        crate::LIBRARY_FILE,
+        format!("{{\"v\":2,\"id\":\"{library}\"}}\n").as_bytes(),
+    );
+    store.refresh().expect("refresh");
+    let lines = setup.own_lines();
+    for _ in 0..2 {
+        assert_eq!(
+            store
+                .recognize(&facts("b.pdf", SHA), &listing(&["b.pdf"]))
+                .expect("renamed"),
+            Recognition::Moved {
+                doc,
+                from: "a.pdf".into(),
+                new_version: false
+            }
+        );
+    }
+    assert_eq!(path_of(&store, doc), "a.pdf");
+    assert_eq!(store.annotations(doc).expect("annotations").len(), 1);
+    assert_eq!(setup.own_lines(), lines);
+    assert!(matches!(
+        store.register(&facts("c.pdf", SHA2)),
+        Err(crate::StoreError::ReadOnly(2))
+    ));
+}

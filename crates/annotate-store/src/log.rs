@@ -6,6 +6,7 @@
 //! the own log holds something this store did not write. The rules are described in
 //! `docs/store.md`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use annotate_model::{
@@ -17,7 +18,7 @@ use serde_json::{Map, Value};
 use crate::clock::{WallClock, date_of, days_of, month_name, month_parts};
 use crate::device::{DeviceError, DeviceIdentity};
 use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
-use crate::library::create_library_files;
+use crate::library::{LIBRARY_FILE, LIBRARY_FORMAT, create_library_files, read_library_format};
 
 /// Format version of the device entry `devices/<device>.json`.
 const DEVICE_ENTRY_FORMAT: u64 = 1;
@@ -70,6 +71,9 @@ pub enum StoreError {
     /// The local state (SQLite in the cache folder) failed. The logs are untouched; the
     /// local state is built again from them when it cannot be used.
     Cache(String),
+    /// `library.json` names this newer format version: the library is open read-only
+    /// until the app restarts, and nothing was written (#158).
+    ReadOnly(u64),
 }
 
 impl std::fmt::Display for StoreError {
@@ -81,6 +85,9 @@ impl std::fmt::Display for StoreError {
             Self::Line(err) => err.fmt(f),
             Self::Clock(err) => err.fmt(f),
             Self::Cache(detail) => write!(f, "local state: {detail}"),
+            Self::ReadOnly(v) => {
+                write!(f, "the library has the newer format version {v}: read-only")
+            }
         }
     }
 }
@@ -329,6 +336,12 @@ pub(crate) fn evicted(files: &dyn LibraryFiles, path: &str) -> StoreError {
     }
 }
 
+/// The format version in `library.json` if it is newer than this app, `None` if it is
+/// not or names no version ([`read_library_format`]).
+fn newer_library_format(files: &dyn LibraryFiles) -> Result<Option<u64>, FileError> {
+    Ok(read_library_format(files)?.filter(|v| *v > u64::from(LIBRARY_FORMAT)))
+}
+
 /// Brings `devices/<device>.json` up to date (data concept, sections 3 and 6.6): reads it
 /// and replaces it whole if it is missing, cannot be read or parsed, names another
 /// platform, format or predecessor, or another day than today in UTC. Writes nothing if it
@@ -469,6 +482,10 @@ pub struct LogStore {
     state: Mutex<State>,
     /// Whether opening created `library.json` ([`Self::created_library`]).
     created_library: bool,
+    /// The newer format version `library.json` names, 0 while the library can be written
+    /// ([`Self::newer_format`]). Outside the state, which a new id builds afresh; it only
+    /// ever grows.
+    newer: AtomicU64,
 }
 
 impl LogStore {
@@ -484,11 +501,14 @@ impl LogStore {
     /// that another device writes under this id: the store takes a new id at once. So it
     /// does when the latest own line lies more than 24 hours ahead of the wall clock.
     ///
+    /// If `library.json` names a newer format version ([`Self::newer_format`], #158), the
+    /// store opens read-only and writes nothing: no line end, no new id, no device entry.
+    ///
     /// # Errors
     ///
-    /// [`StoreError::NotDownloaded`] if the newest own log file is not on the device (its
-    /// download is asked for, open again once it is local), otherwise the error of the file
-    /// access, the device id or the clock.
+    /// [`StoreError::NotDownloaded`] if `library.json` or the newest own log file is not on
+    /// the device (its download is asked for, open again once it is local), otherwise the
+    /// error of the file access, the device id or the clock.
     pub fn open(
         files: Arc<dyn LibraryFiles>,
         identity: Arc<DeviceIdentity>,
@@ -497,6 +517,26 @@ impl LogStore {
         let now = clock.now_ms();
         let device = identity.id();
         let created_library = create_library_files(&*files)?;
+        let newer = if created_library {
+            None
+        } else {
+            match newer_library_format(&*files) {
+                Ok(newer) => newer,
+                Err(FileError::NotDownloaded) => return Err(evicted(&*files, LIBRARY_FILE)),
+                Err(err) => return Err(err.into()),
+            }
+        };
+        if let Some(newer) = newer {
+            // Read-only: the own log is neither read nor closed, the entry not written.
+            return Ok(Self {
+                files,
+                identity,
+                clock,
+                state: Mutex::new(State::fresh(device)),
+                created_library,
+                newer: AtomicU64::new(newer),
+            });
+        }
         let mut state = match scan_own(&*files, device, now)? {
             // The own lines lie more than 24 hours ahead: the clock was set ahead when they
             // were written. Going on would carry every later line of this device into the
@@ -539,7 +579,36 @@ impl LogStore {
             clock,
             state: Mutex::new(state),
             created_library,
+            newer: AtomicU64::new(0),
         })
+    }
+
+    /// The format version `library.json` names if it is newer than this app (#158): then
+    /// the library is open read-only. [`Self::append`] refuses with
+    /// [`StoreError::ReadOnly`], [`Self::touch`] and the check of the own log write nothing.
+    /// `None` while the library can be written.
+    #[must_use]
+    pub fn newer_format(&self) -> Option<u64> {
+        match self.newer.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v),
+        }
+    }
+
+    /// Reads the format version in `library.json` again, so a store that is open stops
+    /// writing once another device has moved the library to a newer version. Any error,
+    /// and a file without a version, leave everything as it is; once read-only, the store
+    /// stays so until the app restarts.
+    pub(crate) fn check_format(&self) {
+        if let Ok(Some(newer)) = newer_library_format(&*self.files) {
+            self.newer.fetch_max(newer, Ordering::Relaxed);
+        }
+    }
+
+    /// [`StoreError::ReadOnly`] if the library is open read-only.
+    fn writable(&self) -> Result<(), StoreError> {
+        self.newer_format()
+            .map_or(Ok(()), |v| Err(StoreError::ReadOnly(v)))
     }
 
     /// Brings the device entry up to date once a day, or again after a failed write, and
@@ -551,6 +620,9 @@ impl LogStore {
     /// The error of writing the entry ([`StoreError::File`]); the next call tries again.
     /// The error of taking over the id, [`StoreError::File`] if the lock is poisoned.
     pub fn touch(&self) -> Result<(), StoreError> {
+        if self.newer_format().is_some() {
+            return Ok(());
+        }
         let mut state = self.lock()?;
         let now = self.clock.now_ms();
         let current = self.identity.id();
@@ -590,12 +662,15 @@ impl LogStore {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing.
-    /// [`StoreError::NotDownloaded`] if the own file has been evicted. [`StoreError::File`]
+    /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing, nor does
+    /// [`StoreError::ReadOnly`] for a library in a newer format version
+    /// ([`Self::newer_format`]). [`StoreError::NotDownloaded`] if the own file has been
+    /// evicted. [`StoreError::File`]
     /// after a failed write: the line may still have landed, the next append (or the
     /// check on reading, [`Self::verify`]) finds out and counts it.
     pub fn append(&self, change: Change) -> Result<Appended, StoreError> {
         let mut state = self.lock()?;
+        self.writable()?;
         let now = self.clock.now_ms();
         let current = self.identity.id();
         if current != state.device {
@@ -705,9 +780,10 @@ impl LogStore {
     /// A failed append is settled first, as before the next append; a line of it that
     /// landed in the file counts as written.
     ///
-    /// Does nothing if the store no longer writes under `device` or another store of
-    /// this device has renewed the id (the next append switches), and leaves out the
-    /// check of the file while it is evicted.
+    /// Does nothing if the store no longer writes under `device`, another store of this
+    /// device has renewed the id (the next append switches) or the library is open
+    /// read-only ([`Self::newer_format`]), and leaves out the check of the file while it
+    /// is evicted.
     ///
     /// Returns whether the store took a new id.
     ///
@@ -721,7 +797,10 @@ impl LogStore {
         known_seq: Option<u64>,
     ) -> Result<bool, StoreError> {
         let mut state = self.lock()?;
-        if state.device != device || self.identity.id() != state.device {
+        if state.device != device
+            || self.identity.id() != state.device
+            || self.newer_format().is_some()
+        {
             return Ok(false);
         }
         let now = self.clock.now_ms();

@@ -85,6 +85,9 @@ pub struct SyncStatus {
     pub devices: Vec<DeviceStatus>,
     /// The lines in quarantine, latest first ([`LibraryStore::quarantine`]).
     pub quarantine: Vec<QuarantineEntry>,
+    /// The newer format version of `library.json` if the library is open read-only
+    /// ([`LibraryStore::newer_format`], #158).
+    pub newer_format: Option<u64>,
 }
 
 /// Device of an entry `devices/<device>.json` with the id written as the store writes it.
@@ -303,6 +306,7 @@ impl LibraryStore {
         Ok(SyncStatus {
             devices,
             quarantine,
+            newer_format: self.newer_format(),
         })
     }
 }
