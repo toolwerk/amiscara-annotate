@@ -77,4 +77,24 @@ final class SyncTypesTests: XCTestCase {
         XCTAssertFalse(SyncQuarantineReason.rest.needsAttention)
         XCTAssertTrue(SyncQuarantineReason.future.needsAttention)
     }
+
+    /// Eine Bibliothek aus einer neueren Version ist nur zum Lesen offen, vor jedem Hinweis (#158).
+    func testANewerFormatIsReadOnlyFirst() {
+        let busy = [
+            device("a", platform: "ios", silent: true, waiting: 1),
+            device("b", platform: "macos", evicted: 1),
+        ]
+        XCTAssertEqual(SyncSnapshot(devices: busy, quarantine: [line(.damaged)]).state, .attention)
+        XCTAssertEqual(SyncSnapshot(devices: busy, quarantine: [line(.damaged)], newerFormat: 2).state, .readOnly)
+        XCTAssertEqual(SyncSnapshot(devices: [], quarantine: [], newerFormat: 2).state, .readOnly)
+        XCTAssertEqual(SyncState.readOnly.symbol, "lock.icloud")
+        XCTAssertEqual(SyncState.readOnly.label, "Nur lesen")
+        XCTAssertTrue(SyncState.readOnly.isWarning)
+        XCTAssertTrue(SyncState.attention.isWarning)
+        XCTAssertFalse(SyncState.waiting.isWarning)
+        XCTAssertEqual(
+            MarkupFailure.readOnly.message,
+            "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern."
+        )
+    }
 }

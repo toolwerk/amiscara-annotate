@@ -520,6 +520,9 @@
     "In der Auswahl steht kein Text." : {
 
     },
+    "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern." : {
+
+    },
     "Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern." : {
 
     },
@@ -770,6 +773,9 @@
 
     },
     "Hinweis" : {
+
+    },
+    "Nur lesen" : {
 
     },
     "Ordner nicht erreichbar" : {

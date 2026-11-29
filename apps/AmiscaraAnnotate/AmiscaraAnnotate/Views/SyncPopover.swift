@@ -30,6 +30,9 @@ struct SyncPopover: View {
                 Text("Noch keine Begleitdaten. Sie entstehen mit der ersten Markierung.")
                     .foregroundStyle(.secondary)
             default:
+                if state == .readOnly {
+                    hint(MarkupFailure.readOnly.message, symbol: "lock.fill") { EmptyView() }
+                }
                 devices
                 if let transfer = snapshot.transferLine {
                     Label(transfer, systemImage: "clock.arrow.circlepath")
@@ -75,7 +78,7 @@ struct SyncPopover: View {
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(state == .attention ? Color.orange.opacity(0.2) : Color.secondary.opacity(0.15)))
+                    .background(Capsule().fill(state.isWarning ? Color.orange.opacity(0.2) : Color.secondary.opacity(0.15)))
             }
             if let url = library.entry(id)?.url {
                 Text(Self.place(url))
@@ -149,9 +152,11 @@ struct SyncPopover: View {
         }
     }
 
-    private func hint<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
+    private func hint<Action: View>(
+        _ text: String, symbol: String = "exclamationmark.triangle.fill", @ViewBuilder action: () -> Action
+    ) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: symbol)
                 .foregroundStyle(.orange)
             VStack(alignment: .trailing, spacing: 6) {
                 Text(text)
