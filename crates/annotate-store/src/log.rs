@@ -597,11 +597,18 @@ impl LogStore {
 
     /// Reads the format version in `library.json` again, so a store that is open stops
     /// writing once another device has moved the library to a newer version. Any error,
-    /// and a file without a version, leave everything as it is; once read-only, the store
-    /// stays so until the app restarts.
+    /// and a file without a version, leave everything as it is; an evicted file is asked
+    /// for, so the next check can read it. Once read-only, the store stays so until the
+    /// app restarts.
     pub(crate) fn check_format(&self) {
-        if let Ok(Some(newer)) = newer_library_format(&*self.files) {
-            self.newer.fetch_max(newer, Ordering::Relaxed);
+        match newer_library_format(&*self.files) {
+            Ok(Some(newer)) => {
+                self.newer.fetch_max(newer, Ordering::Relaxed);
+            }
+            Err(FileError::NotDownloaded) => {
+                let _ = self.files.start_download(LIBRARY_FILE);
+            }
+            Ok(None) | Err(_) => {}
         }
     }
 

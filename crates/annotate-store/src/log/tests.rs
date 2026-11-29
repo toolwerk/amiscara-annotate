@@ -425,6 +425,18 @@ fn an_open_store_turns_read_only_when_the_format_moves_on() {
         crate::LIBRARY_FILE,
         format!("{{\"v\":3,\"id\":\"{id}\"}}\n").as_bytes(),
     );
+    // Evicted: asked for, and read once it is there.
+    setup
+        .files
+        .set_state(crate::LIBRARY_FILE, FileState::NotDownloaded);
+    store.check_format();
+    assert_eq!(store.newer_format(), None);
+    assert!(
+        setup
+            .files
+            .with(|fake| fake.downloads.contains(&crate::LIBRARY_FILE.to_owned()))
+    );
+    setup.files.set_state(crate::LIBRARY_FILE, FileState::Local);
     store.check_format();
     assert_eq!(store.newer_format(), Some(3));
     assert_eq!(store.append(change()), Err(StoreError::ReadOnly(3)));
