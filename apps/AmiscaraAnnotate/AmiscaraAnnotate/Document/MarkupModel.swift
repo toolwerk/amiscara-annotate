@@ -569,6 +569,10 @@ final class MarkupModel {
             selection = nil
             menu = nil
             orphans.removeAll { $0.id == orphan.id }
+            if let notice = reanchorNotice, notice.orphans.contains(where: { $0.id == orphan.id }) {
+                reanchorNotice?.orphans.removeAll { $0.id == orphan.id }
+                reanchorNotice?.found = notice.found + 1
+            }
             showsOrphans = false
             reload()
         } catch {
