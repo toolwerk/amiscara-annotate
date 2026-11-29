@@ -113,8 +113,8 @@ targets:
     # (Regal, Katalog, Index und Rendern als Attrappen), dazu Markierungen, Auswahl und
     # Notiz mit einem Store als Attrappe, das Anhängen an und Lesen von Dateien der Bibliothek und der
     # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern, dazu
-    # Rückgängig mit echtem UndoManager und der Werkzeugkasten mit einer Ablage als Attrappe,
-    # dazu die Annotationsliste, Tags und Lesezeichen.
+    # Rückgängig mit echtem UndoManager samt den Knöpfen Widerrufen und Wiederholen und der
+    # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -149,6 +149,7 @@ targets:
       - path: AmiscaraAnnotate/Document/MarkupModel.swift
       - path: AmiscaraAnnotate/Document/MarkupList.swift
       - path: AmiscaraAnnotate/Document/MarkupUndo.swift
+      - path: AmiscaraAnnotate/Views/UndoButton.swift
       - path: AmiscaraAnnotate/Document/ToolBox.swift
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
       - path: AmiscaraAnnotate/TileView/InkImageCache.swift
