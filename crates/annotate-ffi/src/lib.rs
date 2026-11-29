@@ -2257,6 +2257,9 @@ pub struct Markup {
     pub author: Option<String>,
     /// Whether this device created it.
     pub own: bool,
+    /// Whether it was taken over from the PDF; the width of its ink is the width of the
+    /// line in the PDF.
+    pub from_pdf: bool,
     /// Place of a note, text box or shape; `None` for a markup on text.
     pub geometry: Option<MarkupGeometry>,
     /// Line width of a shape in PDF points.
@@ -2295,6 +2298,7 @@ impl From<annotate_core::Markup> for Markup {
             time: markup.time,
             author: markup.author,
             own: markup.own,
+            from_pdf: markup.from_pdf,
             geometry: markup.geometry.map(Into::into),
             line_width: markup.line_width,
             font_size: markup.font_size,

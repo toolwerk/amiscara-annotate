@@ -153,14 +153,16 @@ enum MarkupLayer {
         }
     }
 
-    /// Freihand: das Bild ihrer Striche, ohne Bild (es entsteht noch) der Weg in der Breite
-    /// der Spitze; mit Notiz das kleine Notizsymbol oben rechts. Der Marker scheint im Bild
-    /// selbst durch, eine unbekannte Stiftart nimmt die Deckkraft der Annotation.
+    /// Freihand: das Bild ihrer Striche, ohne Bild (es entsteht noch, oder die Freihand kommt
+    /// aus dem PDF und hat nie eins, `InkImageCache.content(of:)`) der Weg in der Breite der
+    /// Spitze; mit Notiz das kleine Notizsymbol oben
+    /// rechts. Der Marker scheint im Bild selbst durch, eine unbekannte Stiftart und eine
+    /// Freihand aus dem PDF nehmen die Deckkraft der Annotation.
     @MainActor
     private static func addInk(_ markup: MarkupItem, image: InkImage?, color: CGColor, to container: CALayer) {
         let opacity: Float
         switch markup.inkTool {
-        case .pen, .marker, .fountainPen, nil: opacity = 1
+        case .pen, .marker, .fountainPen, nil: opacity = markup.fromPDF ? Float(min(max(markup.opacity, 0), 1)) : 1
         case .other: opacity = Float(min(max(markup.opacity, 0), 1))
         }
         if let image {
@@ -179,7 +181,7 @@ enum MarkupLayer {
             shape.lineWidth = markup.ink?.map(\.width).max() ?? 2
             shape.lineCap = .round
             shape.lineJoin = .round
-            shape.opacity = markup.inkTool == .marker ? Float(InkTool.marker.opacity) : opacity
+            shape.opacity = markup.inkTool == .marker && !markup.fromPDF ? Float(InkTool.marker.opacity) : opacity
         }
         if markup.note != nil, let symbol = noteSymbol(for: markup) {
             let note = shapeLayer(in: container)

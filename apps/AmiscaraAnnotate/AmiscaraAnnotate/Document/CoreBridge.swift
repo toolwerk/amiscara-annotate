@@ -1518,6 +1518,7 @@ final class CoreMarkupStore: MarkupStore {
             note: markup.note,
             otherNotes: markup.otherNotes.map { NoteVersion(version: $0.version, text: $0.text) },
             time: try? Date(markup.time, strategy: .iso8601), author: markup.author, own: markup.own,
+            fromPDF: markup.fromPdf,
             geometry: markup.geometry.map(Self.geometry), lineWidth: markup.lineWidth.map { CGFloat($0) },
             fontSize: markup.fontSize.map { CGFloat($0) }, ink: markup.ink?.map(Self.stroke),
             inkTool: markup.inkTool.map(Self.tool), tags: markup.tags)

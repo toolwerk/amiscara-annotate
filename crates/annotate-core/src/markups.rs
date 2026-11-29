@@ -367,6 +367,9 @@ pub struct Markup {
     pub author: Option<String>,
     /// Whether this device created it.
     pub own: bool,
+    /// Whether it was taken over from the PDF (`aa:pdf.origin` `pdf`, data concept 5.4):
+    /// the width of its ink is then the width of the line in the PDF.
+    pub from_pdf: bool,
     /// Place of a note, text box or shape on the displayed page; `None` for a markup on
     /// text, whose place are the quads.
     pub geometry: Option<ShapeGeometry>,
@@ -477,6 +480,14 @@ fn new_id() -> ObjectId {
 fn pdf_nm(id: ObjectId) -> String {
     let simple = id.as_uuid().simple().to_string();
     format!("aa-{}", &simple[..12])
+}
+
+/// Whether `annotation` was taken over from the PDF.
+fn from_pdf(annotation: &Annotation) -> bool {
+    annotation
+        .pdf
+        .as_ref()
+        .is_some_and(|pdf| pdf.origin == PdfOrigin::Pdf)
 }
 
 /// Opacity of a markup of `kind`.
@@ -692,6 +703,7 @@ impl LibraryMarkups {
                 .unwrap_or_else(|| annotation.created.clone()),
             author: annotation.creator.name.clone(),
             own: annotation.creator.device == device,
+            from_pdf: from_pdf(annotation),
             geometry: None,
             line_width: None,
             font_size: None,
@@ -812,6 +824,7 @@ impl LibraryMarkups {
             time: annotation.created,
             author: None,
             own: true,
+            from_pdf: false,
             geometry: None,
             line_width: None,
             font_size: None,
