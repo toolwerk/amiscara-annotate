@@ -97,7 +97,7 @@ Zwischen den beiden Läufen nichts markieren; weicht die Prüfsumme ab, fünf Mi
 - Beide zeigen dieselben Farben und für Violett dieselbe Bedeutung, die des Macs ohne Konfliktkopie (erwartet „Von Mac A“). Dass die Bedeutung des anderen fehlt, ist eine bekannte Grenze (#193).
 - Notizen beider Geräte sind da, fremde mit „Anderes Gerät“.
 - Popover der Wolke: zwei Geräte („Mac“ mit den letzten vier Zeichen der Kennung), eines davon „dieses Gerät“, Zustand abgeglichen, keine Zeilen in Quarantäne, kein „Vom Mac fehlen Änderungen …“, kein Schloss.
-- Prüfskript auf beiden: „keine Befunde“, dieselbe Kennung von `library.json`, dieselbe „Prüfsumme Logs“ und dieselben Zeilen je Gerät. Auf dem Mac, der den Konflikt gemeldet hat, ein Hinweis „Konfliktkopie von library.json“ mit der Kennung, die er in 1.4 hatte; auf dem anderen fehlt sie meist, weil der Client Konfliktkopien nicht hochlädt. Eine Konfliktkopie von `LIESMICH.txt` ist ebenso harmlos.
+- Prüfskript auf beiden: „keine Befunde“, dieselbe Kennung von `library.json`, dieselbe „Prüfsumme Logs“ und dieselben Zeilen je Gerät. Auf dem Mac, der den Konflikt gemeldet hat, ein Hinweis „Konfliktkopie von library.json“ mit der Kennung, die er in 1.4 hatte; auf dem anderen fehlt sie meist, weil der Client Konfliktkopien nicht hochlädt. Eine Konfliktkopie von `LIESMICH.txt` ist ebenso harmlos, ebenso mit Python ab 3.14 ein Hinweis „state/… gehört zur Bibliothek …“ für den Stand, den ein Mac vor dem Abgleich abgelegt hat (er wird am nächsten Tag ersetzt, 3.3).
 
 **Befund**, wenn eine Markierung fehlt oder doppelt ist, die Macs verschiedene Farben zeigen, die App beim Öffnen scheitert oder hängt, das Skript einen Befund nennt (etwa eine Konfliktkopie eines Logs oder eine Lücke) oder die Prüfsummen nach dem Warten verschieden bleiben.
 
@@ -111,7 +111,7 @@ Zwischen den beiden Läufen nichts markieren; weicht die Prüfsumme ab, fünf Mi
 - Eine Minute warten, dann auf Mac B öffnen. Erwartet: Merksatz A auf Seite 3, im Reiter „Annotationen“ „Verwaist (1)“ mit Merksatz B. Zeigt Mac B den Hinweis selbst, ist das in Ordnung.
 - Auf Mac A „Hier verankern“. Erwartet auf beiden: Merksatz B auf Seite 4, nichts mehr verwaist. Prüfskript auf beiden: keine Befunde, gleiche Prüfsumme.
 
-**3.3 Verdichteter Stand (#38).** Jedes Gerät legt höchstens einmal am Tag nach einem vollständigen Abgleich und einer Änderung seinen Stand ab, auch schon in der Woche ohne Abgleich. Das Prüfskript zeigt die Änderungszeit der Datei auf diesem Mac, für das andere Gerät also die Zeit der Übertragung. Am Tag nach Teil 2 auf beiden Macs etwas markieren und die App offen lassen, bis der Abgleich durch ist. Erwartet danach: Für beide Geräte nennt das Skript einen verdichteten Stand mit einer Zeit nach Teil 2, und es gibt keinen Hinweis „gehört zur Bibliothek …“ (den Kopf liest das Skript nur mit Python ab 3.14). Dann auf Mac B die App beenden, ihren Zwischenstand löschen (das betrifft alle Bibliotheken der App auf diesem Mac, sie werden neu aufgebaut) und die App neu starten:
+**3.3 Verdichteter Stand (#38).** Jedes Gerät legt höchstens einmal am Tag nach einem vollständigen Abgleich und einer Änderung seinen Stand ab, auch schon in der Woche ohne Abgleich. Das Prüfskript zeigt die Änderungszeit der Datei auf diesem Mac; für das andere Gerät übernimmt der Client meist die Zeit, zu der es die Datei geschrieben hat. Am Tag nach Teil 2 auf beiden Macs etwas markieren und die App offen lassen, bis der Abgleich durch ist. Erwartet danach: Für beide Geräte nennt das Skript einen verdichteten Stand mit einer Zeit nach Teil 2, und es gibt keinen Hinweis „gehört zur Bibliothek …“ (den Kopf liest das Skript nur mit Python ab 3.14). Dann auf Mac B die App beenden, ihren Zwischenstand löschen (das betrifft alle Bibliotheken der App auf diesem Mac, sie werden neu aufgebaut) und die App neu starten:
 
 ```sh
 rm -rf ~/Library/Caches/net.staude.amiscara.annotate/state
@@ -142,7 +142,7 @@ Warten, bis der Client synchronisiert hat. Erwartet auf beiden Macs nach dem nä
 - [ ] 3.3: verdichteter Stand für beide Geräte, Neustart ohne Zwischenstand mit gleichem Stand
 - [ ] 3.4: Nur zum Lesen auf beiden Macs und wieder zurück
 - [ ] 3.5 (Zusatz, nach #40): Weiterlesen auf Mac B
-- [ ] Jeder Befund als eigenes Issue (Schritt, Erwartung, Beobachtung, Ausgabe des Prüfskripts, macOS- und Client-Version, Commit)
+- [ ] Jeder Befund als eigenes Issue (Schritt, Erwartung, Beobachtung, Ausgabe des Prüfskripts, macOS- und Client-Version, Commit; keine vollständigen Pfade mit dem Benutzernamen)
 - [ ] #195, Punkt 2, abgehakt (Teil 1 und 2 decken ihn ab) und Ergebnis als Kommentar an #41
 
 ## Protokoll

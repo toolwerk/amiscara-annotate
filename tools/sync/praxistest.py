@@ -276,6 +276,8 @@ def check_logs(comp, report):
             rel = "log/%s/%s" % (device, path.name)
             if not MONTH.match(path.name):
                 if path.name.endswith(".jsonl"):
+                    # Der Store liest sie mit (Datenkonzept 6.5); mit einem Schreiber je
+                    # Datei sollte der Client aber keine anlegen, deshalb ein Befund.
                     report.finding("Konfliktkopie eines Logs: %s" % rel)
                 else:
                     report.finding("Unerwartete Datei: %s" % rel)
@@ -349,7 +351,9 @@ def check_states(comp, report, library_id):
             continue
         if not head:
             report.finding("Kopf von state/%s ist nicht lesbar." % path.name)
-        elif head.get("library") != library_id or head.get("device") != match.group(1):
+        elif head.get("device") != match.group(1):
+            report.finding("state/%s nennt im Kopf das Gerät %s." % (path.name, head.get("device")))
+        elif head.get("library") != library_id:
             report.hint("state/%s gehört zur Bibliothek %s, nicht zur gültigen (Stand von vor dem Abgleich?)."
                         % (path.name, head.get("library")))
     return states
@@ -357,7 +361,8 @@ def check_states(comp, report, library_id):
 
 def cmd_pruefen(library):
     comp = library / COMPANION
-    print("Bibliothek: %s" % library)
+    # Nur der Name: Die Ausgabe landet in Issues, der Pfad nennt den Benutzernamen.
+    print("Bibliothek: %s" % library.name)
     if not library.is_dir():
         die("%s ist kein Ordner." % library)
     if not comp.is_dir():
@@ -497,7 +502,47 @@ def cmd_selbsttest():
         code, out = run(["pruefen", str(library)])
         assert code == 0 and "keine Befunde" in out and "Geräte: 2" in out, out
         digest = re.search(r"Prüfsumme Logs: (\w+)", out).group(1)
-        assert run(["pruefen", str(library)])[1].count(digest) == 1
+        expected = hashlib.sha256()
+        for rel in sorted(["log/%s/2026-11.jsonl" % device_a, "log/%s/2026-12.jsonl" % device_a,
+                           "log/%s/2026-11.jsonl" % device_b]):
+            expected.update(("%s %s\n" % (rel, hashlib.sha256((comp / rel).read_bytes()).hexdigest())).encode())
+        assert digest == expected.hexdigest()[:16], out
+        assert str(Path(temp)) not in out, out
+
+        def fails(text):
+            code, out = run(["pruefen", str(library)])
+            assert code == 1 and text in out, (text, out)
+
+        dec_a = comp / "log" / device_a / "2026-12.jsonl"
+        dec_a.write_text(line(device_a, 3, 1795180200000))
+        fails("dieselbe Zeit")
+        dec_a.write_text(line(device_a, 2, 1795180300000))
+        fails("doppelte oder fallende Nummer (2 nach 2)")
+        dec_a.write_text(line(device_a, 3, 1795180300000))
+        (comp / "devices" / "fremd.txt").write_text("x")
+        fails("Unerwartete Datei in devices/")
+        (comp / "devices" / "fremd.txt").unlink()
+        (comp / "devices" / (device_b + ".json")).write_text("kaputt\n")
+        fails("ist nicht lesbar")
+        (comp / "devices" / (device_b + ".json")).write_text(
+            '{"v":1,"platform":"macos","format":1,"active":"2026-11-30"}\n')
+        (comp / "log" / "fremd").mkdir()
+        fails("Unerwarteter Eintrag in log/")
+        (comp / "log" / "fremd").rmdir()
+        (comp / "log" / device_a / "notiz.txt").write_text("x")
+        fails("Unerwartete Datei: log/")
+        (comp / "log" / device_a / "notiz.txt").unlink()
+        (comp / "LIESMICH.txt").unlink()
+        fails("LIESMICH.txt fehlt")
+        (comp / "LIESMICH.txt").write_text("Begleitdaten\n")
+        library_file = comp / "library.json"
+        library_file.write_text('{"v":1,"id":"01937b00-0000-7000-8000-00000000000a"}\n{"v":1,"id":"x"}\n')
+        fails("2 Zeilen statt einer")
+        assert run(["format", str(library), "2"])[0] == 1
+        library_file.write_text("kaputt\n")
+        fails("keine Kennung")
+        library_file.write_text('{"v":1,"id":"01937b00-0000-7000-8000-00000000000a"}\n')
+        assert run(["pruefen", str(library)])[0] == 0
 
         (comp / "library (conflicted copy 2026-11-30 101112).json").write_text(
             '{"v":1,"id":"01937b00-0000-7000-8000-00000000000b"}\n')
@@ -544,6 +589,12 @@ def cmd_selbsttest():
                 {"v": 1, "library": "01937b00-0000-7000-8000-00000000000b", "device": device_a}).encode() + b"\n"))
             code, out = run(["pruefen", str(library)])
             assert code == 0 and "gehört zur Bibliothek" in out, out
+            state.write_bytes(zstd.compress(json.dumps(
+                {"v": 1, "library": "01937b00-0000-7000-8000-00000000000a", "device": device_b}).encode() + b"\n"))
+            fails("nennt im Kopf das Gerät")
+            state.write_bytes(zstd.compress(json.dumps(
+                {"v": 1, "library": "01937b00-0000-7000-8000-00000000000a", "device": device_a}).encode() + b"\n"))
+            assert run(["pruefen", str(library)])[0] == 0
             state.write_bytes(b"kaputt")
             assert run(["pruefen", str(library)])[0] == 1
 
