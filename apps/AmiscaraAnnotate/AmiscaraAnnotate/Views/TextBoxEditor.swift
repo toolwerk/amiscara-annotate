@@ -25,6 +25,7 @@ struct TextBoxEditorView: View {
             .offset(x: editor.origin.x, y: editor.origin.y)
             .focused($focused)
             .onAppear { focused = true }
+            .reportsRemovedTyping()
             .onKeyPress(.escape) {
                 model.closeTextBox()
                 return .handled

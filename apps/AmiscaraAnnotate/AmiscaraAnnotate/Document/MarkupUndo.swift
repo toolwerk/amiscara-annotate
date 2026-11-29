@@ -57,7 +57,8 @@ final class MarkupUndo {
     /// Das letzte Anwenden; das nächste wartet darauf.
     private var queue: Task<Void, Never>?
 
-    /// Ein wartender Gegenschritt ist wieder aus dem Verlauf (Objekt: der UndoManager); die
+    /// Einträge sind wieder aus dem Verlauf (Objekt: der UndoManager): ein wartender
+    /// Gegenschritt oder das Tippen eines Felds, das weggeht (`ReportsRemovedTyping`); die
     /// Knöpfe Widerrufen und Wiederholen prüfen sich neu, weil das System dazu nichts meldet.
     static let historyChanged = Notification.Name("net.staude.amiscara.annotate.markupHistoryChanged")
 

@@ -12,7 +12,7 @@ struct UndoButton: View {
 
     /// Meldungen, nach denen sich der Knopf neu prüft: Eine neue Gruppe meldet ihr Schließen,
     /// Widerrufen und Wiederholen melden sich selbst, einen wieder ausgetragenen Gegenschritt
-    /// meldet `MarkupUndo`. Nie `NSUndoManagerCheckpoint`: Die sendet der UndoManager auch,
+    /// meldet `MarkupUndo`, das ausgetragene Tippen eines Felds `ReportsRemovedTyping`. Nie `NSUndoManagerCheckpoint`: Die sendet der UndoManager auch,
     /// wenn man ihn nach `canRedo` fragt, und so fragte der Knopf ohne Ende neu (#200).
     static let refreshNotifications: [Notification.Name] = [
         .NSUndoManagerDidCloseUndoGroup,
@@ -46,5 +46,26 @@ struct UndoButton: View {
 
     private func update() {
         possible = (redo ? undoManager?.canRedo : undoManager?.canUndo) ?? false
+    }
+}
+
+/// Für ein Feld zum Tippen, dessen Widerrufen das System im Verlauf des Fensters führt: Geht
+/// das Feld weg („Fertig“, Schließen), trägt das System seine Einträge ohne Meldung aus, schon
+/// bevor `onDisappear` kommt. Dort meldet es `MarkupUndo.historyChanged`, damit die Knöpfe sich
+/// neu prüfen (#206).
+struct ReportsRemovedTyping: ViewModifier {
+    @Environment(\.undoManager) private var undoManager
+
+    func body(content: Content) -> some View {
+        content.onDisappear {
+            NotificationCenter.default.post(name: MarkupUndo.historyChanged, object: undoManager)
+        }
+    }
+}
+
+extension View {
+    /// Siehe `ReportsRemovedTyping`.
+    func reportsRemovedTyping() -> some View {
+        modifier(ReportsRemovedTyping())
     }
 }
