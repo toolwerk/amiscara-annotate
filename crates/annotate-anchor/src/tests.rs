@@ -280,6 +280,11 @@ proptest! {
             resolve(&text, 3, &marked.quote, Some(&marked.anchor), ENGINE),
             Resolution::Exact { chars: marked.anchor.chars }
         );
+        // Read by another engine, the range still carries its quote.
+        prop_assert_eq!(
+            resolve(&text, 3, &marked.quote, Some(&marked.anchor), "other/1"),
+            Resolution::Exact { chars: marked.anchor.chars }
+        );
         // Without the anchor some place with the same quote is found.
         match resolve(&text, 3, &marked.quote, None, ENGINE) {
             Resolution::Found { chars, quads } => {
