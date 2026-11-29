@@ -283,6 +283,9 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     let author: String?
     /// Auf diesem Gerät angelegt.
     let own: Bool
+    /// Aus dem PDF übernommen (`aa:pdf.origin` `pdf`): Die Breite der Freihand ist dann die
+    /// Breite der Linie im PDF.
+    var fromPDF: Bool = false
     /// Lage einer Notiz, eines Textfelds oder einer Form; nil an Text.
     var geometry: ShapeGeometry? = nil
     /// Linienbreite einer Form in PDF-Punkten.

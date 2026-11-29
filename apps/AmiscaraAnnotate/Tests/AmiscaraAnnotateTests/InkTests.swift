@@ -214,6 +214,73 @@ final class InkLayerTests: XCTestCase {
         XCTAssertEqual((layers[1] as? CAShapeLayer)?.lineDashPattern?.isEmpty, false)
     }
 
+    /// Freihand aus dem PDF (#205, wie die rote Welle in `annots_many.pdf`: Breite 1 Punkt
+    /// aus dem PDF, voller Druck, keine Zeit) ist auf der Seite zu sehen. PencilKit malt die
+    /// Spitze eines Stifts von 1 Punkt gar nicht: Die Ebene zeichnet sie deshalb als Weg in
+    /// der Breite aus dem PDF und fragt nicht nach einem Bild.
+    func testInkFromThePDFIsDrawnInTheWidthOfThePDF() throws {
+        let points = (0..<29).map { index -> InkPoint in
+            let x = 10 + CGFloat(index) * 10
+            return InkPoint(location: CGPoint(x: x, y: 80 - 60 * sin(x / 40)), pressure: 1, time: 0)
+        }
+        let stroke = InkStroke(points: points, width: 1, height: 1)
+        var item = MarkupItem(
+            id: "pdf", type: .ink, color: "#FF0000", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",
+            note: nil, time: nil, author: "Anna", own: true, ink: [stroke], inkTool: .pen)
+        let size = CGSize(width: 320, height: 160)
+        let render: (MarkupItem) -> InkImage? = { markup in
+            InkImageCache.content(of: markup).flatMap {
+                InkCodec.image(of: $0.strokes, tool: $0.tool, color: $0.color, scale: 2)
+            }
+        }
+        // Die Ursache: Das Bild von PencilKit hat keine Tinte.
+        let pencilKit = try XCTUnwrap(render(item))
+        XCTAssertEqual(Self.inkPixels(in: pencilKit.image), 0)
+
+        item.fromPDF = true
+        XCTAssertNil(InkImageCache.content(of: item))
+        let layer = try XCTUnwrap(MarkupLayer.layer(markups: [item], selection: [], size: size, inkImage: render))
+        let shape = try XCTUnwrap(layer.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(shape.lineWidth, 1)
+        XCTAssertEqual(shape.opacity, 1)
+        let image = try XCTUnwrap(Self.image(of: layer, size: size, scale: 2))
+        // Ein Strich von etwa 1 Punkt Breite und gut 340 Punkten Länge, bei Skala 2.
+        XCTAssertGreaterThan(Self.inkPixels(in: image), 600)
+
+        // Mit der Deckkraft aus dem PDF.
+        item.opacity = 0.5
+        let faint = try XCTUnwrap(MarkupLayer.layer(markups: [item], selection: [], size: size, inkImage: render))
+        XCTAssertEqual((faint.sublayers?.first as? CAShapeLayer)?.opacity, 0.5)
+    }
+
+    /// `layer` in `size` Punkten bei `scale` Pixeln je Punkt, erste Zeile oben.
+    private static func image(of layer: CALayer, size: CGSize, scale: CGFloat) -> CGImage? {
+        let width = Int(size.width * scale)
+        let height = Int(size.height * scale)
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        layer.render(in: context)
+        return context.makeImage()
+    }
+
+    /// Pixel von `image` mit sichtbarer Tinte (Deckung über 10 %).
+    private static func inkPixels(in image: CGImage) -> Int {
+        let width = image.width
+        let height = image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return stride(from: 3, to: data.count, by: 4).filter { data[$0] > 25 }.count
+    }
+
     /// Ein Bild entsteht im Hintergrund und meldet seine Seite; gleicher Inhalt wird nicht neu
     /// gerendert, auch nicht unter neuer Kennung, anderer schon; Bilder gezeigter Seiten bleiben.
     func testCacheRendersInTheBackgroundOnceAndTrims() async {

@@ -43,8 +43,10 @@ final class InkImageCache {
         self.renderer = renderer
     }
 
+    /// Was das Bild der Freihand `markup` zeigt; nil ohne Freihand und für eine aus dem PDF,
+    /// die die Ebene als Weg zeichnet.
     static func content(of markup: MarkupItem) -> Content? {
-        guard let ink = markup.ink else { return nil }
+        guard let ink = markup.ink, !markup.fromPDF else { return nil }
         return Content(strokes: ink, tool: markup.inkTool ?? .pen, color: markup.color)
     }
 
