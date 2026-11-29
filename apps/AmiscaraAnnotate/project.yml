@@ -115,7 +115,8 @@ targets:
     # Ausschluss von Sicherungen, dazu Freihand mit Codec, Bildvergleich und Bildern, dazu
     # Rückgängig mit echtem UndoManager samt den Knöpfen Widerrufen und Wiederholen und der
     # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen,
-    # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster.
+    # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
+    # Reiter der Seitenleiste.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -160,6 +161,8 @@ targets:
       - path: AmiscaraAnnotate/Views/NotePopover.swift
       - path: AmiscaraAnnotate/Views/TextBoxEditor.swift
       - path: AmiscaraAnnotate/Views/TagEditor.swift
+      - path: AmiscaraAnnotate/Views/Sidebar.swift
+      - path: AmiscaraAnnotate/Views/AnnotationList.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests
