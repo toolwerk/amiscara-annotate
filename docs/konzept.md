@@ -148,7 +148,7 @@ folgt dem FSRS-Verfahren (Stabilität, Schwierigkeit, nächster Termin).
 
 ### 6.2 Lesen und markieren
 
-1. Dokument öffnen, die App springt an die Lesestelle, auch wenn sie auf einem anderen Gerät war.
+1. Dokument öffnen, die App steht an der Lesestelle dieses Geräts. War der Nutzer zuletzt auf einem anderen Gerät weiter, bietet sie „Weiterlesen auf Seite …“ an.
 2. Text auswählen, im Menü Farbe oder Art wählen. Auf dem iPad mit Pencil: Marker-Werkzeug über den Text ziehen, die Markierung rastet am Text ein.
 3. Zu jeder Annotation lässt sich eine Notiz schreiben.
 4. Jede Änderung steht sofort in der Änderungsdatei des Geräts. Es gibt kein „Speichern“ für Annotationen.
