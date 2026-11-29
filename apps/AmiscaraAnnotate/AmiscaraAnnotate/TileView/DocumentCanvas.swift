@@ -945,6 +945,8 @@ final class CanvasDocumentView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        // Das Menü einer Markierung wählt sie aus; ihre Tasten gehören dann dieser Hälfte.
+        if let scrollView = enclosingScrollView { window?.makeFirstResponder(scrollView) }
         if !onSecondaryClick(convert(event.locationInWindow, from: nil)) { super.rightMouseDown(with: event) }
     }
 

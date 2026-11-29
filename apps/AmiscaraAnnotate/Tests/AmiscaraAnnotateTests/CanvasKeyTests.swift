@@ -69,6 +69,11 @@ final class CanvasKeyTests: XCTestCase {
                     }
                 },
                 onDeleteKey: { model.deleteSelectedShape() },
+                onSecondaryClick: { tap in
+                    model.openMenu(
+                        page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
+                        zoom: tap.zoom)
+                },
                 onCopy: { Task { await model.copy() } }
             )
             .overlay { MarkupOverlay(model: model) }
@@ -263,6 +268,32 @@ final class CanvasKeyTests: XCTestCase {
             await mouse([CGPoint(x: 400, y: 600), CGPoint(x: 400, y: 600)], in: canvas, window: window)
             assertCanvasHasFocus(window)
             XCTAssertGreaterThan(activated, 0, "der Klick macht die Hälfte zur aktiven")
+        }
+    }
+
+    /// Ein Rechtsklick auf eine Form der inaktiven Hälfte wählt sie aus, öffnet ihr Menü und
+    /// macht die Hälfte zur aktiven; Rückschritt löscht dann diese Form.
+    func testRightClickOnAShapeTakesFocusAndActivates() async {
+        let libraries = FakeLibraries()
+        let model = await open(libraries)
+        var activated = 0
+        await withWindow(model, isActive: false, onActivate: { activated += 1 }) { window, canvas in
+            let location = canvas.convert(
+                NSPoint(x: TileLayout.margin + 100, y: TileLayout.margin + 175), to: nil)
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1)
+            else { return XCTFail("kein Ereignis") }
+            canvas.rightMouseDown(with: event)
+            settle(window)
+            XCTAssertEqual(model.selectedShape, "s1")
+            XCTAssertNotNil(model.menu)
+            assertCanvasHasFocus(window)
+            XCTAssertGreaterThan(activated, 0, "der Rechtsklick macht die Hälfte zur aktiven")
+            press(51, "\u{7f}", in: window)
+            await eventually(model.markups.isEmpty)
         }
     }
 }
