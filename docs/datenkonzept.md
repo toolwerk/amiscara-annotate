@@ -119,7 +119,7 @@ Dokumenten, weil zwei verschiedene Dateien desselben Namens (`scan.pdf`,
 in einer Bibliothek, die gerade nicht erreichbar ist, bekommt keine Begleitdaten,
 bis die Bibliothek wieder da ist; sonst landeten sie in `single/` und fehlten später
 in der Bibliothek. Kommt ein Einzeldokument später in eine Bibliothek, bleiben seine
-Begleitdaten in `single/` (Umzug in einem eigenen Issue).
+Begleitdaten in `single/` (Umzug mit #231).
 
 **Doppelte Kennungen:** Öffnen zwei Geräte dasselbe neue PDF offline und
 annotieren es, entstehen zwei Kennungen für eine Datei. Beim Zusammenführen
