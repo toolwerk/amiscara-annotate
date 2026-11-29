@@ -17,6 +17,7 @@
 
 mod cache;
 mod queue;
+mod sizes;
 mod tiling;
 
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ use crate::error::EngineError;
 use crate::types::{self, PageSize, PageText, SearchHit, SearchOptions, Tile};
 use cache::TileCache;
 use queue::Queue;
+use sizes::PageSizes;
 
 /// Name of the worker thread.
 pub const THREAD_NAME: &str = "annotate-render";
@@ -741,9 +743,11 @@ fn guarded<T>(call: impl FnOnce() -> Result<T, EngineError>) -> Result<T, JobErr
     }
 }
 
-/// Loop of the worker thread. The engine and the document map never leave it.
+/// Loop of the worker thread. The engine, the document map and the page sizes never
+/// leave it.
 fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
     let mut docs: HashMap<WorkerDocument, types::DocumentId> = HashMap::new();
+    let mut sizes = PageSizes::default();
     let mut next_doc = 1u64;
     while let Some(job) = shared.queue.pop() {
         // The slot already holds `Cancelled`: no engine call. Closing always runs, only
@@ -777,6 +781,7 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
                 let result = match docs.remove(&doc) {
                     Some(id) => {
                         shared.cache().close_document(doc);
+                        sizes.close_document(doc);
                         guarded(|| engine.close(id))
                     }
                     None => Err(JobError::UnknownDocument),
@@ -788,12 +793,14 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
                 slot.complete(result);
             }
             Job::PageSize { doc, page, slot } => {
-                let result =
-                    lookup(&docs, doc).and_then(|id| guarded(|| engine.page_size(id, page)));
+                let result = lookup(&docs, doc).and_then(|id| {
+                    sizes.get_or_ask(doc, page, || guarded(|| engine.page_size(id, page)))
+                });
                 slot.complete(result);
             }
             Job::RenderTile { key, slot } => {
-                let result = lookup(&docs, key.doc).and_then(|id| render(&engine, shared, id, key));
+                let result = lookup(&docs, key.doc)
+                    .and_then(|id| render(&engine, shared, &mut sizes, id, key));
                 slot.complete(result);
             }
             Job::PageText { doc, page, slot } => {
@@ -846,6 +853,7 @@ fn lookup(
 fn render<E: PdfEngine>(
     engine: &E,
     shared: &Shared,
+    sizes: &mut PageSizes,
     id: types::DocumentId,
     key: TileKey,
 ) -> Result<Arc<Tile>, JobError> {
@@ -854,7 +862,9 @@ fn render<E: PdfEngine>(
         return Ok(tile);
     }
     let scale = key.scale();
-    let size = guarded(|| engine.page_size(id, key.page))?;
+    let size = sizes.get_or_ask(key.doc, key.page, || {
+        guarded(|| engine.page_size(id, key.page))
+    })?;
     let grid = TileGrid::new(size, scale)?;
     let rect = grid.tile_rect(key.col, key.row).ok_or_else(|| {
         JobError::InvalidRequest(format!(

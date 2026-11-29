@@ -550,6 +550,42 @@ fn cache_hits_evicts_by_bytes_and_close_empties() {
 }
 
 #[test]
+fn page_size_is_asked_once_per_document_and_page() {
+    let (worker, probe) = start_with(WorkerConfig { cache_bytes: 0 });
+    let doc = open(&worker);
+    for page in 0..2 {
+        for (scale, col, row) in [(0.5, 0, 0), (2.0, 0, 0), (2.0, 2, 3), (2.0, 1, 1)] {
+            worker
+                .render_tile(coord(doc, page, scale, col, row), Priority::Visible)
+                .wait()
+                .expect("tile");
+        }
+    }
+    assert_eq!(probe.count("tile:"), 8, "no cache, every tile rendered");
+    assert_eq!(worker.page_size(doc, 1).wait(), Ok(PAGE));
+    assert_eq!(probe.count("size:"), 2, "one call per page");
+
+    // An error is not kept.
+    for _ in 0..2 {
+        assert_eq!(
+            worker
+                .render_tile(coord(doc, 3, 1.0, 0, 0), Priority::Visible)
+                .wait(),
+            Err(JobError::Engine(EngineError::PageOutOfRange))
+        );
+    }
+    assert_eq!(probe.count("size:3"), 2);
+
+    // Another document asks again.
+    let other = open(&worker);
+    worker
+        .render_tile(coord(other, 0, 1.0, 0, 0), Priority::Visible)
+        .wait()
+        .expect("tile");
+    assert_eq!(probe.count("size:0"), 2);
+}
+
+#[test]
 fn closing_an_unissued_id_keeps_the_cache_for_it() {
     let (worker, probe) = start();
     let first = open(&worker);
