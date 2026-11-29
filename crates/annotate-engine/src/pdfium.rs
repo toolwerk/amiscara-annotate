@@ -1152,19 +1152,26 @@ mod tests {
     /// at the same time each get their own error, not the one of another thread.
     #[test]
     fn open_errors_do_not_mix_across_threads() -> TestResult {
-        let encrypted = std::fs::read(fixture("aes256.pdf"))?;
+        let path = fixture("aes256.pdf");
+        let encrypted = std::fs::read(&path)?;
         let workers: Vec<_> = (0..4)
             .map(|worker| {
-                let encrypted = encrypted.clone();
+                let (path, encrypted) = (path.clone(), encrypted.clone());
                 std::thread::spawn(move || -> Result<(), String> {
                     let mut engine = engine().map_err(|err| err.to_string())?;
-                    for round in 0..200 {
-                        let (bytes, expected) = if (worker + round) % 2 == 0 {
-                            (encrypted.clone(), EngineError::Password)
-                        } else {
-                            (b"no pdf at all".to_vec(), EngineError::InvalidPdf)
+                    for round in 0..300 {
+                        let wrong = Some("falsch");
+                        let (result, expected) = match (worker + round) % 3 {
+                            0 => (
+                                engine.open_bytes(encrypted.clone(), wrong),
+                                EngineError::Password,
+                            ),
+                            1 => (engine.open_file(&path, wrong), EngineError::Password),
+                            _ => (
+                                engine.open_bytes(b"no pdf at all".to_vec(), wrong),
+                                EngineError::InvalidPdf,
+                            ),
                         };
-                        let result = engine.open_bytes(bytes, Some("falsch"));
                         if result != Err(expected.clone()) {
                             return Err(format!(
                                 "worker {worker}, round {round}: {result:?} instead of {expected:?}"
