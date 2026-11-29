@@ -172,7 +172,13 @@ fn check_case(text: &PageText, case: &Case) -> Result<Marked, String> {
         return Err(format!("quote {:?} is not the text", marked.quote.exact));
     }
 
-    let exact = resolve(text, case.page, &marked.quote, Some(&marked.anchor));
+    let exact = resolve(
+        text,
+        case.page,
+        &marked.quote,
+        Some(&marked.anchor),
+        PDFIUM_VERSION,
+    );
     if exact
         != (Resolution::Exact {
             chars: marked.anchor.chars,
@@ -180,7 +186,7 @@ fn check_case(text: &PageText, case: &Case) -> Result<Marked, String> {
     {
         return Err(format!("with the anchor: {exact:?}"));
     }
-    let found = resolve(text, case.page, &marked.quote, None);
+    let found = resolve(text, case.page, &marked.quote, None, PDFIUM_VERSION);
     let again = Resolution::Found {
         chars: marked.anchor.chars,
         quads: marked.anchor.quads.clone(),

@@ -154,12 +154,12 @@ fn resolve_takes_the_stored_anchor() -> Result<(), AnchorError> {
     let text = page(&["Die Varianz misst die Streuung."]);
     let marked = mark_range(&text, 4, 11)?;
     assert_eq!(
-        resolve(&text, 3, &marked.quote, Some(&marked.anchor)),
+        resolve(&text, 3, &marked.quote, Some(&marked.anchor), ENGINE),
         Resolution::Exact { chars: [4, 11] }
     );
     // Without the anchor the quote finds the same place, with the same quads.
     assert_eq!(
-        resolve(&text, 3, &marked.quote, None),
+        resolve(&text, 3, &marked.quote, None, ENGINE),
         Resolution::Found {
             chars: [4, 11],
             quads: marked.anchor.quads.clone()
@@ -172,9 +172,12 @@ fn resolve_takes_the_stored_anchor() -> Result<(), AnchorError> {
 fn resolve_finds_a_moved_quote_and_misses_a_missing_one() -> Result<(), AnchorError> {
     let text = page(&["Die Varianz misst die Streuung."]);
     let marked = mark_range(&text, 4, 11)?;
-    // Another page: the stored anchor does not apply, the quote is searched.
+    // Another text read by another engine: the stored anchor does not apply, the quote is
+    // searched.
     let moved = page(&["Hier misst die Varianz etwas."]);
-    match resolve(&moved, 3, &marked.quote, Some(&marked.anchor)) {
+    let mut other_engine = marked.anchor.clone();
+    other_engine.engine = "chromium/1".into();
+    match resolve(&moved, 3, &marked.quote, Some(&other_engine), ENGINE) {
         Resolution::Found { chars, quads } => {
             assert_eq!(chars, [15, 22]);
             assert_eq!(quads.len(), 1);
@@ -183,19 +186,19 @@ fn resolve_finds_a_moved_quote_and_misses_a_missing_one() -> Result<(), AnchorEr
     }
     // The anchor on another page index does not apply either.
     assert!(matches!(
-        resolve(&text, 4, &marked.quote, Some(&marked.anchor)),
+        resolve(&text, 4, &marked.quote, Some(&marked.anchor), ENGINE),
         Resolution::Found { .. }
     ));
     // A stored range beyond the text does not apply.
     let mut beyond = marked.anchor.clone();
     beyond.chars = [40, 47];
     assert!(matches!(
-        resolve(&text, 3, &marked.quote, Some(&beyond)),
+        resolve(&text, 3, &marked.quote, Some(&beyond), ENGINE),
         Resolution::Found { .. }
     ));
     let other = page(&["Kein passender Text."]);
     assert_eq!(
-        resolve(&other, 3, &marked.quote, Some(&marked.anchor)),
+        resolve(&other, 3, &marked.quote, Some(&other_engine), ENGINE),
         Resolution::NotFound
     );
     Ok(())
@@ -274,11 +277,11 @@ proptest! {
             Err(other) => return Err(TestCaseError::fail(format!("{other:?}"))),
         };
         prop_assert_eq!(
-            resolve(&text, 3, &marked.quote, Some(&marked.anchor)),
+            resolve(&text, 3, &marked.quote, Some(&marked.anchor), ENGINE),
             Resolution::Exact { chars: marked.anchor.chars }
         );
         // Without the anchor some place with the same quote is found.
-        match resolve(&text, 3, &marked.quote, None) {
+        match resolve(&text, 3, &marked.quote, None, ENGINE) {
             Resolution::Found { chars, quads } => {
                 prop_assert!(!quads.is_empty());
                 let range: String = text.chars[chars[0] as usize..chars[1] as usize]
@@ -356,5 +359,223 @@ fn a_selection_from_two_positions_marks_the_words_between() -> Result<(), Anchor
     let end = position_at(&text, 118.0, 15.0, 0.0).expect("end in z");
     assert_eq!((start, end), (4, 11));
     assert_eq!(mark_range(&text, start, end)?.quote.exact, "Varianz");
+    Ok(())
+}
+
+// Anchoring again in another version of the file (#37).
+
+fn quote(exact: &str, prefix: Option<&str>, suffix: Option<&str>) -> TextQuoteSelector {
+    TextQuoteSelector {
+        exact: exact.into(),
+        prefix: prefix.map(Into::into),
+        suffix: suffix.map(Into::into),
+        extra: Map::new(),
+    }
+}
+
+#[test]
+fn an_anchor_of_the_same_engine_holds_after_the_quote_changed() -> Result<(), AnchorError> {
+    let text = page(&["Die Varianz misst die Streuung."]);
+    let marked = mark_range(&text, 4, 11)?;
+    // The annotation was placed anew in a later version with another text.
+    let placed = quote("Streuung", None, None);
+    assert_eq!(
+        resolve(&text, 3, &placed, Some(&marked.anchor), ENGINE),
+        Resolution::Exact { chars: [4, 11] }
+    );
+    // Another engine checks the quote and finds the new text.
+    assert!(matches!(
+        resolve(&text, 3, &placed, Some(&marked.anchor), "chromium/1"),
+        Resolution::Found {
+            chars: [22, 30],
+            ..
+        }
+    ));
+    // An empty or outside range never holds.
+    let mut empty = marked.anchor.clone();
+    empty.chars = [4, 4];
+    assert!(matches!(
+        resolve(&text, 3, &placed, Some(&empty), ENGINE),
+        Resolution::Found { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_loose_search_ignores_hyphens_and_white_space() {
+    // PDFium reports a hyphen at the end of a line as U+0002, with no break after it.
+    let divided = page(&["Wir com\u{2}", "pile es."]);
+    assert_eq!(find_quote(&divided, &quote("compile", None, None)), None);
+    assert_eq!(
+        find_quote_loose(&divided, &quote("compile", None, None)),
+        Some([4, 14])
+    );
+    let whole = page(&["Wir compile es."]);
+    assert_eq!(
+        find_quote_loose(&whole, &quote("com-pile", None, None)),
+        Some([4, 11])
+    );
+    // Words joined by a break elsewhere, and the context decides between equal places.
+    let broken = page(&["Ein Wort und", "noch ein Wort hier"]);
+    assert_eq!(
+        find_quote_loose(&broken, &quote("Wort hier", Some("noch ein "), None)),
+        Some([23, 32])
+    );
+    assert_eq!(find_quote_loose(&broken, &quote(" - ", None, None)), None);
+}
+
+#[test]
+fn a_similar_place_needs_four_fifths_of_the_quote() {
+    let text = page(&["Die Varianz der Differenzen zweier Mittelwerte."]);
+    let wanted = quote("Varianz der Differenz zweier Mittelwerte", None, None);
+    assert_eq!(find_quote(&text, &wanted), None);
+    let similar = find_similar(&text, &wanted).expect("similar");
+    assert_eq!(similar.text, "Varianz der Differenzen zweier Mittelwerte");
+    assert_eq!(similar.chars, [4, 46]);
+    assert!((similar.similarity - 0.95).abs() < 1e-9, "{similar:?}");
+    // Too different, too short or too long: no suggestion.
+    let far = page(&["Die Struktur der Daten."]);
+    assert_eq!(find_similar(&far, &quote("Streuung", None, None)), None);
+    assert_eq!(find_similar(&text, &quote("Dee", None, None)), None);
+    let long = "a".repeat(SIMILAR_MAX_CHARS + 1);
+    assert_eq!(
+        find_similar(&page(&[&long]), &quote(&long, None, None)),
+        None
+    );
+    assert_eq!(find_similar(&PageText::default(), &wanted), None);
+}
+
+/// Pages of a version for [`locate`]; `None` cannot be read.
+struct Pages(Vec<Option<PageText>>);
+
+impl PageSource for Pages {
+    fn page_count(&self) -> u32 {
+        u32::try_from(self.0.len()).expect("pages")
+    }
+
+    fn text(&self, page: u32) -> Option<std::sync::Arc<PageText>> {
+        self.0
+            .get(page as usize)
+            .cloned()
+            .flatten()
+            .map(std::sync::Arc::new)
+    }
+}
+
+fn pages(texts: &[&[&str]]) -> Pages {
+    Pages(texts.iter().map(|lines| Some(page(lines))).collect())
+}
+
+fn located_page(located: &Located) -> Option<(u32, How)> {
+    match located {
+        Located::Found { page, how, .. } => Some((*page, *how)),
+        _ => None,
+    }
+}
+
+#[test]
+fn locate_tries_position_quote_loose_and_similar_in_this_order() -> Result<(), AnchorError> {
+    let old = page(&["Die Varianz misst die Varianz."]);
+    // The second "Varianz", with context.
+    let marked = mark(&old, 1, 22, 29, annotation(), SHA, ENGINE)?;
+    let wanted = marked.quote.clone();
+    let mut previous = marked.anchor.clone();
+    previous.page = 1;
+
+    // The old position still quotes the text: kept, though the context would choose too.
+    let same = pages(&[&["x"], &["Die Varianz misst die Varianz."]]);
+    assert_eq!(
+        located_page(&locate(&same, &wanted, 1, &[previous.clone()])),
+        Some((1, How::Position))
+    );
+    // Moved to another page: the nearest page with the quote wins, the lower one at the
+    // same distance.
+    let moved = pages(&[
+        &["Varianz hier"],
+        &["leer"],
+        &["leer"],
+        &["leer"],
+        &["und Varianz da"],
+    ]);
+    assert_eq!(
+        located_page(&locate(&moved, &wanted, 3, &[previous.clone()])),
+        Some((4, How::Quote))
+    );
+    assert_eq!(
+        located_page(&locate(&moved, &wanted, 2, &[])),
+        Some((0, How::Quote))
+    );
+    // Divided at the end of a line.
+    let divided = pages(&[&["Die Vari\u{2}", "anz misst"]]);
+    assert_eq!(
+        located_page(&locate(&divided, &wanted, 0, &[])),
+        Some((0, How::Loose))
+    );
+    // A start beyond the last page counts as the last page; unreadable pages are passed.
+    let unreadable = Pages(vec![None, Some(page(&["die Varianz"]))]);
+    assert_eq!(
+        located_page(&locate(&unreadable, &wanted, 9, &[])),
+        Some((1, How::Quote))
+    );
+    Ok(())
+}
+
+#[test]
+fn locate_suggests_similar_places_only_near_the_start() {
+    let wanted = quote("Varianz der Differenz zweier Mittelwerte", None, None);
+    let near = pages(&[
+        &["leer"],
+        &["leer"],
+        &["Die Varianz der Differenzen zweier Mittelwerte."],
+    ]);
+    match locate(&near, &wanted, 0, &[]) {
+        Located::Similar {
+            page, similarity, ..
+        } => {
+            assert_eq!(page, 2);
+            assert!(similarity >= SIMILAR_MIN);
+        }
+        other => panic!("expected Similar, got {other:?}"),
+    }
+    let far = pages(&[
+        &["leer"],
+        &["leer"],
+        &["leer"],
+        &["Die Varianz der Differenzen zweier Mittelwerte."],
+    ]);
+    assert_eq!(locate(&far, &wanted, 0, &[]), Located::NotFound);
+    assert_eq!(
+        locate(&Pages(Vec::new()), &wanted, 0, &[]),
+        Located::NotFound
+    );
+}
+
+#[test]
+fn anchor_at_builds_a_checked_anchor() -> Result<(), AnchorError> {
+    let text = page(&["Die Varianz misst"]);
+    let anchor = anchor_at(
+        &text,
+        2,
+        [4, 11],
+        annotation(),
+        SHA,
+        ENGINE,
+        AnchorSource::Reanchored,
+    )?;
+    let marked = mark_range(&text, 4, 11)?;
+    assert_eq!(anchor.quads, marked.anchor.quads);
+    assert_eq!((anchor.page, anchor.source), (2, AnchorSource::Reanchored));
+    assert!(matches!(
+        anchor_at(
+            &text,
+            2,
+            [4, 99],
+            annotation(),
+            SHA,
+            ENGINE,
+            AnchorSource::Reanchored
+        ),
+        Err(AnchorError::OutOfRange { .. })
+    ));
     Ok(())
 }
