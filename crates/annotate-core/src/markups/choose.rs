@@ -109,6 +109,8 @@ impl LibraryMarkups {
         handle: &DocumentHandle,
         doc: Option<ObjectId>,
     ) -> Result<DocumentStatus, MarkupError> {
+        // Listed before the lock of the handle: the shell reads its status on the main thread.
+        let present = self.elsewhere(handle)?;
         let mut status = handle.lock();
         let DocumentStatus::Ambiguous { candidates } = &*status else {
             return Ok(status.clone());
@@ -128,7 +130,6 @@ impl LibraryMarkups {
         if !candidates.contains(&doc) {
             return Err(MarkupError::Invalid(format!("{doc} is no candidate")));
         }
-        let present = self.elsewhere(handle)?;
         let mut lies = false;
         for row in self.store.documents()? {
             if self.store.canonical(row.id)? == doc && present.contains(&row.path_nfc) {
