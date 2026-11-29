@@ -535,9 +535,6 @@
     "Als eigenes Dokument übernehmen" : {
 
     },
-    "Diese Datei passt zu mehreren Dokumenten der Bibliothek. Markieren geht hier noch nicht." : {
-
-    },
     "Notiz" : {
 
     },
@@ -563,9 +560,6 @@
 
     },
     "Erst als eigenes Dokument übernehmen." : {
-
-    },
-    "Diese Datei passt zu mehreren Dokumenten." : {
 
     },
     "Bedeutung ändern…" : {
@@ -944,6 +938,39 @@
 
     },
     "Verwaist (%lld)" : {
+
+    },
+    "Diese Datei passt zu mehreren Dokumenten der Bibliothek." : {
+
+    },
+    "Dokument wählen…" : {
+
+    },
+    "Welches Dokument ist diese Datei?" : {
+
+    },
+    "Neues Dokument ohne Annotationen" : {
+
+    },
+    "vorhanden" : {
+
+    },
+    "fehlt" : {
+
+    },
+    "%lld Annotationen" : {
+
+    },
+    "Erst das Dokument wählen." : {
+
+    },
+    "Die Bibliothek dieser Datei ist nicht erreichbar." : {
+
+    },
+    "Gilt für alle Einzeldateien auf diesem Gerät. Leer entfernt die Bedeutung." : {
+
+    },
+    "Diese Datei passt zu mehreren Dokumenten der Bibliothek. Annotationen gibt es, sobald das Dokument gewählt ist." : {
 
     }
   },

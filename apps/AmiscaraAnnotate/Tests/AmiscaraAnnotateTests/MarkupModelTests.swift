@@ -182,6 +182,36 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         return FakeMarkupDocument(state)
     }
 
+    func identify(file: URL) async throws(MarkupFailure) -> any MarkupDocumentRef {
+        try record("identify file \(file.path)")
+        return FakeMarkupDocument(state)
+    }
+
+    private var candidateList: [MarkupCandidate] = []
+    private var chosen: MarkupDocumentState = .document
+
+    /// Was `candidates` meldet.
+    var candidatesResult: [MarkupCandidate] {
+        get { lock.withLock { candidateList } }
+        set { lock.withLock { candidateList = newValue } }
+    }
+
+    /// Zustand der Datei nach `choose`.
+    var chosenState: MarkupDocumentState {
+        get { lock.withLock { chosen } }
+        set { lock.withLock { chosen = newValue } }
+    }
+
+    func candidates(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [MarkupCandidate] {
+        try record("candidates")
+        return ref.state == .ambiguous ? candidatesResult : []
+    }
+
+    func choose(_ candidate: String?, in ref: any MarkupDocumentRef) async throws(MarkupFailure) {
+        try record("choose \(candidate ?? "neu")")
+        (ref as? FakeMarkupDocument)?.state = chosenState
+    }
+
     func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> [MarkupItem]
     {
@@ -598,27 +628,45 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 }
 
 /// Eine Bibliothek unter `/Bibliothek`; ihr Store entsteht ohne Begleitordner erst mit
-/// `create`.
+/// `create`. Jede andere Datei hat ihre Markierungen in der Ablage für Einzeldateien
+/// (`single`), ebenso erst mit `create`.
 @MainActor
 final class FakeLibraries: MarkupLibraries {
     let store = FakeMarkupStore()
+    let single = FakeMarkupStore()
     /// Ob es den Begleitordner schon gibt.
     var exists = false
+    /// Ob es die Ablage für Einzeldateien schon gibt.
+    var singleExists = false
+    /// Ob die Bibliothek gerade nicht erreichbar ist.
+    var unreachable = false
     private(set) var opened: [Bool] = []
+    private(set) var singleOpened: [Bool] = []
     var failure: MarkupFailure?
 
-    func markupPlace(of url: URL) -> (library: String, path: String)? {
+    func markupPlace(of url: URL) -> MarkupPlace {
         let path = url.standardizedFileURL.path
-        guard path.hasPrefix("/Bibliothek/") else { return nil }
-        return ("lib", String(path.dropFirst("/Bibliothek/".count)))
+        guard path.hasPrefix("/Bibliothek/") else { return .single(url) }
+        return unreachable ? .unreachable : .library(id: "lib", path: String(path.dropFirst("/Bibliothek/".count)))
     }
 
-    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
-        opened.append(create)
-        if let failure { throw failure }
-        guard exists || create else { return nil }
-        exists = true
-        return store
+    func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        switch place {
+        case .library:
+            opened.append(create)
+            if let failure { throw failure }
+            guard exists || create else { return nil }
+            exists = true
+            return store
+        case .single:
+            singleOpened.append(create)
+            if let failure { throw failure }
+            guard singleExists || create else { return nil }
+            singleExists = true
+            return single
+        case .unreachable:
+            throw .failed("nicht erreichbar")
+        }
     }
 
     /// Wie oft ein Rückgängig alle Hälften neu zeigen ließ.
@@ -841,8 +889,8 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(model.markups.first?.otherNotes, [])
     }
 
-    /// Eine Kopie markiert erst nach dem Übernehmen; eine Datei außerhalb jeder Bibliothek
-    /// nie, kopieren geht dort trotzdem.
+    /// Eine Kopie markiert erst nach dem Übernehmen; ohne Bibliotheken der App markiert keine
+    /// Datei, kopieren geht dort trotzdem.
     func testCopiesAndFilesOutsideALibrary() async {
         let libraries = FakeLibraries()
         libraries.exists = true
@@ -857,7 +905,7 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(model.availability, .ready)
         XCTAssertEqual(libraries.store.calls.last, "adopt")
 
-        let outside = self.model(libraries)
+        let outside = MarkupModel(copyText: { [weak self] in self?.copied.append($0) })
         outside.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
         XCTAssertEqual(outside.availability, .outsideLibrary)
         await select(outside)
@@ -865,6 +913,102 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertFalse(outside.canMark)
         await outside.copy()
         XCTAssertEqual(copied, ["Zeichen 2 bis 6"])
+    }
+
+    /// Eine Datei außerhalb jeder Bibliothek markiert wie eine darin, in der Ablage für
+    /// Einzeldateien; die erste Markierung legt sie an, die Bibliothek bleibt unberührt (#164).
+    func testSingleFilesAreMarkedInTheirOwnStore() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        let downloads = URL(fileURLWithPath: "/Downloads/a.pdf")
+        model.setDocument(FakeRenderer(pages: 3), url: downloads)
+        await eventually(model.availability == .ready)
+        XCTAssertTrue(model.isSingleFile)
+        XCTAssertEqual(libraries.singleOpened, [false])
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(libraries.singleOpened, [false, true])
+        XCTAssertEqual(libraries.single.calls, ["identify file /Downloads/a.pdf", "create 1 2..<6 highlight #FFD60A"])
+        XCTAssertEqual(model.markups.count, 1)
+        XCTAssertEqual(libraries.opened, [], "die Bibliothek bleibt unberührt")
+        XCTAssertTrue(libraries.store.calls.isEmpty)
+    }
+
+    /// Eine Datei einer nicht erreichbaren Bibliothek markiert nicht und öffnet keinen Store;
+    /// ist die Bibliothek wieder da, lädt sie aus ihr (#164).
+    func testUnreachableLibraryMarksOnceItIsBack() async {
+        let libraries = FakeLibraries()
+        libraries.unreachable = true
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        XCTAssertEqual(model.availability, .unreachable)
+        await select(model)
+        XCTAssertNotNil(model.menu)
+        XCTAssertFalse(model.canMark)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(libraries.opened, [])
+        XCTAssertEqual(libraries.singleOpened, [], "nicht in die Ablage für Einzeldateien")
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+
+        libraries.unreachable = false
+        libraries.exists = true
+        libraries.store.state = .document
+        model.reload()
+        await eventually(model.availability == .ready)
+        XCTAssertEqual(libraries.opened, [false])
+        XCTAssertEqual(libraries.store.calls, ["identify Statistik/Skript.pdf"])
+        XCTAssertFalse(model.isSingleFile)
+    }
+
+    /// Eine mehrdeutige Datei zeigt die Kandidaten; das gewählte fehlende Dokument macht sie
+    /// markierbar, ein vorhandenes zur Kopie, die nach dem Übernehmen markiert (#164).
+    func testAmbiguousFileOffersItsCandidates() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .ambiguous
+        let candidates = [
+            MarkupCandidate(id: "a", path: "Statistik/Blatt 3.pdf", pages: 4, annotations: 12, present: false),
+            MarkupCandidate(id: "b", path: "Statistik/Blatt 4.pdf", pages: 4, annotations: 3, present: true),
+        ]
+        libraries.store.candidatesResult = candidates
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ambiguous)
+        XCTAssertEqual(libraries.store.imports, [], "eine mehrdeutige Datei liest nichts aus dem PDF")
+        await model.showCandidates()
+        XCTAssertTrue(model.showsCandidates)
+        XCTAssertEqual(model.candidates, candidates)
+
+        let reanchors = libraries.store.reanchorCount
+        await model.chooseCandidate("a")
+        XCTAssertFalse(model.showsCandidates)
+        await eventually(model.availability == .ready)
+        await eventually(libraries.store.reanchorCount > reanchors)
+        XCTAssertTrue(libraries.store.calls.contains("choose a"))
+        XCTAssertEqual(libraries.store.imports, [.document], "nach der Wahl wie ein Dokument")
+
+        // Ein vorhandenes Dokument gewählt: eine Kopie, auch nach dem nächsten Einlesen.
+        libraries.store.chosenState = .copy
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ambiguous)
+        await model.showCandidates()
+        await model.chooseCandidate("b")
+        await eventually(model.availability == .copy)
+        model.reload()
+        await eventually(libraries.store.calls.filter { $0.hasPrefix("identify") }.count == 4)
+        await eventually(model.availability == .copy)
+        await model.adoptCopy()
+        XCTAssertEqual(libraries.store.calls.last, "adopt")
+        XCTAssertEqual(model.availability, .ready)
+
+        // Ein neues Dokument.
+        libraries.store.chosenState = .document
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ambiguous)
+        await model.chooseCandidate(nil)
+        XCTAssertTrue(libraries.store.calls.contains("choose neu"))
+        await eventually(model.availability == .ready)
     }
 
     /// Die Annotationen des PDFs werden einmal je geöffnetem Dokument übernommen, nur mit

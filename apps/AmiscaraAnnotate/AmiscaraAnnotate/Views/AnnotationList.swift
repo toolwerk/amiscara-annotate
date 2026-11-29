@@ -34,7 +34,9 @@ private struct AnnotationHint: View {
     private var text: String {
         switch availability {
         case .copy: String(localized: "Diese Datei ist eine Kopie. Annotationen gibt es, sobald sie als eigenes Dokument übernommen ist.")
-        case .ambiguous: String(localized: "Diese Datei passt zu mehreren Dokumenten der Bibliothek.")
+        case .ambiguous:
+            String(localized: "Diese Datei passt zu mehreren Dokumenten der Bibliothek. Annotationen gibt es, sobald das Dokument gewählt ist.")
+        case .unreachable: String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar.")
         case .failed(let message): message
         default: String(localized: "Annotationen gibt es nur für Dokumente einer Bibliothek.")
         }

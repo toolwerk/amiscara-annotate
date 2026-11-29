@@ -568,8 +568,33 @@ enum MarkupDocumentState: Equatable, Sendable {
     case unknown
     /// Kopie eines Dokuments, dessen Original noch an seinem Ort liegt.
     case copy
-    /// Passt zu mehreren Dokumenten der Bibliothek.
+    /// Passt zu mehreren Dokumenten der Bibliothek; der Nutzer wählt eins (#164).
     case ambiguous
+}
+
+/// Ein Dokument, das eine mehrdeutige Datei sein kann (#164).
+struct MarkupCandidate: Equatable, Identifiable, Sendable {
+    /// Kennung des Dokuments (`urn:uuid:`).
+    let id: String
+    /// Pfad in der Bibliothek.
+    let path: String
+    /// Seiten seiner Fassung, wenn bekannt.
+    let pages: Int?
+    /// Annotationen außerhalb des Papierkorbs.
+    let annotations: Int
+    /// Eine Datei des Dokuments liegt noch an ihrem Ort: Wählen macht diese Datei zur Kopie.
+    let present: Bool
+}
+
+/// Wo eine Datei ihre Markierungen hat (#164, docs/app.md, Abschnitt „Bibliothek und Dokument“).
+enum MarkupPlace: Equatable, Sendable {
+    /// In der Bibliothek `id`, am Pfad `path` darin.
+    case library(id: String, path: String)
+    /// Außerhalb jeder Bibliothek: in der Ablage für Einzeldateien im Datenordner der App.
+    case single(URL)
+    /// In einer Bibliothek, die gerade nicht erreichbar ist: kein Markieren, bis sie es wieder
+    /// ist, sonst landeten die Markierungen in der Ablage für Einzeldateien.
+    case unreachable
 }
 
 /// Fehler der Markierungen.
@@ -636,6 +661,14 @@ protocol MarkupDocumentRef: AnyObject, Sendable {
 protocol MarkupStore: AnyObject, Sendable {
     /// Welche Datei der Bibliothek am Pfad `path` (relativ zur Bibliothek) liegt; liest sie.
     func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef
+    /// Welches Dokument die Datei `file` außerhalb jeder Bibliothek ist; nur für die Ablage
+    /// für Einzeldateien (#164). Liest nur die Datei.
+    func identify(file: URL) async throws(MarkupFailure) -> any MarkupDocumentRef
+    /// Die Dokumente, die eine mehrdeutige Datei sein kann; leer für jede andere (#164).
+    func candidates(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [MarkupCandidate]
+    /// Macht die mehrdeutige Datei `ref` zum Dokument `candidate` (Kennung), mit nil zu einem
+    /// neuen; danach ist `ref` ein Dokument oder eine Kopie (#164).
+    func choose(_ candidate: String?, in ref: any MarkupDocumentRef) async throws(MarkupFailure)
     /// Die Markierungen der Datei `ref`, offen als `document`.
     func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> [MarkupItem]
@@ -815,11 +848,12 @@ struct ReanchorSummary: Equatable, Sendable {
 /// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.
 @MainActor
 protocol MarkupLibraries: AnyObject {
-    /// Bibliothek und Pfad darin, wenn `url` in einer erreichbaren Bibliothek liegt.
-    func markupPlace(of url: URL) -> (library: String, path: String)?
-    /// Die Markierungen der Bibliothek, eine je Bibliothek. Ohne Begleitordner nil, außer
-    /// mit `create`: dann legt die erste Markierung ihn an.
-    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)?
+    /// Wo `url` seine Markierungen hat (#164).
+    func markupPlace(of url: URL) -> MarkupPlace
+    /// Die Markierungen des Orts `place`, ein Store je Bibliothek und einer für alle
+    /// Einzeldateien. Ohne Begleitordner nil, außer mit `create`: dann legt die erste
+    /// Markierung ihn an. Für `.unreachable` ein Fehler.
+    func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)?
     /// Ein Rückgängig hat Markierungen geändert: alle offenen Dokumente zeigen sie neu.
     func markupsChanged()
 }

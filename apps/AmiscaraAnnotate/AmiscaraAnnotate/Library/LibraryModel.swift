@@ -95,6 +95,9 @@ final class LibraryModel: MarkupLibraries {
         let name: String
         var url: URL?
         var status: Status
+        /// Pfad des Ordners beim letzten Auflösen, laut Regal: Eine Datei darunter gehört zu
+        /// dieser Bibliothek, auch solange sie nicht erreichbar ist (#164).
+        var knownPath: String?
         var documents: [LibraryDocument] = []
         var folders: [LibraryFolder] = []
     }
@@ -179,6 +182,12 @@ final class LibraryModel: MarkupLibraries {
         @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)?
     /// Markierungen je Bibliothek, eine je Bibliothek und Prozess (docs/store.md).
     @ObservationIgnored private var markupStores: [String: any MarkupStore] = [:]
+    /// Öffnet die Ablage für Einzeldateien (Begleitordner anlegen); nil ohne Begleitordner.
+    /// Läuft außerhalb des Main Actors (#164).
+    @ObservationIgnored private let openSingleMarkups: @Sendable (Bool) throws(MarkupFailure) -> (any MarkupStore)?
+    /// Die Ablage für Einzeldateien, eine je Prozess, und ihr laufendes Öffnen.
+    @ObservationIgnored private var singleStore: (any MarkupStore)?
+    @ObservationIgnored private var singleOpening: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>?
     /// Stores entfernter Bibliotheken nach ihrem Ordner: Offene Dokumente halten sie noch,
     /// und kommt derselbe Ordner wieder dazu, gilt derselbe Store statt eines zweiten.
     @ObservationIgnored private var retiredStores: [String: any MarkupStore] = [:]
@@ -234,6 +243,7 @@ final class LibraryModel: MarkupLibraries {
         openMarkups: @escaping @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)? = {
             _, _, _ in nil
         },
+        openSingleMarkups: @escaping @Sendable (Bool) throws(MarkupFailure) -> (any MarkupStore)? = { _ in nil },
         errorLog: URL? = nil, syncOnScan: Bool = false,
         openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil },
         tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2)
@@ -244,6 +254,7 @@ final class LibraryModel: MarkupLibraries {
         self.followUp = followUp
         self.openIndex = openIndex
         self.openMarkups = openMarkups
+        self.openSingleMarkups = openSingleMarkups
         self.defaults = defaults
         self.catalog = catalog
         self.watch = watch
@@ -327,7 +338,9 @@ final class LibraryModel: MarkupLibraries {
         }
         let old = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0) })
         libraries = records.map { record in
-            old[record.id] ?? Entry(id: record.id, name: record.name, url: nil, status: .loading)
+            var entry = old[record.id] ?? Entry(id: record.id, name: record.name, url: nil, status: .loading)
+            entry.knownPath = record.path
+            return entry
         }
         for id in accessed.keys where old[id] != nil && !records.contains(where: { $0.id == id }) {
             releaseAccess(id)
@@ -385,6 +398,9 @@ final class LibraryModel: MarkupLibraries {
             do {
                 let bookmark = try FolderBookmark.make(url)
                 try shelf.updateLibrary(id: id, path: Self.canonicalPath(url), bookmark: bookmark)
+                if let index = libraries.firstIndex(where: { $0.id == id }) {
+                    libraries[index].knownPath = Self.canonicalPath(url)
+                }
             } catch {
                 // Das alte Bookmark gilt noch; beim nächsten Start wird es erneut versucht.
                 Self.log.error("Bookmark nicht erneuert: \(String(describing: error), privacy: .public)")
@@ -958,9 +974,73 @@ final class LibraryModel: MarkupLibraries {
         return nil
     }
 
-    /// Wo `url` für die Markierungen liegt: Bibliothek und Pfad darin.
-    func markupPlace(of url: URL) -> (library: String, path: String)? {
-        place(of: url).map { (library: $0.0, path: $0.1) }
+    /// Wo `url` seine Markierungen hat (#164): in der erreichbaren Bibliothek, die sie enthält;
+    /// `.unreachable` unter dem Ordner einer Bibliothek, die gerade keinen erreichbaren hat, und
+    /// ohne lesbares Regal (dann ist unbekannt, ob sie zu einer gehört); sonst in der Ablage
+    /// für Einzeldateien.
+    func markupPlace(of url: URL) -> MarkupPlace {
+        if let (library, path) = place(of: url) { return .library(id: library, path: path) }
+        guard shelf != nil else { return .unreachable }
+        let file = Self.existingCanonical(url).pathComponents
+        for entry in libraries {
+            // Erreichbar ist eine Bibliothek mit Ordner, deren Einlesen nicht scheiterte.
+            if case .unreachable = entry.status {} else if entry.url != nil { continue }
+            let roots = [entry.knownPath, entry.url.map { Self.existingCanonical($0).path }].compactMap { $0 }
+            for known in roots {
+                let root = URL(fileURLWithPath: known).standardizedFileURL.pathComponents
+                if file.count > root.count, Array(file.prefix(root.count)) == root { return .unreachable }
+            }
+        }
+        return .single(url)
+    }
+
+    /// `url` ohne Symlinks wie `canonicalPath`, auch wenn der Ordner gerade fehlt: aufgelöst wird
+    /// der tiefste vorhandene Ordner darüber, der Rest bleibt, wie er ist.
+    private static func existingCanonical(_ url: URL) -> URL {
+        var folder = url.deletingLastPathComponent().standardizedFileURL
+        var rest = [url.lastPathComponent]
+        while folder.pathComponents.count > 1, (try? folder.checkResourceIsReachable()) != true {
+            rest.insert(folder.lastPathComponent, at: 0)
+            folder = folder.deletingLastPathComponent()
+        }
+        return rest.reduce(folder.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
+    }
+
+    /// Die Markierungen des Orts `place`: die der Bibliothek oder die Ablage für Einzeldateien.
+    func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        switch place {
+        case .library(let id, _): return try await markupStore(library: id, create: create)
+        case .single: return try await singleMarkupStore(create: create)
+        case .unreachable: throw .failed(String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar."))
+        }
+    }
+
+    /// Die Ablage für Einzeldateien, geöffnet beim ersten Bedarf; ohne Begleitordner nil, außer
+    /// mit `create`. Öffnet gerade jemand, wartet dieser Aufruf darauf; ein gescheitertes Öffnen
+    /// bleibt nicht gemerkt.
+    private func singleMarkupStore(create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        while let running = singleOpening {
+            let result = await running.value
+            if singleOpening == running { singleOpening = nil }
+            if case .success(let store?) = result, singleStore == nil { singleStore = store }
+            if let singleStore { return singleStore }
+            if !create { return try result.get() }
+        }
+        if let singleStore { return singleStore }
+        let open = openSingleMarkups
+        let task = Task.detached(priority: .userInitiated) { () -> Result<(any MarkupStore)?, MarkupFailure> in
+            do throws(MarkupFailure) {
+                return .success(try open(create))
+            } catch {
+                return .failure(error)
+            }
+        }
+        singleOpening = task
+        let result = await task.value
+        if singleOpening == task { singleOpening = nil }
+        if case .success(let store?) = result, singleStore == nil { singleStore = store }
+        if let singleStore { return singleStore }
+        return try result.get()
     }
 
     /// Die Markierungen der Bibliothek `id`, geöffnet beim ersten Bedarf; ohne Begleitordner
