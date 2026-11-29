@@ -916,7 +916,10 @@ fn an_evicted_compacted_state_is_waited_for_up_to_a_minute() {
     store.write(put(annotation(1), None)).expect("put");
     assert!(store.refresh().expect("refresh").snapshot_written);
     let path = crate::state_path(mac.identity.id());
+    let log = mac.own_log();
+    // On the iPad both the compacted state and the logs are evicted.
     mac.files.set_state(&path, FileState::NotDownloaded);
+    mac.files.set_state(&log, FileState::NotDownloaded);
 
     let ipad = second(&mac, "store-snapshot-evicted-ipad");
     let new = ipad.open();
@@ -930,19 +933,22 @@ fn an_evicted_compacted_state_is_waited_for_up_to_a_minute() {
         new.refresh().expect("still").evicted,
         std::slice::from_ref(&path)
     );
-    // Once it is there, it is taken over.
+    // Once it is there, it is taken over, while the log is still evicted.
     mac.files.set_state(&path, FileState::Local);
     let refreshed = new.refresh().expect("arrived");
     assert_eq!(refreshed.started_from.as_deref(), Some(path.as_str()));
+    assert_eq!(
+        refreshed.changed, 1,
+        "the objects taken over count as changed"
+    );
     assert_eq!(new.annotations(doc()).expect("live").len(), 1);
-    // Asked for once.
     let asked = mac.files.with(|fake| {
         fake.downloads
             .iter()
             .filter(|asked| **asked == path)
             .count()
     });
-    assert_eq!(asked, 1);
+    assert_eq!(asked, 1, "asked for once");
 
     // After a minute the logs are read instead.
     mac.files.set_state(&path, FileState::NotDownloaded);
@@ -955,7 +961,27 @@ fn an_evicted_compacted_state_is_waited_for_up_to_a_minute() {
     late.clock.set(NOV + SNAPSHOT_WAIT_MS + 1);
     let refreshed = late_store.refresh().expect("logs");
     assert_eq!(refreshed.started_from, None);
+    assert_eq!(refreshed.evicted, std::slice::from_ref(&log));
+    mac.files.set_state(&log, FileState::Local);
+    late_store.refresh().expect("log arrived");
     assert_eq!(late_store.annotations(doc()).expect("live").len(), 1);
+}
+
+#[test]
+fn with_every_log_on_the_device_an_evicted_compacted_state_is_not_waited_for() {
+    let mac = Setup::new("store-snapshot-local-logs-mac");
+    let store = mac.open();
+    store.write(put(annotation(1), None)).expect("put");
+    assert!(store.refresh().expect("refresh").snapshot_written);
+    let path = crate::state_path(mac.identity.id());
+    mac.files.set_state(&path, FileState::NotDownloaded);
+
+    let ipad = second(&mac, "store-snapshot-local-logs-ipad");
+    let new = ipad.open();
+    let pass = new.take_opening_pass().expect("pass");
+    assert!(pass.evicted.is_empty(), "{pass:?}");
+    assert_eq!(pass.started_from, None);
+    assert_eq!(new.annotations(doc()).expect("live").len(), 1);
 }
 
 #[test]

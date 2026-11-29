@@ -430,6 +430,13 @@ impl ObjectState {
             .collect()
     }
 
+    /// Time of the latest `put`; `None` if no `put` has reached the object, so its fields
+    /// come from `patch` lines alone.
+    #[must_use]
+    pub const fn put_time(&self) -> Option<Hlc> {
+        self.put
+    }
+
     /// For a document: the smallest id `alias` named, whatever its time; `None` if no line
     /// named one or after `purge`.
     #[must_use]

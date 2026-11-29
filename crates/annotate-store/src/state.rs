@@ -1924,5 +1924,6 @@ impl LocalState {
 #[cfg(test)]
 mod fuzz;
 mod snapshot;
+pub(crate) use snapshot::Imported;
 #[cfg(test)]
 pub(crate) mod tests;

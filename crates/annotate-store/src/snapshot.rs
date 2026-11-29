@@ -19,7 +19,9 @@
 use std::io::{BufRead, BufReader, Read};
 
 use annotate_model::document::hex;
-use annotate_model::{DeviceId, ObjectState, ObjectType};
+use annotate_model::{
+    Anchor, Annotation, DeviceId, Document, LibrarySettings, ObjectState, ObjectType, is_sha256,
+};
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,15 @@ const SUFFIX: &str = ".jsonl.zst";
 /// Longest line of a compacted state, in bytes without the line end. A longer line makes
 /// the file unusable, so a broken or hostile file cannot fill the memory.
 pub(crate) const MAX_STATE_LINE: u64 = 16 * 1024 * 1024;
+
+/// Largest window a compacted state may ask the decoder for. The writer uses 128 KiB; a
+/// larger one would only let a hostile file claim memory at once.
+const MAX_WINDOW: u64 = 8 * 1024 * 1024;
+
+/// Bytes a compacted state may unpack to: a fixed part plus a multiple of its compressed
+/// size, so a small file cannot unpack to gigabytes while the store holds its lock.
+const UNPACK_BASE: u64 = 64 * 1024 * 1024;
+const UNPACK_RATIO: u64 = 200;
 
 const OBJECT_START: &str = "{\"t\":";
 const DEFERRED_START: &str = "{\"deferred\":";
@@ -235,8 +246,10 @@ pub(crate) fn read_snapshot(
     check: impl FnOnce(&Header) -> Result<(), SnapshotError>,
     mut visit: impl FnMut(Item) -> Result<(), SnapshotError>,
 ) -> Result<Header, SnapshotError> {
-    let decoder = StreamingDecoder::new(bytes).map_err(|err| unusable(format!("zstd: {err}")))?;
-    let mut reader = BufReader::new(decoder);
+    let decoder = StreamingDecoder::new_with_max_window_size(bytes, MAX_WINDOW)
+        .map_err(|err| unusable(format!("zstd: {err}")))?;
+    let limit = UNPACK_BASE.saturating_add((bytes.len() as u64).saturating_mul(UNPACK_RATIO));
+    let mut reader = BufReader::new(decoder.take(limit));
     let mut hash = Sha256::new();
     let mut buf = Vec::new();
     let header: Header = match next_line(&mut reader, &mut buf)? {
@@ -295,6 +308,8 @@ fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
                     object.t, object.id
                 )));
             }
+            check_state(state)
+                .map_err(|err| unusable(format!("{} {}: {err}", object.t, object.id)))?;
         }
         None => {
             if object.t != ObjectType::Anchor.as_str() || object.parent.is_none() {
@@ -313,9 +328,58 @@ fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
     })
 }
 
+/// Checks the fields of a state by the rules of the lines that set them (data concept,
+/// sections 14 and 16): a log line passes these rules before it is applied, a compacted
+/// state comes from another device and is checked here. An annotation, an anchor or a
+/// document with a `put` must be valid as a whole, the fields of one without a `put` as
+/// a `patch`; the known versions of a document are SHA-256; the settings of the library
+/// as a `patch`. A state that breaks a rule makes the whole file unusable.
+fn check_state(state: &ObjectState) -> Result<(), String> {
+    let Some(fields) = state.fields() else {
+        // Deleted for good: only the tombstone is left.
+        return Ok(());
+    };
+    match state.object_type() {
+        ObjectType::Annotation => {
+            let doc = state.doc().ok_or("annotation without doc")?;
+            if state.put_time().is_some() {
+                state.annotation().ok_or("invalid annotation")?;
+            } else {
+                Annotation::validate_patch(&fields, doc).map_err(|err| err.to_string())?;
+            }
+        }
+        ObjectType::Anchor => {
+            if state.put_time().is_some() {
+                let anchor: Anchor = serde_json::from_value(serde_json::Value::Object(fields))
+                    .map_err(|err| err.to_string())?;
+                anchor.validate().map_err(|err| err.to_string())?;
+            }
+        }
+        ObjectType::Document => {
+            if state.put_time().is_some() {
+                let document: Document = serde_json::from_value(serde_json::Value::Object(fields))
+                    .map_err(|err| err.to_string())?;
+                document
+                    .validate(state.id())
+                    .map_err(|err| err.to_string())?;
+            } else {
+                Document::validate_patch(&fields, state.id()).map_err(|err| err.to_string())?;
+            }
+            if !state.tags().iter().all(|version| is_sha256(version)) {
+                return Err("version of a document is no SHA-256".into());
+            }
+        }
+        ObjectType::Library => {
+            LibrarySettings::validate_patch(&fields).map_err(|err| err.to_string())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// The next line without its line end, in `buf` with it; `None` at the end of the file.
 fn next_line<'a, R: Read>(
-    reader: &mut BufReader<R>,
+    reader: &mut BufReader<std::io::Take<R>>,
     buf: &'a mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, SnapshotError> {
     buf.clear();
@@ -325,6 +389,9 @@ fn next_line<'a, R: Read>(
         .read_until(b'\n', buf)
         .map_err(|err| unusable(format!("zstd: {err}")))?;
     if read == 0 {
+        if reader.get_ref().limit() == 0 {
+            return Err(unusable("unpacks to too many bytes"));
+        }
         return Ok(None);
     }
     match buf.split_last() {

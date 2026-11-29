@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use annotate_model::document::hex;
-use annotate_model::{DeviceId, Hlc, ObjectId};
+use annotate_model::{DeviceId, Hlc, LineError, LogLine, MAX_LINE_BYTES, ObjectId};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -29,6 +29,32 @@ fn unusable(detail: impl std::fmt::Display) -> SnapshotError {
 
 fn number(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
+}
+
+/// What taking over a compacted state brought.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Imported {
+    /// Objects taken over.
+    pub(crate) objects: usize,
+    /// The latest time per device the objects hold, for the clock.
+    pub(crate) times: BTreeMap<DeviceId, Hlc>,
+}
+
+/// Checks a line that waits in quarantine as the reading of a log would have put it
+/// there: in a log, at most [`MAX_LINE_BYTES`] long, of a newer format version for
+/// `newer`, a valid line for `future`. Whether it is due is decided by the next pass.
+fn check_deferred(deferred: &Deferred) -> Result<QuarantineReason, SnapshotError> {
+    if log_file(&deferred.path).is_none() {
+        return Err(unusable(format!("deferred line in {}", deferred.path)));
+    }
+    if deferred.line.len() > MAX_LINE_BYTES {
+        return Err(unusable("deferred line too long"));
+    }
+    match (deferred.deferred.as_str(), LogLine::decode(&deferred.line)) {
+        ("newer", Err(LineError::NewerVersion(_))) => Ok(QuarantineReason::Newer),
+        ("future", Ok(line)) if line.validate().is_ok() => Ok(QuarantineReason::Future),
+        (reason, _) => Err(unusable(format!("deferred line that is not {reason}"))),
+    }
 }
 
 impl LocalState {
@@ -251,21 +277,25 @@ impl LocalState {
 
     /// Takes over the compacted state `bytes` of `device` (named by its file) into this
     /// empty state, in one transaction: the objects, the lines that wait for their time
-    /// or a newer app, the positions and `today` as the day of the last compacted state.
-    /// Returns the latest time per device the objects hold, for the clock.
+    /// or a newer app, the positions, and `today` with the mark of what is read as the
+    /// last compacted state, so this device writes its own only after it has read more.
+    /// `horizon` is the wall clock plus 24 hours: a state with a later time is not taken
+    /// over, as its line would wait in quarantine (data concept 6.2).
     ///
     /// # Errors
     ///
     /// [`SnapshotError::Unusable`] if this state is not empty, the library has no id, or
     /// the file breaks a rule ([`read_snapshot`]), has another format version or
     /// [`STATE_SCHEMA`], belongs to another library or device, names no position or a
-    /// position in no log; nothing is taken over then. [`SnapshotError::Store`] if SQLite fails.
+    /// position in no log, holds a time after `horizon` or a deferred line that would not
+    /// wait in quarantine; nothing is taken over then. [`SnapshotError::Store`] if SQLite fails.
     pub(crate) fn import_snapshot(
         &mut self,
         bytes: &[u8],
         device: DeviceId,
         today: &str,
-    ) -> Result<BTreeMap<DeviceId, Hlc>, SnapshotError> {
+        horizon: u64,
+    ) -> Result<Imported, SnapshotError> {
         let library = self
             .library()?
             .ok_or_else(|| unusable("library without id"))?;
@@ -273,7 +303,7 @@ impl LocalState {
             return Err(unusable("the local state is not empty"));
         }
         let tx = self.conn.transaction().map_err(cache)?;
-        let mut times: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
+        let mut imported = Imported::default();
         let check = |header: &Header| {
             if header.v != SNAPSHOT_FORMAT {
                 return Err(unusable(format!("format version {}", header.v)));
@@ -295,6 +325,7 @@ impl LocalState {
         let header = read_snapshot(bytes, check, |item| {
             match item {
                 Item::Object(object) => {
+                    imported.objects += 1;
                     let parsed = object.id.parse::<ObjectId>().map_err(unusable)?;
                     if parsed.to_string() != object.id {
                         return Err(unusable(format!("id {}", object.id)));
@@ -305,7 +336,14 @@ impl LocalState {
                     match &object.state {
                         Some(state) => {
                             for (device, hlc) in state.latest_times() {
-                                times
+                                if hlc.millis > horizon {
+                                    return Err(unusable(format!(
+                                        "{} {} more than 24 hours ahead",
+                                        object.t, object.id
+                                    )));
+                                }
+                                imported
+                                    .times
                                     .entry(device)
                                     .and_modify(|at| *at = (*at).max(hlc))
                                     .or_insert(hlc);
@@ -326,11 +364,7 @@ impl LocalState {
                     }
                 }
                 Item::Deferred(deferred) => {
-                    let reason = if deferred.deferred == "future" {
-                        QuarantineReason::Future
-                    } else {
-                        QuarantineReason::Newer
-                    };
+                    let reason = check_deferred(&deferred)?;
                     put_in_quarantine(
                         &tx,
                         &line_key(deferred.line.as_bytes()),
@@ -368,7 +402,9 @@ impl LocalState {
         .and_then(|mut stmt| stmt.execute(params![SNAPSHOT_DAY, today]))
         .map_err(cache)?;
         tx.commit().map_err(cache)?;
-        Ok(times)
+        let mark = self.mark()?;
+        self.set_meta(SNAPSHOT_MARK, &mark)?;
+        Ok(imported)
     }
 }
 

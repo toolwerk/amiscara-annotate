@@ -5,7 +5,7 @@
 //! the local state. Markups (#27), documents (#25, [`LibraryStore::recognize`] and the
 //! methods beside it) and taking over PDF annotations (#32) write and query here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -15,11 +15,11 @@ use annotate_model::{
 
 use crate::clock::{WallClock, date_of};
 use crate::device::DeviceIdentity;
-use crate::files::{FileError, FileState, LibraryFiles};
+use crate::files::{FileError, FileState, LOG_FOLDER, LibraryFiles};
 use crate::library::{LIBRARY_FILE, read_library_id};
-use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted};
+use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted, log_file};
 use crate::snapshot::{STATE_FOLDER, SnapshotError, state_file, state_path};
-use crate::state::{LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
+use crate::state::{Imported, LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
 
 /// Days an object lies in the trash before every device deletes it for good (data
 /// concept, section 15).
@@ -43,8 +43,8 @@ static SNAPSHOT_ASKED: LazyLock<Mutex<HashMap<AskedKey, (u64, bool)>>> =
 enum Start {
     /// The logs, as without a compacted state.
     Logs,
-    /// This compacted state, with the latest time per device its objects hold.
-    State(String, BTreeMap<DeviceId, Hlc>),
+    /// This compacted state, with what it brought.
+    State(String, Imported),
     /// Nothing yet: this compacted state is evicted and asked for.
     Waiting(String),
 }
@@ -212,11 +212,12 @@ impl LibraryStore {
         // sync service took back; after a new id the pass reads with that id as its own.
         self.verify_own()?;
         let mut pass = Refresh::new(self.log.device().ok(), self.clock.now_ms());
-        if let Start::State(path, times) = start {
+        if let Start::State(path, imported) = start {
             // The clock runs past the times taken over, so the next change wins against
-            // them, as after reading their lines.
-            let horizon = self.clock.now_ms().saturating_add(MAX_AHEAD_MS);
-            for (device, hlc) in times.into_iter().filter(|(_, hlc)| hlc.millis <= horizon) {
+            // them, as after reading their lines. The objects count as changed, so the
+            // app draws the open documents again.
+            pass.result.changed += imported.objects;
+            for (device, hlc) in imported.times {
                 pass.result
                     .latest
                     .entry(device)
@@ -270,7 +271,8 @@ impl LibraryStore {
     /// the files `state/<device>.jsonl.zst`, latest change first, then by path. The first
     /// one on the device that is usable is taken over; evicted ones are asked for once in
     /// this process. If none is on the device but one is asked for since at most
-    /// [`SNAPSHOT_WAIT_MS`], the pass waits for it; after that it reads the logs.
+    /// [`SNAPSHOT_WAIT_MS`] and a log is evicted as well, the pass waits for it; after
+    /// that, or with every log on the device, it reads the logs.
     fn start_from_snapshot(&self) -> Result<Start, StoreError> {
         let mut state = self.lock()?;
         if !state.is_empty()? || state.library()?.is_none() {
@@ -288,6 +290,7 @@ impl LibraryStore {
         });
         let now = self.clock.now_ms();
         let today = date_of(now);
+        let horizon = now.saturating_add(MAX_AHEAD_MS);
         let key = state.path().to_path_buf();
         let mut waiting: Option<(String, u64)> = None;
         for entry in entries {
@@ -310,14 +313,26 @@ impl LibraryStore {
                 }
                 continue;
             };
-            match state.import_snapshot(&bytes, device, &today) {
-                Ok(times) => return Ok(Start::State(entry.path, times)),
+            match state.import_snapshot(&bytes, device, &today, horizon) {
+                Ok(imported) => return Ok(Start::State(entry.path, imported)),
                 Err(SnapshotError::Unusable(_)) => {}
                 Err(SnapshotError::Store(err)) => return Err(err),
             }
         }
+        // Waiting is worth it only while logs are evicted as well: with every log on the
+        // device, reading them gives the whole state at once, and nothing is written
+        // against an empty state in the meantime.
+        let logs_evicted = || {
+            self.files.list_folder(LOG_FOLDER).is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| log_file(&entry.path).is_some() && entry.state != FileState::Local)
+            })
+        };
         Ok(match waiting {
-            Some((path, at)) if now.saturating_sub(at) <= SNAPSHOT_WAIT_MS => Start::Waiting(path),
+            Some((path, at)) if now.saturating_sub(at) <= SNAPSHOT_WAIT_MS && logs_evicted() => {
+                Start::Waiting(path)
+            }
             _ => Start::Logs,
         })
     }

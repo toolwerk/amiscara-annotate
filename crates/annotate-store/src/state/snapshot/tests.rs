@@ -7,11 +7,15 @@ use crate::log::log_path;
 use crate::state::tests::{library, rows};
 use crate::testing::lines::{Writer, annotation, annotation_data, change, device, doc, object};
 use crate::testing::{FakeFiles, Folder};
+use annotate_model::document::hex;
+use sha2::{Digest, Sha256};
 
 /// 2026-11-20T14:07:05Z
 const NOV: u64 = 1_795_183_625_000;
 const LIB: &str = "01937b00-0000-7000-8000-0000000000aa";
 const OTHER_LIB: &str = "01937b00-0000-7000-8000-0000000000bb";
+/// The wall clock of the device that takes over plus 24 hours.
+const HORIZON: u64 = NOV + DAY_MS;
 
 fn open(folder: &Folder, library: &str) -> LocalState {
     LocalState::open(folder.path(), Some(library)).expect("open")
@@ -95,10 +99,11 @@ fn a_compacted_state_and_the_rest_of_the_logs_give_the_state_of_all_logs() {
 
     let new_folder = Folder::new("snapshot-new");
     let mut new = open(&new_folder, LIB);
-    let times = new
-        .import_snapshot(&bytes, device(2), &date_of(NOV))
+    let imported = new
+        .import_snapshot(&bytes, device(2), &date_of(NOV), HORIZON)
         .expect("import");
-    assert!(times.contains_key(&device(1)) && times.contains_key(&device(2)));
+    assert!(imported.times.contains_key(&device(1)) && imported.times.contains_key(&device(2)));
+    assert_eq!(imported.objects, rows(&writer).len());
     let refreshed = new.refresh(&files, None, NOV).expect("rest");
     assert_eq!(
         refreshed.lines, 1,
@@ -131,38 +136,51 @@ fn only_an_empty_state_of_the_same_library_takes_a_compacted_state_over() {
     writer.refresh(&files, None, NOV).expect("refresh");
     let bytes = snapshot_of(&mut writer, device(2), NOV);
 
-    let unusable = |result: Result<BTreeMap<DeviceId, Hlc>, SnapshotError>| {
+    let unusable = |result: Result<Imported, SnapshotError>| {
         assert!(
             matches!(result, Err(SnapshotError::Unusable(_))),
             "{result:?}"
         );
     };
     // Not empty.
-    unusable(writer.import_snapshot(&bytes, device(2), "2026-11-20"));
+    unusable(writer.import_snapshot(&bytes, device(2), "2026-11-20", HORIZON));
     // Another library.
     let other_folder = Folder::new("snapshot-only-other");
     let mut other = open(&other_folder, OTHER_LIB);
-    unusable(other.import_snapshot(&bytes, device(2), "2026-11-20"));
+    unusable(other.import_snapshot(&bytes, device(2), "2026-11-20", HORIZON));
     assert!(other.is_empty().expect("empty"));
     // Named after another device.
     let named_folder = Folder::new("snapshot-only-named");
     let mut named = open(&named_folder, LIB);
-    unusable(named.import_snapshot(&bytes, device(3), "2026-11-20"));
+    unusable(named.import_snapshot(&bytes, device(3), "2026-11-20", HORIZON));
     // Without a library id.
     let none_folder = Folder::new("snapshot-only-none");
     let mut none = LocalState::open(none_folder.path(), None).expect("open");
-    unusable(none.import_snapshot(&bytes, device(2), "2026-11-20"));
+    unusable(none.import_snapshot(&bytes, device(2), "2026-11-20", HORIZON));
     // A broken file leaves the state empty.
-    unusable(named.import_snapshot(&bytes[..bytes.len() / 2], device(2), "2026-11-20"));
+    unusable(named.import_snapshot(&bytes[..bytes.len() / 2], device(2), "2026-11-20", HORIZON));
     assert!(named.is_empty().expect("empty"));
 
     named
-        .import_snapshot(&bytes, device(2), "2026-11-20")
+        .import_snapshot(&bytes, device(2), "2026-11-20", HORIZON)
         .expect("import");
     assert!(!named.is_empty().expect("filled"));
     assert_eq!(rows(&named), rows(&writer));
-    // Taken over today: no compacted state of its own before tomorrow.
+    // Taken over today: no compacted state of its own before tomorrow, and then only
+    // after it has read something.
     assert_eq!(named.snapshot_due("2026-11-20").expect("due"), None);
+    assert_eq!(named.snapshot_due("2026-11-21").expect("due"), None);
+    Writer::new(5).write(
+        &files,
+        change(
+            Op::Put,
+            ObjectType::Annotation,
+            annotation(6),
+            Some(annotation_data(annotation(6), doc(), None)),
+        ),
+        NOV + DAY_MS,
+    );
+    named.refresh(&files, None, NOV + DAY_MS).expect("refresh");
     assert!(named.snapshot_due("2026-11-21").expect("due").is_some());
 }
 
@@ -215,11 +233,125 @@ fn an_anchor_purged_with_its_annotation_comes_over_without_state() {
     let bytes = snapshot_of(&mut writer, device(2), NOV);
     let folder = Folder::new("snapshot-anchor-new");
     let mut new = open(&folder, LIB);
-    new.import_snapshot(&bytes, device(2), "2026-11-20")
+    new.import_snapshot(&bytes, device(2), "2026-11-20", HORIZON)
         .expect("import");
     assert_eq!(rows(&new), rows(&writer));
     assert_eq!(
         new.documents().expect("docs"),
         writer.documents().expect("docs")
     );
+}
+
+/// A compacted state of the library with `edit` applied to its text, packed again with a
+/// right end line.
+fn edited(bytes: &[u8], edit: impl FnOnce(&mut Vec<String>)) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    ruzstd::decoding::StreamingDecoder::new(bytes)
+        .expect("zstd")
+        .read_to_string(&mut text)
+        .expect("read");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    lines.pop();
+    edit(&mut lines);
+    let mut body = String::new();
+    for line in &lines {
+        body.push_str(line);
+        body.push('\n');
+    }
+    let end = format!(
+        "{{\"end\":{},\"sha256\":\"{}\"}}\n",
+        lines.len() - 1,
+        hex(&Sha256::digest(body.as_bytes()))
+    );
+    ruzstd::encoding::compress_to_vec(
+        (body + &end).as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    )
+}
+
+#[test]
+fn a_compacted_state_that_a_log_could_not_bring_is_not_taken_over() {
+    let files = library();
+    Writer::new(5).write(
+        &files,
+        change(
+            Op::Put,
+            ObjectType::Document,
+            doc(),
+            Some(object(json!({
+                "path": "Statistik/Skript.pdf",
+                "sha256": crate::testing::lines::SHA,
+                "size": 1234,
+                "pages": 3
+            }))),
+        ),
+        NOV,
+    );
+    let writer_folder = Folder::new("snapshot-hostile-writer");
+    let mut writer = open(&writer_folder, LIB);
+    writer.refresh(&files, None, NOV).expect("refresh");
+    let bytes = snapshot_of(&mut writer, device(2), NOV);
+    let try_import = |bytes: &[u8], horizon: u64| {
+        let folder = Folder::new("snapshot-hostile");
+        let mut state = open(&folder, LIB);
+        let result = state.import_snapshot(bytes, device(2), "2026-11-20", horizon);
+        assert!(state.is_empty().expect("empty") || result.is_ok());
+        result
+    };
+    assert!(try_import(&bytes, HORIZON).is_ok());
+
+    // A time more than 24 hours ahead of the device that takes it over: its line would
+    // wait in quarantine.
+    assert!(matches!(
+        try_import(&bytes, NOV - DAY_MS),
+        Err(SnapshotError::Unusable(detail)) if detail.ends_with("more than 24 hours ahead")
+    ));
+
+    // A document path out of the library, which no log line could bring.
+    let outside = edited(&bytes, |lines| {
+        let doc = lines
+            .iter_mut()
+            .find(|line| line.starts_with("{\"t\":\"document\""))
+            .expect("a document");
+        let path = doc.find("\"path\":{\"hlc\":").expect("path field");
+        let value = doc[path..].find("\"value\":\"").expect("value") + path + 9;
+        doc.insert_str(value, "../../");
+    });
+    assert!(matches!(
+        try_import(&outside, HORIZON),
+        Err(SnapshotError::Unusable(detail)) if detail.starts_with("document")
+    ));
+
+    // Deferred lines a log could not have left waiting: in no log, not of a newer
+    // version, not a line at all.
+    let deferred = |path: &str, line: &str| {
+        let entry =
+            json!({ "deferred": "newer", "path": path, "offset": 0, "since": NOV, "line": line })
+                .to_string();
+        edited(&bytes, |lines| lines.push(entry))
+    };
+    let log = log_path(device(1), &month_of(NOV));
+    let valid = Writer::new(1)
+        .line(
+            change(Op::Del, ObjectType::Annotation, annotation(1), None),
+            NOV,
+        )
+        .encode();
+    let mut newer_line = Writer::new(1).line(
+        change(Op::Del, ObjectType::Annotation, annotation(1), None),
+        NOV,
+    );
+    newer_line.v = FORMAT_VERSION + 1;
+    assert!(try_import(&deferred(&log, &newer_line.encode()), HORIZON).is_ok());
+    for (path, line) in [
+        ("Amiscara Annotate/devices/x.jsonl", newer_line.encode()),
+        (log.as_str(), valid),
+        (log.as_str(), "a".repeat(2 * 1024 * 1024)),
+    ] {
+        assert!(matches!(
+            try_import(&deferred(path, &line), HORIZON),
+            Err(SnapshotError::Unusable(_))
+        ));
+    }
 }
