@@ -895,6 +895,10 @@ final class MarkupModel {
             let bookmark = bookmarks.contains { $0.id == id }
             markups.removeAll { $0.id == id }
             bookmarks.removeAll { $0.id == id }
+            // Eine gelöschte Verwaiste verschwindet aus Liste und Hinweis; Rückgängig lädt neu.
+            orphans.removeAll { $0.id == id }
+            reanchorNotice?.orphans.removeAll { $0.id == id }
+            if placing?.id == id { placing = nil }
             register(
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)

@@ -268,6 +268,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             let step = snapshot([id])
             items.removeAll { $0.id == id }
             marks.removeAll { $0.id == id }
+            reanchorSummary.orphans.removeAll { $0.id == id }
             return step
         }
     }
@@ -1592,15 +1593,22 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.orphans.map(\.id) == ["o3"])
         XCTAssertNotNil(model.reanchorNotice, "verankert in diesem Öffnen")
 
+        // Löschen nimmt sie aus Liste und Hinweis, ohne neues Laden.
+        await model.deleteAnnotation("o3")
+        XCTAssertEqual(libraries.store.calls.last, "delete o3")
+        XCTAssertTrue(model.orphans.isEmpty)
+        XCTAssertEqual(model.reanchorNotice?.orphans, [])
+
         model.dismissReanchorNotice()
         XCTAssertNil(model.reanchorNotice)
         let runs = libraries.store.reanchorCount
         model.reload()
         await eventually(libraries.store.reanchorCount > runs)
         XCTAssertNil(model.reanchorNotice, "„Später“ gilt bis zum nächsten Öffnen")
-        XCTAssertEqual(model.orphans.map(\.id), ["o3"])
+        XCTAssertTrue(model.orphans.isEmpty)
 
         // Ein neues Öffnen zeigt ihn wieder, solange Verwaiste da sind.
+        libraries.store.reanchorResult.orphans = [page]
         model.setDocument(FakeRenderer(pages: 3), url: file)
         await eventually(model.reanchorNotice != nil)
     }

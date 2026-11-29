@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 
-use annotate_anchor::{Located, PageSource, anchor_at, locate, mark};
+use annotate_anchor::{Located, PageSource, Resolution, anchor_at, locate, mark, resolve};
 use annotate_engine::{PDFIUM_VERSION, PageText};
 use annotate_model::{
     Anchor, AnchorSource, Annotation, Motivation, ObjectId, ObjectType, Op, Selector, StyleKind,
@@ -205,6 +205,17 @@ fn orphan_of(
     }
 }
 
+/// Whether the stored anchor `anchor` of this version still places the markup: always if
+/// this engine version computed it, else if it or the quote finds the place on its page.
+fn holds(pages: &Pages<'_>, quote: &TextQuoteSelector, anchor: &Anchor) -> bool {
+    if anchor.engine == PDFIUM_VERSION {
+        return true;
+    }
+    pages.text(anchor.page).is_some_and(|text| {
+        resolve(&text, anchor.page, quote, Some(anchor), PDFIUM_VERSION) != Resolution::NotFound
+    })
+}
+
 const fn anchor_change(doc: ObjectId, id: ObjectId, data: Map<String, Value>) -> Change {
     Change {
         op: Op::Put,
@@ -232,14 +243,18 @@ impl LibraryMarkups {
     /// ([`annotate_anchor::locate`]); a place found gets an anchor with `source`
     /// `reanchored` in the log. Markups not found, and other markups on a page this
     /// version does not have, are orphaned; nothing about them is written. If the document
-    /// does not know this version yet and at least one markup on text was found (or it
-    /// has none), its path, hash, size, pages, PDF id and fingerprint become those of the
-    /// file, and the hash joins its known versions (data concept, section 4): so another
-    /// file with the same PDF id cannot take over a document none of whose markups it
-    /// holds.
+    /// does not know this version yet and at least one markup on text was found, its path,
+    /// hash, size, pages, PDF id and fingerprint become those of the file, and the hash
+    /// joins its known versions (data concept, section 4): so another file with the same
+    /// PDF id cannot take over a document none of whose markups it holds. A document
+    /// without a markup on text never takes a new version.
+    ///
+    /// An anchor for this version that another engine version computed counts only while
+    /// it or the quote still finds the place on its page ([`resolve`]); else the markup is
+    /// looked for again, and a place found replaces the anchor (same id).
     ///
     /// Runs on every opening and after reading the library: with nothing missing it costs
-    /// one query. What it searched and did not store is kept for the next run, for as long
+    /// one query (and the text of the pages of anchors by another engine version). What it searched and did not store is kept for the next run, for as long
     /// as the annotation does not change. A file that is no document gives an empty
     /// result. A library open read-only writes nothing and keeps the anchors found for
     /// [`Self::markups`].
@@ -316,7 +331,10 @@ impl LibraryMarkups {
                 .filter(|anchor| anchor.annotation == id)
                 .cloned()
                 .collect();
-            if previous.iter().any(|anchor| anchor.sha256 == sha256) {
+            if previous
+                .iter()
+                .any(|anchor| anchor.sha256 == sha256 && holds(&pages, quote, anchor))
+            {
                 kept.remove(&id);
                 result.found += 1;
                 continue;
@@ -414,7 +432,7 @@ impl LibraryMarkups {
             && !row.knows(&sha256)
         {
             result.pages_before = self.pages_of(doc)?;
-            if !read_only && (result.found > 0 || result.total == 0) {
+            if !read_only && result.found > 0 {
                 self.take_version(handle, doc, &row.path_nfc)?;
             }
         }

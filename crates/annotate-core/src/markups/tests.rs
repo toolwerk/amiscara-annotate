@@ -2773,6 +2773,78 @@ fn orphaned_markups_are_listed_and_can_be_placed_anew() -> TestResult {
         .find(|markup| markup.id == varianz.markup.id)
         .ok_or("old place")?;
     assert_eq!(old_place.chars, [4, 44]);
+
+    // Computed by another engine version, the old anchor no longer finds the new quote:
+    // the markup is orphaned there instead of vanishing.
+    let mut other = anchors_in(&markups, doc, &first)
+        .into_iter()
+        .find(|anchor| anchor.annotation == varianz.markup.id)
+        .ok_or("old anchor")?;
+    other.engine = "chromium/1".into();
+    markups.store.write(Change {
+        op: Op::Put,
+        t: ObjectType::Anchor,
+        id: other.object_id(),
+        doc: Some(doc),
+        base: None,
+        data: Some(to_map(&other)?),
+    })?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found), (2, 1));
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].id, varianz.markup.id);
+    assert!(result.orphans[0].suggestion.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_document_without_markups_on_text_takes_no_new_version() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(
+            &["Ein Wort hier", "Zweite Seite"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create_shape(
+        &handle,
+        &document,
+        1,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#30D158",
+        Some("Auf Seite 2"),
+        None,
+    )?;
+    drop(document);
+    // Another file with the same PDF id (a template) at the place of the document.
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(&["Ganz etwas anderes"], Some(&[0xa1, 0x07]), None),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let doc = doc_of(&handle)?;
+    let document = fixture.document("Skript.pdf")?;
+    let before = fixture.sizes();
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(
+        (result.total, result.found, result.orphans.len()),
+        (0, 0, 1)
+    );
+    assert_eq!(fixture.sizes(), before, "the document takes no new version");
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert!(!row.knows(&handle.facts().sha256));
+    assert!(
+        markups
+            .identify(&fixture.session, "Skript.pdf")?
+            .is_new_version()
+    );
     Ok(())
 }
 
