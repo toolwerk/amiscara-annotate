@@ -423,6 +423,32 @@ impl LibraryStore {
         Ok(id)
     }
 
+    /// Whether the document `doc` (and its group) still lies at another path than `path`
+    /// in `listing`, as recognizing tells a copy from a new version: a file at `path` that
+    /// is chosen as this document is then a copy of it (#164).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn lies_elsewhere(
+        &self,
+        doc: ObjectId,
+        path: &str,
+        listing: &[FileEntry],
+    ) -> Result<bool, StoreError> {
+        let state = self.lock()?;
+        let mut rows = Vec::new();
+        for id in state.group(state.root(doc)?)? {
+            rows.extend(state.document(id)?);
+        }
+        let members: Vec<&DocumentRow> = rows.iter().collect();
+        Ok(lies_elsewhere(
+            &members,
+            &normalize_path(path),
+            &listed(listing),
+        ))
+    }
+
     /// The document id that counts for `doc` (see [`LocalState::canonical`]).
     ///
     /// # Errors
@@ -562,6 +588,14 @@ fn at_path<'a>(found: &Groups<'a>, here: &str) -> Option<Groups<'a>> {
     Some(BTreeMap::from([(*root, members.clone())]))
 }
 
+/// Whether a group whose file is found at `here` by PDF id or fingerprint still lies at
+/// another path: then the file is a copy of it, else a new version. One rule for
+/// recognizing and for the choice among candidates (#164).
+fn lies_elsewhere(members: &[&DocumentRow], here: &str, present: &HashSet<String>) -> bool {
+    !members.iter().any(|row| row.path_nfc == here)
+        && members.iter().any(|row| present.contains(&row.path_nfc))
+}
+
 /// A hit by PDF id or fingerprint, with exactly one group: a new version, or a copy if the
 /// document still lies at a path that is not this one.
 fn weak_hit(
@@ -574,9 +608,7 @@ fn weak_hit(
         return Ok(Recognition::Unknown);
     };
     let doc = state.canonical(*root)?;
-    let elsewhere = !members.iter().any(|row| row.path_nfc == here)
-        && members.iter().any(|row| present.contains(&row.path_nfc));
-    Ok(if elsewhere {
+    Ok(if lies_elsewhere(members, here, present) {
         Recognition::Copy { original: doc }
     } else {
         Recognition::NewVersion { doc }
