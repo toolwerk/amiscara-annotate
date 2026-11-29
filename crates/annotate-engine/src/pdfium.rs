@@ -49,6 +49,11 @@ type TargetFrames = HashMap<u32, Option<(PageFrame, PageSize)>>;
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 /// Serialises binding, so two engines created at the same time bind the library once.
 static BIND: Mutex<()> = Mutex::new(());
+/// Held while a document loads. PDFium keeps one last error per process, which
+/// `pdfium-render` reads in a second call after a failed load; without this lock, another
+/// engine failing in between could hand its error (say a format error for a wrong
+/// password) to this one.
+static LOAD: Mutex<()> = Mutex::new(());
 
 /// [`PdfEngine`] backed by PDFium.
 ///
@@ -262,10 +267,11 @@ impl PdfEngine for PdfiumEngine {
         path: &Path,
         password: Option<&str>,
     ) -> Result<DocumentId, EngineError> {
-        let document = self
-            .pdfium
-            .load_pdf_from_file(path, password)
-            .map_err(open_error)?;
+        let document = {
+            let _guard = lock_load();
+            self.pdfium.load_pdf_from_file(path, password)
+        }
+        .map_err(open_error)?;
         Ok(self.insert(document))
     }
 
@@ -274,10 +280,11 @@ impl PdfEngine for PdfiumEngine {
         bytes: Vec<u8>,
         password: Option<&str>,
     ) -> Result<DocumentId, EngineError> {
-        let document = self
-            .pdfium
-            .load_pdf_from_byte_vec(bytes, password)
-            .map_err(open_error)?;
+        let document = {
+            let _guard = lock_load();
+            self.pdfium.load_pdf_from_byte_vec(bytes, password)
+        }
+        .map_err(open_error)?;
         Ok(self.insert(document))
     }
 
@@ -900,6 +907,12 @@ impl PageFrame {
     }
 }
 
+/// Takes [`LOAD`]. The lock guards no data, so a poisoned one is taken all the same.
+fn lock_load() -> std::sync::MutexGuard<'static, ()> {
+    LOAD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Maps an error of a load function.
 fn open_error(err: PdfiumError) -> EngineError {
     match err {
@@ -1132,6 +1145,39 @@ mod tests {
         let id = engine.open_file(&path, Some("geheim"))?;
         assert_fixture_page(&engine, id)?;
         engine.close(id)?;
+        Ok(())
+    }
+
+    /// PDFium keeps one last error per process. Engines on several threads that fail to open
+    /// at the same time each get their own error, not the one of another thread.
+    #[test]
+    fn open_errors_do_not_mix_across_threads() -> TestResult {
+        let encrypted = std::fs::read(fixture("aes256.pdf"))?;
+        let workers: Vec<_> = (0..4)
+            .map(|worker| {
+                let encrypted = encrypted.clone();
+                std::thread::spawn(move || -> Result<(), String> {
+                    let mut engine = engine().map_err(|err| err.to_string())?;
+                    for round in 0..200 {
+                        let (bytes, expected) = if (worker + round) % 2 == 0 {
+                            (encrypted.clone(), EngineError::Password)
+                        } else {
+                            (b"no pdf at all".to_vec(), EngineError::InvalidPdf)
+                        };
+                        let result = engine.open_bytes(bytes, Some("falsch"));
+                        if result != Err(expected.clone()) {
+                            return Err(format!(
+                                "worker {worker}, round {round}: {result:?} instead of {expected:?}"
+                            ));
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().map_err(|_| "worker panicked")??;
+        }
         Ok(())
     }
 
