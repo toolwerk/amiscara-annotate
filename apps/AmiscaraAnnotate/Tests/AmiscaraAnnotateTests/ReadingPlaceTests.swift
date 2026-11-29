@@ -313,6 +313,48 @@ final class DocumentModelReadingTests: XCTestCase {
         await eventually(model.markups.readingOffer?.page == 14)
     }
 
+    /// Die erste Meldung nach dem Öffnen, an der Stelle, an der das Dokument steht, schreibt
+    /// nichts: Ein umbenanntes Dokument behält das Angebot seiner eigenen Stelle, bis der
+    /// Nutzer sich bewegt (#40).
+    func testOpeningAloneWritesNothing() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        libraries.store.reading = news(page: 15, own: true)
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.readingOffer != nil)
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        model.positionChanged(page: 0, offset: 0, from: document)
+        try? await Task.sleep(for: DocumentModel.saveDelay + .milliseconds(200))
+        model.flush()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(libraries.store.readingCalls.isEmpty)
+        XCTAssertEqual(model.markups.readingOffer?.page, 15)
+
+        // Erst eine Bewegung schreibt, danach ist die eigene Stelle bekannt.
+        model.positionChanged(page: 2, offset: 0, from: document)
+        model.flush()
+        await eventually(libraries.store.readingCalls == ["reading 2 final"])
+    }
+
+    /// Ausgeblendet zählt Gerät und Zeit, nicht der Name: kommt der Name des Geräts später
+    /// an, bleibt dieselbe Stelle ausgeblendet.
+    func testDismissedOfferStaysHiddenWhenTheDeviceGetsItsName() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        var unnamed = news(page: 12)
+        unnamed.deviceName = "Gerät"
+        libraries.store.reading = unnamed
+        let model = model(MemoryReadingStore(), libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.readingOffer != nil)
+        model.markups.dismissReadingOffer()
+        libraries.store.reading = news(page: 12)
+        model.markups.reload()
+        await eventually(model.markups.readingNews?.deviceName == "Mac")
+        XCTAssertNil(model.markups.readingOffer)
+    }
+
     /// Die gemeldete Stelle geht nach der Pause an die Markierungen, beim Schließen als
     /// letzte; die erste Seite allein legt keinen Begleitordner an, eine spätere schon.
     func testSavingPassesThePlaceToTheMarkups() async {

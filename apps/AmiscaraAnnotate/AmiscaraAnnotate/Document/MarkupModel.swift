@@ -184,8 +184,9 @@ final class MarkupModel {
     private(set) var readingNews: SyncedReadingPlace?
     /// Seite, an der die Hälfte gerade steht; setzt `DocumentModel`.
     var readingPage = 0
-    /// Die ausgeblendete oder angenommene Lesestelle; dieselbe kommt nicht wieder.
-    private var dismissedReading: SyncedReadingPlace?
+    /// Gerät und Zeit der ausgeblendeten oder angenommenen Lesestelle; dieselbe kommt nicht
+    /// wieder, auch wenn sich nur der Name des Geräts geändert hat.
+    private var dismissedReading: (device: String, timeMs: UInt64)?
     /// Ob die Lesestelle dieses Geräts für den Pfad der Datei bekannt war (`reading.json`).
     @ObservationIgnored private var localPlace = false
     /// Springt an eine angebotene Lesestelle; setzt `DocumentModel`.
@@ -193,6 +194,10 @@ final class MarkupModel {
     /// Letztes Schreiben einer Lesestelle; das nächste wartet darauf, damit nie eine ältere
     /// Stelle zuletzt ankommt.
     @ObservationIgnored private var readingWrites: Task<Void, Never>?
+    /// Zählt die Aufrufe von `saveReading`; ein wartendes Schreiben, das älter ist als das
+    /// zuletzt sofort geschriebene (`setReadingNow`), entfällt.
+    @ObservationIgnored private var readingVersion = 0
+    @ObservationIgnored private var readingNowVersion = 0
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
     var menu: Menu?
@@ -503,21 +508,22 @@ final class MarkupModel {
     /// anderen Gerät kommt oder dieses Gerät für den Pfad keine kannte (umbenannt, verschoben),
     /// sie auf einer anderen Seite steht und nicht ausgeblendet ist.
     var readingOffer: SyncedReadingPlace? {
-        guard let news = readingNews, news != dismissedReading, news.page != readingPage,
-            !news.own || !localPlace
-        else { return nil }
+        guard let news = readingNews, news.page != readingPage, !news.own || !localPlace else { return nil }
+        if let dismissed = dismissedReading, dismissed.device == news.device, dismissed.timeMs == news.timeMs {
+            return nil
+        }
         return news
     }
 
     /// Blendet die angebotene Lesestelle aus, bis eine neuere kommt.
     func dismissReadingOffer() {
-        dismissedReading = readingNews
+        dismissedReading = readingNews.map { ($0.device, $0.timeMs) }
     }
 
     /// Springt an die angebotene Lesestelle; danach kommt sie nicht wieder.
     func continueReading() {
         guard let offer = readingOffer else { return }
-        dismissedReading = offer
+        dismissedReading = (offer.device, offer.timeMs)
         onContinueReading?(offer)
     }
 
@@ -543,9 +549,12 @@ final class MarkupModel {
         // Die Stelle steht jetzt auch in `reading.json`: die eigene ist kein Angebot mehr.
         localPlace = true
         if let state = ref?.state, state == .copy || state == .ambiguous { return }
+        readingVersion += 1
+        let version = readingVersion
         if wait {
             // Nur mit schon erkannter Datei: beim Beenden kann nichts mehr warten.
             guard let store, let ref else { return }
+            readingNowVersion = version
             store.setReadingNow(in: ref, place: place)
             return
         }
@@ -562,7 +571,8 @@ final class MarkupModel {
             do throws(MarkupFailure) {
                 let target: (store: any MarkupStore, ref: any MarkupDocumentRef)?
                 if let current { target = current } else { target = try await self.readingTarget(generation) }
-                guard let (store, ref) = target else { return }
+                // Inzwischen sofort geschrieben (Hintergrund): diese Stelle ist älter.
+                guard let (store, ref) = target, version > self.readingNowVersion else { return }
                 let wrote = try await store.setReading(in: ref, place: place, final: final)
                 guard wrote, generation == self.generation else { return }
                 await self.loadReadingNews(store: store, ref: ref, generation: generation)
