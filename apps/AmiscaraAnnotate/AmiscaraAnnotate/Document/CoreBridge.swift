@@ -1343,6 +1343,41 @@ final class CoreMarkupStore: MarkupStore {
         _ = try await run { try $0.adoptCopy(handle: handle) }
     }
 
+    func reanchor(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> ReanchorSummary
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            return ReanchorSummary(total: 0, found: 0, anchored: 0, orphans: [], newVersion: false, pagesNow: 0)
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let result = try await run { try $0.reanchor(handle: handle, document: opened) }
+        if result.anchored > 0 || !result.orphans.isEmpty {
+            Self.logger.info(
+                "Neu verankert: \(result.anchored), wiedergefunden \(result.found) von \(result.total), verwaist \(result.orphans.count)"
+            )
+        }
+        return ReanchorSummary(
+            total: Int(result.total), found: Int(result.found), anchored: Int(result.anchored),
+            orphans: result.orphans.map(Self.orphan), newVersion: result.newVersion,
+            pagesBefore: result.pagesBefore.map { Int($0) }, pagesNow: Int(result.pagesNow))
+    }
+
+    func placeOrphan(
+        _ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument, page: Int, range: Range<Int>
+    ) async throws(MarkupFailure) {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument, page >= 0,
+            range.lowerBound >= 0
+        else { throw .notMarkable }
+        let handle = ref.handle
+        let opened = document.document
+        _ = try await run {
+            try $0.placeOrphan(
+                handle: handle, document: opened, id: id, page: UInt32(clamping: page),
+                start: UInt32(clamping: range.lowerBound), end: UInt32(clamping: range.upperBound))
+        }
+    }
+
     func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> Int
     {
@@ -1503,17 +1538,31 @@ final class CoreMarkupStore: MarkupStore {
         }
     }
 
+    private static func corners(_ quad: MarkupQuad) -> MarkupCorners {
+        MarkupCorners(
+            topLeft: CGPoint(x: CGFloat(quad.x1), y: CGFloat(quad.y1)),
+            topRight: CGPoint(x: CGFloat(quad.x2), y: CGFloat(quad.y2)),
+            bottomLeft: CGPoint(x: CGFloat(quad.x3), y: CGFloat(quad.y3)),
+            bottomRight: CGPoint(x: CGFloat(quad.x4), y: CGFloat(quad.y4)))
+    }
+
+    private static func orphan(_ orphan: Orphan) -> OrphanItem {
+        OrphanItem(
+            id: orphan.id, type: type(orphan.kind), color: orphan.color, quote: orphan.quote,
+            page: Int(orphan.page), note: orphan.note,
+            reason: orphan.reason == .pageMissing ? .pageMissing : .notFound,
+            suggestion: orphan.suggestion.map {
+                OrphanItem.Suggestion(
+                    page: Int($0.page), chars: Int($0.charStart)..<Int(max($0.charStart, $0.charEnd)),
+                    corners: $0.quads.map(Self.corners), text: $0.text, similarity: $0.similarity)
+            })
+    }
+
     private static func item(_ markup: Markup) -> MarkupItem {
         MarkupItem(
             id: markup.id, type: type(markup.kind), color: markup.color, opacity: markup.opacity,
             page: Int(markup.page),
-            corners: markup.quads.map {
-                MarkupCorners(
-                    topLeft: CGPoint(x: CGFloat($0.x1), y: CGFloat($0.y1)),
-                    topRight: CGPoint(x: CGFloat($0.x2), y: CGFloat($0.y2)),
-                    bottomLeft: CGPoint(x: CGFloat($0.x3), y: CGFloat($0.y3)),
-                    bottomRight: CGPoint(x: CGFloat($0.x4), y: CGFloat($0.y4)))
-            },
+            corners: markup.quads.map(Self.corners),
             chars: Int(markup.charStart)..<Int(max(markup.charStart, markup.charEnd)), quote: markup.quote,
             note: markup.note,
             otherNotes: markup.otherNotes.map { NoteVersion(version: $0.version, text: $0.text) },

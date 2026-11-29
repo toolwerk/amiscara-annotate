@@ -402,6 +402,38 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         (ref as? FakeMarkupDocument)?.state = .document
     }
 
+    private var reanchorSummary = ReanchorSummary(
+        total: 0, found: 0, anchored: 0, orphans: [], newVersion: false, pagesNow: 0)
+    private var reanchors = 0
+
+    /// Was `reanchor` meldet; `placeOrphan` nimmt die gesetzte Markierung heraus.
+    var reanchorResult: ReanchorSummary {
+        get { lock.withLock { reanchorSummary } }
+        set { lock.withLock { reanchorSummary = newValue } }
+    }
+
+    /// Wie oft `reanchor` lief; nicht in `calls`, weil es nach jedem Laden läuft.
+    var reanchorCount: Int { lock.withLock { reanchors } }
+
+    func reanchor(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> ReanchorSummary
+    {
+        lock.withLock {
+            reanchors += 1
+            return reanchorSummary
+        }
+    }
+
+    func placeOrphan(
+        _ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument, page: Int, range: Range<Int>
+    ) async throws(MarkupFailure) {
+        try record("place \(id) \(page) \(range)")
+        lock.withLock {
+            reanchorSummary.orphans.removeAll { $0.id == id }
+            reanchorSummary.anchored = 0
+        }
+    }
+
     private var importLog: [MarkupDocumentState] = []
     private var hiding = 0
 
@@ -1512,5 +1544,100 @@ final class MarkupModelTests: XCTestCase {
         await model.deleteMarkup()
         XCTAssertTrue(model.markups.isEmpty)
         XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("delete") }, ["delete i1"])
+    }
+
+    // MARK: Neue Fassung (#37)
+
+    private func orphan(_ id: String, quote: String?, suggestion: OrphanItem.Suggestion? = nil) -> OrphanItem {
+        OrphanItem(
+            id: id, type: .highlight, color: "#FFD60A", quote: quote, page: 1, note: false,
+            reason: quote == nil ? .pageMissing : .notFound, suggestion: suggestion)
+    }
+
+    /// Nach dem Neu-Verankern zeigt der Hinweis die Zahlen und die Verwaisten; „Von Hand setzen“
+    /// nimmt die nächste Auswahl statt des Menüs, „Hier verankern“ den Vorschlag, „Später“
+    /// blendet den Hinweis bis zum nächsten Öffnen aus.
+    func testReanchorNoticeAndPlacingOrphans() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let suggestion = OrphanItem.Suggestion(
+            page: 0, chars: 4..<9, corners: [], text: "Wörter", similarity: 0.91)
+        let similar = orphan("o1", quote: "Worte", suggestion: suggestion)
+        let lost = orphan("o2", quote: "Satz")
+        let page = orphan("o3", quote: nil)
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 3, found: 1, anchored: 1, orphans: [similar, lost, page], newVersion: true, pagesBefore: 2,
+            pagesNow: 3)
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice != nil)
+        XCTAssertEqual(model.orphans.map(\.id), ["o1", "o2", "o3"])
+        XCTAssertEqual(model.reanchorNotice?.pagesBefore, 2)
+        XCTAssertEqual(model.reanchorNotice?.found, 1)
+
+        // Ohne Zitat lässt sich nichts von Hand setzen.
+        model.startPlacing(page)
+        XCTAssertNil(model.placing)
+        model.startPlacing(lost)
+        XCTAssertEqual(model.placing, lost)
+        await select(model)
+        await eventually(libraries.store.calls.contains("place o2 1 2..<6"))
+        await eventually(model.placing == nil)
+        XCTAssertNil(model.menu, "kein Menü beim Setzen")
+        await eventually(!model.orphans.contains { $0.id == "o2" })
+
+        await model.acceptSuggestion(similar)
+        XCTAssertEqual(libraries.store.calls.last, "place o1 0 4..<9")
+        await eventually(model.orphans.map(\.id) == ["o3"])
+        XCTAssertNotNil(model.reanchorNotice, "verankert in diesem Öffnen")
+
+        model.dismissReanchorNotice()
+        XCTAssertNil(model.reanchorNotice)
+        let runs = libraries.store.reanchorCount
+        model.reload()
+        await eventually(libraries.store.reanchorCount > runs)
+        XCTAssertNil(model.reanchorNotice, "„Später“ gilt bis zum nächsten Öffnen")
+        XCTAssertEqual(model.orphans.map(\.id), ["o3"])
+
+        // Ein neues Öffnen zeigt ihn wieder, solange Verwaiste da sind.
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice != nil)
+    }
+
+    /// Escape und ein Werkzeug brechen das Setzen ab; ohne Neues und ohne Verwaiste gibt es
+    /// keinen Hinweis; ein Fehler beim Setzen kommt als Meldung.
+    func testPlacingIsCancelledAndFailuresAreShown() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(libraries.store.reanchorCount > 0)
+        XCTAssertNil(model.reanchorNotice)
+        XCTAssertTrue(model.orphans.isEmpty)
+
+        let lost = orphan("o2", quote: "Satz")
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 1, found: 0, anchored: 0, orphans: [lost], newVersion: true, pagesNow: 3)
+        model.reload()
+        await eventually(model.reanchorNotice != nil)
+        XCTAssertNil(model.reanchorNotice?.pagesBefore)
+        model.startPlacing(lost)
+        model.cancelShapes()
+        XCTAssertNil(model.placing, "Escape bricht ab")
+        model.startPlacing(lost)
+        model.tool = .text(.highlight)
+        XCTAssertNil(model.placing, "ein Werkzeug bricht ab")
+        model.tool = nil
+        model.startPlacing(lost)
+        model.cancelPlacing()
+        XCTAssertNil(model.placing)
+
+        libraries.store.failure = .readOnly
+        model.startPlacing(lost)
+        await select(model)
+        await eventually(model.message == MarkupFailure.readOnly.message)
+        XCTAssertEqual(model.orphans.map(\.id), ["o2"])
     }
 }
