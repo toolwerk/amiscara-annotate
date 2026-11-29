@@ -2762,6 +2762,118 @@ impl AnnotateDocumentHandle {
     pub fn sha256(&self) -> String {
         self.inner.facts().sha256.clone()
     }
+
+    /// Whether the file was recognized as a new version of its document (#37).
+    pub fn is_new_version(&self) -> bool {
+        self.inner.is_new_version()
+    }
+}
+
+/// Why a markup is orphaned, mirrors `annotate_core::OrphanReason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OrphanReason {
+    /// Its text is not in this version of the file.
+    NotFound,
+    /// A markup without text on a page this version does not have.
+    PageMissing,
+}
+
+impl From<annotate_core::OrphanReason> for OrphanReason {
+    fn from(reason: annotate_core::OrphanReason) -> Self {
+        match reason {
+            annotate_core::OrphanReason::NotFound => Self::NotFound,
+            annotate_core::OrphanReason::PageMissing => Self::PageMissing,
+        }
+    }
+}
+
+/// A similar place for an orphaned markup, mirrors `annotate_core::Suggestion`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OrphanSuggestion {
+    /// Page index from 0.
+    pub page: u32,
+    /// Characters of the page text, end exclusive.
+    pub char_start: u32,
+    pub char_end: u32,
+    pub quads: Vec<MarkupQuad>,
+    /// The text there.
+    pub text: String,
+    /// From 0.8 to 1.
+    pub similarity: f64,
+}
+
+/// A markup without a place in this version of the file, mirrors `annotate_core::Orphan`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Orphan {
+    /// Id of the annotation as `urn:uuid:`.
+    pub id: String,
+    pub kind: MarkupKind,
+    /// `#RRGGBB`.
+    pub color: String,
+    /// The marked text; `None` for a markup without text.
+    pub quote: Option<String>,
+    /// Page index from 0 where it lay before.
+    pub page: u32,
+    /// Whether it has a note.
+    pub note: bool,
+    pub reason: OrphanReason,
+    pub suggestion: Option<OrphanSuggestion>,
+}
+
+impl From<annotate_core::Orphan> for Orphan {
+    fn from(orphan: annotate_core::Orphan) -> Self {
+        Self {
+            id: orphan.id.to_string(),
+            kind: orphan.kind.into(),
+            color: orphan.color,
+            quote: orphan.quote,
+            page: orphan.page,
+            note: orphan.note,
+            reason: orphan.reason.into(),
+            suggestion: orphan.suggestion.map(|suggestion| OrphanSuggestion {
+                page: suggestion.page,
+                char_start: suggestion.chars[0],
+                char_end: suggestion.chars[1],
+                quads: suggestion.quads.into_iter().map(Into::into).collect(),
+                text: suggestion.text,
+                similarity: suggestion.similarity,
+            }),
+        }
+    }
+}
+
+/// What anchoring again found, mirrors `annotate_core::Reanchoring`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Reanchoring {
+    /// Live markups on text of the document.
+    pub total: u32,
+    /// Of them, those with a place in this version.
+    pub found: u32,
+    /// Of them, those anchored in this run.
+    pub anchored: u32,
+    pub orphans: Vec<Orphan>,
+    /// The file was recognized as a new version.
+    pub new_version: bool,
+    /// Pages of the version before, if the document did not know this one yet.
+    pub pages_before: Option<u32>,
+    pub pages_now: u32,
+    /// The device id changed while writing.
+    pub device_changed: bool,
+}
+
+impl From<annotate_core::Reanchoring> for Reanchoring {
+    fn from(result: annotate_core::Reanchoring) -> Self {
+        Self {
+            total: result.total,
+            found: result.found,
+            anchored: result.anchored,
+            orphans: result.orphans.into_iter().map(Into::into).collect(),
+            new_version: result.new_version,
+            pages_before: result.pages_before,
+            pages_now: result.pages_now,
+            device_changed: result.written.device_changed,
+        }
+    }
 }
 
 /// What taking over the annotations of a PDF did (`annotate_core::PdfImport`).
@@ -3098,6 +3210,37 @@ impl AnnotateLibraryMarkups {
         Ok(self
             .inner
             .import_pdf(&handle.inner, &document.inner)?
+            .into())
+    }
+
+    /// Anchors the markups of `handle` again in `document` (#37): writes the anchors found,
+    /// lists the orphaned markups.
+    pub fn reanchor(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> Result<Reanchoring, MarkupError> {
+        Ok(self.inner.reanchor(&handle.inner, &document.inner)?.into())
+    }
+
+    /// Places the orphaned markup `id` on the characters `start..end` of `page`; no undo.
+    pub fn place_orphan(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        id: String,
+        page: u32,
+        start: u32,
+        end: u32,
+    ) -> Result<MarkupWritten, MarkupError> {
+        Ok(self
+            .inner
+            .place_orphan(
+                &handle.inner,
+                &document.inner,
+                markup_id(&id)?,
+                annotate_core::Selection { page, start, end },
+            )?
             .into())
     }
 

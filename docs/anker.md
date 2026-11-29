@@ -1,6 +1,6 @@
 # Anker
 
-Eine Textmarkierung muss auf jedem Gerät an genau derselben Stelle liegen. Dafür hat sie zwei Teile: in der Annotation das Zitat mit Kontext (`TextQuoteSelector`) und die Seite (`FragmentSelector`), die über alle Fassungen der Datei gelten, und je Fassung einen Anker mit Seite, Zeichenbereich und Vierecken (Datenkonzept, Abschnitt 5.2). Die Crate `annotate-anchor` berechnet beides aus einer Textauswahl und findet die Stelle in derselben Fassung exakt wieder. Die App nutzt sie für die Markierungen (`annotate_core::markups`, `docs/app.md`); Neu-Verankern in geänderten Fassungen, unscharfe Suche und andere Seiten folgen mit #37.
+Eine Textmarkierung muss auf jedem Gerät an genau derselben Stelle liegen. Dafür hat sie zwei Teile: in der Annotation das Zitat mit Kontext (`TextQuoteSelector`) und die Seite (`FragmentSelector`), die über alle Fassungen der Datei gelten, und je Fassung einen Anker mit Seite, Zeichenbereich und Vierecken (Datenkonzept, Abschnitt 5.2). Die Crate `annotate-anchor` berechnet beides aus einer Textauswahl und findet die Stelle in derselben Fassung exakt wieder. Die App nutzt sie für die Markierungen (`annotate_core::markups`, `docs/app.md`), auch zum Neu-Verankern in geänderten Fassungen (#37, Abschnitt „Neu verankern“).
 
 ## Seitentext
 
@@ -13,7 +13,7 @@ Zitat und Kontext entstehen aus dem Seitentext mit vereinheitlichtem Leerraum (`
 - Andere Steuerzeichen unter U+0020 entfallen.
 - Sonst ändert sich nichts, auch keine Unicode-Normalform. Ein Zeichen ohne Unicode-Wert bleibt U+FFFD.
 
-Dieselbe Regel gilt für Zeichenketten, etwa beim Vergleich eines gespeicherten Zitats. So bleibt das Zitat im Export lesbar, und ein Zeilenumbruch zwischen zwei Wörtern an anderer Stelle einer neuen Fassung stört das Wiederfinden nicht. Ein am Zeilenende getrenntes Wort bleibt dagegen getrennt (`com-pile`, PDFium fügt nach U+0002 keinen Umbruch ein); steht es in einer neuen Fassung ungetrennt da, findet es erst die unscharfe Suche aus #37.
+Dieselbe Regel gilt für Zeichenketten, etwa beim Vergleich eines gespeicherten Zitats. So bleibt das Zitat im Export lesbar, und ein Zeilenumbruch zwischen zwei Wörtern an anderer Stelle einer neuen Fassung stört das Wiederfinden nicht. Ein am Zeilenende getrenntes Wort bleibt dagegen getrennt (`com-pile`, PDFium fügt nach U+0002 keinen Umbruch ein); steht es in einer neuen Fassung ungetrennt da, findet es erst die Suche ohne Leerraum und Trennstriche beim Neu-Verankern.
 
 ## Auswählen
 
@@ -33,20 +33,30 @@ Zurück kommen Anker, Seitenselektor (`page=<page + 1>`, `conformsTo` `http://to
 
 ## Wiederfinden
 
-`resolve(text, page, quote, stored)` sucht eine Annotation auf einer Seite derselben Fassung:
+`resolve(text, page, quote, stored, engine)` sucht eine Annotation auf einer Seite derselben Fassung:
 
-- `Exact`: Der gespeicherte Anker gilt noch, wenn seine Seite die Seite ist, sein Bereich im Text liegt und dort vereinheitlicht `exact` steht. Seine Vierecke gelten unverändert.
+- `Exact`: Der gespeicherte Anker gilt noch, wenn seine Seite die Seite ist, sein Bereich im Text liegt und dort vereinheitlicht `exact` steht. Hat die Engine `engine`, die den Text gelesen hat, den Anker berechnet, gilt er auch ohne passendes Zitat, solange sein Bereich nicht leer ist und im Text liegt: Dieselbe Engine liest dieselbe Datei gleich, und nach dem Neu-Setzen einer verwaisten Markierung nennt das Zitat den Text einer späteren Fassung. Seine Vierecke gelten unverändert.
 - `Found`: sonst findet `find_quote` das Zitat auf der Seite. Gesucht werden alle Stellen, an denen das vereinheitlichte `exact` ohne Leerraum am Rand steht (Leerraum am Rand zählt zum Kontext). Jede Stelle bekommt Punkte: wie viele Zeichen vor ihr wie das Ende von `prefix` lauten, plus wie viele nach ihr wie der Anfang von `suffix`. Die Stelle mit den meisten Punkten gewinnt, bei Gleichstand die erste. Die Vierecke werden neu berechnet.
 - `NotFound`: Das Zitat steht nicht auf der Seite.
 
 `resolve` prüft `sha256` nicht: Den Anker der lokalen Fassung wählt der Aufrufer. Nur exakte Treffer zählen.
 
-## Grenze zu #37
+## Neu verankern
 
-In #26 gilt das Wiederfinden nur auf derselben Seite derselben Fassung und nur exakt. Andere Seiten, neue Fassungen der Datei, unscharfe Suche und verwaiste Annotationen kommen mit #37 (M4-05). Liefern zwei Geräte mit nicht eingebetteten Schriften leicht verschiedene Zeichenboxen, schreiben beide unter derselben Kennung; das Zusammenführen behält die jüngere Fassung, die Markierung verschiebt sich höchstens um Bruchteile eines Punkts.
+In einer anderen Fassung der Datei (Datenkonzept 4 und 5.2, Konzept 6.7) sucht `locate(seiten, quote, start, frühere)` die Stelle über alle Seiten der Fassung (`PageSource`), in dieser Reihenfolge:
+
+1. **Position:** ein Anker einer anderen Fassung (`frühere`, der Anker der Fassung, auf die das Dokument zeigte, zuerst), dessen Seite es gibt und dessen Bereich dort vereinheitlicht `exact` zitiert (`How::Position`).
+2. **Zitat:** `find_quote` auf der Seite `start` (die Seite davor), dann auf den Seiten um sie herum nach außen, bei gleichem Abstand die kleinere zuerst; die erste Seite mit Treffer gewinnt, auf ihr entscheidet der Kontext (`How::Quote`).
+3. **Ohne Leerraum und Trennstriche:** dasselbe mit `find_quote_loose`, das Zitat, Kontext und Seite ohne `' '` und `'-'` vergleicht. So findet `com-pile` das ungetrennte `compile` und umgekehrt, und Wörter, deren Zeilenumbruch gewandert ist (`How::Loose`).
+4. **Ähnlich:** `find_similar` auf `start` und `SIMILAR_PAGES` (2) Seiten zu jeder Seite: der Teil der Seite mit dem kleinsten Bearbeitungsabstand (Levenshtein, je Zeichen einfügen, weglassen oder ändern 1) zum vereinheitlichten `exact` ohne Leerraum am Rand, nur für Zitate von `SIMILAR_MIN_CHARS` (4) bis `SIMILAR_MAX_CHARS` (1000) Zeichen und nur ab einer Übereinstimmung `1 - abstand / länge` von `SIMILAR_MIN` (0,8); auf Leerraum gekürzt, bei Gleichstand die erste Stelle, über die Seiten die beste. Das ist nur ein Vorschlag (`Located::Similar`), kein Anker.
+5. Sonst `NotFound`.
+
+Ein `start` hinter der letzten Seite zählt als letzte Seite, eine Seite, die sich nicht lesen lässt, wird übergangen. Die Vierecke berechnet `locate` aus dem Text der gefundenen Seite, `anchor_at` baut daraus den Anker (`source: reanchored`) und prüft ihn. Was der Kern daraus macht (Anker schreiben, verwaiste Markierungen, die neue Fassung als bekannt), steht in `docs/store.md`, Abschnitt „Markierungen“.
+
+Liefern zwei Geräte mit nicht eingebetteten Schriften leicht verschiedene Zeichenboxen, schreiben beide unter derselben Kennung; das Zusammenführen behält die jüngere Fassung, die Markierung verschiebt sich höchstens um Bruchteile eines Punkts.
 
 ## Tests
 
-- Einheitstests in `crates/annotate-anchor` mit gebautem Seitentext: Vereinheitlichen, Kürzen, Fehlerfälle, Kontext am Rand, Vierecke je Drehung, `resolve` mit passendem, verschobenem und fehlendem Anker, doppelte Stelle, dazu eine Eigenschaft (`proptest`): ein Anker aus `mark` gibt immer `Exact`.
+- Einheitstests in `crates/annotate-anchor` mit gebautem Seitentext: Vereinheitlichen, Kürzen, Fehlerfälle, Kontext am Rand, Vierecke je Drehung, `resolve` mit passendem, verschobenem und fehlendem Anker und mit geändertem Zitat bei gleicher und anderer Engine, doppelte Stelle, dazu eine Eigenschaft (`proptest`): ein Anker aus `mark` gibt immer `Exact`. Zum Neu-Verankern: getrenntes und ungetrenntes Wort, gewanderter Umbruch, ähnliche Stelle (95 %), zu verschieden, zu kurz und zu lang, die Reihenfolge von `locate` (Position, nächste Seite, kleinere bei Gleichstand, ohne Trennstrich, unlesbare Seite, Start hinter der letzten), Vorschläge nur auf den Nachbarseiten, `anchor_at`. Den Weg durch den Kern mit echtem PDFium prüfen die Tests in `annotate-core` (`markups`).
 - Korpustest `crates/annotate-anchor/tests/corpus.rs` (nur über `scripts/check.sh`, Schritt „Anker-Korpus“): die Fälle aus `tests/corpus/anchors.txt` auf echten Seiten (die PDF-Norm mit einer Wendung über einen Zeilenumbruch und einem doppelten Wort, ein zweispaltiger Fachartikel, ein gescanntes Buch, Chinesisch, Japanisch, Koreanisch und senkrechter Satz). Für Dateien mit Prüfsumme vergleicht er Zeichen, Vierecke, Zitat und Kontext mit den festen Werten in `tests/corpus/anchors.json`, `AMISCARA_CORPUS_BLESS=1` schreibt sie neu. Die auf dem Mac erzeugte CJK-Datei hat keine Prüfsumme und prüft nur Hin- und Rückweg, unter Linux entfällt sie.
 - Der Vergleich auf einem echten iPad ist eine Prüfung von Hand: dieselbe Datei auf Mac und iPad markieren und die Anker-Zeilen beider Logs vergleichen (Sammel-Issue der Prüfungen von Hand zu #27).

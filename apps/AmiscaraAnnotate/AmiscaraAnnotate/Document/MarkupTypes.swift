@@ -697,6 +697,15 @@ protocol MarkupStore: AnyObject, Sendable {
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
     /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)
+    /// Verankert die Markierungen von `ref` in `document` neu (#37): schreibt gefundene Stellen
+    /// als Anker dieser Fassung und nennt die verwaisten (docs/app.md, Abschnitt „Neue Fassung“).
+    func reanchor(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> ReanchorSummary
+    /// Setzt die verwaiste Markierung `id` auf die Zeichen `range` der Seite `page`: Zitat und
+    /// Seite werden die neue Stelle, ohne Schritt zum Zurücknehmen.
+    func placeOrphan(
+        _ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument, page: Int, range: Range<Int>
+    ) async throws(MarkupFailure)
     /// Übernimmt die Annotationen, die schon im PDF stehen, und blendet ihre Originale in
     /// `document` aus, nur im Speicher (Datenkonzept 5.4, docs/app.md, Abschnitt „Annotationen
     /// aus dem PDF“). Eine unbekannte Datei wird nur angemeldet, wenn etwas übernommen wird; die
@@ -747,6 +756,60 @@ struct MarkupRefreshResult: Equatable, Sendable {
     var waiting: Int = 0
     /// Zeilen, die in diesem Durchlauf in Quarantäne kamen (#36).
     var quarantined: Int = 0
+}
+
+/// Eine Markierung ohne Platz in dieser Fassung der Datei (#37): ihr Text steht nicht mehr
+/// darin, oder ihre Seite fehlt.
+struct OrphanItem: Equatable, Identifiable, Sendable {
+    enum Reason: Equatable, Sendable {
+        /// Der Text steht nicht in dieser Fassung; vielleicht gibt es eine ähnliche Stelle.
+        case notFound
+        /// Eine Notiz, Form, Freihand oder ein Lesezeichen auf einer Seite, die fehlt.
+        case pageMissing
+    }
+
+    /// Eine ähnliche Stelle zum Bestätigen.
+    struct Suggestion: Equatable, Sendable {
+        /// Seite ab 0.
+        let page: Int
+        /// Zeichen des Seitentexts.
+        let chars: Range<Int>
+        let corners: [MarkupCorners]
+        /// Der Text dort.
+        let text: String
+        /// Übereinstimmung von 0,8 bis 1.
+        let similarity: Double
+    }
+
+    /// Kennung der Annotation (`urn:uuid:`).
+    let id: String
+    let type: MarkupType
+    /// Farbe als `#RRGGBB`.
+    let color: String
+    /// Der markierte Text; nil ohne Text.
+    let quote: String?
+    /// Seite ab 0, auf der sie vorher lag.
+    let page: Int
+    /// Ob sie eine Notiz hat.
+    let note: Bool
+    let reason: Reason
+    let suggestion: Suggestion?
+}
+
+/// Was das Neu-Verankern gefunden hat (#37).
+struct ReanchorSummary: Equatable, Sendable {
+    /// Markierungen an Text des Dokuments.
+    var total: Int
+    /// Davon mit Platz in dieser Fassung.
+    var found: Int
+    /// Davon in diesem Durchlauf neu verankert.
+    var anchored: Int
+    var orphans: [OrphanItem]
+    /// Die Datei ist eine neue Fassung ihres Dokuments.
+    var newVersion: Bool
+    /// Seiten der Fassung davor, wenn das Dokument diese noch nicht kannte.
+    var pagesBefore: Int?
+    var pagesNow: Int
 }
 
 /// Die Bibliotheken der App für die Markierungen; in der App `LibraryModel`.

@@ -55,6 +55,7 @@ struct AnnotationPane: View {
             let result = list.result
             let rows = list.rows(for: result)
             VStack(spacing: 0) {
+                OrphanSection(model: markups)
                 header(list: list, result: result, shown: rows.count)
                 Divider()
                 if list.total == 0 {

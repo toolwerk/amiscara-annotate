@@ -894,6 +894,57 @@
     },
     "iCloud Drive · iCloud Drive%@" : {
 
+    },
+    "Später" : {
+
+    },
+    "Verwaiste zeigen" : {
+
+    },
+    "Die Datei wurde außerhalb der App geändert (%lld statt %lld Seiten)." : {
+
+    },
+    "Die Datei wurde außerhalb der App geändert." : {
+
+    },
+    "%lld Annotationen verwaist." : {
+
+    },
+    "%lld von %lld Markierungen wiedergefunden, %lld verwaist." : {
+
+    },
+    "Textstelle wählen für „%@“" : {
+
+    },
+    "Verwaiste Annotationen (%lld)" : {
+
+    },
+    "Verwaiste Annotationen bleiben erhalten, bis sie gelöscht werden." : {
+
+    },
+    "Ähnliche Stelle auf S. %lld: „%@“, %@ Übereinstimmung" : {
+
+    },
+    "Hier verankern" : {
+
+    },
+    "Von Hand setzen" : {
+
+    },
+    "Vorher S. %lld" : {
+
+    },
+    "mit Notiz" : {
+
+    },
+    "Seite fehlt" : {
+
+    },
+    "Keine passende Stelle gefunden" : {
+
+    },
+    "Verwaist (%lld)" : {
+
     }
   },
   "version" : "1.0"

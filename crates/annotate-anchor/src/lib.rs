@@ -3,13 +3,16 @@
 //! [`mark`] turns a selection in the page text of the engine into an [`Anchor`] (position:
 //! page, character range, quads) and the selectors of the annotation (page and quote with
 //! context). [`resolve`] finds the place again in the same version of the file: by the
-//! stored anchor, else exactly by quote and context. Searching other pages, new versions of
-//! the file and fuzzy matching are not part of this crate yet.
+//! stored anchor, else exactly by quote and context. [`locate`] looks for it in another
+//! version of the file (#37): by an earlier position, by the quote on any page, by the
+//! quote without white space and hyphens, and last a similar place as a suggestion.
 //!
 //! The rules for quote, context and quads are in `docs/anker.md`; the anchor itself in
 //! `docs/datenkonzept.md`, section 5.2.
 
+mod locate;
 mod quads;
+mod search;
 mod text;
 
 use std::fmt;
@@ -19,7 +22,11 @@ use annotate_model::TextQuoteSelector;
 use annotate_model::{Anchor, AnchorSource, FragmentSelector, InvalidAnchor, ObjectId};
 use serde_json::Map;
 
+pub use locate::{How, Located, PageSource, SIMILAR_PAGES, anchor_at, locate};
 pub use quads::{line_rects, quads, same_line};
+pub use search::{
+    SIMILAR_MAX_CHARS, SIMILAR_MIN, SIMILAR_MIN_CHARS, Similar, find_quote_loose, find_similar,
+};
 pub use text::{Normalized, normalize};
 
 use text::is_content;
@@ -190,30 +197,7 @@ pub fn find_quote(text: &PageText, quote: &TextQuoteSelector) -> Option<[u32; 2]
     let prefix: Vec<char> = normalize(&prefix).chars().collect();
     let suffix: Vec<char> = normalize(&suffix).chars().collect();
     let normalized = Normalized::of_page(text);
-    let page = &normalized.chars;
-
-    let mut best: Option<(usize, usize)> = None;
-    for at in 0..page.len().saturating_sub(exact.len() - 1) {
-        if page[at..at + exact.len()] != exact[..] {
-            continue;
-        }
-        let before = page[..at]
-            .iter()
-            .rev()
-            .zip(prefix.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let after = page[at + exact.len()..]
-            .iter()
-            .zip(suffix.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let score = before + after;
-        if best.is_none_or(|(_, top)| score > top) {
-            best = Some((at, score));
-        }
-    }
-    let (at, _) = best?;
+    let at = search::best_place(&normalized.chars, &exact, &prefix, &suffix)?;
     let start = normalized.source[at];
     let end = normalized.source[at + exact.len() - 1] + 1;
     Some([u32::try_from(start).ok()?, u32::try_from(end).ok()?])
@@ -283,16 +267,23 @@ pub enum Resolution {
 /// Finds an annotation on page `page` (from 0) whose text is `text`, by its `quote` and,
 /// if given, its anchor `stored` for this file version. The caller passes the anchor that
 /// belongs to the local version; this function does not compare `sha256`.
+///
+/// The stored anchor holds if it is on this page, its range lies in the text and the range
+/// quotes `exact`. An anchor that `engine`, the engine reading `text`, computed holds even
+/// if the quote changed since: the same engine reads the same file the same way, and the
+/// quote of an annotation placed anew in a later version names the text there (#37).
 #[must_use]
 pub fn resolve(
     text: &PageText,
     page: u32,
     quote: &TextQuoteSelector,
     stored: Option<&Anchor>,
+    engine: &str,
 ) -> Resolution {
     if let Some(anchor) = stored
         && anchor.page == page
-        && quotes(text, anchor.chars, &quote.exact)
+        && (quotes(text, anchor.chars, &quote.exact)
+            || (anchor.engine == engine && in_text(text, anchor.chars)))
     {
         return Resolution::Exact {
             chars: anchor.chars,
@@ -307,9 +298,17 @@ pub fn resolve(
     }
 }
 
+/// Whether the non-empty range `chars` lies in `text`.
+fn in_text(text: &PageText, [start, end]: [u32; 2]) -> bool {
+    match (usize::try_from(start), usize::try_from(end)) {
+        (Ok(start), Ok(end)) => start < end && end <= text.chars.len(),
+        _ => false,
+    }
+}
+
 /// Whether the characters `chars` of `text` lie in it and their normalised text is the
 /// normalised `exact`, both without white space at the ends.
-fn quotes(text: &PageText, [start, end]: [u32; 2], exact: &str) -> bool {
+pub(crate) fn quotes(text: &PageText, [start, end]: [u32; 2], exact: &str) -> bool {
     let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
         return false;
     };

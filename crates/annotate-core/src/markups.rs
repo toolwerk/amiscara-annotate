@@ -12,9 +12,10 @@
 //! the disk before the call returns.
 //!
 //! Reading never writes: a markup whose anchor belongs to another version of the file is
-//! found again by its quote on its page, without a new anchor; anchoring again follows
-//! with #37.
+//! found again by its quote on its page, without a new anchor. Anchoring again in a new
+//! version writes, but only through [`LibraryMarkups::reanchor`] (#37, `reanchor`).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -44,6 +45,7 @@ mod bookmarks;
 mod import;
 mod ink;
 mod list;
+mod reanchor;
 mod shapes;
 mod sync;
 mod tags;
@@ -56,6 +58,8 @@ use ink::{ink_opacity, ink_top};
 pub use list::{
     AuthorKey, Facet, Facets, KindGroup, ListFilter, ListItem, ListResult, filter_list,
 };
+use reanchor::Placed;
+pub use reanchor::{Orphan, OrphanReason, Reanchoring, Suggestion};
 use shapes::{Class, class_of};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
 pub use tags::normalize_tag;
@@ -280,6 +284,8 @@ impl Annotator {
             opened_library: library,
             defaults: colors.to_vec(),
             registering: Mutex::new(()),
+            reanchoring: Mutex::new(()),
+            reanchored: Mutex::new(HashMap::new()),
             error_log: Arc::clone(&self.error_log),
             removed: Arc::clone(&self.removed),
             reported: Mutex::new(sync::Reported::default()),
@@ -316,9 +322,19 @@ pub enum DocumentStatus {
 pub struct DocumentHandle {
     facts: DocumentFacts,
     status: Mutex<DocumentStatus>,
+    /// Recognized as a version of the document that no version had before (#37).
+    new_version: bool,
 }
 
 impl DocumentHandle {
+    /// Whether the file was recognized as a new version of its document: changed by
+    /// another program, found by PDF id, fingerprint, embedded id or path with a hash no
+    /// version had. [`LibraryMarkups::reanchor`] anchors its markups again.
+    #[must_use]
+    pub const fn is_new_version(&self) -> bool {
+        self.new_version
+    }
+
     /// Which document the file is.
     #[must_use]
     pub fn status(&self) -> DocumentStatus {
@@ -455,6 +471,11 @@ pub struct LibraryMarkups {
     /// Held while a file becomes a document, so two handles of the same file (two halves
     /// of a window) register it once.
     registering: Mutex<()>,
+    /// Held while anchoring again, so two handles of the same file search once (#37).
+    reanchoring: Mutex<()>,
+    /// What anchoring again found and did not store, by file version (SHA-256) and
+    /// annotation: anchors of a library open read-only and orphaned markups (#37).
+    reanchored: Mutex<HashMap<String, HashMap<ObjectId, Placed>>>,
     /// The error log of the app (#36).
     error_log: Arc<ErrorLog>,
     /// The devices removed from the view "Sync" on this device (#36).
@@ -559,7 +580,16 @@ impl LibraryMarkups {
     pub fn identify(&self, session: &Session, path: &str) -> Result<DocumentHandle, MarkupError> {
         let facts = session.document_facts(&*self.files, path)?;
         let listing = self.files.list().map_err(DocumentError::File)?;
-        let status = match self.store.recognize(&facts, &listing)? {
+        let recognition = self.store.recognize(&facts, &listing)?;
+        let new_version = matches!(
+            recognition,
+            Recognition::NewVersion { .. }
+                | Recognition::Moved {
+                    new_version: true,
+                    ..
+                }
+        );
+        let status = match recognition {
             Recognition::Known { doc }
             | Recognition::Moved { doc, .. }
             | Recognition::NewVersion { doc } => DocumentStatus::Document(doc),
@@ -570,17 +600,20 @@ impl LibraryMarkups {
         Ok(DocumentHandle {
             facts,
             status: Mutex::new(status),
+            new_version,
         })
     }
 
     /// The markups of the document of `handle` on the pages of `document`, the open file:
     /// markups on text, notes, text boxes and shapes.
     ///
-    /// The anchor of the local file version applies where it still quotes the text;
-    /// else the quote is looked for on the page of the anchor or of the annotation. A
-    /// markup whose quote is not on its page is left out, as is a note, text box, shape or
-    /// ink on a page the file does not have. Stamps and kinds of a newer version are not
-    /// shown yet. Nothing is written. Ordered by page and upper edge.
+    /// The anchor of the local file version applies where it still quotes the text (or
+    /// was computed by this engine); without one the anchor that [`Self::reanchor`]
+    /// computed and could not store, else the quote is looked for on the page of the
+    /// annotation. A markup whose quote is not on its page is left out, as is a markup
+    /// [`Self::reanchor`] found orphaned and a note, text box, shape or ink on a page the
+    /// file does not have. Stamps and kinds of a newer version are not shown yet. Nothing
+    /// is written. Ordered by page and upper edge.
     ///
     /// # Errors
     ///
@@ -605,15 +638,22 @@ impl LibraryMarkups {
             })
             .filter(|anchor| anchor.sha256 == *sha256)
             .collect();
+        let computed = self.reanchored_in(sha256);
         let device = self.identity.id().to_urn();
         let mut markups = Vec::new();
         for state in self.store.annotations(doc)? {
             let Some(annotation) = state.annotation() else {
                 continue;
             };
-            let anchor = anchors
-                .iter()
-                .find(|anchor| anchor.annotation == annotation.id);
+            // What `reanchor` computed exists only where no stored anchor holds, so it goes
+            // first.
+            let anchor = match computed.get(&annotation.id) {
+                Some(Placed::Anchor { anchor, .. }) => Some(anchor),
+                Some(Placed::Orphan { .. }) => continue,
+                None => anchors
+                    .iter()
+                    .find(|anchor| anchor.annotation == annotation.id),
+            };
             let placed = self
                 .place(&state, &annotation, anchor, document, device)
                 .or_else(|| Self::place_shape(&state, &annotation, document, device))
@@ -667,7 +707,7 @@ impl LibraryMarkups {
             return None;
         }
         let text = document.page_text(page).ok()?;
-        let (chars, quads) = match resolve(&text, page, quote, anchor) {
+        let (chars, quads) = match resolve(&text, page, quote, anchor, PDFIUM_VERSION) {
             Resolution::Exact { chars } => (chars, anchor?.quads.clone()),
             Resolution::Found { chars, quads } => (chars, quads),
             Resolution::NotFound => return None,
