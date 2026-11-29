@@ -3327,10 +3327,10 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
     };
     let first = markups
         .store
-        .register(&week("Blatt.pdf", &"1".repeat(64)))?;
+        .register(&week("Blatt Woche 1.pdf", &"1".repeat(64)))?;
     markups
         .store
-        .register(&week("Blatt (1).pdf", &"2".repeat(64)))?;
+        .register(&week("Blatt Woche 2.pdf", &"2".repeat(64)))?;
     let downloads = fixture.dir.0.join("Downloads");
     fs::create_dir_all(&downloads)?;
     fs::copy(fixture.root.join("Skript.pdf"), downloads.join("Blatt.pdf"))?;
