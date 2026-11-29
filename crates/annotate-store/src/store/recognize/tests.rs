@@ -499,6 +499,25 @@ fn a_single_file_is_recognized_by_its_content_not_its_name() {
             .expect("other file"),
         Recognition::Unknown
     );
+    // Of two single documents from one template, the name does not decide.
+    let template = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    store
+        .register(&template("Blatt.pdf", SHA3, FINGERPRINT))
+        .expect("first week");
+    store
+        .register(&template("Blatt (1).pdf", &"7".repeat(64), &"5".repeat(64)))
+        .expect("second week");
+    assert!(matches!(
+        store
+            .recognize_single(&template("Blatt.pdf", &"8".repeat(64), &"6".repeat(64)))
+            .expect("third week"),
+        Recognition::Ambiguous { .. }
+    ));
     // A library file there is a new version by its path alone.
     assert_eq!(
         store

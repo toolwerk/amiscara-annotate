@@ -101,7 +101,8 @@ impl LibraryStore {
     /// Which document a file outside every library is (data concept, sections 4 and 10;
     /// #164): its path is only its name, and there is no listing, so a file never is a copy,
     /// and a renamed one moved. The name alone recognizes no file: two unrelated files of
-    /// the same name (`scan.pdf` in Downloads) would take the markups of each other.
+    /// the same name (`scan.pdf` in Downloads) would take the markups of each other; for the
+    /// same reason the name does not decide among several documents either.
     ///
     /// # Errors
     ///
@@ -110,7 +111,8 @@ impl LibraryStore {
         self.recognize_with(facts, &[], false)
     }
 
-    /// [`Self::recognize`]; `by_path`: the path alone counts as the last rule.
+    /// [`Self::recognize`]; `by_path`: the path counts, as the last rule and among several
+    /// documents found by PDF id or fingerprint.
     fn recognize_with(
         &self,
         facts: &DocumentFacts,
@@ -181,7 +183,7 @@ impl LibraryStore {
                 if decided.len() == 1 {
                     return weak_hit(&state, &decided, &here, &present);
                 }
-                if let Some(placed) = at_path(&found, &here) {
+                if let Some(placed) = at_path(&found, &here).filter(|_| by_path) {
                     return weak_hit(&state, &placed, &here, &present);
                 }
                 return candidates(&state, found);
@@ -193,7 +195,7 @@ impl LibraryStore {
             if found.len() == 1 {
                 return weak_hit(&state, &found, &here, &present);
             }
-            if let Some(placed) = at_path(&found, &here) {
+            if let Some(placed) = at_path(&found, &here).filter(|_| by_path) {
                 return weak_hit(&state, &placed, &here, &present);
             }
             if found.len() > 1 {

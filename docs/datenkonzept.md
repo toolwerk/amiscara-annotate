@@ -113,8 +113,9 @@ gibt keine Bibliothek, zu der er relativ wäre, und kein Pfad des Geräts soll i
 (Grundsatz 4). Erkannt wird ein Einzeldokument wie oben, nur ohne Auflistung eines
 Ordners: Eine zweite gleiche Datei ist nie eine Kopie, gleiche Einzeldateien teilen
 ihre Begleitdaten, und eine umbenannte gilt als umbenannt (`patch` mit dem neuen
-Namen). Der Name allein erkennt keine Datei, weil zwei verschiedene Dateien
-desselben Namens (`scan.pdf`) sonst die Markierungen der anderen bekämen. Eine Datei
+Namen). Der Name allein erkennt keine Datei und entscheidet auch nicht unter mehreren
+Dokumenten, weil zwei verschiedene Dateien desselben Namens (`scan.pdf`,
+`Übungsblatt.pdf` jede Woche) sonst die Markierungen der anderen bekämen. Eine Datei
 in einer Bibliothek, die gerade nicht erreichbar ist, bekommt keine Begleitdaten,
 bis die Bibliothek wieder da ist; sonst landeten sie in `single/` und fehlten später
 in der Bibliothek. Kommt ein Einzeldokument später in eine Bibliothek, bleiben seine
