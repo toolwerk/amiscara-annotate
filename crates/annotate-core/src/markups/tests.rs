@@ -3139,3 +3139,64 @@ fn of_several_documents_the_user_chooses_one() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_document_at_the_path_of_the_file_is_no_original_elsewhere() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    // Two devices took up two versions of `Skript.pdf` offline: two documents at one path.
+    let version = |sha: &str| DocumentFacts {
+        path: "Skript.pdf".into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 1,
+        pdfid: Some("a107".into()),
+        fingerprint: None,
+        embedded: None,
+    };
+    let one = markups.store.register(&version(&"1".repeat(64)))?;
+    let two = markups.store.register(&version(&"2".repeat(64)))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    let candidates = markups.candidates(&handle)?;
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates.iter().all(|candidate| !candidate.present),
+        "the file itself is no original elsewhere"
+    );
+    assert_eq!(
+        markups.choose(&handle, Some(one))?,
+        DocumentStatus::Document(one)
+    );
+    assert_ne!(one, two);
+    assert_eq!(
+        markups.identify(&fixture.session, "Skript.pdf")?.status(),
+        DocumentStatus::Document(one)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_single_file_is_named_without_a_folder() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let folder = FsFiles::new(&fixture.root);
+    for name in [
+        "",
+        "..",
+        "Unterordner/a.pdf",
+        "../library/Skript.pdf",
+        "a\\b.pdf",
+    ] {
+        assert!(
+            matches!(
+                markups.identify_single(&fixture.session, &folder, name),
+                Err(MarkupError::Invalid(_))
+            ),
+            "{name:?}"
+        );
+    }
+    Ok(())
+}

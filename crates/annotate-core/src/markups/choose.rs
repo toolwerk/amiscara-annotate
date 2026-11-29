@@ -23,8 +23,8 @@ pub struct Candidate {
     pub pages: Option<u32>,
     /// Its annotations outside the trash, of the whole group.
     pub annotations: u32,
-    /// Whether a file of it still lies at one of its paths: choosing it makes this file a
-    /// copy.
+    /// Whether a file of it still lies at one of its paths other than the path of this
+    /// file: choosing it makes this file a copy.
     pub present: bool,
 }
 
@@ -40,7 +40,7 @@ impl LibraryMarkups {
         let DocumentStatus::Ambiguous { candidates } = handle.status() else {
             return Ok(Vec::new());
         };
-        let present = self.listed()?;
+        let present = self.elsewhere(handle)?;
         let rows = self.store.documents()?;
         let mut listed = Vec::new();
         for doc in candidates {
@@ -69,21 +69,24 @@ impl LibraryMarkups {
         Ok(listed)
     }
 
-    /// The paths of the library in normalization form C.
-    fn listed(&self) -> Result<HashSet<String>, MarkupError> {
+    /// The paths of the library in normalization form C, without the path of the file of
+    /// `handle`: a document lies elsewhere only at another path, as in recognizing a copy.
+    fn elsewhere(&self, handle: &DocumentHandle) -> Result<HashSet<String>, MarkupError> {
+        let here = normalize_path(&handle.facts.path);
         Ok(self
             .files
             .list()
             .map_err(DocumentError::File)?
             .iter()
             .map(|entry| normalize_path(&entry.path))
+            .filter(|path| *path != here)
             .collect())
     }
 
     /// Makes the ambiguous file of `handle` the document `doc` the user chose, or with
     /// `None` a new document without annotations, and returns its status afterwards:
     ///
-    /// - a document whose file still lies at its path: the file is a copy of it
+    /// - a document whose file still lies at another path: the file is a copy of it
     ///   ([`DocumentStatus::Copy`], to take over with [`Self::adopt_copy`]); nothing is
     ///   written.
     /// - a missing document: the file is its new version. Its path, hash, size, pages,
@@ -125,7 +128,7 @@ impl LibraryMarkups {
         if !candidates.contains(&doc) {
             return Err(MarkupError::Invalid(format!("{doc} is no candidate")));
         }
-        let present = self.listed()?;
+        let present = self.elsewhere(handle)?;
         let mut lies = false;
         for row in self.store.documents()? {
             if self.store.canonical(row.id)? == doc && present.contains(&row.path_nfc) {

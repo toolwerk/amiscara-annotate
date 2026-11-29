@@ -629,13 +629,17 @@ impl LibraryMarkups {
     ///
     /// # Errors
     ///
-    /// As [`Self::identify`].
+    /// [`MarkupError::Invalid`] for a name with a folder in it; else as [`Self::identify`].
     pub fn identify_single(
         &self,
         session: &Session,
         file: &dyn LibraryFiles,
         name: &str,
     ) -> Result<DocumentHandle, MarkupError> {
+        // A name only: neither a folder of the device nor a step out of the folder of `file`.
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            return Err(MarkupError::Invalid(format!("{name:?} is no file name")));
+        }
         let facts = session.document_facts(file, name)?;
         let recognition = self.store.recognize_single(&facts)?;
         Ok(DocumentHandle::new(facts, recognition))
