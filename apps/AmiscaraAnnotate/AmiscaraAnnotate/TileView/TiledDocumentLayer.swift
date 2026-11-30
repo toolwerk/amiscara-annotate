@@ -39,6 +39,10 @@ final class TiledDocumentLayer: TileJobSource {
     /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
+    /// Steigt bei neuem Dokument und bei jedem neuen Rendern (`renderAgain`), nicht beim
+    /// Zoom: Eine Vorschau gilt über die Skalen hinweg, eine von vor dem neuen Rendern
+    /// (etwa vor dem Ausblenden der Annotationen des PDFs) nicht mehr.
+    private var previewGeneration = 0
     /// Rahmen der Seiten, wie gerade angezeigt.
     private(set) var layout: TileLayout?
     /// Pixel je Punkt der vorhandenen Kacheln; 0 vor der ersten Kachel.
@@ -131,6 +135,7 @@ final class TiledDocumentLayer: TileJobSource {
         rescaleTask = nil
         scheduledScale = nil
         generation += 1
+        previewGeneration += 1
         withoutAnimation {
             for page in pages.values { page.layer.removeFromSuperlayer() }
         }
@@ -326,6 +331,7 @@ final class TiledDocumentLayer: TileJobSource {
                 page.layer.backgroundColor = style.pageColor
             }
         }
+        previewGeneration += 1
         tiles = [:]
         apply()
     }
@@ -549,7 +555,7 @@ final class TiledDocumentLayer: TileJobSource {
                 }
                 job = TileJob(
                     document: document, spec: preview.spec, renderScale: preview.scale,
-                    generation: generation, style: style, isPreview: true)
+                    generation: previewGeneration, style: style, isPreview: true)
             case .tile(let spec):
                 guard tileScale > 0, pages[spec.key.page] != nil, tiles[spec.key] == nil,
                     !failed.contains(spec.key)
@@ -573,7 +579,8 @@ final class TiledDocumentLayer: TileJobSource {
                 if case .preview(let page) = wish { return page == index }
                 return false
             }
-            return job.style == style && wished && needsPreview(index)
+            return job.generation == previewGeneration && job.style == style && wished
+                && needsPreview(index)
         }
         let key = job.spec.key
         return job.generation == generation && job.renderScale == tileScale && wantedKeys.contains(key)
@@ -613,7 +620,8 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func deliverPreview(_ result: Result<CGImage, CoreError>, for job: TileJob) {
         let index = job.spec.key.page
-        guard let document, job.document === document, job.style == style, needsPreview(index)
+        guard let document, job.document === document, job.generation == previewGeneration,
+            job.style == style, needsPreview(index)
         else { return }
         switch result {
         case .success(let image):

@@ -622,6 +622,27 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
     }
 
+    /// Eine Vorschau von vor dem neuen Rendern (etwa vor dem Ausblenden der Annotationen
+    /// des PDFs) wird abgebrochen und neu angefordert, auch im selben Stil.
+    func testPreviewBeforeRenderAgainIsDropped() async {
+        let renderer = FakeRenderer(pages: 10)
+        await renderer.hold()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
+        layer.setDocument(renderer)
+        layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 1 }
+
+        layer.renderAgain()
+        await renderer.release()
+        await waitUntilIdle(layer)
+        let calls = await renderer.calls
+        let cancelled = await renderer.cancelled
+        guard calls.count >= 2 else { return XCTFail("nur \(calls.count) Aufrufe") }
+        XCTAssertEqual(cancelled, [calls[0]])
+        XCTAssertEqual(calls[1], calls[0], "dieselbe Vorschau neu angefordert")
+        XCTAssertTrue(layer.showsCurrentPreview(page: 3))
+    }
+
     /// Scheitert nach dem Wechsel die neue Vorschau, fällt die alte weg, statt im alten
     /// Stil stehen zu bleiben.
     func testFailedPreviewAfterStyleChangeDropsOldPreview() async {

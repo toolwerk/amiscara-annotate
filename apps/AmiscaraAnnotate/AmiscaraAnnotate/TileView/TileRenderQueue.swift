@@ -6,6 +6,7 @@
 // Während eines Strichs der Freihand pausiert sie und bricht alle Aufträge ab, damit
 // keine Kachel das Zeichnen aufhält (docs/app.md, Abschnitt „Freihand“).
 import CoreGraphics
+import Synchronization
 import os
 
 /// Vorrang einer Kachel im Kern: die Ansicht vor den Miniaturen.
@@ -82,11 +83,32 @@ final class TileRenderQueue {
         let rank: Int
     }
 
-    /// Ein Auftrag beim Kern.
+    /// Ein Auftrag beim Kern; seine Task liegt in `tasks`.
     private struct Flight {
         let job: TileJob
         let entry: Entry
-        let task: Task<Void, Never>
+    }
+
+    /// Die Tasks der laufenden Aufträge, auch aus `deinit` abbrechbar: Wird die Warteschlange
+    /// mit ihrer Hälfte freigegeben, bricht der Kern ab, was noch wartet.
+    private final class Tasks: Sendable {
+        private let tasks = Mutex<[Int: Task<Void, Never>]>([:])
+
+        func insert(_ task: Task<Void, Never>, for number: Int) {
+            tasks.withLock { $0[number] = task }
+        }
+
+        func take(_ number: Int) -> Task<Void, Never>? {
+            tasks.withLock { $0.removeValue(forKey: number) }
+        }
+
+        func cancelAll() {
+            let all = tasks.withLock { tasks in
+                defer { tasks = [:] }
+                return Array(tasks.values)
+            }
+            for task in all { task.cancel() }
+        }
     }
 
     /// Höchstens so viele Aufträge zugleich.
@@ -95,6 +117,7 @@ final class TileRenderQueue {
     private var sources: [Entry] = []
     /// Laufende Aufträge nach fortlaufender Nummer.
     private var flights: [Int: Flight] = [:]
+    private let tasks = Tasks()
     private var nextFlight = 0
     /// Offene Pausen; jede endet mit einem `resume()`.
     private var pauses = 0
@@ -112,12 +135,18 @@ final class TileRenderQueue {
         self.maxInFlight = max(1, maxInFlight)
     }
 
+    deinit {
+        tasks.cancelAll()
+    }
+
     /// Meldet eine Quelle an. Die Warteschlange fragt Quellen mit kleinerem Rang zuerst:
     /// eine Quelle kommt erst dran, wenn alle davor nichts mehr wollen.
     func register(_ source: any TileJobSource, rank: Int) {
         sources.removeAll { $0.source == nil || $0.source === source }
         let position = sources.firstIndex { $0.rank > rank } ?? sources.endIndex
         sources.insert(Entry(source: source, rank: rank), at: position)
+        // Aufträge einer freigegebenen Quelle brechen ab.
+        kick()
     }
 
     /// Nächster Auftrag: die erste Quelle nach Rang, die einen hat, mit ihrem Eintrag;
@@ -181,19 +210,22 @@ final class TileRenderQueue {
             }
             self?.finish(number, result)
         }
-        flights[number] = Flight(job: job, entry: entry, task: task)
+        flights[number] = Flight(job: job, entry: entry)
+        tasks.insert(task, for: number)
     }
 
     /// Ein abgebrochener Auftrag ist schon aus `flights` entfernt; sein Ergebnis fällt weg
     /// und zählt nicht als gescheitert.
     private func finish(_ number: Int, _ result: Result<CGImage, CoreError>) {
         guard let flight = flights.removeValue(forKey: number) else { return }
+        _ = tasks.take(number)
         // Ergebnis an die Quelle des Auftrags, solange es sie noch gibt.
         flight.entry.source?.deliver(result, for: flight.job)
         kick()
     }
 
     private func cancel(_ number: Int) {
-        flights.removeValue(forKey: number)?.task.cancel()
+        flights.removeValue(forKey: number)
+        tasks.take(number)?.cancel()
     }
 }

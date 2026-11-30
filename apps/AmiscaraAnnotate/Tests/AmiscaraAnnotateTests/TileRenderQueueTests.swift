@@ -124,4 +124,21 @@ final class TileRenderQueueTests: XCTestCase {
             XCTAssertEqual(priority, call.scale == thumbnailScale ? .thumbnail : .visible)
         }
     }
+
+    /// Wird die Warteschlange mit ihrer Hälfte freigegeben, brechen ihre Aufträge ab.
+    func testReleasedQueueCancelsItsJobs() async {
+        let renderer = FakeRenderer(pages: 10)
+        await renderer.hold()
+        var queue: TileRenderQueue? = TileRenderQueue()
+        var layer: TiledDocumentLayer? = TiledDocumentLayer(queue: queue)
+        layer?.setDocument(renderer)
+        layer?.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 4 }
+        layer = nil
+        queue = nil
+        await renderer.release()
+        await waitFor { await renderer.cancelled.count == 4 }
+        XCTAssertNil(queue)
+        XCTAssertNil(layer)
+    }
 }
