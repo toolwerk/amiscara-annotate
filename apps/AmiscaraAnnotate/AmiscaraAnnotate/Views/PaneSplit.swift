@@ -297,7 +297,13 @@ private struct PaneView: View {
                 Task { await window.replace(id, with: url, target: target) }
             },
             openPDF: { onImport(showsHeader ? .pane(id) : .window) },
-            addLibrary: { onImport(.newLibrary) },
-            rechoose: { library in onImport(.libraryFolder(library)) })
+            addLibrary: {
+                window.activate(id)
+                onImport(.newLibrary)
+            },
+            rechoose: { library in
+                window.activate(id)
+                onImport(.libraryFolder(library))
+            })
     }
 }

@@ -53,6 +53,11 @@ struct LibraryView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 240)
+                #if os(macOS)
+                // Auf dem Mac stört die Geste die Liste nicht; so wird die Hälfte auch beim
+                // Klick auf die gewählte Zeile oder die leere Fläche aktiv.
+                .simultaneousGesture(TapGesture().onEnded { actions.activate() })
+                #endif
             Divider()
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,14 +161,16 @@ struct LibraryView: View {
 
     // MARK: Seitenleiste
 
-    /// Auswahl, die nur ein Tippen oder Klick in der Seitenleiste setzt; sie macht die Hälfte
-    /// zur aktiven. Eine Geste um die Liste nähme auf dem iPad das Tippen auf eine Zeile (#243).
+    /// Auswahl, die nur die Liste der Seitenleiste setzt; das Tippen auf eine Zeile macht die
+    /// Hälfte zur aktiven. Eine Geste um die Liste nähme auf dem iPad das Tippen auf eine
+    /// Zeile (#243). Setzt die Liste die Auswahl selbst zurück (Zeile verschwunden), bleibt
+    /// die aktive Hälfte.
     private var sidebarSelection: Binding<LibrarySelection?> {
         Binding(
             get: { selection },
             set: { new in
                 selection = new
-                actions.activate()
+                if new != nil { actions.activate() }
             })
     }
 
