@@ -450,3 +450,23 @@ fn without_a_readable_entry_the_ids_come_from_the_own_logs() {
         .set_state(&device_entry_path(current), FileState::NotDownloaded);
     assert_eq!(store.own_ids().expect("ids"), [current, old, device(3)]);
 }
+
+#[test]
+fn the_state_of_an_earlier_id_stays_while_the_own_one_is_evicted() {
+    let setup = Setup::new("adopt-state-evicted");
+    let (old, _, _) = bring_back(&setup);
+    let store = setup.open();
+    let current = store.device().expect("device");
+    let own = state_path(current);
+    let old_state = state_path(old);
+    setup.files.put(&own, b"eigener Stand");
+    setup.files.put(&old_state, b"alter Stand");
+    setup.files.set_state(&own, FileState::NotDownloaded);
+    let ids = store.own_ids().expect("ids");
+    store.remove_old_states(&ids).expect("remove");
+    assert!(setup.files.exists(&old_state));
+    // Once it is local, the old one goes.
+    setup.files.set_state(&own, FileState::Local);
+    store.remove_old_states(&ids).expect("remove");
+    assert!(!setup.files.exists(&old_state));
+}
