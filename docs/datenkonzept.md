@@ -116,7 +116,13 @@ Ordners: Eine zweite gleiche Datei ist nie eine Kopie, gleiche Einzeldateien tei
 ihre Begleitdaten, und eine umbenannte gilt als umbenannt (`patch` mit dem neuen
 Namen). Der Name allein erkennt keine Datei und entscheidet auch nicht unter mehreren
 Dokumenten, weil zwei verschiedene Dateien desselben Namens (`scan.pdf`,
-`Übungsblatt.pdf` jede Woche) sonst die Markierungen der anderen bekämen. Eine Datei
+`Übungsblatt.pdf` jede Woche) sonst die Markierungen der anderen bekämen. Aus demselben
+Grund genügt die Dokument-ID allein nicht: Zwei Übungsblätter aus derselben Vorlage
+haben oft dieselbe. Passt eine Einzeldatei über die Dokument-ID zu einem Dokument, ist
+sie nur mit passendem Fingerabdruck seine neue Fassung; sonst zählt nur noch der
+Fingerabdruck (wie ohne Dokument-ID), und ohne Treffer dort ist sie unbekannt. Passt
+sie über die Dokument-ID zu mehreren Dokumenten und der Fingerabdruck zu keinem,
+bleibt sie mehrdeutig. Das ändert nur das Erkennen, nicht das Datenformat. Eine Datei
 in einer Bibliothek, die gerade nicht erreichbar ist, bekommt keine Begleitdaten,
 bis die Bibliothek wieder da ist; sonst landeten sie in `single/` und fehlten später
 in der Bibliothek. Kommt ein Einzeldokument später in eine Bibliothek, bleiben seine

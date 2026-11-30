@@ -3362,6 +3362,59 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
 }
 
 #[test]
+fn two_single_sheets_from_one_template_keep_their_own_markups() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let single = fixture.dir.0.join("a").join("single");
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&single));
+    let markups = library(device.open_library(
+        files,
+        &fixture.dir.0.join("a-cache-single"),
+        true,
+        &defaults(),
+    )?)?;
+    let downloads = fixture.dir.0.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    let folder = FsFiles::new(&downloads);
+    // Two sheets from one template: the same PDF id, text enough for a fingerprint each.
+    let first = "Aufgabe eins ".repeat(60);
+    let second = "Aufgabe zwei ".repeat(60);
+    let template = Some(&[0xa1, 0x07][..]);
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(&[&first, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let handle = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
+    let document = fixture.session.open(&downloads.join("Blatt.pdf"), None)?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let week = doc_of(&handle)?;
+    drop(document);
+
+    // The second sheet under another name and under the same one: unknown, no markups.
+    for name in ["Blatt (1).pdf", "Blatt.pdf"] {
+        fs::write(
+            downloads.join(name),
+            text_pdf_with(&[&second, "Seite 2", "Seite 3"], template, None),
+        )?;
+        let other = markups.identify_single(&fixture.session, &folder, name)?;
+        assert_eq!(other.status(), DocumentStatus::Unknown, "{name}");
+        let document = fixture.session.open(&downloads.join(name), None)?;
+        assert!(markups.markups(&other, &document)?.is_empty(), "{name}");
+    }
+
+    // A changed first sheet (a fourth page, beyond the fingerprint) is its new version.
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(&[&first, "Seite 2", "Seite 3", "Loesungen"], template, None),
+    )?;
+    let changed = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
+    assert_eq!(changed.status(), DocumentStatus::Document(week));
+    let document = fixture.session.open(&downloads.join("Blatt.pdf"), None)?;
+    assert_eq!(markups.markups(&changed, &document)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_candidate_gone_in_the_meantime_cannot_be_chosen() -> TestResult {
     let fixture = Fixture::new()?;
     let device = fixture.device("a")?;

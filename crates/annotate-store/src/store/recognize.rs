@@ -172,18 +172,20 @@ impl LibraryStore {
         if let Some(pdfid) = &facts.pdfid {
             let rows = state.documents_with_pdfid(pdfid)?;
             let found = groups(&state, &rows)?;
-            if found.len() == 1 {
+            // For a single file the PDF id alone decides nothing, as the name does not (#164):
+            // two exercise sheets from one template would share their markups. Only with a
+            // fitting fingerprint is it a new version; else the fingerprint alone may still
+            // find a document below, and without one the file is unknown.
+            let fits = |row: &DocumentRow| {
+                facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint
+            };
+            if found.len() == 1 && (by_path || rows.iter().any(fits)) {
                 return weak_hit(&state, &found, &here, &present);
             }
             if found.len() > 1 {
                 // A template: the PDF id alone does not count, the fingerprint may decide.
-                let fitting: Vec<DocumentRow> = rows
-                    .iter()
-                    .filter(|row| {
-                        facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint
-                    })
-                    .cloned()
-                    .collect();
+                let fitting: Vec<DocumentRow> =
+                    rows.iter().filter(|row| fits(row)).cloned().collect();
                 let decided = groups(&state, &fitting)?;
                 if decided.len() == 1 {
                     return weak_hit(&state, &decided, &here, &present);

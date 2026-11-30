@@ -542,6 +542,76 @@ fn a_single_file_is_recognized_by_its_content_not_its_name() {
 }
 
 #[test]
+fn a_single_file_needs_a_fitting_fingerprint_besides_the_pdf_id() {
+    let sheet = |path: &str, sha: &str, fingerprint: Option<&str>| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = fingerprint.map(Into::into);
+        facts
+    };
+    let setup = Setup::new("doc-single-pdfid");
+    let store = setup.open();
+    let week = store
+        .register(&sheet("Blatt.pdf", SHA, Some(FINGERPRINT)))
+        .expect("first week");
+    // Another sheet from the same template: the PDF id alone does not make it a new version,
+    // neither under the same name nor without a fingerprint.
+    for (path, fingerprint) in [
+        ("Blatt.pdf", Some("5".repeat(64))),
+        ("Blatt (1).pdf", Some("5".repeat(64))),
+        ("Blatt (1).pdf", None),
+    ] {
+        assert_eq!(
+            store
+                .recognize_single(&sheet(path, SHA2, fingerprint.as_deref()))
+                .expect("other sheet"),
+            Recognition::Unknown,
+            "{path} {fingerprint:?}"
+        );
+    }
+    assert_eq!(path_of(&store, week), "Blatt.pdf");
+    // With a fitting fingerprint it stays the new version, under its name and renamed.
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", SHA2, Some(FINGERPRINT)))
+            .expect("same name"),
+        Recognition::NewVersion { doc: week }
+    );
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt (2).pdf", SHA3, Some(FINGERPRINT)))
+            .expect("renamed"),
+        Recognition::NewVersion { doc: week }
+    );
+    // A fingerprint of another document finds that one, as without a PDF id.
+    let mut script = facts("Skript.pdf", &"7".repeat(64));
+    script.fingerprint = Some("6".repeat(64));
+    let other = store.register(&script).expect("other");
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Skript.pdf", &"9".repeat(64), Some(&"6".repeat(64))))
+            .expect("fingerprint elsewhere"),
+        Recognition::NewVersion { doc: other }
+    );
+
+    // In a library the PDF id of one document still decides, also with another fingerprint.
+    let setup = Setup::new("doc-library-pdfid");
+    let store = setup.open();
+    let week = store
+        .register(&sheet("Blatt.pdf", SHA, Some(FINGERPRINT)))
+        .expect("first week");
+    assert_eq!(
+        store
+            .recognize(
+                &sheet("Blatt (1).pdf", SHA2, Some(&"5".repeat(64))),
+                &listing(&["Blatt (1).pdf"])
+            )
+            .expect("library"),
+        Recognition::NewVersion { doc: week }
+    );
+}
+
+#[test]
 fn the_embedded_id_finds_the_document_first() {
     let setup = Setup::new("doc-embedded");
     let store = setup.open();
