@@ -163,14 +163,15 @@ struct LibraryView: View {
 
     /// Auswahl, die nur die Liste der Seitenleiste setzt; das Tippen auf eine Zeile macht die
     /// Hälfte zur aktiven. Eine Geste um die Liste nähme auf dem iPad das Tippen auf eine
-    /// Zeile (#243). Setzt die Liste die Auswahl selbst zurück (Zeile verschwunden), bleibt
-    /// die aktive Hälfte.
+    /// Zeile (#243). Schreibt die Liste dieselbe Auswahl erneut oder setzt sie zurück (Zeile
+    /// verschwunden), bleibt die aktive Hälfte.
     private var sidebarSelection: Binding<LibrarySelection?> {
         Binding(
             get: { selection },
             set: { new in
+                let changed = new != selection
                 selection = new
-                if new != nil { actions.activate() }
+                if changed, new != nil { actions.activate() }
             })
     }
 
