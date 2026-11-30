@@ -317,6 +317,14 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
             throw FileAccessError.Io(detail: "\(path) ist kein Pfad in der Bibliothek")
         }
         let target = url(for: path)
+        // Kein Symlink auf einen Ordner auf dem Weg: Er könnte aus der Bibliothek führen.
+        let expected = parts.dropLast().reduce(root.standardizedFileURL.resolvingSymlinksInPath()) {
+            $0.appendingPathComponent(String($1))
+        }
+        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
+            throw FileAccessError.Io(detail: "\(path) liegt hinter einem Link")
+        }
         var removed = false
         var writeError: NSError?
         var coordinationError: NSError?
