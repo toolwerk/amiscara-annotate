@@ -1,5 +1,5 @@
 // Menü an einer Auswahl, Markierung, Notiz, einem Textfeld, einer Form oder Freihand, Hinweis für
-// Kopien und mehrdeutige Dateien, das Fenster der Notiz und das Feld zum Tippen eines
+// Kopien und mehrdeutige Dateien samt „Dokument wählen…“ (#164), das Fenster der Notiz und das Feld zum Tippen eines
 // Textfelds, als Überlagerung der Kachelansicht (docs/app.md, Abschnitte „Markierungen“
 // und „Notizen, Textfelder und Formen“).
 import SwiftUI
@@ -49,7 +49,7 @@ struct MarkupOverlay: View {
             }
             .modifier(NoticeStyle())
         case .ambiguous:
-            Text("Diese Datei passt zu mehreren Dokumenten der Bibliothek. Markieren geht hier noch nicht.")
+            AmbiguousNotice(model: model)
                 .modifier(NoticeStyle())
         default:
             if let placing = model.placing {
@@ -121,6 +121,95 @@ private struct Placed: ViewModifier {
         let flipped = above ? at.y + gap : at.y - measured.height - gap
         let fits = wanted >= 8 && wanted + measured.height <= size.height - 8
         return min(max(8, fits ? wanted : flipped), max(8, size.height - measured.height - 8))
+    }
+}
+
+/// Hinweis für eine mehrdeutige Datei mit „Dokument wählen…“ und dem Blatt dazu (#164).
+private struct AmbiguousNotice: View {
+    let model: MarkupModel
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: 10) {
+            Text("Diese Datei passt zu mehreren Dokumenten der Bibliothek.")
+            Button("Dokument wählen…") { Task { await model.showCandidates() } }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .sheet(isPresented: $model.showsCandidates) {
+            CandidateSheet(model: model)
+        }
+    }
+}
+
+/// „Welches Dokument ist diese Datei?“: die Kandidaten und „Neues Dokument ohne Annotationen“.
+private struct CandidateSheet: View {
+    let model: MarkupModel
+    /// Die Wahl; `newDocument` für ein neues Dokument, nil, solange nichts gewählt ist.
+    @State private var chosen: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private static let newDocument = "neu"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Welches Dokument ist diese Datei?")
+                .font(.headline)
+            ForEach(model.candidates) { candidate in
+                option(candidate.id) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(candidate.path)
+                        Text(Self.detail(candidate))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            option(Self.newDocument) {
+                Text("Neues Dokument ohne Annotationen")
+            }
+            HStack {
+                Spacer()
+                Button("Abbrechen", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Übernehmen") {
+                    let choice = chosen
+                    dismiss()
+                    Task { await model.chooseCandidate(choice == Self.newDocument ? nil : choice) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen == nil)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 420)
+    }
+
+    /// Eine Zeile zum Wählen, mit Kreis wie ein Auswahlknopf.
+    private func option(_ id: String, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            chosen = id
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: chosen == id ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(chosen == id ? Color.accentColor : Color.secondary)
+                label()
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen == id ? .isSelected : [])
+    }
+
+    /// Seiten, Annotationen und ob das Dokument noch an seinem Ort liegt.
+    private static func detail(_ candidate: MarkupCandidate) -> String {
+        let place =
+            candidate.present ? String(localized: "vorhanden") : String(localized: "fehlt")
+        let annotations = String(localized: "\(candidate.annotations) Annotationen")
+        guard let pages = candidate.pages else { return "\(annotations) · \(place)" }
+        return "\(String(localized: "\(pages) Seiten")) · \(annotations) · \(place)"
     }
 }
 
@@ -223,7 +312,11 @@ struct MarkupMenu: View {
             }
             Button("Abbrechen", role: .cancel) { editing = nil }
         } message: {
-            Text("Gilt für alle Geräte dieser Bibliothek. Leer entfernt die Bedeutung.")
+            if model.isSingleFile {
+                Text("Gilt für alle Einzeldateien auf diesem Gerät. Leer entfernt die Bedeutung.")
+            } else {
+                Text("Gilt für alle Geräte dieser Bibliothek. Leer entfernt die Bedeutung.")
+            }
         }
     }
 
@@ -231,9 +324,10 @@ struct MarkupMenu: View {
     private var hint: String {
         switch model.availability {
         case .outsideLibrary: String(localized: "Markieren geht nur in Dokumenten einer Bibliothek.")
+        case .unreachable: String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar.")
         case .loading: String(localized: "Die Datei wird noch erkannt.")
         case .copy: String(localized: "Erst als eigenes Dokument übernehmen.")
-        case .ambiguous: String(localized: "Diese Datei passt zu mehreren Dokumenten.")
+        case .ambiguous: String(localized: "Erst das Dokument wählen.")
         case .failed(let message): message
         case .none, .ready: ""
         }

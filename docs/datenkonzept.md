@@ -96,8 +96,9 @@ Text-Fingerabdruck.
 | Ergebnis | Bedeutung |
 |---|---|
 | **Bekannt** | Pfad oder Hash passt zu einer bekannten Fassung. Auch Fassungen, die die App selbst erzeugt hat, gelten als bekannt und lösen keine Neu-Verankerung aus. |
-| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7, Abschnitt 5.2). Findet das mindestens eine Markierung an Text wieder, zeigt das Dokument danach auf die neue Fassung (`patch` mit Hash, Größe, Seitenzahl, Pfad, Dokument-ID und Fingerabdruck) und nimmt ihren Hash in die bekannten Fassungen auf; so überschreiben sich zwei Geräte mit verschiedenen Fassungen nicht gegenseitig. Ohne Treffer, auch bei einem Dokument ganz ohne Markierung an Text, schreibt es nichts davon, damit eine fremde Datei mit derselben Dokument-ID das Dokument nicht übernimmt; jedes Öffnen meldet die Datei dann wieder als neue Fassung. Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht: Passt der Fingerabdruck zu genau einem von ihnen, gilt dieses, sonst fragt die App nach. Dasselbe gilt, wenn mehrere Dokumente denselben Fingerabdruck haben. Passt zuletzt nur noch der Pfad eines Dokuments (ein anderes Programm hat die Datei ohne Text und mit neuer Dokument-ID neu geschrieben), gilt die Datei ebenfalls als neue Fassung, damit sie keine zweite Kennung am selben Pfad bekommt. |
+| **Neue Fassung** | Treffer über Dokument-ID oder Fingerabdruck mit unbekanntem Hash. Die Annotationen werden neu verankert (Konzept 6.7, Abschnitt 5.2). Findet das mindestens eine Markierung an Text wieder, zeigt das Dokument danach auf die neue Fassung (`patch` mit Hash, Größe, Seitenzahl, Pfad, Dokument-ID und Fingerabdruck) und nimmt ihren Hash in die bekannten Fassungen auf; so überschreiben sich zwei Geräte mit verschiedenen Fassungen nicht gegenseitig. Ohne Treffer, auch bei einem Dokument ganz ohne Markierung an Text, schreibt es nichts davon, damit eine fremde Datei mit derselben Dokument-ID das Dokument nicht übernimmt; jedes Öffnen meldet die Datei dann wieder als neue Fassung. Teilen sich mehrere Dokumente der Bibliothek dieselbe Dokument-ID (häufig bei Vorlagen), zählt die Dokument-ID allein nicht: Passt der Fingerabdruck zu genau einem von ihnen, gilt dieses; sonst gilt das eine, das am Pfad der Datei liegt (#164), sonst ist die Datei **mehrdeutig**. Dasselbe gilt, wenn mehrere Dokumente denselben Fingerabdruck haben: Liegt genau eins am Pfad der Datei, gilt es. Passt zuletzt nur noch der Pfad eines Dokuments (ein anderes Programm hat die Datei ohne Text und mit neuer Dokument-ID neu geschrieben), gilt die Datei ebenfalls als neue Fassung, damit sie keine zweite Kennung am selben Pfad bekommt. |
 | **Kopie** | Eine zweite Datei mit demselben Hash oder derselben eingebetteten Kennung, während das Original noch existiert; ebenso eine Datei, die nur über Dokument-ID oder Fingerabdruck passt, während das Original noch an seinem Pfad liegt. Sie bekommt zunächst keine Begleitdaten. Der Nutzer kann sie als eigenes Dokument übernehmen (neue Kennung, die Annotationen außerhalb des Papierkorbs werden mit neuer Kennung kopiert, ihre Anker nur in derselben Fassung) oder als Kopie ignorieren; das speichert nichts, die App fragt beim nächsten Öffnen wieder. Konfliktkopien von Sync-Diensten erscheinen hier. |
+| **Mehrdeutig** | Die Datei passt über Dokument-ID oder Fingerabdruck zu mehreren Dokumenten, und keins liegt allein an ihrem Pfad. Sie bekommt zunächst keine Begleitdaten; die App zeigt die Kandidaten mit Pfad, Seitenzahl, Zahl der Annotationen und ob ihre Datei noch da ist, und der Nutzer wählt (#164). Ein Dokument, dessen Datei noch an seinem Pfad liegt, macht die Datei zur Kopie (siehe dort); das speichert nichts. Ein fehlendes Dokument bekommt die Datei als neue Fassung, sofort und ohne Treffer beim Neu-Verankern, weil der Nutzer es bestätigt hat: `patch` mit Hash, Größe, Seitenzahl, Pfad, Dokument-ID und Fingerabdruck an jeder Kennung der Gruppe und ihr Hash unter den bekannten Fassungen. So erkennt jedes Gerät die Datei danach als bekannt und fragt nicht mehr; das Neu-Verankern setzt die Markierungen dann in die Datei. „Neues Dokument“ meldet die Datei sofort als eigenes Dokument an. |
 | **Fehlt** | Die Datei ist an keinem Ort mehr zu finden. Die Begleitdaten bleiben. Gesucht wird beim Neueinlesen der Bibliothek unter den PDFs gleicher Größe, die noch kein Dokument nennen; eine ausgelagerte Datei an ihrem Pfad gilt als vorhanden. |
 
 Liegt das Dokument nicht mehr an seinem Pfad, aber über eingebettete Kennung oder
@@ -105,6 +106,28 @@ Hash gefunden, gilt es als umbenannt oder verschoben: Die App schreibt den neuen
 Pfad (`patch` mit `path`); über die eingebettete Kennung mit unbekanntem Hash ist es
 zugleich eine neue Fassung. Ein Treffer nur über Dokument-ID oder Fingerabdruck
 schreibt erst mit dem Neu-Verankern etwas (#37), dann auch den neuen Pfad.
+
+**Einzeldokumente** (#164): Ein PDF außerhalb jeder Bibliothek (aus Downloads, aus
+Mail, von einem Stick) hat seine Begleitdaten in `single/` im Datenordner der App
+(Abschnitt 10), nicht synchronisiert. `path` ist dort nur der Dateiname, denn es
+gibt keine Bibliothek, zu der er relativ wäre, und kein Pfad des Geräts soll ins Log
+(Grundsatz 4). Erkannt wird ein Einzeldokument wie oben, nur ohne Auflistung eines
+Ordners: Eine zweite gleiche Datei ist nie eine Kopie, gleiche Einzeldateien teilen
+ihre Begleitdaten, und eine umbenannte gilt als umbenannt (`patch` mit dem neuen
+Namen). Der Name allein erkennt keine Datei und entscheidet auch nicht unter mehreren
+Dokumenten, weil zwei verschiedene Dateien desselben Namens (`scan.pdf`,
+`Übungsblatt.pdf` jede Woche) sonst die Markierungen der anderen bekämen. Aus demselben
+Grund genügt die Dokument-ID allein nicht: Zwei Übungsblätter aus derselben Vorlage
+haben oft dieselbe. Passen Dokument-ID und Fingerabdruck einer Einzeldatei zusammen auf
+genau ein Dokument, ist sie dessen neue Fassung, auch wenn die Dokument-ID zu weiteren
+Dokumenten passt. Sonst zählt nur noch der Fingerabdruck, wie ohne Dokument-ID: Passt
+er zu einem Dokument, ist sie dessen neue Fassung, passt er zu mehreren, ist sie
+mehrdeutig, und ohne Treffer ist sie unbekannt, auch wenn die Dokument-ID zu mehreren
+Dokumenten passt. Das ändert nur das Erkennen, nicht das Datenformat. Eine Datei
+in einer Bibliothek, die gerade nicht erreichbar ist, bekommt keine Begleitdaten,
+bis die Bibliothek wieder da ist; sonst landeten sie in `single/` und fehlten später
+in der Bibliothek. Kommt ein Einzeldokument später in eine Bibliothek, bleiben seine
+Begleitdaten in `single/` (Umzug mit #231).
 
 **Doppelte Kennungen:** Öffnen zwei Geräte dasselbe neue PDF offline und
 annotieren es, entstehen zwei Kennungen für eine Datei. Beim Zusammenführen
@@ -652,7 +675,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `settings.toml` | Einstellungen, Autorname, Werkzeuge, KI-Anbieter (ohne Schlüssel), Zustimmungen je KI-Anbieter, Regeln und Agentenrechte je Bibliothek (nach Bibliothek-Kennung und Pfad). Die Werkzeuge stehen im Abschnitt `[tools]` mit eigener `version` (1): Breite je Werkzeug und bis zu zwölf Favoriten aus Werkzeug, Farbe und Breite, nur für dieses Gerät (`docs/store.md`, Abschnitt „Werkzeuge“); nicht lesbar wird die Datei zu `settings.toml.broken-<ms>`, mit höherer `version` bleibt sie unangetastet |
 | `libraries.json` | bekannte Bibliotheken: `{"v":1,"libraries":[{"id","name","path","bookmark"}]}`, Kennung (UUID), Anzeigename, Pfad beim letzten Auflösen und Bookmark als Hex (Mac: Security-Scoped) |
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |
-| `single/` | Begleitdaten von Einzeldokumenten, gleiche Struktur wie `Amiscara Annotate/` |
+| `single/` | Begleitdaten von Einzeldokumenten (Abschnitt 4) in `single/Amiscara Annotate/`, aufgebaut wie der Begleitordner einer Bibliothek (Abschnitt 3): `single/` ist wie der Ordner einer Bibliothek ohne PDFs, mit eigener `library.json` und eigenen Farbbedeutungen, die für alle Einzeldateien dieses Geräts gelten; nicht synchronisiert, der lokale Stand liegt im Cache unter `state/single/` |
 | `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
 | `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist der Pfad der Datei, nur auf diesem Gerät: der schnelle Ort beim Öffnen, bevor die Datei erkannt ist. Was die anderen Geräte sehen, steht als `readpos` im Log der Bibliothek (6.2); nach Umbenennen oder Verschieben bietet die App die Stelle von dort an |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |

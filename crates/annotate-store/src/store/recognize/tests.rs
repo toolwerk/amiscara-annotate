@@ -396,6 +396,308 @@ fn a_pdf_id_shared_by_templates_asks_unless_the_fingerprint_decides() {
 }
 
 #[test]
+fn of_several_documents_the_one_at_the_path_counts() {
+    let setup = Setup::new("doc-at-path");
+    let store = setup.open();
+    let template = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let one = store
+        .register(&template("Blatt 1.pdf", SHA, FINGERPRINT))
+        .expect("one");
+    store
+        .register(&template("Blatt 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("two");
+    let all = listing(&["Blatt 1.pdf", "Blatt 2.pdf"]);
+    let lines = setup.own_lines();
+    // A changed "Blatt 1" with another fingerprint at its path: by PDF id the place decides.
+    let changed = template("Blatt 1.pdf", SHA3, &"6".repeat(64));
+    assert_eq!(
+        store.recognize(&changed, &all).expect("pdf id"),
+        Recognition::NewVersion { doc: one }
+    );
+    // The same by fingerprint alone, without a PDF id.
+    let mut by_fingerprint = changed.clone();
+    by_fingerprint.pdfid = None;
+    by_fingerprint.fingerprint = Some(FINGERPRINT.into());
+    store
+        .register(&{
+            let mut other = facts("Blatt 4.pdf", &"7".repeat(64));
+            other.fingerprint = Some(FINGERPRINT.into());
+            other
+        })
+        .expect("same fingerprint");
+    assert_eq!(
+        store
+            .recognize(&by_fingerprint, &listing(&["Blatt 1.pdf", "Blatt 4.pdf"]))
+            .expect("fingerprint"),
+        Recognition::NewVersion { doc: one }
+    );
+    // At a third path it still asks; nothing is written.
+    let elsewhere = template("Blatt 3.pdf", SHA3, &"6".repeat(64));
+    assert!(matches!(
+        store.recognize(&elsewhere, &all).expect("ambiguous"),
+        Recognition::Ambiguous { .. }
+    ));
+    assert_eq!(setup.own_lines(), lines + 1);
+}
+
+#[test]
+fn two_documents_at_the_path_stay_ambiguous() {
+    let setup = Setup::new("doc-two-at-path");
+    let store = setup.open();
+    let template = |sha: &str, fingerprint: &str| {
+        let mut facts = facts("Blatt.pdf", sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let one = store.register(&template(SHA, FINGERPRINT)).expect("one");
+    let two = store
+        .register(&template(SHA2, &"5".repeat(64)))
+        .expect("two");
+    let mut candidates = vec![one, two];
+    candidates.sort();
+    assert_eq!(
+        store
+            .recognize(&template(SHA3, &"6".repeat(64)), &listing(&["Blatt.pdf"]))
+            .expect("ambiguous"),
+        Recognition::Ambiguous { candidates }
+    );
+}
+
+#[test]
+fn a_single_file_is_recognized_by_its_content_not_its_name() {
+    let setup = Setup::new("doc-single");
+    let store = setup.open();
+    let doc = store.register(&facts("Skript.pdf", SHA)).expect("register");
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript.pdf", SHA))
+            .expect("known"),
+        Recognition::Known { doc }
+    );
+    // Renamed: without a listing it moved, never a copy.
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript (1).pdf", SHA))
+            .expect("renamed"),
+        Recognition::Moved {
+            doc,
+            from: "Skript.pdf".into(),
+            new_version: false
+        }
+    );
+    assert_eq!(path_of(&store, doc), "Skript (1).pdf");
+    // Another file of the same name is no new version of it.
+    assert_eq!(
+        store
+            .recognize_single(&facts("Skript (1).pdf", SHA2))
+            .expect("other file"),
+        Recognition::Unknown
+    );
+    // Of two single documents from one template, neither the name nor the PDF id decides:
+    // a third sheet is unknown, not ambiguous.
+    let template = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    store
+        .register(&template("Blatt.pdf", SHA3, FINGERPRINT))
+        .expect("first week");
+    store
+        .register(&template("Blatt (1).pdf", &"7".repeat(64), &"5".repeat(64)))
+        .expect("second week");
+    assert_eq!(
+        store
+            .recognize_single(&template("Blatt.pdf", &"8".repeat(64), &"6".repeat(64)))
+            .expect("third week"),
+        Recognition::Unknown
+    );
+    // A changed file with an embedded id under the name of another document is still its
+    // own document.
+    let mut embedded = facts("Brief.pdf", &"9".repeat(64));
+    embedded.embedded = Some(id(EMBEDDED));
+    let own = store.register(&embedded).expect("embedded");
+    let mut changed = facts("Blatt.pdf", &"a".repeat(64));
+    changed.embedded = Some(id(EMBEDDED));
+    assert!(matches!(
+        store.recognize_single(&changed).expect("embedded"),
+        Recognition::Moved { doc, new_version: true, .. } if doc == own
+    ));
+    // A library file there is a new version by its path alone.
+    assert_eq!(
+        store
+            .recognize(
+                &facts("Skript (1).pdf", SHA2),
+                &listing(&["Skript (1).pdf"])
+            )
+            .expect("library"),
+        Recognition::NewVersion { doc }
+    );
+}
+
+#[test]
+fn a_single_file_needs_a_fitting_fingerprint_besides_the_pdf_id() {
+    let sheet = |path: &str, sha: &str, fingerprint: Option<&str>| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = fingerprint.map(Into::into);
+        facts
+    };
+    let setup = Setup::new("doc-single-pdfid");
+    let store = setup.open();
+    let week = store
+        .register(&sheet("Blatt.pdf", SHA, Some(FINGERPRINT)))
+        .expect("first week");
+    // Another sheet from the same template: the PDF id alone does not make it a new version,
+    // neither under the same name nor without a fingerprint.
+    for (path, fingerprint) in [
+        ("Blatt.pdf", Some("5".repeat(64))),
+        ("Blatt (1).pdf", Some("5".repeat(64))),
+        ("Blatt (1).pdf", None),
+    ] {
+        assert_eq!(
+            store
+                .recognize_single(&sheet(path, SHA2, fingerprint.as_deref()))
+                .expect("other sheet"),
+            Recognition::Unknown,
+            "{path} {fingerprint:?}"
+        );
+    }
+    assert_eq!(path_of(&store, week), "Blatt.pdf");
+    // With a fitting fingerprint it stays the new version, under its name and renamed.
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", SHA2, Some(FINGERPRINT)))
+            .expect("same name"),
+        Recognition::NewVersion { doc: week }
+    );
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt (2).pdf", SHA3, Some(FINGERPRINT)))
+            .expect("renamed"),
+        Recognition::NewVersion { doc: week }
+    );
+    // A fingerprint of another document finds that one, as without a PDF id.
+    let mut script = facts("Skript.pdf", &"7".repeat(64));
+    script.fingerprint = Some("6".repeat(64));
+    let other = store.register(&script).expect("other");
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Skript.pdf", &"9".repeat(64), Some(&"6".repeat(64))))
+            .expect("fingerprint elsewhere"),
+        Recognition::NewVersion { doc: other }
+    );
+
+    // In a library the PDF id of one document still decides, also with another fingerprint.
+    let setup = Setup::new("doc-library-pdfid");
+    let store = setup.open();
+    let week = store
+        .register(&sheet("Blatt.pdf", SHA, Some(FINGERPRINT)))
+        .expect("first week");
+    assert_eq!(
+        store
+            .recognize(
+                &sheet("Blatt (1).pdf", SHA2, Some(&"5".repeat(64))),
+                &listing(&["Blatt (1).pdf"])
+            )
+            .expect("library"),
+        Recognition::NewVersion { doc: week }
+    );
+}
+
+#[test]
+fn a_single_file_of_several_documents_by_pdf_id_goes_by_its_fingerprint() {
+    let sheet = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let setup = Setup::new("doc-single-pdfid-several");
+    let store = setup.open();
+    let first = store
+        .register(&sheet("Blatt Woche 1.pdf", SHA, FINGERPRINT))
+        .expect("first week");
+    let second = store
+        .register(&sheet("Blatt Woche 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("second week");
+    // The fingerprint fits exactly one of them: its new version, whatever the name.
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", SHA3, &"5".repeat(64)))
+            .expect("second again"),
+        Recognition::NewVersion { doc: second }
+    );
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt Woche 2.pdf", &"7".repeat(64), FINGERPRINT))
+            .expect("first again"),
+        Recognition::NewVersion { doc: first }
+    );
+    // It fits none: unknown, not ambiguous among the sheets.
+    assert_eq!(
+        store
+            .recognize_single(&sheet(
+                "Blatt Woche 1.pdf",
+                &"8".repeat(64),
+                &"6".repeat(64)
+            ))
+            .expect("third week"),
+        Recognition::Unknown
+    );
+    // It fits a third document without the PDF id: that one, as without a PDF id.
+    let mut script = facts("Skript.pdf", &"9".repeat(64));
+    script.fingerprint = Some("6".repeat(64));
+    let third = store.register(&script).expect("third");
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", &"a".repeat(64), &"6".repeat(64)))
+            .expect("fingerprint elsewhere"),
+        Recognition::NewVersion { doc: third }
+    );
+    // It fits several documents: ambiguous among those, the PDF id does not narrow it.
+    let mut twin = facts("Skript Kopie.pdf", &"b".repeat(64));
+    twin.fingerprint = Some("6".repeat(64));
+    let fourth = store.register(&twin).expect("fourth");
+    let mut both = vec![third, fourth];
+    both.sort();
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", &"c".repeat(64), &"6".repeat(64)))
+            .expect("fingerprint twice"),
+        Recognition::Ambiguous { candidates: both }
+    );
+
+    // In a library several documents by PDF id without a fitting fingerprint stay ambiguous.
+    let setup = Setup::new("doc-library-pdfid-several");
+    let store = setup.open();
+    let first = store
+        .register(&sheet("Blatt Woche 1.pdf", SHA, FINGERPRINT))
+        .expect("first week");
+    let second = store
+        .register(&sheet("Blatt Woche 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("second week");
+    let mut sheets = vec![first, second];
+    sheets.sort();
+    assert_eq!(
+        store
+            .recognize(
+                &sheet("Blatt.pdf", SHA3, &"6".repeat(64)),
+                &listing(&["Blatt.pdf"])
+            )
+            .expect("library"),
+        Recognition::Ambiguous { candidates: sheets }
+    );
+}
+
+#[test]
 fn the_embedded_id_finds_the_document_first() {
     let setup = Setup::new("doc-embedded");
     let store = setup.open();
@@ -629,6 +931,48 @@ fn joined_pair(setup: &Setup, store: &LibraryStore) -> (ObjectId, ObjectId) {
         NOV + 10,
     );
     (own, other)
+}
+
+#[test]
+fn a_group_lies_elsewhere_only_without_a_member_at_the_path() {
+    let setup = Setup::new("doc-lies-elsewhere");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    store.refresh().expect("join");
+    assert_eq!(store.canonical(own).expect("canonical"), other);
+    // The member of device 2 is moved elsewhere: the group lies at two paths.
+    Writer::new(2).write(
+        &*setup.files,
+        Change {
+            op: Op::Patch,
+            t: ObjectType::Document,
+            id: other,
+            doc: None,
+            base: None,
+            data: Some(object(json!({ "path": "Anders.pdf" }))),
+        },
+        NOV + 20,
+    );
+    store.refresh().expect("move");
+    let both = listing(&["Skript.pdf", "Anders.pdf"]);
+    // A member at the path of the file: a new version, even with the other one listed.
+    assert!(
+        !store
+            .lies_elsewhere(own, "Skript.pdf", &both)
+            .expect("here")
+    );
+    // No member at the path, one listed elsewhere: a copy.
+    assert!(
+        store
+            .lies_elsewhere(own, "Neu.pdf", &both)
+            .expect("elsewhere")
+    );
+    // No member listed at all: missing, so a new version.
+    assert!(
+        !store
+            .lies_elsewhere(own, "Neu.pdf", &listing(&["Neu.pdf"]))
+            .expect("missing")
+    );
 }
 
 #[test]

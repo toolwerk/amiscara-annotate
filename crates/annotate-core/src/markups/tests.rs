@@ -2972,6 +2972,528 @@ fn markups_on_pages_the_version_lacks_are_orphaned() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_single_file_keeps_its_markups_in_the_data_folder() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    // The store of single files: `single/` in the data folder of the app (#164).
+    let single = fixture.dir.0.join("a").join("single");
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&single));
+    let markups = library(device.open_library(
+        files,
+        &fixture.dir.0.join("a-cache-single"),
+        true,
+        &defaults(),
+    )?)?;
+    let downloads = fixture.dir.0.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    fs::copy(
+        fixture.root.join("Skript.pdf"),
+        downloads.join("Skript.pdf"),
+    )?;
+    let folder = FsFiles::new(&downloads);
+    let handle = markups.identify_single(&fixture.session, &folder, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Unknown);
+    let document = fixture.session.open(&downloads.join("Skript.pdf"), None)?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    assert!(single.join("Amiscara Annotate/library.json").exists());
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert_eq!(row.path, "Skript.pdf", "the name alone");
+    assert_eq!(
+        fs::read_dir(&downloads)?.count(),
+        1,
+        "nothing next to the file"
+    );
+    drop(document);
+
+    // Renamed outside the app: the same document, under its new name.
+    fs::rename(
+        downloads.join("Skript.pdf"),
+        downloads.join("Skript (1).pdf"),
+    )?;
+    let renamed = markups.identify_single(&fixture.session, &folder, "Skript (1).pdf")?;
+    assert_eq!(renamed.status(), DocumentStatus::Document(doc));
+    let row = markups.store.document(doc)?.ok_or("no document")?;
+    assert_eq!(row.path, "Skript (1).pdf");
+    let document = fixture
+        .session
+        .open(&downloads.join("Skript (1).pdf"), None)?;
+    let shown = markups.markups(&renamed, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].id, created.markup.id);
+    // Another file of the same name is no version of it.
+    fs::write(
+        downloads.join("Skript (1).pdf"),
+        text_pdf_with(&["Etwas ganz anderes"], None, None),
+    )?;
+    let other = markups.identify_single(&fixture.session, &folder, "Skript (1).pdf")?;
+    assert_eq!(other.status(), DocumentStatus::Unknown);
+    Ok(())
+}
+
+#[test]
+fn of_several_documents_the_user_chooses_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let original = doc_of(&handle)?;
+    drop(document);
+    // A copy taken over: two documents with the same PDF id.
+    fs::copy(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kopie.pdf"),
+    )?;
+    let copy = markups.identify(&fixture.session, "Kopie.pdf")?;
+    markups.adopt_copy(&copy)?;
+    let copy = doc_of(&copy)?;
+    // The original goes, and a changed version of it turns up elsewhere.
+    fs::remove_file(fixture.root.join("Skript.pdf"))?;
+    let changed = text_pdf_with(&["Noch ein Wort hier"], Some(&[0xa1, 0x07]), None);
+    fs::write(fixture.root.join("Neu.pdf"), &changed)?;
+    let handle = markups.identify(&fixture.session, "Neu.pdf")?;
+    let mut both = vec![original, copy];
+    both.sort();
+    assert_eq!(
+        handle.status(),
+        DocumentStatus::Ambiguous {
+            candidates: both.clone()
+        }
+    );
+    let candidates = markups.candidates(&handle)?;
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|c| (c.doc, c.path.as_str(), c.pages, c.annotations, c.present))
+            .collect::<Vec<_>>(),
+        both.iter()
+            .map(|doc| if *doc == original {
+                (original, "Skript.pdf", Some(1), 1, false)
+            } else {
+                (copy, "Kopie.pdf", Some(1), 1, true)
+            })
+            .collect::<Vec<_>>()
+    );
+    // Nothing chosen is written; no candidate is refused.
+    let before = fixture.sizes();
+    assert!(matches!(
+        markups.choose(&handle, Some(new_id())),
+        Err(MarkupError::Invalid(_))
+    ));
+    // The copy still lies at its path: the file is a copy of it, nothing written.
+    assert_eq!(
+        markups.choose(&handle, Some(copy))?,
+        DocumentStatus::Copy { original: copy }
+    );
+    assert_eq!(fixture.sizes(), before);
+    assert!(markups.candidates(&handle)?.is_empty());
+
+    // A third file chosen as a document of its own is one at once.
+    fs::write(
+        fixture.root.join("Dritte.pdf"),
+        text_pdf_with(&["Ganz anders hier"], Some(&[0xa1, 0x07]), None),
+    )?;
+    let third = markups.identify(&fixture.session, "Dritte.pdf")?;
+    assert!(matches!(third.status(), DocumentStatus::Ambiguous { .. }));
+    let DocumentStatus::Document(own) = markups.choose(&third, None)? else {
+        return Err("no document".into());
+    };
+    assert!(own != original && own != copy);
+    assert_eq!(
+        markups.identify(&fixture.session, "Dritte.pdf")?.status(),
+        DocumentStatus::Document(own)
+    );
+
+    // The missing original chosen: the file is its new version, for every device.
+    let handle = markups.identify(&fixture.session, "Neu.pdf")?;
+    assert!(!handle.is_new_version());
+    assert_eq!(
+        markups.choose(&handle, Some(original))?,
+        DocumentStatus::Document(original)
+    );
+    assert!(handle.is_new_version());
+    let row = markups.store.document(original)?.ok_or("no document")?;
+    assert_eq!(
+        (row.path.as_str(), row.sha256.as_str()),
+        ("Neu.pdf", handle.facts().sha256.as_str())
+    );
+    let document = fixture.document("Neu.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found, result.anchored), (1, 1, 1));
+    assert!(result.new_version);
+    assert_eq!((result.pages_before, result.pages_now), (Some(1), 1));
+    assert_eq!(markups.markups(&handle, &document)?.len(), 1);
+    // A second choice changes nothing, and the file is known from now on.
+    let before = fixture.sizes();
+    assert_eq!(
+        markups.choose(&handle, None)?,
+        DocumentStatus::Document(original)
+    );
+    assert_eq!(fixture.sizes(), before);
+    assert_eq!(
+        markups.identify(&fixture.session, "Neu.pdf")?.status(),
+        DocumentStatus::Document(original)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_document_at_the_path_of_the_file_is_no_original_elsewhere() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    // Two devices took up two versions of `Skript.pdf` offline: two documents at one path.
+    let version = |sha: &str| DocumentFacts {
+        path: "Skript.pdf".into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 1,
+        pdfid: Some("a107".into()),
+        fingerprint: None,
+        embedded: None,
+    };
+    let one = markups.store.register(&version(&"1".repeat(64)))?;
+    let two = markups.store.register(&version(&"2".repeat(64)))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    let candidates = markups.candidates(&handle)?;
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates.iter().all(|candidate| !candidate.present),
+        "the file itself is no original elsewhere"
+    );
+    // The same file in a second half, still ambiguous there.
+    let other_half = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(
+        markups.choose(&handle, Some(one))?,
+        DocumentStatus::Document(one)
+    );
+    assert_ne!(one, two);
+    // Choosing another document there takes the one already chosen and writes nothing.
+    let before = fixture.sizes();
+    assert_eq!(
+        markups.choose(&other_half, Some(two))?,
+        DocumentStatus::Document(one)
+    );
+    assert_eq!(fixture.sizes(), before);
+    assert_eq!(
+        markups.identify(&fixture.session, "Skript.pdf")?.status(),
+        DocumentStatus::Document(one)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_single_file_is_named_without_a_folder() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let folder = FsFiles::new(&fixture.root);
+    for name in [
+        "",
+        "..",
+        "Unterordner/a.pdf",
+        "../library/Skript.pdf",
+        "a\\b.pdf",
+    ] {
+        assert!(
+            matches!(
+                markups.identify_single(&fixture.session, &folder, name),
+                Err(MarkupError::Invalid(_))
+            ),
+            "{name:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chosen_document_is_anchored_from_the_version_it_pointed_to() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(&["Ganz anders", "Ein Wort hier"], Some(&[0xa1, 0x07]), None),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let word = Selection {
+        page: 1,
+        start: 4,
+        end: 8,
+    };
+    markups.create(&handle, &document, word, StyleKind::Highlight, "#FFD60A")?;
+    let original = doc_of(&handle)?;
+    drop(document);
+    // A new version with the word on the first page: the document points to it.
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(&["Ein Wort hier"], Some(&[0xa1, 0x07]), None),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    assert_eq!(markups.reanchor(&handle, &document)?.anchored, 1);
+    drop(document);
+    // A copy taken over, the original gone, and a version with the word on both pages.
+    fs::copy(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kopie.pdf"),
+    )?;
+    let copy = markups.identify(&fixture.session, "Kopie.pdf")?;
+    markups.adopt_copy(&copy)?;
+    fs::remove_file(fixture.root.join("Skript.pdf"))?;
+    fs::write(
+        fixture.root.join("Neu.pdf"),
+        text_pdf_with(
+            &["Ein Wort hier", "Ein Wort hier"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let handle = markups.identify(&fixture.session, "Neu.pdf")?;
+    assert_eq!(
+        markups.choose(&handle, Some(original))?,
+        DocumentStatus::Document(original)
+    );
+    let document = fixture.document("Neu.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.found, result.anchored), (1, 1));
+    assert_eq!(result.pages_before, Some(1));
+    // From the page of the version it pointed to (the first), not of its page selector.
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!((shown.len(), shown[0].page), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn a_choice_in_a_read_only_library_holds_for_the_handle_only() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let version = |sha: &str| DocumentFacts {
+        path: "Skript.pdf".into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 1,
+        pdfid: Some("a107".into()),
+        fingerprint: None,
+        embedded: None,
+    };
+    let one = markups.store.register(&version(&"1".repeat(64)))?;
+    markups.store.register(&version(&"2".repeat(64)))?;
+    drop(markups);
+    set_library_format(&fixture, 2)?;
+    let sizes = fixture.sizes();
+    let markups = library(fixture.open(&device, "a-cache", false)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    assert_eq!(
+        markups.choose(&handle, Some(one))?,
+        DocumentStatus::Document(one)
+    );
+    assert_eq!(fixture.sizes(), sizes, "nothing written");
+    assert!(matches!(
+        markups.identify(&fixture.session, "Skript.pdf")?.status(),
+        DocumentStatus::Ambiguous { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let single = fixture.dir.0.join("a").join("single");
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&single));
+    let markups = library(device.open_library(
+        files,
+        &fixture.dir.0.join("a-cache-single"),
+        true,
+        &defaults(),
+    )?)?;
+    let downloads = fixture.dir.0.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(
+            &[&"Aufgabe eins ".repeat(60), "Seite 2", "Seite 3"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let folder = FsFiles::new(&downloads);
+    let fingerprint = fixture
+        .session
+        .document_facts(&folder, "Blatt.pdf")?
+        .fingerprint;
+    assert!(fingerprint.is_some());
+    // Two single documents with the fingerprint of the file (the PDF id alone would not
+    // count, #164).
+    let week = |name: &str, sha: &str| DocumentFacts {
+        path: name.into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 3,
+        pdfid: Some("a107".into()),
+        fingerprint: fingerprint.clone(),
+        embedded: None,
+    };
+    let first = markups
+        .store
+        .register(&week("Blatt Woche 1.pdf", &"1".repeat(64)))?;
+    markups
+        .store
+        .register(&week("Blatt Woche 2.pdf", &"2".repeat(64)))?;
+    let handle = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
+    assert!(
+        matches!(handle.status(), DocumentStatus::Ambiguous { .. }),
+        "the name decides nothing"
+    );
+    let candidates = markups.candidates(&handle)?;
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|candidate| !candidate.present));
+    assert_eq!(
+        markups.choose(&handle, Some(first))?,
+        DocumentStatus::Document(first)
+    );
+    let row = markups.store.document(first)?.ok_or("no document")?;
+    assert_eq!(
+        (row.path.as_str(), row.sha256.as_str()),
+        ("Blatt.pdf", handle.facts().sha256.as_str())
+    );
+    assert_eq!(
+        markups
+            .identify_single(&fixture.session, &folder, "Blatt.pdf")?
+            .status(),
+        DocumentStatus::Document(first)
+    );
+    Ok(())
+}
+
+#[test]
+fn two_single_sheets_from_one_template_keep_their_own_markups() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let single = fixture.dir.0.join("a").join("single");
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&single));
+    let markups = library(device.open_library(
+        files,
+        &fixture.dir.0.join("a-cache-single"),
+        true,
+        &defaults(),
+    )?)?;
+    let downloads = fixture.dir.0.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    let folder = FsFiles::new(&downloads);
+    // Two sheets from one template: the same PDF id, text enough for a fingerprint each.
+    let first = "Aufgabe eins ".repeat(60);
+    let second = "Aufgabe zwei ".repeat(60);
+    let template = Some(&[0xa1, 0x07][..]);
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(&[&first, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let handle = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
+    let document = fixture.session.open(&downloads.join("Blatt.pdf"), None)?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let week = doc_of(&handle)?;
+    drop(document);
+
+    // The second sheet under another name and under the same one: unknown, no markups.
+    for name in ["Blatt (1).pdf", "Blatt.pdf"] {
+        fs::write(
+            downloads.join(name),
+            text_pdf_with(&[&second, "Seite 2", "Seite 3"], template, None),
+        )?;
+        let other = markups.identify_single(&fixture.session, &folder, name)?;
+        assert_eq!(other.status(), DocumentStatus::Unknown, "{name}");
+        let document = fixture.session.open(&downloads.join(name), None)?;
+        assert!(markups.markups(&other, &document)?.is_empty(), "{name}");
+    }
+
+    // A changed first sheet (a fourth page, beyond the fingerprint) is its new version.
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(&[&first, "Seite 2", "Seite 3", "Loesungen"], template, None),
+    )?;
+    let changed = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
+    assert_eq!(changed.status(), DocumentStatus::Document(week));
+    let document = fixture.session.open(&downloads.join("Blatt.pdf"), None)?;
+    assert_eq!(markups.markups(&changed, &document)?.len(), 1);
+    drop(document);
+
+    // The second sheet marked as well: a third one is unknown, not ambiguous between them.
+    fs::write(
+        downloads.join("Blatt (2).pdf"),
+        text_pdf_with(&[&second, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let handle = markups.identify_single(&fixture.session, &folder, "Blatt (2).pdf")?;
+    let document = fixture
+        .session
+        .open(&downloads.join("Blatt (2).pdf"), None)?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_ne!(doc_of(&handle)?, week);
+    drop(document);
+    let third = "Aufgabe drei ".repeat(60);
+    fs::write(
+        downloads.join("Blatt (3).pdf"),
+        text_pdf_with(&[&third, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let other = markups.identify_single(&fixture.session, &folder, "Blatt (3).pdf")?;
+    assert_eq!(other.status(), DocumentStatus::Unknown);
+    let document = fixture
+        .session
+        .open(&downloads.join("Blatt (3).pdf"), None)?;
+    assert!(markups.markups(&other, &document)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_candidate_gone_in_the_meantime_cannot_be_chosen() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let version = |sha: &str| DocumentFacts {
+        path: "Skript.pdf".into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 1,
+        pdfid: Some("a107".into()),
+        fingerprint: None,
+        embedded: None,
+    };
+    let one = markups.store.register(&version(&"1".repeat(64)))?;
+    let two = markups.store.register(&version(&"2".repeat(64)))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    // Another device moves it to the trash while the choice is open.
+    markups.store.delete(ObjectType::Document, two, None)?;
+    let before = fixture.sizes();
+    assert!(matches!(
+        markups.choose(&handle, Some(two)),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert_eq!(fixture.sizes(), before, "nothing written");
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    assert_eq!(
+        markups
+            .candidates(&handle)?
+            .iter()
+            .map(|c| c.doc)
+            .collect::<Vec<_>>(),
+        [one]
+    );
+    assert_eq!(
+        markups.choose(&handle, Some(one))?,
+        DocumentStatus::Document(one)
+    );
+    Ok(())
+}
+
 fn place(page: u32, offset: f32) -> ReadPlace {
     ReadPlace {
         page,

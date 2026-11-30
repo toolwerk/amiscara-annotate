@@ -444,10 +444,7 @@ final class LibraryModelTests: XCTestCase {
             downloads: downloads,
             openMarkups: { _, _, create in opener.open(create: create) })
         let id = try await addedLibrary(model)
-        let place = model.markupPlace(of: root.appendingPathComponent("a.pdf"))
-        XCTAssertEqual(place?.library, id)
-        XCTAssertEqual(place?.path, "a.pdf")
-        XCTAssertNil(model.markupPlace(of: URL(fileURLWithPath: "/anderswo/a.pdf")))
+        XCTAssertEqual(model.markupPlace(of: root.appendingPathComponent("a.pdf")), .library(id: id, path: "a.pdf"))
 
         let first = Task { try await model.markupStore(library: id, create: false) }
         await eventually("erstes Öffnen läuft") { opener.calls.count == 1 }
@@ -471,6 +468,55 @@ final class LibraryModelTests: XCTestCase {
         let reused = try await model.markupStore(library: readded, create: false)
         XCTAssertTrue(reused === store, "derselbe Ordner, derselbe Store")
         XCTAssertEqual(opener.calls.count, 2)
+    }
+
+    /// Eine Datei außerhalb jeder Bibliothek hat ihre Markierungen in der Ablage für
+    /// Einzeldateien, die einmal öffnet; eine Datei einer gerade nicht erreichbaren Bibliothek
+    /// bekommt keine, damit sie nicht dort landen (#164).
+    func testSingleFilesAndUnreachableLibraries() async throws {
+        try put("a.pdf")
+        let opener = MarkupOpener()
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { [weak self] url, onChange in
+                let watcher = FakeWatcher(url: url, onChange: onChange)
+                self?.watchers.append(watcher)
+                return watcher
+            },
+            downloads: downloads,
+            openSingleMarkups: { create in opener.open(create: create) })
+        let id = try await addedLibrary(model)
+        let outside = URL(fileURLWithPath: "/anderswo/a.pdf")
+        XCTAssertEqual(model.markupPlace(of: outside), .single(outside))
+        let none = try await model.markupStore(for: .single(outside), create: false)
+        XCTAssertNil(none)
+        let created = try await model.markupStore(for: .single(outside), create: true)
+        let store = try XCTUnwrap(created)
+        let again = try await model.markupStore(for: .single(URL(fileURLWithPath: "/b.pdf")), create: false)
+        XCTAssertTrue(again === store, "eine Ablage für alle Einzeldateien")
+        XCTAssertEqual(opener.calls, [false, true])
+
+        let file = root.appendingPathComponent("a.pdf")
+        try FileManager.default.removeItem(at: root)
+        model.refresh(id)
+        for _ in 0..<200 {
+            if case .unreachable = model.entry(id)?.status { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .unreachable = model.entry(id)?.status else {
+            return XCTFail("nicht als unerreichbar erkannt")
+        }
+        XCTAssertEqual(model.markupPlace(of: file), .unreachable)
+        XCTAssertEqual(model.markupPlace(of: outside), .single(outside))
+        do {
+            _ = try await model.markupStore(for: .unreachable, create: true)
+            XCTFail("ohne erreichbare Bibliothek kein Store")
+        } catch {
+            XCTAssertEqual(error, .failed(String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar.")))
+        }
+        // Ohne lesbares Regal ist offen, ob eine Datei zu einer Bibliothek gehört.
+        let without = LibraryModel(shelf: .failure(.noDataFolder), catalog: SimpleCatalog(), defaults: defaults)
+        XCTAssertEqual(without.markupPlace(of: outside), .unreachable)
     }
 
     /// Solange eine Bibliothek eingelesen wird oder Dateien aus iCloud kommen, sucht die

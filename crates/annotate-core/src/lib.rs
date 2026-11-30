@@ -36,10 +36,10 @@ pub use library::{
     LibrarySnapshot, LogTail,
 };
 pub use markups::{
-    Annotator, Created, DocumentHandle, DocumentStatus, InkPoint, InkStroke, LibraryMarkups,
-    MARKER_OPACITY, Markup, MarkupError, MarkupsRefreshed, Orphan, OrphanReason, OtherNote,
-    PDF_LINE_WIDTH, PdfImport, Reanchoring, SHAPE_LINE_WIDTH, Selection, ShapeGeometry, Suggestion,
-    TEXTBOX_FONT_SIZE, Written, parse_version, stores_tilt,
+    Annotator, Candidate, Created, DocumentHandle, DocumentStatus, InkPoint, InkStroke,
+    LibraryMarkups, MARKER_OPACITY, Markup, MarkupError, MarkupsRefreshed, Orphan, OrphanReason,
+    OtherNote, PDF_LINE_WIDTH, PdfImport, Reanchoring, SHAPE_LINE_WIDTH, Selection, ShapeGeometry,
+    Suggestion, TEXTBOX_FONT_SIZE, Written, parse_version, stores_tilt,
 };
 pub use markups::{Applied, READING_OFFSET_STEP, ReadPlace, ReadingNews, UndoStep};
 pub use markups::{

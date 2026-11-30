@@ -7,7 +7,9 @@
 //! sure: at the path of the document it is known, with the document gone from all its
 //! paths it moved, with the document still in place it is a copy. A hit by PDF id or
 //! fingerprint has an unknown hash: it is a new version, or a copy if the document still
-//! lies at its path. Every answer names the id that counts ([`LibraryStore::canonical`]).
+//! lies at its path. Of several documents found by PDF id or fingerprint, the one at the
+//! path of the file counts if exactly one lies there (#164). Every answer names the id that
+//! counts ([`LibraryStore::canonical`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -93,6 +95,37 @@ impl LibraryStore {
         facts: &DocumentFacts,
         listing: &[FileEntry],
     ) -> Result<Recognition, StoreError> {
+        self.recognize_with(facts, listing, true)
+    }
+
+    /// Which document a file outside every library is (data concept, sections 4 and 10;
+    /// #164): its path is only its name, and there is no listing, so a file never is a copy,
+    /// and a renamed one moved. The name alone recognizes no file: two unrelated files of
+    /// the same name (`scan.pdf` in Downloads) would take the markups of each other; for the
+    /// same reason the name does not decide among several documents either. Nor does the
+    /// PDF id alone, which sheets from one template share: it counts only together with a
+    /// fitting fingerprint on exactly one document; else the fingerprint alone decides as
+    /// without a PDF id (one document: its new version, several: ambiguous), and without a
+    /// hit there the file is unknown.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recognize`].
+    pub fn recognize_single(&self, facts: &DocumentFacts) -> Result<Recognition, StoreError> {
+        self.recognize_with(facts, &[], false)
+    }
+
+    /// [`Self::recognize`]; `by_path`: a file of a library. The path counts, as the last rule
+    /// and among several documents found by PDF id or fingerprint, and the PDF id of exactly
+    /// one document decides on its own. Without it (a single file) neither the path nor the
+    /// PDF id alone decides: the PDF id only with a fitting fingerprint on exactly one
+    /// document, else the fingerprint alone, else the file is unknown.
+    fn recognize_with(
+        &self,
+        facts: &DocumentFacts,
+        listing: &[FileEntry],
+        by_path: bool,
+    ) -> Result<Recognition, StoreError> {
         let mut state = self.lock()?;
         let here = normalize_path(&facts.path);
         let present = listed(listing);
@@ -114,7 +147,12 @@ impl LibraryStore {
                 // embedded document gone: else the copy would take its path and join it. Not
                 // if only the embedded document knows the hash: then its file replaced the
                 // other one at this path.
-                let at_here = state.documents_at(&here)?;
+                // Not for a single file: its name decides nothing (#164).
+                let at_here = if by_path {
+                    state.documents_at(&here)?
+                } else {
+                    Vec::new()
+                };
                 let here_knows = at_here.iter().any(|row| row.knows(&facts.sha256));
                 if !at_here.is_empty() && (here_knows || !known) {
                     let known = at_here.iter().any(|row| row.knows(&facts.sha256));
@@ -141,23 +179,33 @@ impl LibraryStore {
         if let Some(pdfid) = &facts.pdfid {
             let rows = state.documents_with_pdfid(pdfid)?;
             let found = groups(&state, &rows)?;
-            if found.len() == 1 {
-                return weak_hit(&state, &found, &here, &present);
-            }
-            if found.len() > 1 {
-                // A template: the PDF id alone does not count, the fingerprint may decide.
-                let fitting: Vec<DocumentRow> = rows
-                    .iter()
-                    .filter(|row| {
-                        facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint
-                    })
-                    .cloned()
-                    .collect();
-                let decided = groups(&state, &fitting)?;
-                if decided.len() == 1 {
-                    return weak_hit(&state, &decided, &here, &present);
+            let fitting: Vec<DocumentRow> = rows
+                .iter()
+                .filter(|row| facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint)
+                .cloned()
+                .collect();
+            let decided = groups(&state, &fitting)?;
+            if by_path {
+                if found.len() == 1 {
+                    return weak_hit(&state, &found, &here, &present);
                 }
-                return candidates(&state, found);
+                if found.len() > 1 {
+                    // A template: the PDF id alone does not count, the fingerprint may decide.
+                    if decided.len() == 1 {
+                        return weak_hit(&state, &decided, &here, &present);
+                    }
+                    if let Some(placed) = at_path(&found, &here) {
+                        return weak_hit(&state, &placed, &here, &present);
+                    }
+                    return candidates(&state, found);
+                }
+            } else if decided.len() == 1 {
+                // For a single file the PDF id alone decides nothing, as the name does not
+                // (#164): sheets from one template would share their markups or have to
+                // choose among each other. Only one document with the PDF id and a fitting
+                // fingerprint decides; else the fingerprint alone may still find one below,
+                // and without one the file is unknown.
+                return weak_hit(&state, &decided, &here, &present);
             }
         }
         if let Some(fingerprint) = &facts.fingerprint {
@@ -166,9 +214,15 @@ impl LibraryStore {
             if found.len() == 1 {
                 return weak_hit(&state, &found, &here, &present);
             }
+            if let Some(placed) = at_path(&found, &here).filter(|_| by_path) {
+                return weak_hit(&state, &placed, &here, &present);
+            }
             if found.len() > 1 {
                 return candidates(&state, found);
             }
+        }
+        if !by_path {
+            return Ok(Recognition::Unknown);
         }
         // Nothing but the path: another program rewrote the file beyond recognition (a scan
         // with a new `/ID`, no text). It is a new version of the document there, so it gets
@@ -383,6 +437,32 @@ impl LibraryStore {
         Ok(id)
     }
 
+    /// Whether the document `doc` (and its group) still lies at another path than `path`
+    /// in `listing`, as recognizing tells a copy from a new version: a file at `path` that
+    /// is chosen as this document is then a copy of it (#164).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn lies_elsewhere(
+        &self,
+        doc: ObjectId,
+        path: &str,
+        listing: &[FileEntry],
+    ) -> Result<bool, StoreError> {
+        let state = self.lock()?;
+        let mut rows = Vec::new();
+        for id in state.group(state.root(doc)?)? {
+            rows.extend(state.document(id)?);
+        }
+        let members: Vec<&DocumentRow> = rows.iter().collect();
+        Ok(lies_elsewhere(
+            &members,
+            &normalize_path(path),
+            &listed(listing),
+        ))
+    }
+
     /// The document id that counts for `doc` (see [`LocalState::canonical`]).
     ///
     /// # Errors
@@ -506,6 +586,33 @@ impl LibraryStore {
     }
 }
 
+/// Of several groups, the one with a member at `here`, if exactly one has one: then the
+/// place decides, as the path alone does at the end (#164).
+fn at_path<'a>(found: &Groups<'a>, here: &str) -> Option<Groups<'a>> {
+    if found.len() < 2 {
+        return None;
+    }
+    let mut placed = found
+        .iter()
+        .filter(|(_, members)| members.iter().any(|row| row.path_nfc == here));
+    let (root, members) = placed.next()?;
+    if placed.next().is_some() {
+        return None;
+    }
+    Some(BTreeMap::from([(*root, members.clone())]))
+}
+
+/// Whether `members` of a group whose file is found at `here` by PDF id or fingerprint
+/// still lie at another path: then the file is a copy of it, else a new version. One rule
+/// for recognizing (the members that matched) and for the choice among candidates (every
+/// live member, [`LibraryStore::lies_elsewhere`], #164). Moving and choosing write the
+/// path and PDF id to every member, so both usually see the same; two devices moving one
+/// group at once can leave its members at different paths until the next move.
+fn lies_elsewhere(members: &[&DocumentRow], here: &str, present: &HashSet<String>) -> bool {
+    !members.iter().any(|row| row.path_nfc == here)
+        && members.iter().any(|row| present.contains(&row.path_nfc))
+}
+
 /// A hit by PDF id or fingerprint, with exactly one group: a new version, or a copy if the
 /// document still lies at a path that is not this one.
 fn weak_hit(
@@ -518,9 +625,7 @@ fn weak_hit(
         return Ok(Recognition::Unknown);
     };
     let doc = state.canonical(*root)?;
-    let elsewhere = !members.iter().any(|row| row.path_nfc == here)
-        && members.iter().any(|row| present.contains(&row.path_nfc));
-    Ok(if elsewhere {
+    Ok(if lies_elsewhere(members, here, present) {
         Recognition::Copy { original: doc }
     } else {
         Recognition::NewVersion { doc }

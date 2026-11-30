@@ -22,15 +22,18 @@ final class MarkupModel {
     enum Availability: Equatable {
         /// Kein Dokument offen.
         case none
-        /// Die Datei liegt in keiner Bibliothek; Markieren folgt mit M4.
+        /// Ohne Bibliotheken der App (kein Kern): keine Markierungen.
         case outsideLibrary
+        /// Die Datei liegt in einer Bibliothek, die gerade nicht erreichbar ist: Markieren geht
+        /// erst wieder mit ihr (#164).
+        case unreachable
         /// Die Datei wird erkannt.
         case loading
         /// Markieren geht.
         case ready
         /// Kopie eines Dokuments: erst nach „Als eigenes Dokument übernehmen“.
         case copy
-        /// Passt zu mehreren Dokumenten; Auswählen folgt mit M4.
+        /// Passt zu mehreren Dokumenten: erst nach „Dokument wählen…“ (#164).
         case ambiguous
         /// Erkennen gescheitert, mit Meldung.
         case failed(String)
@@ -249,6 +252,9 @@ final class MarkupModel {
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
 
+    /// Ob die offene Datei außerhalb jeder Bibliothek liegt (Ablage für Einzeldateien, #164).
+    var isSingleFile: Bool { place.map(Self.isSingle) ?? false }
+
     /// Pause nach dem letzten Tippen, bevor die Notiz geschrieben wird.
     static let noteDelay: Duration = .seconds(2)
     /// Weg in Bildschirmpunkten, unter dem ein Ziehen mit Werkzeug als Klick gilt.
@@ -271,7 +277,7 @@ final class MarkupModel {
     @ObservationIgnored private let copyText: @MainActor (String) -> Void
     @ObservationIgnored private var document: (any OpenedDocument)?
     @ObservationIgnored private var url: URL?
-    @ObservationIgnored private var place: (library: String, path: String)?
+    @ObservationIgnored private var place: MarkupPlace?
     @ObservationIgnored private var store: (any MarkupStore)?
     @ObservationIgnored private var ref: (any MarkupDocumentRef)?
     /// Steigt mit jedem Dokument; Antworten zu einem früheren zählen nicht.
@@ -317,6 +323,13 @@ final class MarkupModel {
     @ObservationIgnored private var localChanges = 0
     /// Ob gerade eine Kopie übernommen wird; ein zweiter Klick übernimmt nicht noch einmal.
     @ObservationIgnored private var adopting = false
+    /// Die Dokumente, die eine mehrdeutige Datei sein kann, für das Blatt „Dokument wählen…“
+    /// (#164); leer, solange es nicht offen ist.
+    private(set) var candidates: [MarkupCandidate] = []
+    /// Ob das Blatt „Dokument wählen…“ offen ist.
+    var showsCandidates = false
+    /// Ob gerade ein Dokument gewählt wird; ein zweiter Klick wählt nicht noch einmal.
+    @ObservationIgnored private var choosing = false
     /// Neue Pop-up-Notizen, die ihr erstes Zeichen schon angelegt hat: Platzhalter zu Kennung.
     @ObservationIgnored private var createdNotes: [String: String] = [:]
     @ObservationIgnored private var nextDraft = 0
@@ -384,10 +397,39 @@ final class MarkupModel {
     func setDocument(
         _ document: (any OpenedDocument)?, url: URL?, localPlace: Bool = false, opensAtLocalPlace: Bool = false
     ) {
+        forget()
+        self.localPlace = localPlace
+        self.opensAtLocalPlace = opensAtLocalPlace
+        self.document = document
+        self.url = url
+        guard document != nil, let url else {
+            place = nil
+            availability = .none
+            return
+        }
+        guard let libraries else {
+            place = nil
+            availability = .outsideLibrary
+            return
+        }
+        let place = libraries.markupPlace(of: url)
+        self.place = place
+        guard place != .unreachable else {
+            availability = .unreachable
+            return
+        }
+        availability = .loading
+        let generation = generation
+        Task { await self.load(generation) }
+    }
+
+    /// Vergisst alles zur offenen Datei außer Datei und Ort: eine offene Notiz wird
+    /// geschrieben, laufende Antworten zählen nicht mehr. Für ein anderes Dokument und für
+    /// einen anderen Ort derselben Datei (#164).
+    private func forget() {
         saveNoteNow(closing: true)
         closeTextBox()
         generation += 1
-        self.document = document
         store = nil
         ref = nil
         markups = []
@@ -408,37 +450,36 @@ final class MarkupModel {
         showsOrphans = false
         noticeDismissed = false
         anchoredHere = false
+        candidates = []
+        showsCandidates = false
         readingNews = nil
         dismissedReading = nil
-        self.localPlace = localPlace
-        self.opensAtLocalPlace = opensAtLocalPlace
         colors = MarkupColor.defaults
-        self.url = url
-        guard document != nil, let url else {
-            place = nil
-            availability = .none
-            return
-        }
-        guard let libraries, let place = libraries.markupPlace(of: url) else {
-            place = nil
-            availability = .outsideLibrary
-            return
-        }
-        self.place = place
-        availability = .loading
-        let generation = generation
-        Task { await self.load(generation) }
     }
 
     /// Nach jedem Einlesen der Bibliothek: Änderungen anderer Geräte zeigen, eine noch nicht
     /// geladene Datei erneut versuchen.
     func reload() {
         guard document != nil else { return }
-        if place == nil {
-            // Die Bibliothek war beim Öffnen vielleicht noch nicht erreichbar.
-            guard let url, let found = libraries?.markupPlace(of: url) else { return }
-            place = found
-            availability = .loading
+        // Die Bibliothek war beim Öffnen vielleicht noch nicht erreichbar, oder eine Einzeldatei
+        // liegt in einer Bibliothek, die erst jetzt aufgelöst ist (#164).
+        if let current = place, current == .unreachable || Self.isSingle(current), let url, let libraries {
+            let found = libraries.markupPlace(of: url)
+            if found != current {
+                forget()
+                place = found
+                guard found != .unreachable else {
+                    availability = .unreachable
+                    return
+                }
+                availability = .loading
+                // Wie bei einem neuen Dokument: Ein laufendes Laden zählt nicht mehr.
+                let generation = generation
+                Task { await self.load(generation) }
+                return
+            } else if found == .unreachable {
+                return
+            }
         }
         if loading {
             reloadQueued = true
@@ -448,8 +489,23 @@ final class MarkupModel {
         Task { await self.load(generation) }
     }
 
+    private static func isSingle(_ place: MarkupPlace) -> Bool {
+        if case .single = place { true } else { false }
+    }
+
+    /// Erkennt die Datei am Ort `place` mit dem Store dieses Orts.
+    private static func identify(_ place: MarkupPlace, with store: any MarkupStore) async throws(MarkupFailure)
+        -> any MarkupDocumentRef
+    {
+        switch place {
+        case .library(_, let path): return try await store.identify(path: path)
+        case .single(let url): return try await store.identify(file: url)
+        case .unreachable: throw .notMarkable
+        }
+    }
+
     private func load(_ generation: Int) async {
-        guard let libraries, let place, let document else { return }
+        guard let libraries, let place, place != .unreachable, let document else { return }
         loading = true
         defer {
             loading = false
@@ -462,7 +518,7 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             if store == nil {
                 // Ohne Begleitordner gibt es noch nichts zu zeigen; die erste Markierung legt ihn an.
-                guard let opened = try await libraries.markupStore(library: place.library, create: false)
+                guard let opened = try await libraries.markupStore(for: place, create: false)
                 else {
                     guard generation == self.generation else { return }
                     availability = .ready
@@ -475,11 +531,15 @@ final class MarkupModel {
             // Noch kein Dokument (unbekannt, Kopie, mehrdeutig): vielleicht hat es inzwischen
             // eine andere Hälfte oder ein anderes Gerät angemeldet oder übernommen.
             if ref == nil || ref?.state != .document {
-                let identified = try await store.identify(path: place.path)
+                let identified = try await Self.identify(place, with: store)
                 guard generation == self.generation else { return }
                 // Eine Markierung dazwischen hat den neueren Handle; ein unbekannter ersetzt
                 // nie einen anderen, sonst meldete eine laufende Markierung die Datei doppelt an.
-                if ref == nil || (ref?.state != .document && identified.state != .unknown) { ref = identified }
+                // Eine gewählte Kopie bleibt, sonst fragte jedes Einlesen erneut (#164).
+                let chosenCopy = ref?.state == .copy && identified.state == .ambiguous
+                if ref == nil || (ref?.state != .document && identified.state != .unknown && !chosenCopy) {
+                    ref = identified
+                }
             }
             guard let ref else { return }
             await importPDF(store: store, ref: ref, document: document, generation: generation)
@@ -499,7 +559,10 @@ final class MarkupModel {
             bookmarks = marks
             if ref.state == .document {
                 await reanchor(store: store, ref: ref, document: document, generation: generation)
-                await loadReadingNews(store: store, ref: ref, generation: generation)
+                // Die Lesestelle über alle Geräte gibt es nur in einer Bibliothek (#40).
+                if case .library = place {
+                    await loadReadingNews(store: store, ref: ref, generation: generation)
+                }
             }
         } catch {
             guard generation == self.generation else { return }
@@ -551,15 +614,16 @@ final class MarkupModel {
 
     /// Schreibt die Lesestelle `place` als Lesestelle über alle Geräte, wenn der Kern es
     /// verlangt (#40); `final` beim Verlassen des Dokuments, mit `wait` im Thread des
-    /// Aufrufers (Hintergrund, Beenden). Ohne Bibliothek, für eine Kopie und eine mehrdeutige
-    /// Datei nichts. Fehler stehen nur im Log `reading`, nie als Meldung.
+    /// Aufrufers (Hintergrund, Beenden). Ohne Bibliothek (auch für eine Einzeldatei und eine
+    /// gerade nicht erreichbare Bibliothek, #164), für eine Kopie und eine mehrdeutige Datei
+    /// nichts. Fehler stehen nur im Log `reading`, nie als Meldung.
     ///
     /// Ohne `moved` (seit dem Öffnen nicht bewegt, nur beim Verlassen) geht die Stelle nur
     /// weiter, wenn sie aus `reading.json` kam und die Datei schon erkannt ist; der Kern
     /// schreibt sie nur, solange noch kein Gerät eine Lesestelle hat: So kommt eine vor #40
     /// gemerkte Stelle einmal ins Log, ohne einen Begleitordner anzulegen.
     func saveReading(_ place: ReadingPlace, final: Bool, wait: Bool = false, moved: Bool = true) {
-        guard self.place != nil, libraries != nil, document != nil else { return }
+        guard case .library = self.place, libraries != nil, document != nil else { return }
         // Unbewegt entscheidet der Kern, ob schon ein Gerät eine Lesestelle hat.
         if !moved {
             guard final, opensAtLocalPlace, store != nil, ref?.state == .document else { return }
@@ -610,15 +674,17 @@ final class MarkupModel {
     private func readingTarget(_ generation: Int) async throws(MarkupFailure)
         -> (store: any MarkupStore, ref: any MarkupDocumentRef)?
     {
-        guard let place, let libraries, generation == self.generation else { return nil }
+        guard let place, case .library(_, let path) = place, let libraries, generation == self.generation else {
+            return nil
+        }
         if store == nil {
-            let opened = try await libraries.markupStore(library: place.library, create: true)
+            let opened = try await libraries.markupStore(for: place, create: true)
             guard generation == self.generation else { return nil }
             if store == nil { store = opened }
         }
         guard let store, generation == self.generation else { return nil }
         if ref == nil {
-            let identified = try await store.identify(path: place.path)
+            let identified = try await store.identify(path: path)
             guard generation == self.generation else { return nil }
             if ref == nil { ref = identified }
         }
@@ -1074,13 +1140,13 @@ final class MarkupModel {
         guard let place, let libraries, canMark else { return nil }
         let generation = generation
         if store == nil {
-            let opened = try await libraries.markupStore(library: place.library, create: true)
+            let opened = try await libraries.markupStore(for: place, create: true)
             guard generation == self.generation else { return nil }
             if store == nil { store = opened }
         }
         guard let store, generation == self.generation else { return nil }
         if ref == nil {
-            let identified = try await store.identify(path: place.path)
+            let identified = try await Self.identify(place, with: store)
             guard generation == self.generation else { return nil }
             if ref == nil { ref = identified }
         }
@@ -2206,8 +2272,10 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             // Vielleicht hat die andere Hälfte oder ein anderes Gerät sie schon übernommen;
             // dann gilt deren Dokument, sonst entstünde ein zweites mit denselben Markierungen.
-            let fresh = try await store.identify(path: place.path)
+            var fresh = try await Self.identify(place, with: store)
             guard generation == self.generation else { return }
+            // Eine Kopie aus „Dokument wählen…“ erkennt der Kern wieder als mehrdeutig (#164).
+            if fresh.state == .ambiguous, let ref, ref.state == .copy { fresh = ref }
             ref = fresh
             if fresh.state == .copy { try await store.adoptCopy(fresh) }
             localChanges += 1
@@ -2216,6 +2284,47 @@ final class MarkupModel {
             markups = shown
             availability = Self.availability(of: fresh.state)
         } catch {
+            message = error.message
+        }
+    }
+
+    // MARK: Mehrdeutige Datei
+
+    /// „Dokument wählen…“: liest die Dokumente, die die Datei sein kann, und öffnet das Blatt.
+    func showCandidates() async {
+        guard availability == .ambiguous, let store, let ref else { return }
+        let generation = generation
+        do throws(MarkupFailure) {
+            let found = try await store.candidates(of: ref)
+            guard generation == self.generation else { return }
+            candidates = found
+            // Auch ohne Kandidaten (etwa alle inzwischen im Papierkorb): „Neues Dokument“ geht.
+            showsCandidates = true
+        } catch {
+            guard generation == self.generation else { return }
+            message = error.message
+        }
+    }
+
+    /// „Übernehmen“ im Blatt: Die Datei wird das Dokument `candidate` (Kennung), mit nil ein
+    /// neues ohne Annotationen. Ein fehlendes Dokument bekommt die Datei als neue Fassung, ein
+    /// vorhandenes macht sie zur Kopie (#164, docs/app.md, Abschnitt „Kopien und andere Fälle“).
+    func chooseCandidate(_ candidate: String?) async {
+        guard availability == .ambiguous, let store, let ref, !choosing else { return }
+        choosing = true
+        defer { choosing = false }
+        let generation = generation
+        localChanges += 1
+        do throws(MarkupFailure) {
+            try await store.choose(candidate, in: ref)
+            localChanges += 1
+            guard generation == self.generation else { return }
+            showsCandidates = false
+            candidates = []
+            availability = Self.availability(of: ref.state)
+            reload()
+        } catch {
+            guard generation == self.generation else { return }
             message = error.message
         }
     }

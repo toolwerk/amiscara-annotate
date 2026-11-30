@@ -810,6 +810,12 @@ extension LibraryModel {
                 case .failure(let error): throw error
                 }
             },
+            openSingleMarkups: { create throws(MarkupFailure) in
+                switch CoreAnnotator.shared {
+                case .success(let annotator): try annotator.openSingle(create: create)
+                case .failure(let error): throw error
+                }
+            },
             errorLog: (try? CoreAnnotator.shared.get())?.errorLog, syncOnScan: true,
             openIndex: { id, root in
                 switch CoreSession.shared {
@@ -923,6 +929,8 @@ final class CoreAnnotator: Sendable {
     private let annotator: AnnotateAnnotator
     /// Ordner der lokalen Zwischenstände, je Bibliothek ein Unterordner.
     let stateFolder: URL
+    /// Datenordner der App; darin `single/`, die Ablage für Einzeldateien (#164).
+    let dataFolder: URL
     /// Kennung, deren `device.json` zuletzt ausgeschlossen wurde.
     private let excluded = Mutex("")
 
@@ -934,6 +942,7 @@ final class CoreAnnotator: Sendable {
             throw MarkupFailure(error)
         }
         stateFolder = state
+        dataFolder = data
         checkDevice()
         do {
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
@@ -980,6 +989,15 @@ final class CoreAnnotator: Sendable {
         } catch {
             throw MarkupFailure(error)
         }
+    }
+
+    /// Öffnet die Ablage für Einzeldateien: `single/` im Datenordner, aufgebaut wie der Ordner
+    /// einer Bibliothek ohne PDFs, also mit `single/Amiscara Annotate/` (Datenkonzept 10, #164).
+    /// Sie synchronisiert nicht; ihr Zwischenstand liegt unter `single` im Cache. Ohne
+    /// Begleitordner nil, außer mit `create`.
+    func openSingle(create: Bool) throws(MarkupFailure) -> CoreMarkupStore? {
+        try openLibrary(
+            id: "single", root: dataFolder.appending(path: "single", directoryHint: .isDirectory), create: create)
     }
 }
 
@@ -1174,6 +1192,35 @@ final class CoreMarkupStore: MarkupStore {
         let core = session.session
         let handle = try await run { try $0.identify(session: core, path: path) }
         return CoreMarkupDocument(handle: handle)
+    }
+
+    /// Für die Ablage für Einzeldateien: liest nur die Datei, über ihren Ordner, und erkennt sie
+    /// an ihrem Namen samt Inhalt (#164).
+    func identify(file: URL) async throws(MarkupFailure) -> any MarkupDocumentRef {
+        guard case .success(let session) = CoreSession.shared else {
+            throw .failed(String(localized: "Die PDF-Engine läuft nicht."))
+        }
+        let core = session.session
+        let folder = CoreLibraryFiles(root: file.deletingLastPathComponent())
+        let name = file.lastPathComponent
+        let handle = try await run { try $0.identifySingle(session: core, files: folder, name: name) }
+        return CoreMarkupDocument(handle: handle)
+    }
+
+    func candidates(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> [MarkupCandidate] {
+        guard let ref = ref as? CoreMarkupDocument else { return [] }
+        let handle = ref.handle
+        return try await run { try $0.candidates(handle: handle) }.map {
+            MarkupCandidate(
+                id: $0.id, path: $0.path, pages: $0.pages.map { Int($0) }, annotations: Int($0.annotations),
+                present: $0.present)
+        }
+    }
+
+    func choose(_ candidate: String?, in ref: any MarkupDocumentRef) async throws(MarkupFailure) {
+        guard let ref = ref as? CoreMarkupDocument else { throw .notMarkable }
+        let handle = ref.handle
+        _ = try await run { try $0.choose(handle: handle, doc: candidate) }
     }
 
     func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
