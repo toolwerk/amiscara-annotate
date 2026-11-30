@@ -385,12 +385,17 @@ mod tests {
         let files = FsFiles::new(folder.path().join("Bib"));
         // The root itself is missing, as on an unmounted volume.
         assert_eq!(files.folder_exists("Amiscara Annotate/"), Ok(false));
-        files.append("Amiscara Annotate/log/a.jsonl", b"x").expect("append");
+        files
+            .append("Amiscara Annotate/log/a.jsonl", b"x")
+            .expect("append");
         assert_eq!(files.folder_exists("Amiscara Annotate/"), Ok(true));
         assert_eq!(files.folder_exists("Amiscara Annotate/log/"), Ok(true));
         assert_eq!(files.folder_exists("fehlt/"), Ok(false));
         // A file is no folder.
-        assert_eq!(files.folder_exists("Amiscara Annotate/log/a.jsonl/"), Ok(false));
+        assert_eq!(
+            files.folder_exists("Amiscara Annotate/log/a.jsonl/"),
+            Ok(false)
+        );
         for path in ["", "/", "../", "/etc/"] {
             assert!(
                 matches!(files.folder_exists(path), Err(FileError::Io(_))),

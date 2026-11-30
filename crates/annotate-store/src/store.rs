@@ -235,13 +235,21 @@ impl LibraryStore {
     /// day ([`LogStore::touch`], #36); if that fails, [`Refreshed::entry_error`] says why
     /// and the pass goes on.
     ///
+    /// Before anything else the store looks for the companion folder: without it the
+    /// library is not reachable, and the pass ends with [`StoreError::Unreachable`] before
+    /// it reads or writes anything; the device id stays (#238).
+    ///
     /// # Errors
     ///
-    /// The error of reading the logs, of the local state, of the clock or of renewing
-    /// the device id. Joining and
+    /// [`StoreError::Unreachable`] without the companion folder. The error of reading the
+    /// logs, of the local state, of the clock or of renewing the device id. Joining and
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        // Without the companion folder the library is not reachable (#238): every log
+        // would look missing, the own one cut, and every write would create the folders
+        // again at the old place. Nothing is read, written, backed up or taken over.
+        self.log.reachable()?;
         // While `library.json` cannot be read, it may name a newer version: joining and
         // deleting for good wait, as for an evicted log.
         let format_read = self.log.check_format();
