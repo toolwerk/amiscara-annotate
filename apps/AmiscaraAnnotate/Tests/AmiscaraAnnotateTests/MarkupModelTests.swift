@@ -525,6 +525,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var news: SyncedReadingPlace?
     private var readingLog: [String] = []
     private var writesReading = true
+    private var newsReads = 0
 
     /// Die jüngste Lesestelle über alle Geräte, wie `readingNews` sie meldet.
     var reading: SyncedReadingPlace? {
@@ -540,6 +541,9 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     /// Die Aufrufe von `setReading` und `setReadingNow`, getrennt von `calls`.
     var readingCalls: [String] { lock.withLock { readingLog } }
+
+    /// Wie oft `readingNews` gefragt wurde.
+    var readingNewsReads: Int { lock.withLock { newsReads } }
 
     func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
         async throws(MarkupFailure) -> Bool
@@ -563,7 +567,10 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace? {
-        lock.withLock { news }
+        lock.withLock {
+            newsReads += 1
+            return news
+        }
     }
 
     /// Was der Store an Lesezeichen hält.
@@ -1027,6 +1034,61 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(libraries.opened, [false])
         XCTAssertEqual(libraries.store.calls, ["identify Statistik/Skript.pdf"])
         XCTAssertFalse(model.isSingleFile)
+    }
+
+    /// Eine Lesestelle eines anderen Geräts, wie sie die Bibliothek anbieten würde.
+    private static let otherDevice = SyncedReadingPlace(
+        page: 7, offset: 0, mode: .continuous, device: "anderes", own: false, deviceName: "iPad",
+        timeMs: 2)
+
+    /// Eine Einzeldatei liest und schreibt keine Lesestelle über alle Geräte: Ihre Ablage
+    /// synchronisiert nicht, die Stelle bleibt in `reading.json` (#40, #164).
+    func testSingleFileHasNoReadingAcrossDevices() async {
+        let libraries = FakeLibraries()
+        libraries.singleExists = true
+        libraries.single.state = .document
+        libraries.single.reading = Self.otherDevice
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 20), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
+        await eventually(model.availability == .ready)
+        XCTAssertTrue(model.isSingleFile)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(libraries.single.readingNewsReads, 0)
+        XCTAssertNil(model.readingOffer)
+
+        let place = { (page: Int) in ReadingPlace(page: page, offset: 0, settings: ViewSettings()) }
+        model.saveReading(place(3), final: false)
+        model.saveReading(place(4), final: true)
+        model.saveReading(place(5), final: true, wait: true)
+        model.saveReading(place(5), final: true, moved: false)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(libraries.single.readingCalls, [])
+        XCTAssertEqual(libraries.store.readingCalls, [])
+        XCTAssertEqual(libraries.opened, [], "die Bibliothek bleibt unberührt")
+    }
+
+    /// Eine Datei einer nicht erreichbaren Bibliothek liest und schreibt keine Lesestelle
+    /// über alle Geräte und öffnet dafür keinen Store (#40, #164).
+    func testUnreachableLibraryHasNoReadingAcrossDevices() async {
+        let libraries = FakeLibraries()
+        libraries.unreachable = true
+        libraries.exists = true
+        libraries.store.state = .document
+        libraries.store.reading = Self.otherDevice
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 20), url: file)
+        XCTAssertEqual(model.availability, .unreachable)
+
+        let place = { (page: Int) in ReadingPlace(page: page, offset: 0, settings: ViewSettings()) }
+        model.saveReading(place(3), final: false)
+        model.saveReading(place(4), final: true)
+        model.saveReading(place(5), final: true, wait: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(libraries.store.readingCalls, [])
+        XCTAssertEqual(libraries.store.readingNewsReads, 0)
+        XCTAssertNil(model.readingOffer)
+        XCTAssertEqual(libraries.opened, [])
+        XCTAssertEqual(libraries.singleOpened, [], "nicht in die Ablage für Einzeldateien")
     }
 
     /// Kommt eine offene Einzeldatei in eine Bibliothek, gilt nichts mehr aus der Ablage für
