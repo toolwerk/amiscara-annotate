@@ -2389,7 +2389,7 @@ pub struct Markup {
     /// Time of the last change, else of creation, `yyyy-mm-ddThh:mm:ssZ`.
     pub time: String,
     pub author: Option<String>,
-    /// Whether this device created it.
+    /// Whether this device created it; not one taken over from the PDF (#242).
     pub own: bool,
     /// Whether it was taken over from the PDF; the width of its ink is the width of the
     /// line in the PDF.
