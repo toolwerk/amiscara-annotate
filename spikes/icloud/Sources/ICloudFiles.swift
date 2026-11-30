@@ -318,8 +318,18 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         coordinator.coordinate(
             writingItemAt: target, options: [.forDeleting], error: &coordinationError
         ) { url in
-            for item in [url, Self.placeholder(of: url)]
-            where FileManager.default.fileExists(atPath: item.path) {
+            for item in [url, Self.placeholder(of: url)] {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: item.path, isDirectory: &isFolder) else {
+                    continue
+                }
+                // Ordner bleiben stehen, wie in der App.
+                if isFolder.boolValue {
+                    writeError = NSError(
+                        domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                        userInfo: [NSLocalizedDescriptionKey: "\(item.lastPathComponent) ist ein Ordner"])
+                    return
+                }
                 do {
                     try FileManager.default.removeItem(at: item)
                     removed = true

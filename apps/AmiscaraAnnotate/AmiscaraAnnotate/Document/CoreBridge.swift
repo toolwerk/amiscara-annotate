@@ -682,6 +682,11 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     /// früheren Gerätekennung (#186).
     func remove(path: String) throws -> Bool {
         guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        // Löschen nur innerhalb der Bibliothek: kein leerer, absoluter oder zurückführender Pfad.
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw FileAccessError.Io(detail: "\(path) ist kein Pfad in der Bibliothek")
+        }
         do throws(LibraryWriteError) {
             return try LibraryFileWriter.remove(url: url(of: path))
         } catch {
