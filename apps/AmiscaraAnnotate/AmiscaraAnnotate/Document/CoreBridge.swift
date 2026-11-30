@@ -694,20 +694,9 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     /// früheren Gerätekennung (#186).
     func remove(path: String) throws -> Bool {
         guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
-        // Löschen nur innerhalb der Bibliothek: kein leerer, absoluter oder zurückführender Pfad.
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
-            throw FileAccessError.Io(detail: "\(path) ist kein Pfad in der Bibliothek")
-        }
-        // Kein Symlink auf einen Ordner auf dem Weg: Er könnte aus der Bibliothek führen.
-        let target = url(of: path)
-        let root = lock.withLock { self.root }.standardizedFileURL.resolvingSymlinksInPath()
-        let expected = parts.dropLast().reduce(root) { $0.appendingPathComponent(String($1)) }
-        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
-            throw FileAccessError.Io(detail: "\(path) liegt hinter einem Link")
-        }
+        // Nur innerhalb der Bibliothek und nie hinter einem Link (LibraryFileWriter.removableURL).
         do throws(LibraryWriteError) {
+            let target = try LibraryFileWriter.removableURL(root: lock.withLock { self.root }, path: path)
             return try LibraryFileWriter.remove(url: target)
         } catch {
             throw FileAccessError.Io(detail: error.description)

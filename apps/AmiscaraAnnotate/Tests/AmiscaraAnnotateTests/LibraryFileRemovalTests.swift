@@ -48,4 +48,22 @@ final class LibraryFileRemovalTests: XCTestCase {
         XCTAssertThrowsError(try LibraryFileWriter.remove(url: file("ordner.jsonl")))
         XCTAssertTrue(FileManager.default.fileExists(atPath: file("ordner.jsonl").path))
     }
+
+    /// Nur innerhalb der Bibliothek und nie hinter einem Link auf einen Ordner.
+    func testRemovableURLStaysInsideTheLibrary() throws {
+        XCTAssertEqual(try LibraryFileWriter.removableURL(root: root, path: "log/a/kopie.jsonl"), file("kopie.jsonl"))
+        for path in ["", "/etc/hosts", "../x", "log/../../x", "./log/x", "log//x"] {
+            XCTAssertThrowsError(try LibraryFileWriter.removableURL(root: root, path: path), path)
+        }
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LibraryFileRemovalTests-draussen-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try Data("fremd".utf8).write(to: outside.appendingPathComponent("x.jsonl"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
+        XCTAssertThrowsError(try LibraryFileWriter.removableURL(root: root, path: "link/x.jsonl"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.appendingPathComponent("x.jsonl").path))
+        // Der Link selbst liegt in der Bibliothek.
+        XCTAssertNoThrow(try LibraryFileWriter.removableURL(root: root, path: "link"))
+    }
 }

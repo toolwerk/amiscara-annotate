@@ -626,6 +626,19 @@ do {
     }
     guard files.lists == listsBefore else { fail("Abgleich listet die ganze Bibliothek auf") }
 
+    // Eigene Konfliktkopie (#186): Ihre Zeilen stehen alle im Log, der Abgleich löscht sie
+    // über UniFFI und LibraryFileWriter.remove, ohne neue Datei.
+    let ownFolder = root.appendingPathComponent("Amiscara Annotate/log/\(annotator.deviceId())")
+    guard let month = try FileManager.default.contentsOfDirectory(atPath: ownFolder.path)
+        .first(where: { $0.hasSuffix(".jsonl") })
+    else { fail("kein eigenes Log") }
+    let conflictCopy = ownFolder.appendingPathComponent("Kopie (Konflikt).jsonl")
+    try FileManager.default.copyItem(at: ownFolder.appendingPathComponent(month), to: conflictCopy)
+    _ = try library.refresh()
+    guard !FileManager.default.fileExists(atPath: conflictCopy.path),
+        try FileManager.default.contentsOfDirectory(atPath: ownFolder.path) == [month]
+    else { fail("Konfliktkopie nicht übernommen: \(try FileManager.default.contentsOfDirectory(atPath: ownFolder.path))") }
+
     // Sync-Prüfung (#36): Der Geräteeintrag steht über LibraryFileWriter.replace da, ein
     // anderes Gerät seit zehn Tagen still gibt einen Hinweis und lässt sich entfernen.
     let ownID = annotator.deviceId()

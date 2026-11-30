@@ -95,6 +95,24 @@ enum LibraryFileWriter {
         }
     }
 
+    /// Die Datei `path` (relativ, Teile mit `/`) unter `root`, wenn `remove` sie löschen darf:
+    /// kein leerer, absoluter oder zurückführender Pfad und kein Symlink auf einen Ordner
+    /// auf dem Weg, der aus der Bibliothek führen könnte (#186).
+    static func removableURL(root: URL, path: String) throws(LibraryWriteError) -> URL {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw LibraryWriteError(description: "\(path) ist kein Pfad in der Bibliothek")
+        }
+        let target = parts.reduce(root) { $0.appendingPathComponent(String($1)) }
+        let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        let expected = parts.dropLast().reduce(resolvedRoot) { $0.appendingPathComponent(String($1)) }
+        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
+            throw LibraryWriteError(description: "\(path) liegt hinter einem Link")
+        }
+        return target
+    }
+
     /// Führt `body` koordiniert aus, ohne Angabe mit `.forMerging`.
     private static func coordinated(
         _ url: URL, options: NSFileCoordinator.WritingOptions = .forMerging,
