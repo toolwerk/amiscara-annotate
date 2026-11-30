@@ -1181,9 +1181,16 @@ impl LibraryMarkups {
     ///
     /// # Errors
     ///
-    /// [`MarkupError::Store`] with [`StoreError::ReadOnly`] if the library is open
-    /// read-only, the error of the file access or of writing the settings.
+    /// [`MarkupError::Store`] with [`StoreError::ReadOnly`] if `library.json` is missing
+    /// and the library is open read-only all the same, the error of the file access or of
+    /// writing the settings.
     pub fn create_library(&self) -> Result<bool, MarkupError> {
+        // A library open read-only has its `library.json`: then there is nothing to create.
+        match self.files.read_from(LIBRARY_FILE, 0) {
+            Ok(_) | Err(FileError::NotDownloaded) => return Ok(false),
+            Err(FileError::NotFound) => {}
+            Err(err) => return Err(StoreError::from(err).into()),
+        }
         if let Some(newer) = self.store.newer_format() {
             return Err(StoreError::ReadOnly(newer).into());
         }

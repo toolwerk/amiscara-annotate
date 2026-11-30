@@ -211,6 +211,15 @@ fn a_new_device_waits_for_library_json_and_marks_anyway() -> TestResult {
         1
     );
     assert!(!second.create_library()?);
+    // An evicted or read-only `library.json` is there: nothing to create, no error.
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&fixture.root));
+    fs::write(
+        &library_json,
+        "{\"v\":2,\"id\":\"01937b00-0000-7000-8000-00000000000a\"}\n",
+    )?;
+    let newer =
+        library(b.open_library(files, &fixture.dir.0.join("b-cache-2"), false, &defaults())?)?;
+    assert!(!newer.create_library()?);
     let mut changed = defaults();
     changed[2].meaning = Some("Prüfung".into());
     second.set_colors(&changed)?;
