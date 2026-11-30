@@ -14,6 +14,8 @@ struct SyncPopover: View {
     let id: String
     /// Gerät, das nach Rückfrage ausgeblendet wird.
     @State private var removing: SyncDevice?
+    /// Rückfrage, bevor die Kennung der Bibliothek neu angelegt wird (#193).
+    @State private var creatingID = false
 
     private var state: SyncState { library.syncState(id) }
     private var snapshot: SyncSnapshot { library.syncSnapshots[id] ?? .empty }
@@ -32,6 +34,15 @@ struct SyncPopover: View {
             default:
                 if state == .readOnly {
                     hint(MarkupFailure.readOnly.message, symbol: "lock.fill") { EmptyView() }
+                }
+                if snapshot.libraryMissing {
+                    hint(SyncSnapshot.missingIDHint) {
+                        Button("Kennung neu anlegen …") { creatingID = true }
+                            .controlSize(.small)
+                    }
+                }
+                if let copyHint = snapshot.copyHint {
+                    hint(copyHint, symbol: "info.circle.fill", tint: .secondary) { EmptyView() }
                 }
                 devices
                 if let transfer = snapshot.transferLine {
@@ -55,6 +66,16 @@ struct SyncPopover: View {
             }
         } message: { _ in
             Text("Es erscheint wieder, sobald es etwas liefert. Seine Änderungen bleiben in der Bibliothek.")
+        }
+        .confirmationDialog("Kennung neu anlegen?", isPresented: $creatingID, titleVisibility: .visible) {
+            Button("Neu anlegen") {
+                Task { await library.createLibraryID(library: id) }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text(
+                "Nur nötig, wenn library.json verloren ist. Kommt sie später doch an, gilt eine der beiden Kennungen; Markierungen bleiben erhalten."
+            )
         }
     }
 
@@ -153,11 +174,12 @@ struct SyncPopover: View {
     }
 
     private func hint<Action: View>(
-        _ text: String, symbol: String = "exclamationmark.triangle.fill", @ViewBuilder action: () -> Action
+        _ text: String, symbol: String = "exclamationmark.triangle.fill", tint: Color = .orange,
+        @ViewBuilder action: () -> Action
     ) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbol)
-                .foregroundStyle(.orange)
+                .foregroundStyle(tint)
             VStack(alignment: .trailing, spacing: 6) {
                 Text(text)
                     .font(.callout)
@@ -167,7 +189,7 @@ struct SyncPopover: View {
             }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(0.1)))
     }
 
     @ViewBuilder private var quarantine: some View {

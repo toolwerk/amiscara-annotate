@@ -510,6 +510,15 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         return sync
     }
 
+    func createLibrary() async throws(MarkupFailure) -> Bool {
+        try record("createLibrary")
+        return lock.withLock {
+            let created = syncSnapshot.libraryMissing
+            syncSnapshot.libraryMissing = false
+            return created
+        }
+    }
+
     func removeDevice(_ device: String) async throws(MarkupFailure) {
         try record("removeDevice \(device)")
         lock.withLock {

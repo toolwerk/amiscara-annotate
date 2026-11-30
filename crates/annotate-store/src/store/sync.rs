@@ -12,6 +12,7 @@ use annotate_model::DeviceId;
 use super::LibraryStore;
 use crate::clock::{DAY_MS, days_of, month_name};
 use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER};
+use crate::library::{LIBRARY_FILE, entry_file, exists, library_copies};
 use crate::log::{DeviceEntry, LogKind, MAX_AHEAD_MS, StoreError, log_file, month_key};
 use crate::state::{KnownLog, QuarantineEntry};
 
@@ -88,13 +89,13 @@ pub struct SyncStatus {
     /// The newer format version of `library.json` if the library is open read-only
     /// ([`LibraryStore::newer_format`], #158).
     pub newer_format: Option<u64>,
-}
-
-/// Device of an entry `devices/<device>.json` with the id written as the store writes it.
-fn entry_file(path: &str) -> Option<DeviceId> {
-    let name = path.strip_prefix(DEVICES_FOLDER)?.strip_suffix(".json")?;
-    let id: DeviceId = name.parse().ok()?;
-    (id.to_string() == name).then_some(id)
+    /// `library.json` is not in the library, not even evicted (#193): the library has no
+    /// id on this device yet. The store does not create one by itself while devices have
+    /// written in the companion folder; the user may ([`crate::library::create_library_files`]).
+    pub library_missing: bool,
+    /// Names of the conflict copies of `library.json` in the companion folder
+    /// ([`crate::library::library_copies`]), empty if it cannot be listed.
+    pub library_copies: Vec<String>,
 }
 
 /// What a device has in `log/`, as listed and as read.
@@ -311,6 +312,8 @@ impl LibraryStore {
             devices,
             quarantine,
             newer_format: self.newer_format(),
+            library_missing: exists(&*self.files, LIBRARY_FILE) == Ok(false),
+            library_copies: library_copies(&*self.files).unwrap_or_default(),
         })
     }
 }

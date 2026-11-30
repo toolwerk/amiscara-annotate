@@ -342,6 +342,55 @@ fn opening_creates_the_library_files_once() {
     assert_eq!(setup.files.content(crate::LIBRARY_FILE), library);
 }
 
+impl Setup {
+    fn open_with(&self, creation: LibraryCreation) -> LogStore {
+        LogStore::open_with(
+            Arc::clone(&self.files) as Arc<dyn LibraryFiles>,
+            Arc::clone(&self.identity),
+            Arc::clone(&self.clock) as Arc<dyn WallClock>,
+            creation,
+        )
+        .expect("open")
+    }
+}
+
+#[test]
+fn a_store_waits_for_library_json_while_devices_have_written() {
+    // Another device has written its entry and a log; its `library.json` has not come.
+    let other = "01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e";
+    for creation in [LibraryCreation::IfUnused, LibraryCreation::Never] {
+        let setup = Setup::new("library-wait");
+        setup.files.put(
+            &format!("Amiscara Annotate/devices/{other}.json"),
+            b"{\"v\":1,\"platform\":\"macos\",\"format\":1,\"active\":\"2026-11-20\"}",
+        );
+        let store = setup.open_with(creation);
+        assert!(!store.created_library());
+        assert_eq!(store.newer_format(), None);
+        store.append(change()).expect("append");
+        assert!(!setup.files.exists(crate::LIBRARY_FILE), "{creation:?}");
+        assert!(!setup.files.exists(crate::README_FILE), "{creation:?}");
+        assert!(setup.files.exists(&setup.log("2026-11")));
+        assert!(setup.files.exists(&device_entry_path(setup.device())));
+        // Opened again, the own entry and log alone keep it waiting as well.
+        let again = setup.open_with(LibraryCreation::IfUnused);
+        assert!(!again.created_library());
+        assert!(!setup.files.exists(crate::LIBRARY_FILE));
+    }
+}
+
+#[test]
+fn a_store_creates_library_json_in_an_unused_folder() {
+    let setup = Setup::new("library-unused");
+    setup.files.put(crate::README_FILE, b"alt");
+    assert!(setup.open_with(LibraryCreation::IfUnused).created_library());
+    assert!(setup.files.exists(crate::LIBRARY_FILE));
+
+    let setup = Setup::new("library-never");
+    assert!(!setup.open_with(LibraryCreation::Never).created_library());
+    assert!(!setup.files.exists(crate::LIBRARY_FILE));
+}
+
 #[test]
 fn a_store_on_a_library_of_another_device_has_not_created_it() {
     let setup = Setup::new("library-foreign");

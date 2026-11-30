@@ -610,6 +610,9 @@ enum MarkupFailure: Error, Equatable, Sendable {
     /// Die Bibliothek stammt aus einer neueren Version des Formats und ist nur zum Lesen offen
     /// (#158); nichts wurde geschrieben.
     case readOnly
+    /// Die Bibliothek hat auf diesem Gerät noch keine Kennung (`library.json` nicht angekommen
+    /// oder verloren, #193): Ihre Vorgaben wie die Farbbedeutungen warten darauf.
+    case noLibraryId
     /// Jeder andere Fehler, mit dem Text des Kerns.
     case failed(String)
 
@@ -624,6 +627,11 @@ enum MarkupFailure: Error, Equatable, Sendable {
             String(
                 localized:
                     "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern."
+            )
+        case .noLibraryId:
+            String(
+                localized:
+                    "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen ändern und Geräte entfernen geht erst danach; in der Ansicht „Sync“ lässt sie sich neu anlegen."
             )
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }
@@ -787,6 +795,9 @@ protocol MarkupStore: AnyObject, Sendable {
     /// Blendet das Gerät `device` (Kennung) in der Ansicht „Sync“ auf diesem Gerät aus, bis
     /// es wieder etwas liefert.
     func removeDevice(_ device: String) async throws(MarkupFailure)
+    /// Legt `library.json` mit einer neuen Kennung an, solange die Bibliothek keine hat, auf
+    /// Wunsch des Nutzers (#193); true, wenn dieser Aufruf sie angelegt hat.
+    func createLibrary() async throws(MarkupFailure) -> Bool
     /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).
     func setRoot(_ root: URL)
 }

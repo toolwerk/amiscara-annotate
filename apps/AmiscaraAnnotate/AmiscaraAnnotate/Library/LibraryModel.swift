@@ -880,6 +880,19 @@ final class LibraryModel: MarkupLibraries {
         await updateSync(id, store: store)
     }
 
+    /// Legt die Kennung der Bibliothek `id` neu an, wenn `library.json` nicht angekommen oder
+    /// verloren ist (#193, nach Rückfrage in der Ansicht „Sync“), und liest den Stand neu.
+    func createLibraryID(library id: String) async {
+        guard let store = markupStores[id] else { return }
+        do throws(MarkupFailure) {
+            _ = try await store.createLibrary()
+        } catch {
+            message = error.message
+            return
+        }
+        await updateSync(id, store: store)
+    }
+
     private func updateSync(_ id: String, store: any MarkupStore) async {
         do throws(MarkupFailure) {
             let snapshot = try await store.syncStatus()

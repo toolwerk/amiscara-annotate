@@ -845,6 +845,10 @@ pub struct AnnotateSyncStatus {
     pub quarantine: Vec<AnnotateQuarantineEntry>,
     /// The newer format version of `library.json` if the library is open read-only (#158).
     pub newer_format: Option<u64>,
+    /// `library.json` is not in the library, not even evicted (#193).
+    pub library_missing: bool,
+    /// Names of the conflict copies of `library.json` in the companion folder.
+    pub library_copies: Vec<String>,
 }
 
 impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
@@ -853,6 +857,8 @@ impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
             devices: status.devices.into_iter().map(Into::into).collect(),
             quarantine: status.quarantine.into_iter().map(Into::into).collect(),
             newer_format: status.newer_format,
+            library_missing: status.library_missing,
+            library_copies: status.library_copies,
         }
     }
 }
@@ -1915,6 +1921,9 @@ pub enum MarkupError {
     /// The library is open read-only: `library.json` names a newer format version (#158).
     /// Nothing was written; the markups can be changed after an update of the app.
     ReadOnly { detail: String },
+    /// The library has no `library.json` on this device yet (not arrived or lost, #193):
+    /// its settings, such as the meanings of the colors, wait for the id.
+    NoLibraryId { detail: String },
     /// Any other failure (store, engine, device id, format).
     Failed { detail: String },
 }
@@ -1934,6 +1943,7 @@ impl From<annotate_core::MarkupError> for MarkupError {
         match err {
             annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
             annotate_core::MarkupError::UnknownMarkup => Self::UnknownMarkup { detail },
+            annotate_core::MarkupError::NoLibraryId => Self::NoLibraryId { detail },
             _ => Self::Failed { detail },
         }
     }
@@ -1947,6 +1957,7 @@ impl std::fmt::Display for MarkupError {
             | Self::UnknownMarkup { detail }
             | Self::EmptySelection { detail }
             | Self::ReadOnly { detail }
+            | Self::NoLibraryId { detail }
             | Self::Failed { detail } => f.write_str(detail),
         }
     }
@@ -2792,9 +2803,32 @@ impl AnnotateAnnotator {
         self.inner.device().to_string()
     }
 
+    /// Opens like [`Self::open_library`] a folder only this device writes in, such as the
+    /// store of single files: a missing `library.json` is created again at once (#193).
+    pub fn open_library_alone(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: String,
+        create: bool,
+        colors: Vec<ColorMeaning>,
+    ) -> Result<Option<Arc<AnnotateLibraryMarkups>>, MarkupError> {
+        let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
+        Ok(self
+            .inner
+            .open_library_alone(
+                Arc::new(ForeignFiles { files }),
+                Path::new(&cache_dir),
+                create,
+                &colors,
+            )?
+            .map(|inner| Arc::new(AnnotateLibraryMarkups { inner })))
+    }
+
     /// Opens the markups of the library behind `files`, the local state in `cache_dir`
     /// (full path, one folder per library). Without companion data `None` unless `create`;
-    /// with `create` the device that creates the companion folder writes `colors`.
+    /// with `create` the device that creates the companion folder writes `colors`. While
+    /// devices have written in the companion folder, a missing `library.json` is waited
+    /// for, not created (#193).
     pub fn open_library(
         &self,
         files: Arc<dyn LibraryFiles>,
@@ -3332,6 +3366,12 @@ impl AnnotateLibraryMarkups {
     /// The colors of the library with their meanings.
     pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
         Ok(self.inner.colors()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Creates `library.json` with a new id while the library has none, on the wish of the
+    /// user (#193); true if this call created it, false if it was there.
+    pub fn create_library(&self) -> Result<bool, MarkupError> {
+        Ok(self.inner.create_library()?)
     }
 
     /// Stores the colors of the library for every device; true if the device id changed.

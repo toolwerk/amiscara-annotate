@@ -2,11 +2,14 @@
 //! folder (data concept, sections 3 and 16).
 //!
 //! Both files are written once, when the library is created, and never again. The store
-//! creates them when it first opens a library ([`crate::LogStore::open`]).
+//! creates them when it first writes in a library whose companion folder holds nothing of
+//! any device yet ([`crate::LogStore::open_with`], #193), or when the user asks for it.
 
+use annotate_model::DeviceId;
 use uuid::Uuid;
 
-use crate::files::{FileError, LibraryFiles};
+use crate::files::{DATA_FOLDER, DEVICES_FOLDER, FileError, LOG_FOLDER, LibraryFiles};
+use crate::log::log_file;
 
 /// Id and format version of the library, relative to its root.
 pub const LIBRARY_FILE: &str = "Amiscara Annotate/library.json";
@@ -37,6 +40,62 @@ pub(crate) fn exists(files: &dyn LibraryFiles, path: &str) -> Result<bool, FileE
         Err(FileError::NotFound) => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+/// Device of an entry `devices/<device>.json` with the id written as the store writes it.
+pub(crate) fn entry_file(path: &str) -> Option<DeviceId> {
+    let name = path.strip_prefix(DEVICES_FOLDER)?.strip_suffix(".json")?;
+    let id: DeviceId = name.parse().ok()?;
+    (id.to_string() == name).then_some(id)
+}
+
+/// Whether a device has written in the companion folder already: a device entry
+/// `devices/<device>.json` or a log in `log/`, evicted ones included, of any device, this
+/// one too (#193). Then a missing `library.json` is on its way or lost, and the store
+/// does not create one by itself ([`crate::LibraryCreation::IfUnused`]).
+///
+/// # Errors
+///
+/// The error of listing one of the two folders.
+pub fn companion_data(files: &dyn LibraryFiles) -> Result<bool, FileError> {
+    if files
+        .list_folder(DEVICES_FOLDER)?
+        .iter()
+        .any(|entry| entry_file(&entry.path).is_some())
+    {
+        return Ok(true);
+    }
+    Ok(files
+        .list_folder(LOG_FOLDER)?
+        .iter()
+        .any(|entry| log_file(&entry.path).is_some()))
+}
+
+/// Names of the conflict copies of `library.json` that sync services leave beside it
+/// (`library (conflicted copy …).json`, `library.sync-conflict-….json`,
+/// `library 2.json`): files right in the companion folder whose name starts with
+/// `library` and ends in `.json`, `library.json` itself left out, sorted (#193). The app
+/// explains them; nobody reads them.
+///
+/// # Errors
+///
+/// The error of listing the companion folder.
+pub fn library_copies(files: &dyn LibraryFiles) -> Result<Vec<String>, FileError> {
+    let mut copies: Vec<String> = files
+        .list_folder(DATA_FOLDER)?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.path.strip_prefix(DATA_FOLDER)?;
+            let copy = !name.contains('/')
+                && name.starts_with("library")
+                && name.ends_with(".json")
+                && name != "library.json";
+            copy.then(|| name.to_owned())
+        })
+        .collect();
+    copies.sort();
+    copies.dedup();
+    Ok(copies)
 }
 
 /// The id in the first line of `library.json`; `None` if the file is missing or its first
@@ -100,7 +159,8 @@ fn first_line(files: &dyn LibraryFiles) -> Result<Option<serde_json::Value>, Fil
 /// Across devices no sync service creates exclusively: two devices that create the library
 /// before the service has brought the other one's file both write one. Then the
 /// `library.json` the service keeps is valid, the other one stays as a conflict copy that
-/// is never read (`docs/store.md`, section "Grenzen").
+/// is never read (`docs/store.md`, section "Grenzen"). So the store calls this by itself
+/// only while the companion folder holds nothing of any device ([`companion_data`]).
 ///
 /// Returns whether this call created `library.json`.
 ///
@@ -399,6 +459,61 @@ mod tests {
         files.put(LIBRARY_FILE, b"{\"v\":2}\n");
         files.set_state(LIBRARY_FILE, FileState::NotDownloaded);
         assert_eq!(read_library_format(&files), Err(FileError::NotDownloaded));
+    }
+
+    const DEVICE: &str = "01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e";
+
+    #[test]
+    fn companion_data_is_an_entry_or_a_log_of_any_device() {
+        let files = FakeFiles::default();
+        assert_eq!(companion_data(&files), Ok(false));
+        // The explanation and a broken creation are no data of a device.
+        files.put(README_FILE, README.as_bytes());
+        files.put("Amiscara Annotate/devices/kein-geraet.json", b"{}");
+        files.put(&format!("Amiscara Annotate/log/{DEVICE}/.tmp.jsonl"), b"");
+        files.put("Amiscara Annotate/state/x.jsonl.zst", b"");
+        assert_eq!(companion_data(&files), Ok(false));
+
+        for path in [
+            format!("Amiscara Annotate/devices/{DEVICE}.json"),
+            format!("Amiscara Annotate/log/{DEVICE}/2026-11.jsonl"),
+            format!("Amiscara Annotate/log/{DEVICE}/2026-11 (Konflikt).jsonl"),
+        ] {
+            let files = FakeFiles::default();
+            files.put(&path, b"{}\n");
+            assert_eq!(companion_data(&files), Ok(true), "{path}");
+            // Evicted counts as well.
+            files.set_state(&path, FileState::NotDownloaded);
+            assert_eq!(companion_data(&files), Ok(true), "{path}");
+        }
+    }
+
+    #[test]
+    fn copies_of_library_json_are_found_by_name() {
+        let files = FakeFiles::default();
+        assert_eq!(library_copies(&files), Ok(Vec::new()));
+        files.put(LIBRARY_FILE, b"{}\n");
+        files.put(README_FILE, b"x");
+        files.put(&format!("Amiscara Annotate/devices/{DEVICE}.json"), b"{}");
+        files.put("Amiscara Annotate/log/library 2.json", b"{}");
+        files.put("Amiscara Annotate/library.txt", b"{}");
+        assert_eq!(library_copies(&files), Ok(Vec::new()));
+        for name in [
+            "library (conflicted copy 2026-11-29 101010).json",
+            "library.sync-conflict-20261129-101010-ABCDEFG.json",
+            "library 2.json",
+        ] {
+            files.put(&format!("Amiscara Annotate/{name}"), b"{}");
+        }
+        files.set_state("Amiscara Annotate/library 2.json", FileState::NotDownloaded);
+        assert_eq!(
+            library_copies(&files),
+            Ok(vec![
+                "library (conflicted copy 2026-11-29 101010).json".to_owned(),
+                "library 2.json".to_owned(),
+                "library.sync-conflict-20261129-101010-ABCDEFG.json".to_owned(),
+            ])
+        );
     }
 
     #[test]

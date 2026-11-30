@@ -116,11 +116,16 @@ struct SyncSnapshot: Equatable, Sendable {
     var quarantine: [SyncQuarantineLine]
     /// Neuere Formatversion von `library.json`: Die Bibliothek ist nur zum Lesen offen (#158).
     var newerFormat: UInt64? = nil
+    /// `library.json` fehlt auf diesem Gerät (#193): Die Bibliothek wartet auf ihre Kennung.
+    var libraryMissing = false
+    /// Konfliktkopien von `library.json` im Begleitordner, nur zur Erklärung (#193).
+    var libraryCopies: [String] = []
 
     static let empty = SyncSnapshot(devices: [], quarantine: [])
 
     /// Nur zum Lesen vor allem anderen; Hinweis, Lücke oder Quarantäne außer einem Rest:
-    /// Achtung; sonst wartend, dann ladend.
+    /// Achtung; sonst wartend, dann ladend, auch solange die Kennung fehlt. Konfliktkopien von
+    /// `library.json` ändern den Zustand nicht: Sie bleiben liegen, bis jemand sie löscht.
     var state: SyncState {
         if newerFormat != nil { return .readOnly }
         if devices.contains(where: { $0.silent || !$0.gaps.isEmpty })
@@ -129,7 +134,9 @@ struct SyncSnapshot: Equatable, Sendable {
             return .attention
         }
         if devices.contains(where: { $0.waiting > 0 }) { return .waiting }
-        if devices.contains(where: { $0.evicted > 0 || $0.entry == .evicted }) { return .loading }
+        if libraryMissing || devices.contains(where: { $0.evicted > 0 || $0.entry == .evicted }) {
+            return .loading
+        }
         return .synced
     }
 
@@ -173,6 +180,50 @@ struct SyncSnapshot: Equatable, Sendable {
         case "android": String(localized: "Android-Gerät")
         default: String(localized: "Gerät")
         }
+    }
+
+    /// Hinweis, solange `library.json` fehlt (#193).
+    static var missingIDHint: String {
+        String(
+            localized:
+                "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Markierungen gehen schon, Farbbedeutungen lassen sich erst danach ändern."
+        )
+    }
+
+    /// Erklärung einer Konfliktkopie von `library.json` (#193), mit dem Namen der ersten; nil
+    /// ohne Kopie. Fehlt `library.json` selbst, trägt die Kopie die bisherige Kennung: Dann
+    /// rät der Hinweis zum Umbenennen statt zum Löschen.
+    var copyHint: String? {
+        guard let first = libraryCopies.first else { return nil }
+        let copy = Self.shownName(first)
+        if libraryMissing {
+            return String(
+                localized:
+                    "Eine Kopie „\(copy)“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen."
+            )
+        }
+        return String(
+            localized:
+                "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „\(copy)“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
+        )
+    }
+
+    /// Ein Dateiname aus dem geteilten Begleitordner, wie er in einem Hinweis erscheint: ohne
+    /// Steuer- und Formatzeichen (auch Bidi), doppelte Anführungszeichen und Zeilenumbrüche,
+    /// höchstens 80 Zeichen, damit kein Name das Zitat „…“ schließt und den Satz der App
+    /// fortschreibt. Apostrophe bleiben, etwa in einem Gerätenamen wie „Frank’s MacBook“.
+    static func shownName(_ name: String) -> String {
+        let quotes: Set<Character> = [
+            "\"", "„", "“", "”", "‟", "«", "»", "‹", "›", "＂", "〝", "〞", "〟", "「", "」", "『", "』",
+        ]
+        let kept = name.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: !quotes.contains(Character(scalar))
+            }
+        }
+        let clean = String(String.UnicodeScalarView(kept))
+        return clean.count > 80 ? String(clean.prefix(79)) + "…" : clean
     }
 
     /// Hinweis zu einem stillen Gerät (Datenkonzept 6.6). „Vom“ passt zu jedem Namen.

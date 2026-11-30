@@ -17,7 +17,9 @@ use crate::clock::{WallClock, date_of};
 use crate::device::DeviceIdentity;
 use crate::files::{FileError, FileState, LOG_FOLDER, LibraryFiles};
 use crate::library::{LIBRARY_FILE, read_library_id};
-use crate::log::{Appended, Change, LogStore, MAX_AHEAD_MS, StoreError, evicted, log_file};
+use crate::log::{
+    Appended, Change, LibraryCreation, LogStore, MAX_AHEAD_MS, StoreError, evicted, log_file,
+};
 use crate::snapshot::{STATE_FOLDER, SnapshotError, state_file, state_path};
 use crate::state::{Imported, LocalState, QuarantineEntry, Refresh, Refreshed, TrashEntry};
 
@@ -100,7 +102,25 @@ impl LibraryStore {
         clock: Arc<dyn WallClock>,
         cache_dir: &Path,
     ) -> Result<Self, StoreError> {
-        let log = LogStore::open(Arc::clone(&files), identity, Arc::clone(&clock))?;
+        Self::open_with(files, identity, clock, cache_dir, LibraryCreation::Always)
+    }
+
+    /// Opens like [`Self::open`], creating `library.json` only as `creation` says
+    /// ([`LogStore::open_with`], #193). Without `library.json` the local state has no
+    /// library id: no compacted state is taken over or written, and the id is taken on
+    /// the next opening after `library.json` has come.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with(
+        files: Arc<dyn LibraryFiles>,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn WallClock>,
+        cache_dir: &Path,
+        creation: LibraryCreation,
+    ) -> Result<Self, StoreError> {
+        let log = LogStore::open_with(Arc::clone(&files), identity, Arc::clone(&clock), creation)?;
         let library = match read_library_id(&*files) {
             Ok(library) => library,
             Err(FileError::NotDownloaded) => return Err(evicted(&*files, LIBRARY_FILE)),
