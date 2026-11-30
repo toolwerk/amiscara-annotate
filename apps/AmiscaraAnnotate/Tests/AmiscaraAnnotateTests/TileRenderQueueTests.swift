@@ -200,6 +200,36 @@ final class TileRenderQueueTests: XCTestCase {
         XCTAssertEqual(Set(thumbnails.images.keys), Set(0..<6))
     }
 
+    /// Auch sichtbare Aufträge sind begrenzt: neben vier mit niedrigem Vorrang höchstens
+    /// vier sichtbare, also acht.
+    func testVisibleJobsAreCappedToo() async {
+        let renderer = FakeRenderer(pages: 10)
+        let queue = TileRenderQueue()
+        let layer = TiledDocumentLayer(queue: queue)
+        let thumbnails = ThumbnailStore(queue: queue)
+        layer.setDocument(renderer)
+        thumbnails.setDocument(renderer)
+
+        await renderer.hold()
+        for page in 0..<6 { thumbnails.request(page) }
+        await waitFor { await renderer.waitingCount == 4 }
+        // Bildschirmskala 2: Vorschau und sechs Kacheln im Bild, mehr als vier sichtbare.
+        layer.update(layout: continuous(renderer), displayScale: 2, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 8 }
+        try? await Task.sleep(for: .milliseconds(30))
+        let waiting = await renderer.waitingCount
+        XCTAssertEqual(waiting, 8)
+        XCTAssertEqual(queue.inFlight, 8)
+        let priorities = await renderer.priorities
+        XCTAssertEqual(priorities, Array(repeating: .thumbnail, count: 4) + Array(repeating: .visible, count: 4))
+
+        await renderer.release()
+        await waitUntilIdle(queue)
+        XCTAssertEqual(layer.renderedTiles, wantedKeys(layer, visible))
+        let concurrent = await renderer.maxConcurrent
+        XCTAssertEqual(concurrent, 8)
+    }
+
     /// Eine Kachel, die mit niedrigem Vorrang wartet und dann ins Bild kommt, bleibt nicht
     /// auf niedrigem Vorrang: Die Warteschlange bricht sie ab und fragt sie als sichtbar neu an.
     func testWaitingPrefetchThatBecomesVisibleIsRaised() async {
