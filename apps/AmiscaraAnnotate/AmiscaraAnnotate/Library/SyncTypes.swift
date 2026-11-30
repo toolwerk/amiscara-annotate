@@ -193,11 +193,27 @@ struct SyncSnapshot: Equatable, Sendable {
     /// Erklärung einer Konfliktkopie von `library.json` (#193), mit dem Namen der ersten; nil
     /// ohne Kopie.
     var copyHint: String? {
-        guard let copy = libraryCopies.first else { return nil }
+        guard let first = libraryCopies.first else { return nil }
+        let copy = Self.shownName(first)
         return String(
             localized:
                 "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „\(copy)“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
         )
+    }
+
+    /// Ein Dateiname aus dem geteilten Begleitordner, wie er in einem Hinweis erscheint: ohne
+    /// Steuer- und Formatzeichen (auch Bidi), Anführungszeichen und Zeilenumbrüche, höchstens
+    /// 80 Zeichen, damit kein Name den Satz der App fortschreibt.
+    static func shownName(_ name: String) -> String {
+        let quotes: Set<Character> = ["\"", "„", "“", "”", "«", "»", "‚", "‘", "’"]
+        let kept = name.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: !quotes.contains(Character(scalar))
+            }
+        }
+        let clean = String(String.UnicodeScalarView(kept))
+        return clean.count > 80 ? String(clean.prefix(79)) + "…" : clean
     }
 
     /// Hinweis zu einem stillen Gerät (Datenkonzept 6.6). „Vom“ passt zu jedem Namen.

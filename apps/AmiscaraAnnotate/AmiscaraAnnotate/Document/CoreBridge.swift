@@ -991,7 +991,15 @@ final class CoreAnnotator: Sendable {
                 let markups = try annotator.openLibrary(
                     files: files, cacheDir: cache.path, create: create, colors: colors)
             else { return nil }
-            if alone { _ = try markups.createLibrary() }
+            if alone {
+                // Nur ein Nachtrag: Scheitert er, öffnet die Ablage trotzdem, wie ohne ihn.
+                do {
+                    _ = try markups.createLibrary()
+                } catch {
+                    CoreMarkupStore.logger.error(
+                        "Kennung der Einzeldateien nicht angelegt: \(String(describing: error), privacy: .public)")
+                }
+            }
             return CoreMarkupStore(markups: markups, annotator: self, files: files)
         } catch {
             throw MarkupFailure(error)

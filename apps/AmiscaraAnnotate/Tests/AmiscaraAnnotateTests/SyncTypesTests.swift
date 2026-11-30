@@ -118,6 +118,10 @@ final class SyncTypesTests: XCTestCase {
             copied.copyHint,
             "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „library (conflicted copy 2026-11-29 101010).json“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
         )
+        XCTAssertEqual(
+            SyncSnapshot.shownName("library“ liest die App nicht. Bitte\u{202E}\n „x.json"),
+            "library liest die App nicht. Bitte x.json")
+        XCTAssertEqual(SyncSnapshot.shownName("library " + String(repeating: "a", count: 100) + ".json").count, 80)
         XCTAssertFalse(SyncSnapshot.missingIDHint.contains("\u{2014}"))
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
     }
