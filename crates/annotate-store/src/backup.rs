@@ -11,6 +11,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Folder of the backups in the data folder of the app.
 pub const BACKUP_FOLDER: &str = "backup";
@@ -107,9 +108,13 @@ pub fn list_backups(dir: &Path) -> io::Result<Vec<BackupEntry>> {
     Ok(entries)
 }
 
-/// Writes `bytes` to `path` as a whole: into a temporary file beside it, onto the disk,
-/// then renamed into place, so no reader sees a part.
+/// Writes `bytes` to `path` as a whole: into a temporary file of its own beside it (a name
+/// per process and call, so two passes at once never write into the same one), onto the
+/// disk, then renamed into place, so no reader sees a part. Under Unix the folder of the
+/// file and the one above it go onto the disk as well, so a new day folder survives a
+/// crash with its file.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("backup without folder"))?;
@@ -118,20 +123,27 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| io::Error::other("backup without name"))?;
-    let tmp = parent.join(format!(".{name}.tmp"));
-    {
+    let tmp = parent.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
+        fs::rename(&tmp, path)
+    })();
+    if let Err(err) = written {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
     #[cfg(unix)]
     {
         // A failure here costs at most the rename after a crash: no error.
-        let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+        for folder in [Some(parent), parent.parent()].into_iter().flatten() {
+            let _ = fs::File::open(folder).and_then(|dir| dir.sync_all());
+        }
     }
     Ok(())
 }
