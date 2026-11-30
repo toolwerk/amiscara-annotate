@@ -590,8 +590,10 @@ impl TileJob {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             let images = if self.style == PageStyle::Night {
-                match asked {
-                    Some(ticket) => self.document.keep_images(page, ticket.wait()),
+                match asked.map(Ticket::wait) {
+                    // Cancelled between the tile and its image boxes: no tile either.
+                    Some(Err(JobError::Cancelled)) => return Err(JobError::Cancelled),
+                    Some(answer) => self.document.keep_images(page, answer),
                     None => self.document.image_rects(page, self.priority),
                 }
             } else {
