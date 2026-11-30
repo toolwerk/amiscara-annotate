@@ -2024,6 +2024,9 @@ pub enum MarkupError {
     /// The library has no `library.json` on this device yet (not arrived or lost, #193):
     /// its settings, such as the meanings of the colors, wait for the id.
     NoLibraryId { detail: String },
+    /// The library folder is not reachable (unmounted volume, folder moved away, #238):
+    /// nothing was written, the device id stayed.
+    Unreachable { detail: String },
     /// Any other failure (store, engine, device id, format).
     Failed { detail: String },
 }
@@ -2039,6 +2042,9 @@ impl From<annotate_core::MarkupError> for MarkupError {
         }
         if err.is_read_only() {
             return Self::ReadOnly { detail };
+        }
+        if err.is_unreachable() {
+            return Self::Unreachable { detail };
         }
         match err {
             annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
@@ -2058,6 +2064,7 @@ impl std::fmt::Display for MarkupError {
             | Self::EmptySelection { detail }
             | Self::ReadOnly { detail }
             | Self::NoLibraryId { detail }
+            | Self::Unreachable { detail }
             | Self::Failed { detail } => f.write_str(detail),
         }
     }

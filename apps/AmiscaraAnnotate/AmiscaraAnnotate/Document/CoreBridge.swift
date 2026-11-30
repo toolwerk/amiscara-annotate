@@ -942,6 +942,7 @@ extension MarkupFailure {
         case .EmptySelection: self = .emptySelection
         case .ReadOnly: self = .readOnly
         case .NoLibraryId: self = .noLibraryId
+        case .Unreachable: self = .unreachable
         case .Failed(let message): self = .failed(message)
         }
     }

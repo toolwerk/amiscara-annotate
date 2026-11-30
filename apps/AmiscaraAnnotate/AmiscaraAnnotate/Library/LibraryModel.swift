@@ -559,6 +559,7 @@ final class LibraryModel: MarkupLibraries {
                 libraries[index].status = .unreachable(Self.reason(error))
                 pending[id] = nil
                 arrived[id] = nil
+                markupRevision += 1
             }
         }
     }
@@ -567,6 +568,8 @@ final class LibraryModel: MarkupLibraries {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
         libraries[index].status = status
         libraries[index].url = url
+        // Offene Dokumente dieser Bibliothek wechseln in den Hinweis (#238).
+        if case .unreachable = status { markupRevision += 1 }
         if url == nil {
             libraries[index].documents = []
             libraries[index].folders = []

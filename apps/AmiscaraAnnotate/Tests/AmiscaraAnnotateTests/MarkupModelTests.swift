@@ -1045,6 +1045,58 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertFalse(model.isSingleFile)
     }
 
+    /// Wird die Bibliothek eines offenen Dokuments unerreichbar (ausgehängt, weggezogen), zeigt
+    /// es den Hinweis, das Werkzeug ist aus, und nichts wird geschrieben; ist sie zurück, geht
+    /// es ohne Zutun weiter (#238).
+    func testLibraryGoingUnreachableStopsMarking() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .ink(.marker)
+        let calls = libraries.store.calls.count
+
+        libraries.unreachable = true
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNil(model.tool)
+        XCTAssertFalse(model.canMark)
+        XCTAssertNil(model.message, "kein Fehlerdialog")
+        model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 50, y: 50)))
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(libraries.store.calls.count, calls, "nichts geschrieben")
+        XCTAssertEqual(libraries.singleOpened, [], "nicht in die Ablage für Einzeldateien")
+
+        libraries.unreachable = false
+        model.reload()
+        await eventually(model.availability == .ready)
+        XCTAssertFalse(model.isSingleFile)
+    }
+
+    /// Merkt erst der Kern beim Schreiben, dass die Bibliothek fehlt, wechselt das Dokument in
+    /// den Hinweis und nennt ihn statt eines Dateifehlers (#238).
+    func testUnreachableWhileWritingShowsTheHint() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        libraries.store.failure = .unreachable
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertEqual(model.message, String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar."))
+        XCTAssertNil(model.tool)
+
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.availability == .ready)
+    }
+
     /// Eine Lesestelle eines anderen Geräts, wie sie die Bibliothek anbieten würde.
     private static let otherDevice = SyncedReadingPlace(
         page: 7, offset: 0, mode: .continuous, device: "anderes", own: false, deviceName: "iPad",

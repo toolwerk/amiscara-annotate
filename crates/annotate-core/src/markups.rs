@@ -152,6 +152,13 @@ impl MarkupError {
     pub const fn is_read_only(&self) -> bool {
         matches!(self, Self::Store(StoreError::ReadOnly(_)))
     }
+
+    /// Whether the companion folder of the library is not there, so the library is not
+    /// reachable (#238): nothing was written, and the device id stayed.
+    #[must_use]
+    pub const fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Store(StoreError::Unreachable))
+    }
 }
 
 impl From<StoreError> for MarkupError {

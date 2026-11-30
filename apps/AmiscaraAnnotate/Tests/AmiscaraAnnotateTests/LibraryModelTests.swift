@@ -498,6 +498,7 @@ final class LibraryModelTests: XCTestCase {
 
         let file = root.appendingPathComponent("a.pdf")
         try FileManager.default.removeItem(at: root)
+        let revision = model.markupRevision
         model.refresh(id)
         for _ in 0..<200 {
             if case .unreachable = model.entry(id)?.status { break }
@@ -506,6 +507,8 @@ final class LibraryModelTests: XCTestCase {
         guard case .unreachable = model.entry(id)?.status else {
             return XCTFail("nicht als unerreichbar erkannt")
         }
+        // Offene Dokumente zeigen danach den Hinweis (#238).
+        XCTAssertGreaterThan(model.markupRevision, revision)
         XCTAssertEqual(model.markupPlace(of: file), .unreachable)
         XCTAssertEqual(model.markupPlace(of: outside), .single(outside))
         do {
