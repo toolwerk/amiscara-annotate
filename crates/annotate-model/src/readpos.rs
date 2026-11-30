@@ -118,10 +118,11 @@ impl ReadPos {
     /// The first rule that is broken.
     pub fn validate_patch(data: &Map<String, Value>) -> Result<(), InvalidReadPos> {
         if let Some(value) = data.get(READPOS_PAGE) {
-            let page = value
-                .as_u64()
-                .and_then(|page| u32::try_from(page).ok())
-                .ok_or_else(|| invalid(format!("page {value} is no whole number")))?;
+            // As in a `put`: a whole number, also written as `12.0`.
+            #[derive(Deserialize)]
+            struct Page(#[serde(deserialize_with = "whole_u32")] u32);
+            let Page(page) = Page::deserialize(value)
+                .map_err(|_| invalid(format!("page {value} is no whole number")))?;
             check_page(page)?;
         }
         if let Some(value) = data.get("offset") {
@@ -187,6 +188,10 @@ mod tests {
         assert!(check(serde_json::json!({"page": 0})).is_err());
         assert!(check(serde_json::json!({"page": null})).is_err());
         assert!(check(serde_json::json!({"page": 1.5})).is_err());
+        assert!(
+            check(serde_json::json!({"page": 12.0})).is_ok(),
+            "as in a put"
+        );
         assert!(check(serde_json::json!({"offset": 2})).is_err());
         assert!(check(serde_json::json!({"view": null})).is_err());
     }

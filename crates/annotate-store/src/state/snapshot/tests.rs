@@ -562,6 +562,20 @@ fn a_compacted_state_with_a_reading_position_against_the_rules_is_not_taken_over
         },
         NOV,
     );
+    // Only a `patch` (no `put`): checked as a patch.
+    let patched = annotate_model::ReadPos::id_for(doc(), device(6));
+    Writer::new(6).write(
+        &files,
+        Change {
+            op: Op::Patch,
+            t: ObjectType::Readpos,
+            id: patched,
+            doc: Some(doc()),
+            base: None,
+            data: Some(object(json!({ "page": 9 }))),
+        },
+        NOV,
+    );
     let writer_folder = Folder::new("snapshot-readpos-writer");
     let mut writer = open(&writer_folder, LIB);
     writer.refresh(&files, None, NOV).expect("refresh");
@@ -572,8 +586,12 @@ fn a_compacted_state_with_a_reading_position_against_the_rules_is_not_taken_over
         state.import_snapshot(bytes, device(2), "2026-11-20", HORIZON)
     };
     assert!(take(&bytes).is_ok());
-    let start = format!("{{\"t\":\"readpos\",\"id\":\"{position}\"");
-    for (from, to) in [("47", "0"), ("0.25", "7")] {
+    for (object, from, to) in [
+        (position, "47", "0"),
+        (position, "0.25", "7"),
+        (patched, "9", "0"),
+    ] {
+        let start = format!("{{\"t\":\"readpos\",\"id\":\"{object}\"");
         let broken = edited(&bytes, |lines| {
             let at = lines
                 .iter()

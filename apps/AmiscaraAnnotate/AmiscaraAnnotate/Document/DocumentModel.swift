@@ -30,11 +30,15 @@ final class DocumentModel {
     private(set) var missingReason: String?
     /// Aktuelle Seite, Index ab 0.
     var currentPage = 0 {
-        didSet { if currentPage != oldValue { markups.readingPage = currentPage } }
+        didSet { if currentPage != oldValue { updateReadingPages() } }
     }
     /// Ansicht und Zoom der Hälfte; mit der Lesestelle je Dokument gemerkt.
     var settings = ViewSettings() {
-        didSet { if settings != oldValue { scheduleSave() } }
+        didSet {
+            guard settings != oldValue else { return }
+            updateReadingPages()
+            scheduleSave()
+        }
     }
     /// Zoom, wie gerade angezeigt (Bildschirmpunkte je PDF-Punkt).
     private(set) var zoom: CGFloat = 1
@@ -485,6 +489,7 @@ final class DocumentModel {
         }
         openedAt = (position.page, position.offset, self.settings.mode)
         awaitingFirstReport = true
+        updateReadingPages()
         onShow()
     }
 
@@ -675,6 +680,15 @@ final class DocumentModel {
         }
         lastSaved = (path, place)
         readingStore.save(place, for: path, wait: wait)
+    }
+
+    /// Gibt den Markierungen die Seiten, die die Hälfte zeigt: in der Doppelseite beide der
+    /// Zeile, damit eine angebotene Lesestelle auf der Seite daneben nicht stehen bleibt (#40).
+    private func updateReadingPages() {
+        let spreads = TileLayout.spreads(pageCount: pageCount, mode: settings.mode, coverAlone: settings.coverAlone)
+        let shown = spreads.first { $0.contains(currentPage) } ?? [currentPage]
+        let pages = Set(shown)
+        if markups.readingPages != pages { markups.readingPages = pages }
     }
 
     /// Springt an die Lesestelle eines anderen Geräts (#40): auf ihre Seite, senkrecht in

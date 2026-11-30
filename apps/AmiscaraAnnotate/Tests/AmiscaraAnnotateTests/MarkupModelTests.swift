@@ -511,11 +511,13 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     /// Die Aufrufe von `setReading` und `setReadingNow`, getrennt von `calls`.
     var readingCalls: [String] { lock.withLock { readingLog } }
 
-    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool) async throws(MarkupFailure)
-        -> Bool
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
+        async throws(MarkupFailure) -> Bool
     {
         let wrote = lock.withLock { () -> Bool in
-            readingLog.append("reading \(place.page) \(final ? "final" : "on")")
+            readingLog.append("reading \(place.page) \(final ? "final" : "on")\(moved ? "" : " unmoved")")
+            // Unbewegt schreibt der Kern nur, solange kein Gerät eine Lesestelle hat.
+            if !moved, news != nil { return false }
             guard writesReading else { return false }
             news = SyncedReadingPlace(
                 page: place.page, offset: place.offset, mode: place.settings.mode, device: "dieses", own: true,
@@ -526,8 +528,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         return wrote
     }
 
-    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace) {
-        lock.withLock { readingLog.append("readingNow \(place.page)") }
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace, moved: Bool) {
+        lock.withLock { readingLog.append("readingNow \(place.page)\(moved ? "" : " unmoved")") }
     }
 
     func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace? {

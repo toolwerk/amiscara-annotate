@@ -2998,13 +2998,13 @@ fn a_reading_position_is_written_beyond_the_first_page_and_on_a_new_page() -> Te
     assert_eq!(handle.status(), DocumentStatus::Unknown);
 
     // On the first page nothing is written, not even when leaving: the file stays unknown.
-    assert!(!markups.set_reading(&handle, place(0, 0.4), false)?);
-    assert!(!markups.set_reading(&handle, place(0, 0.4), true)?);
+    assert!(!markups.set_reading(&handle, place(0, 0.4), false, true)?);
+    assert!(!markups.set_reading(&handle, place(0, 0.4), true, true)?);
     assert_eq!(handle.status(), DocumentStatus::Unknown);
     assert_eq!(markups.reading_news(&handle)?, None);
 
     // Beyond it the file becomes a document with the position of this device.
-    assert!(markups.set_reading(&handle, place(2, 0.25), false)?);
+    assert!(markups.set_reading(&handle, place(2, 0.25), false, true)?);
     assert!(matches!(handle.status(), DocumentStatus::Document(_)));
     let news = markups.reading_news(&handle)?.ok_or("no news")?;
     assert_eq!((news.page, news.offset, news.own), (2, 0.25, true));
@@ -3013,20 +3013,22 @@ fn a_reading_position_is_written_beyond_the_first_page_and_on_a_new_page() -> Te
     assert_eq!(news.platform.as_deref(), Some(std::env::consts::OS));
 
     // The same page writes nothing while reading; leaving writes a moved place once.
-    assert!(!markups.set_reading(&handle, place(2, 0.6), false)?);
-    assert!(markups.set_reading(&handle, place(2, 0.6), true)?);
-    assert!(!markups.set_reading(&handle, place(2, 0.603), true)?);
+    assert!(!markups.set_reading(&handle, place(2, 0.6), false, true)?);
+    assert!(markups.set_reading(&handle, place(2, 0.6), true, true)?);
+    assert!(!markups.set_reading(&handle, place(2, 0.603), true, true)?);
+    assert!(markups.set_reading(&handle, place(2, 0.62), true, true)?);
     assert!(markups.set_reading(
         &handle,
         ReadPlace {
             view: crate::reading::ReadingView::TwoPages,
             ..place(2, 0.6)
         },
+        true,
         true
     )?);
     // A new page is written at once, also back to the first one.
-    assert!(markups.set_reading(&handle, place(0, 0.0), false)?);
-    assert_eq!(readpos_lines(&fixture, device.device()), 4);
+    assert!(markups.set_reading(&handle, place(0, 0.0), false, true)?);
+    assert_eq!(readpos_lines(&fixture, device.device()), 5);
     let news = markups.reading_news(&handle)?.ok_or("no news")?;
     assert_eq!((news.page, news.offset), (0, 0.0));
     Ok(())
@@ -3038,14 +3040,14 @@ fn a_copy_gets_no_reading_position() -> TestResult {
     let device = fixture.device("a")?;
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
-    assert!(markups.set_reading(&handle, place(1, 0.0), false)?);
+    assert!(markups.set_reading(&handle, place(1, 0.0), false, true)?);
     fs::copy(
         fixture.root.join("Skript.pdf"),
         fixture.root.join("Kopie.pdf"),
     )?;
     let copy = markups.identify(&fixture.session, "Kopie.pdf")?;
     assert!(matches!(copy.status(), DocumentStatus::Copy { .. }));
-    assert!(!markups.set_reading(&copy, place(3, 0.0), true)?);
+    assert!(!markups.set_reading(&copy, place(3, 0.0), true, true)?);
     assert_eq!(markups.reading_news(&copy)?, None);
     assert_eq!(readpos_lines(&fixture, device.device()), 1);
     Ok(())
@@ -3057,7 +3059,7 @@ fn the_latest_reading_position_of_another_device_is_news() -> TestResult {
     let mac = fixture.device("mac")?;
     let first = library(fixture.open(&mac, "mac-cache", true)?)?;
     let on_mac = first.identify(&fixture.session, "Skript.pdf")?;
-    assert!(first.set_reading(&on_mac, place(11, 0.0), false)?);
+    assert!(first.set_reading(&on_mac, place(11, 0.0), false, true)?);
 
     let ipad = fixture.device("ipad")?;
     let second = library(fixture.open(&ipad, "ipad-cache", false)?)?;
@@ -3068,7 +3070,7 @@ fn the_latest_reading_position_of_another_device_is_news() -> TestResult {
     assert_eq!(news.platform.as_deref(), Some(std::env::consts::OS));
 
     // The iPad reads on: now its own position is the latest, on the Mac it is news.
-    assert!(second.set_reading(&on_ipad, place(46, 0.5), false)?);
+    assert!(second.set_reading(&on_ipad, place(46, 0.5), false, true)?);
     let own = second.reading_news(&on_ipad)?.ok_or("no news")?;
     assert_eq!((own.page, own.own), (46, true));
     first.refresh()?;
@@ -3076,5 +3078,36 @@ fn the_latest_reading_position_of_another_device_is_news() -> TestResult {
     assert_eq!((news.page, news.offset, news.own), (46, 0.5, false));
     assert_eq!(news.device, ipad.device());
     assert!(news.time_ms > 0);
+    Ok(())
+}
+
+#[test]
+fn an_unmoved_place_is_written_only_when_leaving_while_no_device_has_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mac = fixture.device("mac")?;
+    let first = library(fixture.open(&mac, "mac-cache", true)?)?;
+    let on_mac = first.identify(&fixture.session, "Skript.pdf")?;
+    // Unknown file: nothing, not even when leaving; it is not registered.
+    assert!(!first.set_reading(&on_mac, place(6, 0.0), true, false)?);
+    assert_eq!(on_mac.status(), DocumentStatus::Unknown);
+    // A document without any position: written when leaving, not while reading.
+    first.create(
+        &on_mac,
+        &fixture.document("Skript.pdf")?,
+        WORD,
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    assert!(!first.set_reading(&on_mac, place(6, 0.0), false, false)?);
+    assert!(first.set_reading(&on_mac, place(6, 0.0), true, false)?);
+
+    // Another device with an older place of its own writes nothing once one exists.
+    let ipad = fixture.device("ipad")?;
+    let second = library(fixture.open(&ipad, "ipad-cache", false)?)?;
+    let on_ipad = second.identify(&fixture.session, "Skript.pdf")?;
+    assert!(!second.set_reading(&on_ipad, place(2, 0.0), true, false)?);
+    assert_eq!(readpos_lines(&fixture, ipad.device()), 0);
+    let news = second.reading_news(&on_ipad)?.ok_or("no news")?;
+    assert_eq!((news.page, news.own), (6, false));
     Ok(())
 }

@@ -701,11 +701,13 @@ protocol MarkupStore: AnyObject, Sendable {
     /// alle Geräte (#40, docs/app.md, Abschnitt „Lesestelle“), wenn der Kern es verlangt:
     /// erst jenseits der ersten Seite, dann bei neuer Seite, mit `final` (Verlassen des
     /// Dokuments) auch bei verschobener Stelle oder anderer Ansicht. true, wenn geschrieben.
-    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool) async throws(MarkupFailure)
-        -> Bool
+    /// Ohne `moved` ist es die Stelle beim Öffnen; der Kern schreibt sie dann nur beim
+    /// Verlassen und nur, solange kein Gerät eine Lesestelle des Dokuments hat.
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
+        async throws(MarkupFailure) -> Bool
     /// Wie `setReading` mit `final`, im Thread des Aufrufers und erst zurück, wenn die Zeile im
     /// Log steht: wenn die App in den Hintergrund geht oder endet. Ein Fehler steht im Log.
-    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace)
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace, moved: Bool)
     /// Die jüngste Lesestelle der Datei `ref` über alle Geräte; nil ohne. Schreibt nichts.
     func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace?
     /// Verankert die Markierungen von `ref` in `document` neu (#37): schreibt gefundene Stellen

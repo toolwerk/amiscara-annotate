@@ -3163,7 +3163,8 @@ impl AnnotateLibraryMarkups {
     /// Writes where this device stands in the file of `handle` (`page` from 0, `offset`
     /// 0 to 1 along the axis of `view`) as its reading position across devices, when
     /// `annotate_core::LibraryMarkups::set_reading` asks for it; `final_save` when leaving
-    /// the document. Returns whether a line was written.
+    /// the document; without `moved` the place where the document opened. Returns
+    /// whether a line was written.
     pub fn set_reading(
         &self,
         handle: Arc<AnnotateDocumentHandle>,
@@ -3171,13 +3172,16 @@ impl AnnotateLibraryMarkups {
         offset: f32,
         view: ReadingView,
         final_save: bool,
+        moved: bool,
     ) -> Result<bool, MarkupError> {
         let place = annotate_core::ReadPlace {
             page,
             offset,
             view: view.into(),
         };
-        Ok(self.inner.set_reading(&handle.inner, place, final_save)?)
+        Ok(self
+            .inner
+            .set_reading(&handle.inner, place, final_save, moved)?)
     }
 
     /// The latest reading position of the file of `handle` over all devices; never

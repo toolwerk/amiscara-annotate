@@ -355,8 +355,46 @@ final class DocumentModelReadingTests: XCTestCase {
             model.positionChanged(page: 7, offset: 0, from: document)
             model.flush()
             try? await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(libraries.store.readingCalls, foreign ? [] : ["reading 7 final"], "fremd: \(foreign)")
+            XCTAssertEqual(libraries.store.readingCalls, ["reading 7 final unmoved"], "fremd: \(foreign)")
+            XCTAssertEqual(libraries.store.reading?.page, foreign ? 30 : 7, "der Kern entscheidet")
         }
+    }
+
+    /// Begrenzt die Scroll-Ansicht die gemerkte Stelle (am Ende des Dokuments), gilt die erste
+    /// Meldung als Stelle beim Öffnen: Sie ist keine Bewegung.
+    func testTheFirstReportIsThePlaceOfOpening() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        let store = MemoryReadingStore()
+        store.save(ReadingPlace(page: 19, offset: 0.9, settings: ViewSettings()), for: file.standardizedFileURL.path, wait: true)
+        let model = model(store, libraries: libraries)
+        await model.open(file)
+        await eventually(model.markups.availability == .ready)
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        model.positionChanged(page: 19, offset: 0.4, from: document)
+        model.flush()
+        await eventually(libraries.store.readingCalls == ["reading 19 final unmoved"])
+
+        // Beim Wechsel in den Hintergrund nach einer Bewegung sofort im Thread des Aufrufers.
+        model.positionChanged(page: 18, offset: 0, from: document)
+        model.flush(wait: true)
+        XCTAssertEqual(libraries.store.readingCalls.last, "readingNow 18")
+    }
+
+    /// In der Doppelseite zählt die Seite daneben als gezeigt: kein Angebot für sie.
+    func testTheOtherPageOfTheSpreadCountsAsShown() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        libraries.store.reading = news(page: 13)
+        let model = DocumentModel(
+            session: .success(FakeOpener()), settings: ViewSettings(mode: .twoPages, coverAlone: false),
+            passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore(), markupLibraries: libraries)
+        await model.open(file, page: 12, settings: ViewSettings(mode: .twoPages, coverAlone: false))
+        await eventually(model.markups.readingNews != nil)
+        XCTAssertEqual(model.currentPage, 12)
+        XCTAssertNil(model.markups.readingOffer)
+        model.currentPage = 14
+        XCTAssertEqual(model.markups.readingOffer?.page, 13)
     }
 
     /// Eine Ansicht einer neueren Version: der Sprung geht nur auf die Seite.
@@ -399,8 +437,12 @@ final class DocumentModelReadingTests: XCTestCase {
         let model = model(MemoryReadingStore(), libraries: libraries)
         await model.open(file)
         guard let document = model.document else { return XCTFail("kein Dokument") }
+        // Die erste Meldung ist die Stelle beim Öffnen, die zweite eine Bewegung auf Seite 1.
+        model.positionChanged(page: 0, offset: 0, from: document)
         model.positionChanged(page: 0, offset: 0.3, from: document)
         try? await Task.sleep(for: DocumentModel.saveDelay + .milliseconds(200))
+        model.flush()
+        try? await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(libraries.opened.contains(true), "Seite 1 legt nichts an")
         XCTAssertTrue(libraries.store.readingCalls.isEmpty)
 

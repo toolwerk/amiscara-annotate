@@ -182,8 +182,9 @@ final class MarkupModel {
     /// Die jüngste Lesestelle der Datei über alle Geräte (#40, docs/app.md, Abschnitt
     /// „Lesestelle“); nil ohne oder für eine Datei, die kein Dokument der Bibliothek ist.
     private(set) var readingNews: SyncedReadingPlace?
-    /// Seite, an der die Hälfte gerade steht; setzt `DocumentModel`.
-    var readingPage = 0
+    /// Seiten, die die Hälfte gerade zeigt (in der Doppelseite beide der Zeile); setzt
+    /// `DocumentModel`.
+    var readingPages: Set<Int> = [0]
     /// Gerät und Zeit der ausgeblendeten oder angenommenen Lesestelle; dieselbe kommt nicht
     /// wieder, auch wenn sich nur der Name des Geräts geändert hat.
     private var dismissedReading: (device: String, timeMs: UInt64)?
@@ -509,7 +510,7 @@ final class MarkupModel {
     /// anderen Gerät kommt oder dieses Gerät für den Pfad keine kannte (umbenannt, verschoben),
     /// sie auf einer anderen Seite steht und nicht ausgeblendet ist.
     var readingOffer: SyncedReadingPlace? {
-        guard let news = readingNews, news.page != readingPage, !news.own || !localPlace else { return nil }
+        guard let news = readingNews, !readingPages.contains(news.page), !news.own || !localPlace else { return nil }
         if let dismissed = dismissedReading, dismissed.device == news.device, dismissed.timeMs == news.timeMs {
             return nil
         }
@@ -546,14 +547,15 @@ final class MarkupModel {
     /// Aufrufers (Hintergrund, Beenden). Ohne Bibliothek, für eine Kopie und eine mehrdeutige
     /// Datei nichts. Fehler stehen nur im Log `reading`, nie als Meldung.
     ///
-    /// Ohne `moved` (seit dem Öffnen nicht bewegt, nur beim Verlassen) gilt die Stelle nur,
-    /// wenn sie aus `reading.json` kam, die Datei schon erkannt ist und noch kein Gerät eine
-    /// Lesestelle hat: So kommt eine vor #40 gemerkte Stelle einmal ins Log, ohne eine neuere
-    /// eines anderen Geräts zu verdrängen und ohne einen Begleitordner anzulegen.
+    /// Ohne `moved` (seit dem Öffnen nicht bewegt, nur beim Verlassen) geht die Stelle nur
+    /// weiter, wenn sie aus `reading.json` kam und die Datei schon erkannt ist; der Kern
+    /// schreibt sie nur, solange noch kein Gerät eine Lesestelle hat: So kommt eine vor #40
+    /// gemerkte Stelle einmal ins Log, ohne einen Begleitordner anzulegen.
     func saveReading(_ place: ReadingPlace, final: Bool, wait: Bool = false, moved: Bool = true) {
         guard self.place != nil, libraries != nil, document != nil else { return }
+        // Unbewegt entscheidet der Kern, ob schon ein Gerät eine Lesestelle hat.
         if !moved {
-            guard final, localPlace, readingNews == nil, store != nil, ref?.state == .document else { return }
+            guard final, localPlace, store != nil, ref?.state == .document else { return }
         }
         // Die Stelle steht jetzt auch in `reading.json`: die eigene ist kein Angebot mehr.
         localPlace = true
@@ -565,7 +567,7 @@ final class MarkupModel {
             guard let store, let ref else { return }
             readingNowVersion = version
             readingNowGeneration = generation
-            store.setReadingNow(in: ref, place: place)
+            store.setReadingNow(in: ref, place: place, moved: moved)
             return
         }
         // Store und Datei gelten für das Dokument jetzt; beim Wechsel ist danach schon das
@@ -585,7 +587,7 @@ final class MarkupModel {
                 guard let (store, ref) = target,
                     generation != self.readingNowGeneration || version > self.readingNowVersion
                 else { return }
-                let wrote = try await store.setReading(in: ref, place: place, final: final)
+                let wrote = try await store.setReading(in: ref, place: place, final: final, moved: moved)
                 guard wrote, generation == self.generation else { return }
                 await self.loadReadingNews(store: store, ref: ref, generation: generation)
             } catch {

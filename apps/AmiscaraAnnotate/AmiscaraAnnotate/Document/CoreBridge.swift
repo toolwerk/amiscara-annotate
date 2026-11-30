@@ -1586,24 +1586,26 @@ final class CoreMarkupStore: MarkupStore {
 
     // MARK: Liste, Tags und Lesezeichen
 
-    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool) async throws(MarkupFailure)
-        -> Bool
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
+        async throws(MarkupFailure) -> Bool
     {
         guard let ref = ref as? CoreMarkupDocument else { return false }
         let handle = ref.handle
         let record = CoreReadingStore.record(place)
         return try await run {
             try $0.setReading(
-                handle: handle, page: record.page, offset: record.offset, view: record.view, finalSave: final)
+                handle: handle, page: record.page, offset: record.offset, view: record.view, finalSave: final,
+                moved: moved)
         }
     }
 
-    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace) {
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace, moved: Bool) {
         guard let ref = ref as? CoreMarkupDocument else { return }
         let record = CoreReadingStore.record(place)
         do {
             _ = try markups.setReading(
-                handle: ref.handle, page: record.page, offset: record.offset, view: record.view, finalSave: true)
+                handle: ref.handle, page: record.page, offset: record.offset, view: record.view, finalSave: true,
+                moved: moved)
         } catch {
             CoreReadingStore.logger.error(
                 "Lesestelle beim Beenden nicht im Log: \(String(describing: error), privacy: .public)")

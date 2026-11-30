@@ -5,6 +5,7 @@
 //! `reading.json` in the data folder ([`crate::reading`]) stays the fast local place of
 //! this device, kept by the path of the file; the log holds what the other devices see.
 
+use annotate_model::readpos::READPOS_PAGE;
 use annotate_model::readpos::latest;
 use annotate_model::{DeviceId, ObjectType, Op, ReadPos, ReadView};
 use annotate_store::{Change, DeviceEntry, device_entry_path};
@@ -87,6 +88,12 @@ impl LibraryMarkups {
     /// Returns whether a line was written. A copy not taken over and a file that may be one
     /// of several documents get none (`Ok(false)`).
     ///
+    /// Without `moved` the place is where the document opened, from the local
+    /// `reading.json` of this device: then it is written only when leaving (`final_save`),
+    /// for a document already known, and while no device has a reading position of it yet.
+    /// So a place kept before positions were shared comes into the log once, without
+    /// pushing a newer one of another device aside and without a companion folder.
+    ///
     /// # Errors
     ///
     /// [`MarkupError::Store`] if reading or writing fails, also for a library open
@@ -96,12 +103,21 @@ impl LibraryMarkups {
         handle: &DocumentHandle,
         place: ReadPlace,
         final_save: bool,
+        moved: bool,
     ) -> Result<bool, MarkupError> {
         if matches!(
             handle.status(),
             DocumentStatus::Copy { .. } | DocumentStatus::Ambiguous { .. }
         ) {
             return Ok(false);
+        }
+        if !moved {
+            let DocumentStatus::Document(doc) = handle.status() else {
+                return Ok(false);
+            };
+            if !final_save || latest(&self.store.readpos(doc)?).is_some() {
+                return Ok(false);
+            }
         }
         let device = self.identity.id();
         let offset = written_offset(place.offset);
@@ -167,7 +183,8 @@ impl LibraryMarkups {
         let Some(state) = latest(&states) else {
             return Ok(None);
         };
-        let (Some(position), Some(time)) = (ReadPos::of(state), state.field_time("page")) else {
+        let (Some(position), Some(time)) = (ReadPos::of(state), state.field_time(READPOS_PAGE))
+        else {
             return Ok(None);
         };
         #[allow(
