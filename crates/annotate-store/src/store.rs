@@ -84,6 +84,12 @@ pub struct LibraryStore {
     state: Mutex<LocalState>,
     /// What the pass at opening found, until [`Self::take_opening_pass`] takes it.
     opening: Mutex<Option<Refreshed>>,
+    /// Folder of the daily backups in the data folder of the app, if this store writes
+    /// them (#39, [`crate::backup`]).
+    backups: Option<PathBuf>,
+    /// The day whose backup is written or found current in this process, so a pass does
+    /// not read the file again on that day.
+    backup_day: Mutex<Option<String>>,
 }
 
 impl LibraryStore {
@@ -120,6 +126,24 @@ impl LibraryStore {
         cache_dir: &Path,
         creation: LibraryCreation,
     ) -> Result<Self, StoreError> {
+        Self::open_with_backups(files, identity, clock, cache_dir, creation, None)
+    }
+
+    /// Opens like [`Self::open_with`] and writes the daily backup of the merged state into
+    /// `backups`, the folder of the backups in the data folder of the app (#39,
+    /// [`crate::backup`]), at the end of every whole pass ([`Self::refresh`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with_backups(
+        files: Arc<dyn LibraryFiles>,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn WallClock>,
+        cache_dir: &Path,
+        creation: LibraryCreation,
+        backups: Option<&Path>,
+    ) -> Result<Self, StoreError> {
         let log = LogStore::open_with(Arc::clone(&files), identity, Arc::clone(&clock), creation)?;
         let library = match read_library_id(&*files) {
             Ok(library) => library,
@@ -133,6 +157,8 @@ impl LibraryStore {
             clock,
             state: Mutex::new(state),
             opening: Mutex::new(None),
+            backups: backups.map(Path::to_path_buf),
+            backup_day: Mutex::new(None),
         };
         let pass = store.refresh()?;
         if let Ok(mut opening) = store.opening.lock() {
@@ -189,6 +215,9 @@ impl LibraryStore {
     /// ([`Refreshed::evicted`], [`Refreshed::unreadable`], [`Refreshed::waiting`]): a
     /// `restore` of another device in it would otherwise be overtaken by a `purge` that
     /// cannot be taken back.
+    ///
+    /// After the compacted state the daily backup is written if the store has a folder for
+    /// it ([`Self::open_with_backups`], [`Refreshed::backup_written`], #39).
     ///
     /// After that, and only then, conflict copies of the own log are taken over and
     /// deleted, and the compacted states of earlier ids of this device once its own one
@@ -284,9 +313,20 @@ impl LibraryStore {
                 }
             }
         }
-        match self.write_snapshot() {
-            Ok(written) => result.snapshot_written = written,
-            Err(err) => result.snapshot_error = Some(err),
+        let snapshot = match self.write_snapshot() {
+            Ok(bytes) => {
+                result.snapshot_written = bytes.is_some();
+                bytes
+            }
+            Err(err) => {
+                result.snapshot_error = Some(err);
+                None
+            }
+        };
+        // The backup only after a whole pass as well, so it holds every log (#39).
+        match self.write_backup(snapshot) {
+            Ok(written) => result.backup_written = written,
+            Err(err) => result.backup_error = Some(err),
         }
         // Like deleting for good, only after a whole pass: every log was read, so a copy
         // whose lines seem missing is no half sync (#186).
@@ -378,26 +418,26 @@ impl LibraryStore {
     }
 
     /// Writes the compacted state of this device once a day, if something was read since
-    /// the last one (#38). Returns whether it wrote. The local state is locked while it is
-    /// read, not while the file is compressed and written.
-    fn write_snapshot(&self) -> Result<bool, StoreError> {
+    /// the last one (#38). Returns the bytes it wrote, `None` if it wrote none. The local
+    /// state is locked while it is read, not while the file is compressed and written.
+    fn write_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
         let device = self.log.device()?;
         let now = self.clock.now_ms();
         let today = date_of(now);
         let (writer, mark) = {
             let mut state = self.lock()?;
             if state.library()?.is_none() {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(mark) = state.snapshot_due(&today)? else {
-                return Ok(false);
+                return Ok(None);
             };
             (state.export_snapshot(device, now)?, mark)
         };
         let bytes = writer.finish()?;
         self.files.replace(&state_path(device), &bytes)?;
         self.lock()?.snapshot_written(&today, &mark)?;
-        Ok(true)
+        Ok(Some(bytes))
     }
 
     /// Takes a new device id if the own log lies behind what the local state has read or
@@ -628,7 +668,9 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 }
 
 mod adopt;
+mod backup;
 mod recognize;
+pub use backup::Restored;
 #[cfg(test)]
 mod simulation;
 pub mod sync;

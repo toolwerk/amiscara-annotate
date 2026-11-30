@@ -7,6 +7,7 @@
 //! The merged state of all devices is a cache in SQLite ([`LocalState`]) that can be built
 //! again from the logs at any time; [`LibraryStore`] writes and queries through both.
 
+pub mod backup;
 pub mod clock;
 pub mod device;
 pub mod documents;
@@ -20,6 +21,7 @@ pub mod store;
 #[cfg(test)]
 mod testing;
 
+pub use backup::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry, backup_path, list_backups};
 pub use clock::{DAY_MS, SystemClock, WallClock, date_of, days_of, month_of, time_of};
 pub use device::{DEVICE_FILE, DeviceError, DeviceIdentity};
 pub use documents::{
@@ -44,4 +46,4 @@ pub use state::{
     STATE_SCHEMA, TrashEntry,
 };
 pub use store::sync::{DeviceStatus, EntryState, LogGap, RETIRED_DAYS, SILENT_DAYS, SyncStatus};
-pub use store::{LibraryStore, TRASH_DAYS, Written};
+pub use store::{LibraryStore, Restored, TRASH_DAYS, Written};

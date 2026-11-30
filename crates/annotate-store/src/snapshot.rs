@@ -251,6 +251,54 @@ pub(crate) fn read_snapshot(
     read_limited(bytes, limit, check, visit)
 }
 
+/// The header of a compacted state or a backup, without reading further; `None` if the
+/// file does not start with a readable header.
+pub(crate) fn header_of(bytes: &[u8]) -> Option<Header> {
+    let mut found = None;
+    let _ = read_snapshot(
+        bytes,
+        |header| {
+            found = Some(header.clone());
+            // Stop here: only the header is wanted.
+            Err(unusable("header read"))
+        },
+        |_| Ok(()),
+    );
+    found
+}
+
+/// Reads a backup (#39), which has the form of a compacted state: every object with its
+/// state checked as for taking over a compacted state. The header must have this format
+/// version and [`crate::STATE_SCHEMA`]; library, device and positions do not count, the
+/// lines that wait in quarantine are passed over.
+///
+/// # Errors
+///
+/// [`SnapshotError::Unusable`] as for [`read_snapshot`], or for another format version or
+/// schema.
+pub(crate) fn read_backup(bytes: &[u8]) -> Result<(Header, Vec<SnapshotObject>), SnapshotError> {
+    let mut objects = Vec::new();
+    let header = read_snapshot(
+        bytes,
+        |header| {
+            if header.v != SNAPSHOT_FORMAT {
+                return Err(unusable(format!("format version {}", header.v)));
+            }
+            if header.schema != crate::state::STATE_SCHEMA {
+                return Err(unusable(format!("schema {}", header.schema)));
+            }
+            Ok(())
+        },
+        |item| {
+            if let Item::Object(object) = item {
+                objects.push(*object);
+            }
+            Ok(())
+        },
+    )?;
+    Ok((header, objects))
+}
+
 /// [`read_snapshot`] with `limit` as the most bytes the file may unpack to.
 fn read_limited(
     bytes: &[u8],
