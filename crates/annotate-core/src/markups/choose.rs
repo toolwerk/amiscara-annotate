@@ -87,8 +87,9 @@ impl LibraryMarkups {
     ///
     /// # Errors
     ///
-    /// [`MarkupError::Invalid`] if `doc` is no candidate, [`MarkupError::Document`] if the
-    /// listing fails, [`MarkupError::Store`] if writing fails.
+    /// [`MarkupError::Invalid`] if `doc` is no candidate or no longer lives,
+    /// [`MarkupError::Document`] if the listing fails, [`MarkupError::Store`] if writing
+    /// fails.
     pub fn choose(
         &self,
         handle: &DocumentHandle,
@@ -115,6 +116,14 @@ impl LibraryMarkups {
         };
         if !candidates.contains(&doc) {
             return Err(MarkupError::Invalid(format!("{doc} is no candidate")));
+        }
+        // Since recognizing, another device may have moved it to the trash or joined it with
+        // another document: then the one that counts, if it lives.
+        let doc = self.store.canonical(doc)?;
+        if self.store.document(doc)?.is_none() {
+            return Err(MarkupError::Invalid(format!(
+                "{doc} is no document any more"
+            )));
         }
         if self
             .store

@@ -3360,3 +3360,45 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn a_candidate_gone_in_the_meantime_cannot_be_chosen() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let version = |sha: &str| DocumentFacts {
+        path: "Skript.pdf".into(),
+        sha256: sha.into(),
+        size: 100,
+        pages: 1,
+        pdfid: Some("a107".into()),
+        fingerprint: None,
+        embedded: None,
+    };
+    let one = markups.store.register(&version(&"1".repeat(64)))?;
+    let two = markups.store.register(&version(&"2".repeat(64)))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    // Another device moves it to the trash while the choice is open.
+    markups.store.delete(ObjectType::Document, two, None)?;
+    let before = fixture.sizes();
+    assert!(matches!(
+        markups.choose(&handle, Some(two)),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert_eq!(fixture.sizes(), before, "nothing written");
+    assert!(matches!(handle.status(), DocumentStatus::Ambiguous { .. }));
+    assert_eq!(
+        markups
+            .candidates(&handle)?
+            .iter()
+            .map(|c| c.doc)
+            .collect::<Vec<_>>(),
+        [one]
+    );
+    assert_eq!(
+        markups.choose(&handle, Some(one))?,
+        DocumentStatus::Document(one)
+    );
+    Ok(())
+}
