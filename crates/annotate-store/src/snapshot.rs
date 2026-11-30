@@ -276,9 +276,9 @@ pub(crate) fn header_of(bytes: &[u8]) -> Option<Header> {
 ///
 /// [`SnapshotError::Unusable`] as for [`read_snapshot`], or for another format version or
 /// schema.
-pub(crate) fn read_backup(bytes: &[u8]) -> Result<Vec<SnapshotObject>, SnapshotError> {
+pub(crate) fn read_backup(bytes: &[u8]) -> Result<(Header, Vec<SnapshotObject>), SnapshotError> {
     let mut objects = Vec::new();
-    read_snapshot(
+    let header = read_snapshot(
         bytes,
         |header| {
             if header.v != SNAPSHOT_FORMAT {
@@ -296,7 +296,7 @@ pub(crate) fn read_backup(bytes: &[u8]) -> Result<Vec<SnapshotObject>, SnapshotE
             Ok(())
         },
     )?;
-    Ok(objects)
+    Ok((header, objects))
 }
 
 /// [`read_snapshot`] with `limit` as the most bytes the file may unpack to.

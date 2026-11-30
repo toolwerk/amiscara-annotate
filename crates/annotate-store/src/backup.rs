@@ -50,12 +50,19 @@ fn is_date(name: &str) -> bool {
         })
 }
 
+/// Whether `library` is a library id as the store writes it, a UUID in lowercase with
+/// hyphens. Only such an id names a backup: an id from `library.json`, which any device of
+/// the library can write, never leads out of the folder of the backups (`..`, `/`), and
+/// every backup written is one [`list_backups`] and [`prune`] find.
+pub(crate) fn is_library_id(library: &str) -> bool {
+    uuid::Uuid::parse_str(library).is_ok_and(|id| id.hyphenated().to_string() == library)
+}
+
 /// The library of a backup `<uuid>.jsonl.zst`, the id written as `library.json` has it;
 /// `None` for any other name (temporary files, copies).
 fn library_of(name: &str) -> Option<String> {
     let stem = name.strip_suffix(SUFFIX)?;
-    let id = uuid::Uuid::parse_str(stem).ok()?;
-    (id.hyphenated().to_string() == stem).then(|| stem.to_owned())
+    is_library_id(stem).then(|| stem.to_owned())
 }
 
 /// The backups in `dir`, latest day first, then by library. Folders that are no day and

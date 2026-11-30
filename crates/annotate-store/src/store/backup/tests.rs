@@ -510,3 +510,142 @@ fn playing_back_waits_for_an_evicted_log() {
     assert_eq!(restored.waiting, vec![path]);
     assert_eq!(device.own_lines(), 0);
 }
+
+#[test]
+fn an_anchor_deleted_for_good_after_the_backup_stays_gone() {
+    let folder = Folder::new("backup-purged-later");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    let (annotation, anchor) = source.live[0];
+    source
+        .store
+        .purge(ObjectType::Annotation, annotation, Some(source.doc))
+        .expect("purge");
+    let restored = source
+        .store
+        .restore_backup(&source.backup)
+        .expect("restore");
+    assert_eq!(restored.written, 0, "{restored:?}");
+    assert!(
+        source
+            .store
+            .object(&ObjectType::Anchor, anchor)
+            .expect("query")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_library_id_that_is_no_uuid_gets_no_backup() {
+    let folder = Folder::new("backup-bad-id");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let files = Arc::new(FakeFiles::default());
+    files.put(
+        crate::library::LIBRARY_FILE,
+        b"{\"v\":1,\"id\":\"../../ausserhalb\"}\n",
+    );
+    let device = Device::new(&folder, "a", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    annotate(&store, crate::testing::lines::doc(), 1);
+    let pass = store.refresh().expect("refresh");
+    assert!(!pass.backup_written);
+    assert!(
+        matches!(pass.backup_error, Some(StoreError::Backup(_))),
+        "{pass:?}"
+    );
+    assert!(!folder.path().join("ausserhalb.jsonl.zst").exists());
+    assert!(!device.backups.exists() || device.backups().is_empty());
+}
+
+#[test]
+fn a_library_open_read_only_neither_backs_up_nor_plays_back() {
+    let folder = Folder::new("backup-read-only");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    let files = Arc::new(FakeFiles::default());
+    files.put(
+        crate::library::LIBRARY_FILE,
+        b"{\"v\":2,\"id\":\"01937b00-0000-7000-8000-00000000000c\"}\n",
+    );
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    let mut other = Writer::new(9);
+    other.write(
+        &*files,
+        Change {
+            op: Op::Put,
+            t: ObjectType::Annotation,
+            id: annotation_id(9),
+            doc: Some(source.doc),
+            base: None,
+            data: Some(annotation_data(annotation_id(9), source.doc, None)),
+        },
+        NOV,
+    );
+    assert!(!store.refresh().expect("refresh").backup_written);
+    assert!(device.backups().is_empty());
+    assert!(matches!(
+        store.restore_backup(&source.backup),
+        Err(StoreError::ReadOnly(2))
+    ));
+}
+
+#[test]
+fn playing_back_waits_for_the_library_json_of_the_local_state() {
+    let folder = Folder::new("backup-other-library");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    let files = Arc::new(FakeFiles::default());
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    // The companion folder is lost while the library is open, and created again.
+    files.put(
+        crate::library::LIBRARY_FILE,
+        b"{\"v\":1,\"id\":\"01937b00-0000-7000-8000-00000000000d\"}\n",
+    );
+    assert!(matches!(
+        store.restore_backup(&source.backup),
+        Err(StoreError::Backup(_))
+    ));
+    assert_eq!(device.own_lines(), 0);
+}
+
+#[test]
+fn only_the_colors_of_the_library_of_the_backup_come_back() {
+    let folder = Folder::new("backup-colors");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let device = Device::new(
+        &folder,
+        "a",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let store = device.open();
+    colors(&store, &device.library());
+    // Settings of a library created at the same time elsewhere, with a larger id.
+    store
+        .write(Change {
+            op: Op::Put,
+            t: ObjectType::Library,
+            id: "urn:uuid:ffffffff-0000-7000-8000-000000000000"
+                .parse()
+                .expect("id"),
+            doc: None,
+            base: None,
+            data: Some(object(json!({ "colors": [{ "color": "#000000" }] }))),
+        })
+        .expect("other");
+    assert!(store.refresh().expect("refresh").backup_written);
+    let backup = std::fs::read(&device.backups()[0].path).expect("backup");
+    let target = Device::new(
+        &folder,
+        "b",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let restored = target.open().restore_backup(&backup).expect("restore");
+    assert_eq!(
+        restored.colors,
+        Some(json!([{ "color": "#123456", "meaning": "Eigen" }]))
+    );
+}

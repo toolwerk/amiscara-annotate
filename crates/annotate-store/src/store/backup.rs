@@ -11,12 +11,13 @@
 //! builds its cache again from the logs. What the library still knows, in the trash or
 //! deleted for good as well, stays as it is, so no newer change is overwritten.
 
-use annotate_model::{ObjectState, ObjectStatus, ObjectType, Op};
+use annotate_model::{ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
 use serde_json::Value;
 
 use super::LibraryStore;
-use crate::backup::{backup_path, prune, write_file};
+use crate::backup::{backup_path, is_library_id, prune, write_file};
 use crate::clock::date_of;
+use crate::library::read_library_id;
 use crate::log::{Change, StoreError};
 use crate::snapshot::{SnapshotError, header_of, read_backup};
 use crate::state::STATE_SCHEMA;
@@ -74,6 +75,13 @@ impl LibraryStore {
             if !state.has_logs()? {
                 return Ok(false);
             }
+            // The id comes from `library.json`, which any device can write: only a UUID
+            // names a file, so the backup stays in its folder and is found again.
+            if !is_library_id(&library) {
+                return Err(StoreError::Backup(format!(
+                    "library id {library:?} is no UUID: no backup"
+                )));
+            }
             let path = backup_path(dir, &today, &library);
             let current = std::fs::read(&path)
                 .ok()
@@ -108,17 +116,29 @@ impl LibraryStore {
     ///
     /// [`StoreError::ReadOnly`] for a library open read-only, [`StoreError::Backup`] for a
     /// file that breaks a rule of the compacted state or holds another format version or
-    /// [`STATE_SCHEMA`], before anything is written; the errors of reading the logs and of
-    /// writing, which stop at the first one (what was written stays).
+    /// [`STATE_SCHEMA`], and while `library.json` is missing or names another id than the
+    /// local state (the folder was lost or created again since opening: the local state
+    /// may still know objects no log holds any more; open the library again), before
+    /// anything is written; the errors of reading the logs and of writing, which stop at
+    /// the first one (what was written stays).
     pub fn restore_backup(&self, bytes: &[u8]) -> Result<Restored, StoreError> {
         if let Some(newer) = self.newer_format() {
             return Err(StoreError::ReadOnly(newer));
         }
-        let mut objects = read_backup(bytes).map_err(|err| match err {
+        let (header, mut objects) = read_backup(bytes).map_err(|err| match err {
             SnapshotError::Unusable(detail) => StoreError::Backup(detail),
             SnapshotError::Store(err) => err,
         })?;
         let pass = self.refresh()?;
+        // What counts as known comes from the local state: it must belong to the
+        // `library.json` that lies there now.
+        let on_disk = read_library_id(&*self.files)?;
+        if on_disk.is_none() || on_disk != self.lock()?.library()? {
+            return Err(StoreError::Backup(
+                "library.json is missing or changed since opening: open the library again".into(),
+            ));
+        }
+        let settings: Option<ObjectId> = format!("urn:uuid:{}", header.library).parse().ok();
         let mut restored = Restored::default();
         restored.waiting.extend(pass.evicted);
         restored
@@ -141,9 +161,13 @@ impl LibraryStore {
                 continue;
             };
             if *state.object_type() == ObjectType::Library {
-                restored.colors = state
-                    .fields()
-                    .and_then(|mut fields| fields.shift_remove(COLORS));
+                // Only the settings of the library the backup is of: a library created
+                // twice at once leaves those of the other in the logs (data concept 3).
+                if Some(state.id()) == settings {
+                    restored.colors = state
+                        .fields()
+                        .and_then(|mut fields| fields.shift_remove(COLORS));
+                }
                 continue;
             }
             if self.restore_object(&state)? {
@@ -171,6 +195,23 @@ impl LibraryStore {
         let id = state.id();
         if self.object(&t, id)?.is_some() {
             return Ok(false);
+        }
+        // An anchor of an annotation deleted for good has no state of its own in the local
+        // state, but counts as deleted for good with it (data concept 6.3).
+        if t == ObjectType::Anchor {
+            let annotation = fields
+                .get("annotation")
+                .and_then(Value::as_str)
+                .and_then(|text| text.parse::<ObjectId>().ok());
+            let purged = match annotation {
+                Some(annotation) => self
+                    .object(&ObjectType::Annotation, annotation)?
+                    .is_some_and(|known| matches!(known.status(), ObjectStatus::Purged { .. })),
+                None => false,
+            };
+            if purged {
+                return Ok(false);
+            }
         }
         let op = if state.put_time().is_some() {
             Op::Put
