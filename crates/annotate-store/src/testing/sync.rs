@@ -11,7 +11,8 @@
 //! A file that a device deletes ([`LibraryFiles::remove`], #186) goes from the cloud only
 //! if the cloud still has the version the device deleted; otherwise the version of the
 //! cloud comes back. Another device loses the file when the deletion comes down, unless it
-//! changed the file: then its version goes up again.
+//! changed the file: then its version goes up again. A whole file counts as
+//! unchanged as long as the device has not written it itself since.
 //!
 //! A file that a device writes whole ([`LibraryFiles::replace`], such as its entry in
 //! `devices/`) is a file of one writer: the service takes the newer version of that device
@@ -249,7 +250,8 @@ impl World {
     }
 
     /// Whether the file at `path` on `device` is one the cloud deleted and the device has
-    /// not changed: evicted, or the deleted version or a start of it.
+    /// not changed: evicted, the deleted version or a start of it, or of a whole file any
+    /// version the device has not written itself since (an older one).
     fn gone(&self, device: usize, path: &str) -> bool {
         if self.cloud.contains_key(path) {
             return false;
@@ -257,6 +259,10 @@ impl World {
         let Some(deleted) = self.deleted.get(path) else {
             return false;
         };
+        if self.whole.contains_key(path) {
+            return self.devices[device].files.contains_key(path)
+                && !self.devices[device].pending.contains_key(path);
+        }
         self.devices[device]
             .files
             .get(path)
