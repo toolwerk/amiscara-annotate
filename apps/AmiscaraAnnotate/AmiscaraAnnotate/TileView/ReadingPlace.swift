@@ -3,6 +3,10 @@ import CoreGraphics
 
 /// Wo ein Dokument zuletzt stand: Seite, Stelle in der Seite, Ansicht und Zoom.
 struct ReadingPlace: Equatable, Sendable {
+    /// Kleinste Bewegung in der Seite, die als Bewegung zählt; gleich `READING_OFFSET_STEP`
+    /// im Kern (`annotate_core::markups`), der Swift-Probelauf prüft das.
+    static let offsetStep: CGFloat = 0.01
+
     /// Seite vorn im Ausschnitt (oben, fortlaufend horizontal links), Index ab 0.
     var page: Int
     /// Vordere Kante des Ausschnitts in der Seite, 0 bis 1: die Oberkante in Höhen der

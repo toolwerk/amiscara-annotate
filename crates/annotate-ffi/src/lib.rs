@@ -16,6 +16,15 @@ pub fn core_version() -> String {
     annotate_core::version().to_owned()
 }
 
+/// Smallest move inside a page that counts for the reading position across devices,
+/// `annotate_core::READING_OFFSET_STEP` (Swift: `readingOffsetStep()`); the app keeps the
+/// same value as `ReadingPlace.offsetStep`, the Swift smoke test compares both.
+#[uniffi::export]
+#[must_use]
+pub const fn reading_offset_step() -> f32 {
+    annotate_core::READING_OFFSET_STEP
+}
+
 /// Size of a displayed page in points, mirrors `annotate_core::PageSize`.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct PageSize {
@@ -1117,6 +1126,40 @@ impl From<ReadingPosition> for annotate_core::ReadingPosition {
             view: position.view.into(),
             cover_alone: position.cover_alone,
             zoom: position.zoom.into(),
+        }
+    }
+}
+
+/// The latest reading position of a document over all devices, mirrors
+/// `annotate_core::ReadingNews`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReadingNews {
+    /// Page index from 0.
+    pub page: u32,
+    /// Leading edge inside the page, 0 to 1, along the axis of `view`.
+    pub offset: f32,
+    /// How the pages stood there; `None` for a view of a newer version.
+    pub view: Option<ReadingView>,
+    /// Id of the device that wrote it.
+    pub device: String,
+    /// Whether that is this device.
+    pub own: bool,
+    /// Platform from the entry of that device (`macos`, `ios`, ...), if readable.
+    pub platform: Option<String>,
+    /// When it was written, milliseconds since 1970.
+    pub time_ms: u64,
+}
+
+impl From<annotate_core::ReadingNews> for ReadingNews {
+    fn from(news: annotate_core::ReadingNews) -> Self {
+        Self {
+            page: news.page,
+            offset: news.offset,
+            view: news.view.map(Into::into),
+            device: news.device.to_string(),
+            own: news.own,
+            platform: news.platform,
+            time_ms: news.time_ms,
         }
     }
 }
@@ -3124,6 +3167,39 @@ impl AnnotateLibraryMarkups {
     /// Takes the tag `tag` from the markup or bookmark `id`; no step without it.
     pub fn remove_tag(&self, id: String, tag: String) -> Result<MarkupWritten, MarkupError> {
         Ok(self.inner.remove_tag(markup_id(&id)?, &tag)?.into())
+    }
+
+    /// Writes where this device stands in the file of `handle` (`page` from 0, `offset`
+    /// 0 to 1 along the axis of `view`) as its reading position across devices, when
+    /// `annotate_core::LibraryMarkups::set_reading` asks for it; `final_save` when leaving
+    /// the document; without `moved` the place where the document opened. Returns
+    /// whether a line was written.
+    pub fn set_reading(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        page: u32,
+        offset: f32,
+        view: ReadingView,
+        final_save: bool,
+        moved: bool,
+    ) -> Result<bool, MarkupError> {
+        let place = annotate_core::ReadPlace {
+            page,
+            offset,
+            view: view.into(),
+        };
+        Ok(self
+            .inner
+            .set_reading(&handle.inner, place, final_save, moved)?)
+    }
+
+    /// The latest reading position of the file of `handle` over all devices; never
+    /// writes.
+    pub fn reading_news(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+    ) -> Result<Option<ReadingNews>, MarkupError> {
+        Ok(self.inner.reading_news(&handle.inner)?.map(Into::into))
     }
 
     /// The bookmarks of the file of `handle`, by page; never writes.

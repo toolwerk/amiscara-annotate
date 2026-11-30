@@ -515,6 +515,15 @@ impl LibraryStore {
         self.lock()?.annotations(doc)
     }
 
+    /// See [`LocalState::readpos`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn readpos(&self, doc: ObjectId) -> Result<Vec<ObjectState>, StoreError> {
+        self.lock()?.readpos(doc)
+    }
+
     /// See [`LocalState::anchors`].
     ///
     /// # Errors

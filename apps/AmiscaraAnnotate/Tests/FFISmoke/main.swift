@@ -365,6 +365,8 @@ do {
     guard AnnotateReadingStore(dataFolder: folder.path).position(path: "/quer.pdf") == sideways else {
         fail("Lesestelle horizontal nicht zurückgelesen")
     }
+    // Die App rechnet mit derselben Schwelle wie der Kern (ReadingPlace.offsetStep, #40).
+    guard readingOffsetStep() == 0.01 else { fail("Schwelle der Lesestelle \(readingOffsetStep()) statt 0.01") }
 } catch {
     fail("Lesestelle: \(error)")
 }

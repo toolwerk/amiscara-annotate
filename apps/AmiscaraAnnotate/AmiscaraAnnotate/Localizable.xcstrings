@@ -945,6 +945,15 @@
     },
     "Verwaist (%lld)" : {
 
+    },
+    "Auf dem %@ zuletzt Seite %lld · %@" : {
+
+    },
+    "Weiterlesen auf Seite %lld" : {
+
+    },
+    "Ausblenden" : {
+
     }
   },
   "version" : "1.0"

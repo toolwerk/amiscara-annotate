@@ -36,7 +36,8 @@ struct MarkupOverlay: View {
         }
     }
 
-    /// Hinweis für eine Kopie und eine mehrdeutige Datei.
+    /// Hinweis für eine Kopie und eine mehrdeutige Datei, beim Setzen einer verwaisten
+    /// Markierung, nach dem Neu-Verankern und zur Lesestelle eines anderen Geräts (#40).
     @ViewBuilder private var notice: some View {
         switch model.availability {
         case .copy:
@@ -56,7 +57,36 @@ struct MarkupOverlay: View {
                     .modifier(NoticeStyle())
             } else if let summary = model.reanchorNotice {
                 ReanchorNotice(model: model, summary: summary)
+            } else if let offer = model.readingOffer {
+                ReadingOfferBar(model: model, offer: offer)
+                    .modifier(NoticeStyle())
             }
+        }
+    }
+}
+
+/// Angebot, an der Lesestelle eines anderen Geräts weiterzulesen (#40, docs/app.md, Abschnitt
+/// „Lesestelle“): „Weiterlesen“ springt dorthin, „x“ blendet es aus, bis eine neuere kommt.
+private struct ReadingOfferBar: View {
+    let model: MarkupModel
+    let offer: SyncedReadingPlace
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Auf dem \(offer.deviceName) zuletzt Seite \(offer.page + 1) · \(SyncSnapshot.when(offer.timeMs))")
+                .monospacedDigit()
+            Button("Weiterlesen auf Seite \(offer.page + 1)") { model.continueReading() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button {
+                model.dismissReadingOffer()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .accessibilityLabel(Text("Ausblenden"))
+            .help(Text("Ausblenden"))
         }
     }
 }

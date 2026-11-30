@@ -154,6 +154,15 @@ struct SyncSnapshot: Equatable, Sendable {
         return name(of: device)
     }
 
+    /// „heute 10:44“, „gestern 21:10“ oder „15.11.“ für eine Zeit in Millisekunden seit 1970.
+    static func when(_ ms: UInt64) -> String {
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(date) { return String(localized: "heute \(time)") }
+        if Calendar.current.isDateInYesterday(date) { return String(localized: "gestern \(time)") }
+        return date.formatted(.dateTime.day().month(.twoDigits))
+    }
+
     /// Name eines Systems; „iPad“ gilt bis V1.6 auch für das iPhone.
     static func systemName(_ platform: String?) -> String {
         switch platform {

@@ -20,7 +20,8 @@ use std::io::{BufRead, BufReader, Read};
 
 use annotate_model::document::hex;
 use annotate_model::{
-    Anchor, Annotation, DeviceId, Document, LibrarySettings, ObjectState, ObjectType, is_sha256,
+    Anchor, Annotation, DeviceId, Document, LibrarySettings, ObjectState, ObjectType, ReadPos,
+    is_sha256,
 };
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -348,7 +349,8 @@ fn object(line: &[u8]) -> Result<SnapshotObject, SnapshotError> {
 /// one without a `put` as a `patch`; every version of a note as a `body`; an anchor with
 /// a `put` has the anchor id of its annotation and file version, and that annotation as
 /// `parent`; the known versions of a document are SHA-256; the settings of the library
-/// as a `patch`. A state that breaks a rule makes the whole file unusable.
+/// as a `patch`; a reading position names its document and, with a `put`, is valid as a
+/// whole (#40). A state that breaks a rule makes the whole file unusable.
 fn check_state(state: &ObjectState, parent: Option<&str>) -> Result<(), String> {
     let Some(fields) = state.fields() else {
         // Deleted for good: only the tombstone is left.
@@ -406,6 +408,14 @@ fn check_state(state: &ObjectState, parent: Option<&str>) -> Result<(), String> 
         }
         ObjectType::Library => {
             LibrarySettings::validate_patch(&fields).map_err(|err| err.to_string())?;
+        }
+        ObjectType::Readpos => {
+            state.doc().ok_or("reading position without doc")?;
+            if state.put_time().is_some() {
+                ReadPos::of(state).ok_or("invalid reading position")?;
+            } else {
+                ReadPos::validate_patch(&fields).map_err(|err| err.to_string())?;
+            }
         }
         _ => {}
     }

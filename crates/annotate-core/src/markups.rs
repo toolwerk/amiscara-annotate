@@ -45,6 +45,7 @@ mod bookmarks;
 mod import;
 mod ink;
 mod list;
+mod reading;
 mod reanchor;
 mod shapes;
 mod sync;
@@ -58,6 +59,7 @@ use ink::{ink_opacity, ink_top};
 pub use list::{
     AuthorKey, Facet, Facets, KindGroup, ListFilter, ListItem, ListResult, filter_list,
 };
+pub use reading::{READING_OFFSET_STEP, ReadPlace, ReadingNews};
 use reanchor::Placed;
 pub use reanchor::{Orphan, OrphanReason, Reanchoring, Suggestion};
 use shapes::{Class, class_of};

@@ -70,7 +70,7 @@
       "then": {
         "allOf": [
           {
-            "if": { "properties": { "t": { "enum": ["annotation", "anchor"] } } },
+            "if": { "properties": { "t": { "enum": ["annotation", "anchor", "readpos"] } } },
             "then": { "required": ["doc"] }
           },
           {
@@ -97,6 +97,19 @@
           {
             "if": { "properties": { "op": { "const": "patch" }, "t": { "const": "library" } } },
             "then": { "properties": { "data": { "$ref": "library.schema.json#/$defs/patch" } } }
+          },
+          {
+            "if": { "properties": { "op": { "const": "put" }, "t": { "const": "readpos" } } },
+            "then": { "properties": { "data": { "$ref": "readpos.schema.json" } } }
+          },
+          {
+            "if": { "properties": { "op": { "const": "patch" }, "t": { "const": "readpos" } } },
+            "then": { "properties": { "data": { "$ref": "readpos.schema.json#/$defs/patch" } } }
+          },
+          {
+            "description": "A reading position has no set.",
+            "if": { "properties": { "op": { "enum": ["add", "remove"] }, "t": { "const": "readpos" } } },
+            "then": false
           },
           {
             "if": { "properties": { "op": { "const": "put" }, "t": { "const": "document" } } },

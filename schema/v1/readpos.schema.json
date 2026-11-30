@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/readpos.schema.json",
+  "title": "Amiscara Annotate reading position",
+  "description": "Where one device left one document, as in a put line of type readpos; the id of the line is the UUIDv5 of document and device, doc names the document (docs/datenkonzept.md, 6.2). The position shown is the latest over all devices (6.3). Unknown fields are allowed and kept.",
+  "type": "object",
+  "required": ["page", "offset", "view"],
+  "properties": {
+    "page": { "$ref": "#/$defs/page" },
+    "offset": { "$ref": "#/$defs/offset" },
+    "view": { "$ref": "#/$defs/view" }
+  },
+  "$defs": {
+    "page": {
+      "description": "Page at the leading edge of the view, counted from 1 like the page selector.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "offset": {
+      "description": "Leading edge of the view inside the page, 0 to 1, along the axis of view: the top edge in heights of the page, side by side the left edge in widths of the page.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "view": {
+      "description": "How the pages stood: continuous, continuous_horizontal, single_page, two_pages, or a value of a newer version.",
+      "type": "string",
+      "examples": ["continuous", "continuous_horizontal", "single_page", "two_pages"]
+    },
+    "patch": {
+      "description": "Fields of a patch: none of them may be removed (null). The app writes reading positions only as put.",
+      "type": "object",
+      "properties": {
+        "page": { "$ref": "#/$defs/page" },
+        "offset": { "$ref": "#/$defs/offset" },
+        "view": { "$ref": "#/$defs/view" }
+      }
+    }
+  }
+}

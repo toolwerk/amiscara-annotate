@@ -41,7 +41,7 @@ pub use markups::{
     PDF_LINE_WIDTH, PdfImport, Reanchoring, SHAPE_LINE_WIDTH, Selection, ShapeGeometry, Suggestion,
     TEXTBOX_FONT_SIZE, Written, parse_version, stores_tilt,
 };
-pub use markups::{Applied, UndoStep};
+pub use markups::{Applied, READING_OFFSET_STEP, ReadPlace, ReadingNews, UndoStep};
 pub use markups::{
     AuthorKey, Bookmark, CreatedBookmark, Facet, Facets, KindGroup, ListFilter, ListItem,
     ListResult, filter_list, normalize_tag,

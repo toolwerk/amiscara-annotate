@@ -492,6 +492,50 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     // MARK: Tags und Lesezeichen
 
+    private var news: SyncedReadingPlace?
+    private var readingLog: [String] = []
+    private var writesReading = true
+
+    /// Die jüngste Lesestelle über alle Geräte, wie `readingNews` sie meldet.
+    var reading: SyncedReadingPlace? {
+        get { lock.withLock { news } }
+        set { lock.withLock { news = newValue } }
+    }
+
+    /// Ob `setReading` schreibt (true) oder der Kern nichts verlangt.
+    var readingWrites: Bool {
+        get { lock.withLock { writesReading } }
+        set { lock.withLock { writesReading = newValue } }
+    }
+
+    /// Die Aufrufe von `setReading` und `setReadingNow`, getrennt von `calls`.
+    var readingCalls: [String] { lock.withLock { readingLog } }
+
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
+        async throws(MarkupFailure) -> Bool
+    {
+        let wrote = lock.withLock { () -> Bool in
+            readingLog.append("reading \(place.page) \(final ? "final" : "on")\(moved ? "" : " unmoved")")
+            // Unbewegt schreibt der Kern nur, solange kein Gerät eine Lesestelle hat.
+            if !moved, news != nil { return false }
+            guard writesReading else { return false }
+            news = SyncedReadingPlace(
+                page: place.page, offset: place.offset, mode: place.settings.mode, device: "dieses", own: true,
+                deviceName: "Mac", timeMs: 1)
+            return true
+        }
+        if wrote { (ref as? FakeMarkupDocument)?.state = .document }
+        return wrote
+    }
+
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace, moved: Bool) {
+        lock.withLock { readingLog.append("readingNow \(place.page)\(moved ? "" : " unmoved")") }
+    }
+
+    func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace? {
+        lock.withLock { news }
+    }
+
     /// Was der Store an Lesezeichen hält.
     var currentBookmarks: [BookmarkItem] { lock.withLock { marks } }
 
@@ -653,6 +697,26 @@ final class MarkupModelTests: XCTestCase {
         await model.beginSelection(page: 1, point: CGPoint(x: 92, y: 400), tolerance: 3)
         await model.moveSelection(to: CGPoint(x: 132, y: 402))
         model.endSelection(at: CGPoint(x: 200, y: 300))
+    }
+
+    /// Ein wartendes Schreiben der Lesestelle, das älter ist als das sofortige beim Wechsel
+    /// in den Hintergrund, entfällt; ein späteres gilt wieder (#40).
+    func testAWaitingOlderReadingWriteGivesWayToOneWrittenAtOnce() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 20), url: file, localPlace: true)
+        await eventually(model.availability == .ready)
+        let place = { (page: Int) in ReadingPlace(page: page, offset: 0, settings: ViewSettings()) }
+        model.saveReading(place(3), final: false)
+        model.saveReading(place(4), final: false)
+        model.saveReading(place(5), final: true, wait: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(libraries.store.readingCalls, ["readingNow 5"])
+
+        model.saveReading(place(6), final: false)
+        await eventually(libraries.store.readingCalls == ["readingNow 5", "reading 6 on"])
     }
 
     /// Ohne Begleitordner zeigt die Datei nichts und öffnet nichts an; die erste Markierung
