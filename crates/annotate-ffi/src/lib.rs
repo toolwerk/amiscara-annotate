@@ -739,6 +739,12 @@ pub trait LibraryFiles: Send + Sync {
     /// the call returns. Only for the device entry (#36).
     fn replace(&self, path: String, data: Vec<u8>) -> Result<(), FileAccessError>;
 
+    /// Deletes the file, an evicted file (iCloud placeholder) included; folders stay.
+    /// `true` if this call deleted it, with the deletion on the disk; `false` if nothing
+    /// was there. Only for conflict copies of the own log and the compacted state of an
+    /// earlier id of this device (#186).
+    fn remove(&self, path: String) -> Result<bool, FileAccessError>;
+
     /// Asks the system to fetch the content of an evicted file.
     fn start_download(&self, path: String) -> Result<(), FileAccessError>;
 }
@@ -984,6 +990,10 @@ impl annotate_core::LibraryFiles for ForeignFiles {
 
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), annotate_core::FileError> {
         Ok(self.files.replace(path.to_owned(), data.to_vec())?)
+    }
+
+    fn remove(&self, path: &str) -> Result<bool, annotate_core::FileError> {
+        Ok(self.files.remove(path.to_owned())?)
     }
 
     fn start_download(&self, path: &str) -> Result<(), annotate_core::FileError> {

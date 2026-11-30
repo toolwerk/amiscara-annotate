@@ -99,6 +99,10 @@ pub(crate) struct FakeState {
     pub(crate) replace_faults: VecDeque<FileError>,
     /// Time of the last change the listing reports per path, `0` for the others.
     pub(crate) modified: BTreeMap<String, u64>,
+    /// Number of `remove` calls, failed ones included.
+    pub(crate) removes: usize,
+    /// Paths whose removal fails with this error and changes nothing.
+    pub(crate) remove_errors: BTreeMap<String, FileError>,
 }
 
 /// A library in memory.
@@ -267,6 +271,18 @@ impl LibraryFiles for FakeFiles {
             fake.files
                 .insert(path.to_owned(), (data.to_vec(), FileState::Local));
             Ok(())
+        })
+    }
+
+    /// Removes the file in any state, an evicted one with its placeholder.
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.with(|fake| {
+            fake.removes += 1;
+            if let Some(err) = fake.remove_errors.get(path) {
+                return Err(err.clone());
+            }
+            fake.modified.remove(path);
+            Ok(fake.files.remove(path).is_some())
         })
     }
 

@@ -18,6 +18,8 @@
 //!   store confirmed;
 //! - every confirmed line stands word for word in a log of the cloud, and no two of them
 //!   share a time (device and HLC);
+//! - no conflict copy of a log is left in the folders of the ids of a device: each one
+//!   was taken over and deleted (#186);
 //! - only broken pieces are in quarantine (`rest`, `damaged`).
 //!
 //! 256 runs in each of the two normal tests, one per way of creating the library
@@ -460,6 +462,21 @@ impl Sim {
             }
         }
         self.check_new_device(&reference);
+        // Every conflict copy of a log of a device is taken over and gone (#186): its
+        // lines are in the reference all the same.
+        for (n, device) in self.devices.iter().enumerate() {
+            let store = device.store.as_ref().expect("store");
+            for id in store.own_ids().expect("ids") {
+                let prefix = format!("{LOG_FOLDER}{id}/");
+                for path in self.world.cloud(&prefix).into_keys() {
+                    let name = &path[prefix.len()..];
+                    assert!(
+                        crate::log::month_key(name).is_some() || super::adopt::is_adopted(name),
+                        "device {n}: copy left {path}"
+                    );
+                }
+            }
+        }
         // The sync check (#36): every device wrote its entry today, under the id it writes
         // under, and sees no silent device and no missing changes.
         for (n, device) in self.devices.iter().enumerate() {
@@ -551,6 +568,7 @@ fn check(refreshed: &Refreshed) {
     assert_eq!(refreshed.purge_error, None);
     assert_eq!(refreshed.join_error, None);
     assert_eq!(refreshed.purged, 0);
+    assert_eq!(refreshed.adopt_error, None);
 }
 
 fn run(count: usize, skews: &[u64], actions: &[Action], together: bool) {

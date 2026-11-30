@@ -22,6 +22,8 @@ pub(super) struct Reported {
     unreadable: BTreeSet<String>,
     /// Why the device entry could not be written in the last pass.
     entry_error: Option<String>,
+    /// Why taking over conflict copies of the own log failed in the last pass (#186).
+    adopt_error: Option<String>,
     /// Gaps of the last look: device, earlier and later month.
     gaps: BTreeSet<(DeviceId, String, String)>,
 }
@@ -40,9 +42,10 @@ impl LibraryMarkups {
     }
 
     /// Writes what is new in a pass into the error log: every line that went into
-    /// quarantine (the rest of a write that broke off as a hint), a log that could not be
-    /// read and a device entry that could not be written, these two only when they were
-    /// not so in the pass before.
+    /// quarantine (the rest of a write that broke off as a hint), every conflict copy of
+    /// the own log taken over and deleted (a hint, #186), a log that could not be read, a
+    /// device entry that could not be written and a failure of taking over copies, these
+    /// three only when they were not so in the pass before.
     pub(super) fn report(&self, refreshed: &Refreshed) {
         let now = self.clock.now_ms();
         let library = self.library_key();
@@ -71,6 +74,14 @@ impl LibraryMarkups {
                 )
             })
             .collect();
+        for path in &refreshed.adopted {
+            entries.push(entry(
+                ErrorLevel::Hint,
+                "adopted",
+                path.clone(),
+                "conflict copy of the own log taken over and deleted".to_owned(),
+            ));
+        }
         let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
         let unreadable: BTreeSet<String> = refreshed
             .unreadable
@@ -105,6 +116,18 @@ impl LibraryMarkups {
             ));
         }
         reported.entry_error = entry_error;
+        let adopt_error = refreshed.adopt_error.as_ref().map(ToString::to_string);
+        if let Some(detail) = &adopt_error
+            && reported.adopt_error.as_ref() != Some(detail)
+        {
+            entries.push(entry(
+                ErrorLevel::Error,
+                "adopt",
+                String::new(),
+                detail.clone(),
+            ));
+        }
+        reported.adopt_error = adopt_error;
         drop(reported);
         self.error_log.append(&entries);
     }
@@ -464,5 +487,59 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn a_conflict_copy_of_the_own_log_taken_over_is_a_hint() {
+        let setup = Setup::new("markups-sync-adopted");
+        let own = setup.markups.store.device().expect("device");
+        // An own line that only a conflict copy holds.
+        let mut data = Map::new();
+        data.insert("name".into(), Value::from("Mac"));
+        let mut text = LogLine {
+            v: FORMAT_VERSION,
+            seq: 1,
+            op: Op::Patch,
+            t: ObjectType::Device,
+            id: format!("urn:uuid:{own}").parse().expect("id"),
+            doc: None,
+            hlc: Hlc {
+                millis: NOV - DAY_MS,
+                counter: 0,
+                device: own,
+            },
+            base: None,
+            data: Some(data),
+            extra: Map::new(),
+        }
+        .encode();
+        text.push('\n');
+        let copy = log_path(own, &month_of(NOV - DAY_MS)).replace(".jsonl", " (Konflikt).jsonl");
+        setup
+            .files
+            .put(&copy, &text, crate::library::FileState::Local);
+        // A copy that cannot be deleted is an error, once while it stays so.
+        setup
+            .files
+            .with(|fake| fake.remove_errors.insert(copy.clone()));
+        setup.markups.refresh().expect("refresh");
+        setup.markups.refresh().expect("again");
+        let lines = setup.error_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["kind"], "adopt");
+        assert_eq!(lines[0]["level"], "error");
+        setup.files.with(|fake| fake.remove_errors.clear());
+        setup.markups.refresh().expect("refresh");
+        assert_eq!(
+            crate::LibraryFiles::read_from(&*setup.files, &copy, 0),
+            Err(FileError::NotFound)
+        );
+        let lines = setup.error_lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["kind"], "adopted");
+        assert_eq!(lines[1]["level"], "hint");
+        assert_eq!(lines[1]["path"], Value::from(copy));
+        setup.markups.refresh().expect("again");
+        assert_eq!(setup.error_lines().len(), 2);
     }
 }
