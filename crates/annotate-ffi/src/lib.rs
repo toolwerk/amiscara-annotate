@@ -2803,9 +2803,32 @@ impl AnnotateAnnotator {
         self.inner.device().to_string()
     }
 
+    /// Opens like [`Self::open_library`] a folder only this device writes in, such as the
+    /// store of single files: a missing `library.json` is created again at once (#193).
+    pub fn open_library_alone(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: String,
+        create: bool,
+        colors: Vec<ColorMeaning>,
+    ) -> Result<Option<Arc<AnnotateLibraryMarkups>>, MarkupError> {
+        let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
+        Ok(self
+            .inner
+            .open_library_alone(
+                Arc::new(ForeignFiles { files }),
+                Path::new(&cache_dir),
+                create,
+                &colors,
+            )?
+            .map(|inner| Arc::new(AnnotateLibraryMarkups { inner })))
+    }
+
     /// Opens the markups of the library behind `files`, the local state in `cache_dir`
     /// (full path, one folder per library). Without companion data `None` unless `create`;
-    /// with `create` the device that creates the companion folder writes `colors`.
+    /// with `create` the device that creates the companion folder writes `colors`. While
+    /// devices have written in the companion folder, a missing `library.json` is waited
+    /// for, not created (#193).
     pub fn open_library(
         &self,
         files: Arc<dyn LibraryFiles>,

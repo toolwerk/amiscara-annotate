@@ -977,8 +977,8 @@ final class CoreAnnotator: Sendable {
     /// Öffnet die Markierungen der Bibliothek `id` im Ordner `root`; ohne Begleitordner nil,
     /// außer mit `create`. Liest die Logs, also nicht auf dem Main Actor aufrufen. Fehlt
     /// `library.json`, obwohl Geräte im Begleitordner geschrieben haben, wartet die Bibliothek
-    /// auf sie (#193); nur in einem Ordner, in den allein dieses Gerät schreibt (`alone`), legt
-    /// die App sie dann gleich neu an, weil dort keine zweite Kennung entstehen kann.
+    /// auf sie (#193); in einem Ordner, in den allein dieses Gerät schreibt (`alone`), legt der
+    /// Kern sie dann gleich neu an, weil dort keine zweite Kennung entstehen kann.
     func openLibrary(id: String, root: URL, create: Bool, alone: Bool = false) throws(MarkupFailure)
         -> CoreMarkupStore?
     {
@@ -987,19 +987,11 @@ final class CoreAnnotator: Sendable {
         let colors = MarkupColor.defaults.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
         defer { checkDevice() }
         do {
-            guard
-                let markups = try annotator.openLibrary(
-                    files: files, cacheDir: cache.path, create: create, colors: colors)
-            else { return nil }
-            if alone {
-                // Nur ein Nachtrag: Scheitert er, öffnet die Ablage trotzdem, wie ohne ihn.
-                do {
-                    _ = try markups.createLibrary()
-                } catch {
-                    CoreMarkupStore.logger.error(
-                        "Kennung der Einzeldateien nicht angelegt: \(String(describing: error), privacy: .public)")
-                }
-            }
+            let opened =
+                alone
+                ? try annotator.openLibraryAlone(files: files, cacheDir: cache.path, create: create, colors: colors)
+                : try annotator.openLibrary(files: files, cacheDir: cache.path, create: create, colors: colors)
+            guard let markups = opened else { return nil }
             return CoreMarkupStore(markups: markups, annotator: self, files: files)
         } catch {
             throw MarkupFailure(error)

@@ -480,7 +480,8 @@ fn close(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryCreation {
     /// Always, as soon as `library.json` is missing ([`create_library_files`]). For a
-    /// folder only this device writes in, and for tests.
+    /// folder only this device writes in (the store of single files), for tests and the
+    /// sync simulation.
     Always,
     /// Only while the companion folder holds no device entry and no log of any device
     /// ([`companion_data`]): otherwise `library.json` is on its way or lost, and creating

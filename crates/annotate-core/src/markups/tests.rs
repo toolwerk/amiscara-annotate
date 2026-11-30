@@ -198,18 +198,32 @@ fn a_new_device_waits_for_library_json_and_marks_anyway() -> TestResult {
         second.set_colors(&defaults()),
         Err(MarkupError::NoLibraryId)
     ));
+    assert!(matches!(
+        second.remove_device(a.device()),
+        Err(MarkupError::NoLibraryId)
+    ));
 
-    // The way out: the user creates a new id, the device writes the default colors once.
+    // The way out: the user creates a new id, the device writes the default colors once,
+    // under that id.
     assert!(second.create_library()?);
     assert!(library_json.is_file());
     assert_ne!(fs::read(&library_json)?, kept);
-    assert_eq!(
-        fixture
-            .logs_of(b.device())
-            .matches("\"t\":\"library\"")
-            .count(),
-        1
+    let created = read_library_id(&FsFiles::new(&fixture.root))?.ok_or("no id")?;
+    let settings: Vec<String> = fixture
+        .logs_of(b.device())
+        .lines()
+        .filter(|line| line.contains("\"t\":\"library\""))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(settings.len(), 1, "{settings:?}");
+    assert!(
+        settings[0].contains(&format!("urn:uuid:{created}")),
+        "{settings:?}"
     );
+    assert!(settings[0].contains("\"op\":\"put\""), "{settings:?}");
+    assert_eq!(second.colors()?, defaults());
+    // The open store follows the new id at once, also for the view "Sync".
+    second.remove_device(a.device())?;
     assert!(!second.create_library()?);
     // An evicted or read-only `library.json` is there: nothing to create, no error.
     let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&fixture.root));
@@ -224,6 +238,26 @@ fn a_new_device_waits_for_library_json_and_marks_anyway() -> TestResult {
     changed[2].meaning = Some("Prüfung".into());
     second.set_colors(&changed)?;
     assert_eq!(second.colors()?, changed);
+    Ok(())
+}
+
+#[test]
+fn a_folder_only_this_device_writes_in_gets_its_id_again_at_once() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    library(fixture.open(&a, "a-cache", true)?)?;
+    let library_json = fixture.root.join("Amiscara Annotate/library.json");
+    fs::remove_file(&library_json)?;
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&fixture.root));
+    let alone = library(a.open_library_alone(
+        files,
+        &fixture.dir.0.join("a-cache"),
+        false,
+        &defaults(),
+    )?)?;
+    assert!(library_json.is_file());
+    assert_eq!(alone.colors()?, defaults());
+    alone.set_colors(&defaults())?;
     Ok(())
 }
 

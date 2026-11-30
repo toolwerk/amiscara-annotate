@@ -277,6 +277,35 @@ impl Annotator {
         create: bool,
         colors: &[ColorMeaning],
     ) -> Result<Option<LibraryMarkups>, MarkupError> {
+        self.open_markups(files, cache_dir, create, colors, false)
+    }
+
+    /// Opens like [`Self::open_library`] a folder that only this device writes in, such as
+    /// the store of single files in the data folder of the app (`single/`, #164): no sync
+    /// service brings a `library.json` of another device there, so a missing one is lost
+    /// and the store creates it again at once, with the colors (#193).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_library`].
+    pub fn open_library_alone(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: &Path,
+        create: bool,
+        colors: &[ColorMeaning],
+    ) -> Result<Option<LibraryMarkups>, MarkupError> {
+        self.open_markups(files, cache_dir, create, colors, true)
+    }
+
+    fn open_markups(
+        &self,
+        files: Arc<dyn LibraryFiles>,
+        cache_dir: &Path,
+        create: bool,
+        colors: &[ColorMeaning],
+        alone: bool,
+    ) -> Result<Option<LibraryMarkups>, MarkupError> {
         let existed = match files.read_from(LIBRARY_FILE, 0) {
             Ok(_) | Err(FileError::NotDownloaded) => true,
             Err(FileError::NotFound) => false,
@@ -285,7 +314,9 @@ impl Annotator {
         if !existed && !create && !companion_data(&*files).map_err(StoreError::from)? {
             return Ok(None);
         }
-        let creation = if create {
+        let creation = if alone {
+            LibraryCreation::Always
+        } else if create {
             LibraryCreation::IfUnused
         } else {
             LibraryCreation::Never
