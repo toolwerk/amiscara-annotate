@@ -446,7 +446,10 @@ eigene Datei vor dem Schreiben nicht mehr so endet, wie das Gerät sie verlassen
 hat (fremde Bytes dahinter oder kürzer), oder wenn der lokale Stand schon eine
 höhere eigene Nummer kennt als die letzte Zeile im eigenen Log (ein Sync-Dienst hat
 eine ältere Fassung zurückgebracht). Der Geräteeintrag der neuen Kennung nennt die alte
-in `replaces` (Abschnitt 3). Umgesetzt ist das im Store
+in `replaces` (Abschnitt 3). Eine fehlende eigene Datei zählt dabei nur, wenn der
+Begleitordner `Amiscara Annotate/` da ist: Fehlt er, ist die Bibliothek nicht erreichbar
+(Laufwerk ausgehängt, Ordner weggezogen), und das Gerät schreibt nichts und behält seine
+Kennung, bis der Ordner zurück ist. Umgesetzt ist das im Store
 (`annotate-store`, `docs/store.md`). Der Befehl `amiscara-annotate` schreibt nie selbst, sondern
 über die laufende App (Umsetzungsplan, V1.4).
 
