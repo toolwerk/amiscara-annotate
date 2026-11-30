@@ -769,6 +769,25 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(store.syncCount, before + 1)
     }
 
+    /// Ohne `library.json` zeigt die Wolke „lädt“; die neu angelegte Kennung liest den Stand
+    /// gleich wieder (#193).
+    func testCreatingTheLibraryIDReadsTheStatusAgain() async throws {
+        let (model, id, _, store) = try await liveModel()
+        var missing = SyncSnapshot(devices: [device("mac", this: true)], quarantine: [])
+        missing.libraryMissing = true
+        store.sync = missing
+        try XCTUnwrap(watchers.last).onChange(companionOnly: true)
+        await eventually("Stand gelesen") { model.syncSnapshots[id]?.libraryMissing == true }
+        XCTAssertEqual(model.syncState(id), .loading)
+
+        let before = store.syncCount
+        await model.createLibraryID(library: id)
+        XCTAssertEqual(store.calls.filter { $0 == "createLibrary" }.count, 1)
+        XCTAssertEqual(store.syncCount, before + 1)
+        XCTAssertEqual(model.syncSnapshots[id]?.libraryMissing, false)
+        XCTAssertEqual(model.syncState(id), .synced)
+    }
+
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn
     /// eine Zeile in Quarantäne kam oder sich die Zahl wartender Logs geändert hat.
     func testATickReadsTheSyncStatusOnlyWhenNeeded() async throws {

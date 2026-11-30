@@ -1019,6 +1019,27 @@
     },
     "Ausblenden" : {
 
+    },
+    "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen lassen sich erst danach ändern; in der Ansicht „Sync“ lässt sie sich neu anlegen." : {
+
+    },
+    "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Markierungen gehen schon, Farbbedeutungen lassen sich erst danach ändern." : {
+
+    },
+    "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „%@“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden." : {
+
+    },
+    "Kennung neu anlegen …" : {
+
+    },
+    "Kennung neu anlegen?" : {
+
+    },
+    "Neu anlegen" : {
+
+    },
+    "Nur nötig, wenn library.json verloren ist. Kommt sie später doch an, gilt eine der beiden Kennungen; Markierungen bleiben erhalten." : {
+
     }
   },
   "version" : "1.0"

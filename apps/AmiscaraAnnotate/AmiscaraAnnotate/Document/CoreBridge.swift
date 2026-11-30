@@ -906,6 +906,7 @@ extension MarkupFailure {
         case .UnknownMarkup: self = .unknownMarkup
         case .EmptySelection: self = .emptySelection
         case .ReadOnly: self = .readOnly
+        case .NoLibraryId: self = .noLibraryId
         case .Failed(let message): self = .failed(message)
         }
     }
@@ -974,8 +975,13 @@ final class CoreAnnotator: Sendable {
     var errorLog: URL { URL(fileURLWithPath: annotator.errorLog()) }
 
     /// Öffnet die Markierungen der Bibliothek `id` im Ordner `root`; ohne Begleitordner nil,
-    /// außer mit `create`. Liest die Logs, also nicht auf dem Main Actor aufrufen.
-    func openLibrary(id: String, root: URL, create: Bool) throws(MarkupFailure) -> CoreMarkupStore? {
+    /// außer mit `create`. Liest die Logs, also nicht auf dem Main Actor aufrufen. Fehlt
+    /// `library.json`, obwohl Geräte im Begleitordner geschrieben haben, wartet die Bibliothek
+    /// auf sie (#193); nur in einem Ordner, in den allein dieses Gerät schreibt (`alone`), legt
+    /// die App sie dann gleich neu an, weil dort keine zweite Kennung entstehen kann.
+    func openLibrary(id: String, root: URL, create: Bool, alone: Bool = false) throws(MarkupFailure)
+        -> CoreMarkupStore?
+    {
         let files = CoreLibraryFiles(root: root, writes: true)
         let cache = stateFolder.appending(path: id, directoryHint: .isDirectory)
         let colors = MarkupColor.defaults.map { ColorMeaning(color: $0.hex, meaning: $0.meaning) }
@@ -985,6 +991,7 @@ final class CoreAnnotator: Sendable {
                 let markups = try annotator.openLibrary(
                     files: files, cacheDir: cache.path, create: create, colors: colors)
             else { return nil }
+            if alone { _ = try markups.createLibrary() }
             return CoreMarkupStore(markups: markups, annotator: self, files: files)
         } catch {
             throw MarkupFailure(error)
@@ -997,7 +1004,8 @@ final class CoreAnnotator: Sendable {
     /// Begleitordner nil, außer mit `create`.
     func openSingle(create: Bool) throws(MarkupFailure) -> CoreMarkupStore? {
         try openLibrary(
-            id: "single", root: dataFolder.appending(path: "single", directoryHint: .isDirectory), create: create)
+            id: "single", root: dataFolder.appending(path: "single", directoryHint: .isDirectory), create: create,
+            alone: true)
     }
 }
 
@@ -1472,11 +1480,16 @@ final class CoreMarkupStore: MarkupStore {
                     path: line.path, device: line.device, offset: line.offset, reason: Self.reason(line.reason),
                     sinceMs: line.sinceMs)
             },
-            newerFormat: status.newerFormat)
+            newerFormat: status.newerFormat, libraryMissing: status.libraryMissing,
+            libraryCopies: status.libraryCopies)
     }
 
     func removeDevice(_ device: String) async throws(MarkupFailure) {
         try await run { try $0.removeDevice(device: device) }
+    }
+
+    func createLibrary() async throws(MarkupFailure) -> Bool {
+        try await run { try $0.createLibrary() }
     }
 
     private static func entry(_ state: AnnotateEntryState) -> SyncEntryState {

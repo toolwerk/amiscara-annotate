@@ -97,4 +97,28 @@ final class SyncTypesTests: XCTestCase {
             "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern."
         )
     }
+
+    /// Ohne `library.json` lädt die Wolke, vor Achtung erst nach ihr; eine Konfliktkopie von
+    /// `library.json` ändert den Zustand nicht, sie wird nur erklärt (#193).
+    func testAMissingLibraryIDLoadsAndACopyIsExplained() {
+        let quiet = device("a", platform: "ios")
+        var waiting = SyncSnapshot(devices: [quiet], quarantine: [])
+        waiting.libraryMissing = true
+        XCTAssertEqual(waiting.state, .loading)
+        waiting.devices = [device("a", platform: "ios", silent: true)]
+        XCTAssertEqual(waiting.state, .attention)
+        waiting.devices = [device("a", platform: "ios", evicted: 1, waiting: 1)]
+        XCTAssertEqual(waiting.state, .waiting)
+        XCTAssertNil(waiting.copyHint)
+
+        var copied = SyncSnapshot(devices: [quiet], quarantine: [])
+        copied.libraryCopies = ["library (conflicted copy 2026-11-29 101010).json", "library 2.json"]
+        XCTAssertEqual(copied.state, .synced)
+        XCTAssertEqual(
+            copied.copyHint,
+            "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „library (conflicted copy 2026-11-29 101010).json“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
+        )
+        XCTAssertFalse(SyncSnapshot.missingIDHint.contains("\u{2014}"))
+        XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
+    }
 }
