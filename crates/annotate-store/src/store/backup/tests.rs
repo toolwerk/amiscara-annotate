@@ -553,7 +553,14 @@ fn a_library_id_that_is_no_uuid_gets_no_backup() {
         matches!(pass.backup_error, Some(StoreError::Backup(_))),
         "{pass:?}"
     );
-    assert!(!folder.path().join("ausserhalb.jsonl.zst").exists());
+    // Without the check the path would lead from `a/backup/<day>/` up to `a/`.
+    assert!(
+        !folder
+            .path()
+            .join("a")
+            .join("ausserhalb.jsonl.zst")
+            .exists()
+    );
     assert!(!device.backups.exists() || device.backups().is_empty());
 }
 
@@ -691,4 +698,232 @@ fn an_object_changed_after_the_loss_comes_back_with_the_change() {
     assert_eq!(fields.get("body"), Some(&body("Nach dem Verlust")));
     assert_eq!(fields.get("aa:tags"), Some(&json!(["klausur"])));
     assert_eq!(store.annotations(source.doc).expect("annotations").len(), 2);
+}
+
+/// A change of annotation `id` of `doc` by `writer` at `millis`.
+fn late(
+    writer: &mut Writer,
+    files: &FakeFiles,
+    op: Op,
+    id: ObjectId,
+    doc: ObjectId,
+    data: Value,
+    millis: u64,
+) -> annotate_model::LogLine {
+    writer.write(
+        files,
+        Change {
+            op,
+            t: ObjectType::Annotation,
+            id,
+            doc: Some(doc),
+            base: None,
+            data: Some(object(data)),
+        },
+        millis,
+    )
+}
+
+#[test]
+fn completing_keeps_removals_after_the_loss_and_the_trash() {
+    let folder = Folder::new("backup-complete-removals");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    clock.set(NOV + DAY);
+    let files = Arc::new(FakeFiles::default());
+    let (first, _) = source.live[0];
+    let mut writer = Writer::new(9);
+    let at = NOV + DAY - 10_000;
+    // After the loss: the note removed, the tag of the backup removed, a new one added,
+    // and a change to the annotation that lay in the trash.
+    late(
+        &mut writer,
+        &files,
+        Op::Patch,
+        first,
+        source.doc,
+        json!({ "body": null }),
+        at,
+    );
+    let before = source
+        .store
+        .object(&ObjectType::Annotation, first)
+        .expect("query")
+        .expect("annotation");
+    late(
+        &mut writer,
+        &files,
+        Op::Remove,
+        first,
+        source.doc,
+        json!({ "value": "klausur", "adds": before.tag_adds("klausur") }),
+        at + 1,
+    );
+    late(
+        &mut writer,
+        &files,
+        Op::Add,
+        first,
+        source.doc,
+        json!({ "value": "neu" }),
+        at + 2,
+    );
+    late(
+        &mut writer,
+        &files,
+        Op::Patch,
+        source.trashed.0,
+        source.doc,
+        json!({ "aa:style": { "kind": "underline", "color": "#ff453a" } }),
+        at + 3,
+    );
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    let restored = store.restore_backup(&source.backup).expect("restore");
+    assert_eq!(restored.written, 7, "{restored:?}");
+    let after = store
+        .object(&ObjectType::Annotation, first)
+        .expect("query")
+        .expect("annotation");
+    assert_eq!(after.status(), ObjectStatus::Live);
+    let fields = after.fields().expect("fields");
+    assert_eq!(fields.get("body"), None);
+    assert_eq!(after.tags(), ["neu"]);
+    let trashed = store
+        .object(&ObjectType::Annotation, source.trashed.0)
+        .expect("query")
+        .expect("trashed");
+    assert!(matches!(trashed.status(), ObjectStatus::Deleted { .. }));
+    assert_eq!(
+        trashed.fields().expect("fields").get("aa:style"),
+        Some(&json!({ "kind": "underline", "color": "#ff453a" }))
+    );
+}
+
+#[test]
+fn an_object_without_put_comes_back_as_a_patch() {
+    let folder = Folder::new("backup-patch-only");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let device = Device::new(
+        &folder,
+        "a",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let store = device.open();
+    let doc = store.register(&facts("a.pdf")).expect("doc");
+    let only = annotation_id(8);
+    store
+        .write(Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id: only,
+            doc: Some(doc),
+            base: None,
+            data: Some(object(json!({ "body": body("Nur ein Patch") }))),
+        })
+        .expect("patch");
+    assert!(store.refresh().expect("refresh").backup_written);
+    let backup = std::fs::read(&device.backups()[0].path).expect("backup");
+    let target = Device::new(
+        &folder,
+        "b",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let target_store = target.open();
+    let restored = target_store.restore_backup(&backup).expect("restore");
+    assert_eq!(restored.written, 2, "{restored:?}");
+    let state = target_store
+        .object(&ObjectType::Annotation, only)
+        .expect("query")
+        .expect("incomplete");
+    assert_eq!(state.status(), ObjectStatus::Incomplete);
+    assert!(state.put_time().is_none());
+    assert_eq!(
+        state.fields().expect("fields").get("body"),
+        Some(&body("Nur ein Patch"))
+    );
+}
+
+#[test]
+fn a_backup_of_another_format_version_is_refused() {
+    let folder = Folder::new("backup-format");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let device = Device::new(
+        &folder,
+        "a",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let store = device.open();
+    let newer = SnapshotWriter::new(&Header {
+        v: SNAPSHOT_FORMAT + 1,
+        library: device.library(),
+        device: device.identity.id(),
+        schema: STATE_SCHEMA,
+        written: NOV,
+        logs: Vec::new(),
+    })
+    .expect("writer")
+    .finish()
+    .expect("finish");
+    assert!(matches!(
+        store.restore_backup(&newer),
+        Err(StoreError::Backup(_))
+    ));
+    assert_eq!(device.own_lines(), 0);
+}
+
+#[test]
+fn playing_back_waits_for_a_line_in_transfer() {
+    let folder = Folder::new("backup-transfer");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    let files = Arc::new(FakeFiles::default());
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    // Half a line of another device, not yet transferred to the end.
+    let path = log_path(crate::testing::lines::device(9), "2026-11");
+    files.put(&path, b"{\"v\":1,\"seq\":1,\"op\":\"put\"");
+    let restored = store.restore_backup(&source.backup).expect("restore");
+    assert_eq!(restored.written, 0);
+    assert_eq!(restored.waiting, vec![path]);
+    assert_eq!(device.own_lines(), 0);
+}
+
+#[test]
+fn each_pass_keeps_the_latest_backups_over_gaps() {
+    let folder = Folder::new("backup-gaps");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let device = Device::new(
+        &folder,
+        "a",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let store = device.open();
+    let library = device.library();
+    // Fifteen older backups on days with gaps between them.
+    for n in 0..15_u32 {
+        let date = format!("2026-{:02}-{:02}", 1 + n / 2, 1 + (n % 2) * 14);
+        crate::backup::write_file(
+            &crate::backup::backup_path(&device.backups, &date, &library),
+            b"alt",
+        )
+        .expect("old");
+    }
+    annotate(&store, crate::testing::lines::doc(), 1);
+    assert!(store.refresh().expect("refresh").backup_written);
+    let dates: Vec<String> = device
+        .backups()
+        .into_iter()
+        .map(|entry| entry.date)
+        .collect();
+    assert_eq!(dates.len(), BACKUP_KEEP);
+    assert_eq!(dates.first().map(String::as_str), Some("2026-11-20"));
+    // The latest 13 old ones stay, the two oldest go.
+    assert_eq!(dates.last().map(String::as_str), Some("2026-02-01"));
+    assert!(!device.backups.join("2026-01-01").exists());
+    assert!(!device.backups.join("2026-01-15").exists());
 }
