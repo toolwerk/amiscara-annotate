@@ -24,7 +24,7 @@ extension CoreError {
         case .Password: self = .passwordProtected
         case .UnknownDocument(let message), .PageOutOfRange(let message),
             .InvalidTile(let message), .Engine(let message), .Storage(let message),
-            .Index(let message):
+            .Index(let message), .Cancelled(let message):
             self = .other(message)
         }
     }
@@ -172,10 +172,12 @@ final class CoreDocument: TileRenderer {
 
     /// Rendert eine Kachel außerhalb des Main Actors, eingefärbt in `style`. `rect` in
     /// Pixeln der mit `scale` (Pixel je Punkt) skalierten Seite.
-    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle)
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle, priority: TilePriority)
         async throws(CoreError) -> CGImage
     {
-        try await render(page: page, rect: rect, scale: scale, style: Self.pageStyle(style))
+        try await render(
+            page: page, rect: rect, scale: scale, style: Self.pageStyle(style),
+            priority: priority == .visible ? .visible : .thumbnail)
     }
 
     /// Die Gliederung des PDFs, flach in Lesereihenfolge, außerhalb des Main Actors gelesen.
@@ -202,7 +204,7 @@ final class CoreDocument: TileRenderer {
     /// Wie oben in den Farben des PDFs; der Stift-Spike rendert mit seiner eigenen Kopie
     /// der Kachelansicht nur so.
     func renderTile(page: Int, rect: TilePixelRect, scale: Double) async throws(CoreError) -> CGImage {
-        try await render(page: page, rect: rect, scale: scale, style: .normal)
+        try await render(page: page, rect: rect, scale: scale, style: .normal, priority: .visible)
     }
 
     private static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "links")
@@ -227,7 +229,7 @@ final class CoreDocument: TileRenderer {
 
     /// Link an `point` der Seite `page` (Punkte der Seite, oben links 0) oder höchstens
     /// `tolerance` Punkte daneben; nil ohne Link und bei einem Fehler des Kerns. Läuft
-    /// außerhalb des Main Actors, weil der Kern die Engine während jeder Kachel sperrt.
+    /// außerhalb des Main Actors, weil der Kern auf den Render-Worker wartet.
     func link(page: Int, at point: CGPoint, tolerance: CGFloat) async -> CoreLink? {
         guard page >= 0, page <= Int(UInt32.max) else { return nil }
         let document = document
@@ -262,25 +264,35 @@ final class CoreDocument: TileRenderer {
         }
     }
 
-    private func render(page: Int, rect: TilePixelRect, scale: Double, style: PageStyle)
-        async throws(CoreError) -> CGImage
-    {
-        let document = document
-        let result = await Task.detached(priority: .userInitiated) {
-            () -> Result<CGImage, CoreError> in
-            do {
-                let tile = try document.renderTileStyled(
-                    request: TileRequest(
-                        page: UInt32(page), x: UInt32(rect.x), y: UInt32(rect.y),
-                        width: UInt32(rect.width), height: UInt32(rect.height),
-                        scale: Float(scale)),
-                    style: style)
-                return Self.image(of: tile).map(Result.success)
-                    ?? .failure(.other("Kachel ergibt kein Bild"))
-            } catch {
-                return .failure(CoreError(error))
+    /// Gibt die Kachel an den Render-Worker des Kerns und wartet auf einem Thread von GCD
+    /// auf sie: Ein blockierendes Warten im kooperativen Pool von Swift könnte bei mehreren
+    /// Aufträgen je Fenster alle seine Threads belegen. Wird die Task abgebrochen, bricht
+    /// der Kern die Kachel ab, solange sie noch wartet.
+    private func render(
+        page: Int, rect: TilePixelRect, scale: Double, style: PageStyle, priority: AnnotatePriority
+    ) async throws(CoreError) -> CGImage {
+        let job = document.requestTile(
+            request: TileRequest(
+                page: UInt32(page), x: UInt32(rect.x), y: UInt32(rect.y),
+                width: UInt32(rect.width), height: UInt32(rect.height),
+                scale: Float(scale)),
+            style: style, priority: priority)
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<CGImage, CoreError>, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let tile = try job.wait()
+                        continuation.resume(
+                            returning: Self.image(of: tile).map(Result.success)
+                                ?? .failure(.other("Kachel ergibt kein Bild")))
+                    } catch {
+                        continuation.resume(returning: .failure(CoreError(error)))
+                    }
+                }
             }
-        }.value
+        } onCancel: {
+            job.cancel()
+        }
         return try result.get()
     }
 

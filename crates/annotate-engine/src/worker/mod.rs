@@ -217,18 +217,42 @@ impl<T> Slot<T> {
 }
 
 /// Type-erased access to the slot of a queued job.
-trait Control {
+trait Control: Send + Sync {
     fn is_cancelled(&self) -> bool;
     fn fail(&self, err: JobError);
+    fn cancel(&self);
 }
 
-impl<T> Control for Slot<T> {
+impl<T: Send> Control for Slot<T> {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
     fn fail(&self, err: JobError) {
         self.complete(Err(err));
+    }
+
+    fn cancel(&self) {
+        Slot::cancel(self);
+    }
+}
+
+/// Cancels the request of a [`Ticket`] from anywhere, also while another thread waits for
+/// its result (see [`Ticket::canceller`]). Cancelling twice or after the result was taken
+/// does nothing.
+#[derive(Clone)]
+pub struct Canceller(Arc<dyn Control>);
+
+impl Canceller {
+    /// Cancels the request like [`Ticket::cancel`].
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+impl fmt::Debug for Canceller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Canceller").finish_non_exhaustive()
     }
 }
 
@@ -289,6 +313,14 @@ impl<T> Ticket<T> {
     /// Cancels the request. It yields `Cancelled` from now on.
     pub fn cancel(&self) {
         self.slot.cancel();
+    }
+}
+
+impl<T: Send + 'static> Ticket<T> {
+    /// A handle that cancels this request from another thread, for example while
+    /// [`Ticket::wait`] blocks.
+    pub fn canceller(&self) -> Canceller {
+        Canceller(Arc::clone(&self.slot) as Arc<dyn Control>)
     }
 }
 
@@ -363,7 +395,18 @@ enum Job {
         key: String,
         slot: Arc<Slot<Option<String>>>,
     },
+    /// Any engine call on one document (see [`RenderWorker::call`]); `call` completes the
+    /// slot behind `control` itself.
+    Call {
+        doc: WorkerDocument,
+        call: EngineCall,
+        control: Arc<dyn Control>,
+    },
 }
+
+/// Body of a [`Job::Call`], run in the worker thread with the engine and the engine's id
+/// of the document.
+type EngineCall = Box<dyn FnOnce(&mut dyn PdfEngine, types::DocumentId, &Shared) + Send>;
 
 impl Job {
     fn control(&self) -> &dyn Control {
@@ -377,6 +420,7 @@ impl Job {
             Self::SearchPage { slot, .. } | Self::SearchDocument { slot, .. } => slot.as_ref(),
             Self::FileId { slot, .. } => slot.as_ref(),
             Self::InfoText { slot, .. } => slot.as_ref(),
+            Self::Call { control, .. } => control.as_ref(),
         }
     }
 
@@ -393,6 +437,7 @@ impl Job {
             }
             Self::FileId { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
             Self::InfoText { slot, .. } => Arc::clone(slot) as Arc<dyn Control>,
+            Self::Call { control, .. } => Arc::clone(control),
         }
     }
 
@@ -406,7 +451,8 @@ impl Job {
             | Self::SearchPage { doc, .. }
             | Self::SearchDocument { doc, .. }
             | Self::FileId { doc, .. }
-            | Self::InfoText { doc, .. } => Some(*doc),
+            | Self::InfoText { doc, .. }
+            | Self::Call { doc, .. } => Some(*doc),
             Self::RenderTile { key, .. } => Some(key.doc),
         }
     }
@@ -557,13 +603,22 @@ impl RenderWorker {
         path: impl Into<PathBuf>,
         password: Option<String>,
     ) -> Ticket<WorkerDocument> {
+        self.open_file_with(path, password, Priority::Visible)
+    }
+
+    /// Opens a PDF file at `priority`. The first pages of the library grid open at
+    /// [`Priority::Thumbnail`], so they never delay a document on screen.
+    pub fn open_file_with(
+        &self,
+        path: impl Into<PathBuf>,
+        password: Option<String>,
+        priority: Priority,
+    ) -> Ticket<WorkerDocument> {
         let source = Source::File(path.into());
-        self.enqueue(self.open_slot(), Priority::Visible.rank(), |slot| {
-            Job::Open {
-                source,
-                password,
-                slot,
-            }
+        self.enqueue(self.open_slot(), priority.rank(), |slot| Job::Open {
+            source,
+            password,
+            slot,
         })
     }
 
@@ -626,11 +681,18 @@ impl RenderWorker {
 
     /// Size of a displayed page in points (priority [`Priority::Visible`]).
     pub fn page_size(&self, doc: WorkerDocument, page: u32) -> Ticket<PageSize> {
-        self.submit(Priority::Visible.rank(), |slot| Job::PageSize {
-            doc,
-            page,
-            slot,
-        })
+        self.page_size_with(doc, page, Priority::Visible)
+    }
+
+    /// Size of a displayed page in points at `priority`. The first pages of the library
+    /// grid ask at [`Priority::Thumbnail`].
+    pub fn page_size_with(
+        &self,
+        doc: WorkerDocument,
+        page: u32,
+        priority: Priority,
+    ) -> Ticket<PageSize> {
+        self.submit(priority.rank(), |slot| Job::PageSize { doc, page, slot })
     }
 
     /// Renders one tile of the [`TileGrid`]. A cached tile is answered at once without a
@@ -709,6 +771,50 @@ impl RenderWorker {
     ) -> Ticket<Option<String>> {
         let key = key.into();
         self.submit(priority.rank(), |slot| Job::InfoText { doc, key, slot })
+    }
+
+    /// Runs `call` with the engine on `doc` at `priority`, for the engine calls without a
+    /// method of their own (outline, links, image boxes, annotations, a page rendered whole).
+    /// Like every request: a cancelled waiting call never runs, an unknown document ends
+    /// with [`JobError::UnknownDocument`] without a call, a panic with
+    /// [`JobError::EnginePanicked`], and `close` cancels a waiting call of the document.
+    /// Nothing goes into the tile cache.
+    pub fn call<T, F>(&self, doc: WorkerDocument, priority: Priority, call: F) -> Ticket<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut dyn PdfEngine, types::DocumentId) -> Result<T, EngineError> + Send + 'static,
+    {
+        self.submit(priority.rank(), |slot: Arc<Slot<T>>| Job::Call {
+            doc,
+            control: Arc::clone(&slot) as Arc<dyn Control>,
+            call: Box::new(move |engine, id, _shared| {
+                slot.complete(guarded(|| call(engine, id)));
+            }),
+        })
+    }
+
+    /// Hides the annotations at the positions `indexes` of `/Annots` of `page` from
+    /// rendering (see [`PdfEngine::hide_annotations`]) and drops the cached tiles of the
+    /// page, which still show them. Runs in the worker thread, so no tile rendered before
+    /// can enter the cache afterwards.
+    pub fn hide_annotations(
+        &self,
+        doc: WorkerDocument,
+        page: u32,
+        indexes: Vec<u32>,
+        priority: Priority,
+    ) -> Ticket<()> {
+        self.submit(priority.rank(), |slot: Arc<Slot<()>>| Job::Call {
+            doc,
+            control: Arc::clone(&slot) as Arc<dyn Control>,
+            call: Box::new(move |engine, id, shared| {
+                let result = guarded(|| engine.hide_annotations(id, page, &indexes));
+                if result.is_ok() {
+                    shared.cache().forget_page(doc, page);
+                }
+                slot.complete(result);
+            }),
+        })
     }
 
     /// Current fill of the tile cache.
@@ -838,6 +944,10 @@ fn run<E: PdfEngine>(mut engine: E, shared: &Shared) {
                     lookup(&docs, doc).and_then(|id| guarded(|| engine.info_text(id, &key)));
                 slot.complete(result);
             }
+            Job::Call { doc, call, control } => match lookup(&docs, doc) {
+                Ok(id) => call(&mut engine, id, shared),
+                Err(err) => control.fail(err),
+            },
         }
     }
 }

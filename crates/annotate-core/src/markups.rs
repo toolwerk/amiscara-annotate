@@ -660,8 +660,8 @@ fn selector_page(value: &str) -> Option<u32> {
 
 impl LibraryMarkups {
     /// Which document the file at `path` (relative to the library) is. Reads the whole
-    /// file and the text of its first pages through the render worker of the index of
-    /// `session`, so a document on screen is not held up. A file that moved gets its new
+    /// file and the text of its first pages through the render worker of `session` at the
+    /// lowest priority, so a document on screen is not held up. A file that moved gets its new
     /// path in the log; nothing else is written.
     ///
     /// # Errors

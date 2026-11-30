@@ -133,22 +133,18 @@ pub fn document_facts(
 }
 
 impl Session {
-    /// [`document_facts`] with the render worker of the index of this session, so reading
-    /// never delays a document on screen.
+    /// [`document_facts`] with the render worker of this session at the lowest priority,
+    /// so reading never delays a document on screen.
     ///
     /// # Errors
     ///
-    /// As [`document_facts`]; [`DocumentError::Engine`] with [`JobError::Stopped`] if the
-    /// worker cannot start.
+    /// As [`document_facts`].
     pub fn document_facts(
         &self,
         files: &dyn LibraryFiles,
         path: &str,
     ) -> Result<DocumentFacts, DocumentError> {
-        let worker = self
-            .index_worker()
-            .map_err(|_| DocumentError::Engine(JobError::Stopped))?;
-        document_facts(&worker, files, path)
+        document_facts(&self.index_worker(), files, path)
     }
 }
 

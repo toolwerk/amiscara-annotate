@@ -39,6 +39,10 @@ final class TiledDocumentLayer: TileJobSource {
     /// Steigt bei neuem Dokument, bei jedem Wechsel der Render-Skala und des Stils;
     /// Kacheln einer alten Generation werden verworfen.
     private(set) var generation = 0
+    /// Steigt bei neuem Dokument und bei jedem neuen Rendern (`renderAgain`), nicht beim
+    /// Zoom: Eine Vorschau gilt über die Skalen hinweg, eine von vor dem neuen Rendern
+    /// (etwa vor dem Ausblenden der Annotationen des PDFs) nicht mehr.
+    private var previewGeneration = 0
     /// Rahmen der Seiten, wie gerade angezeigt.
     private(set) var layout: TileLayout?
     /// Pixel je Punkt der vorhandenen Kacheln; 0 vor der ersten Kachel.
@@ -53,6 +57,10 @@ final class TiledDocumentLayer: TileJobSource {
     private var tiles: [TileKey: CALayer] = [:]
     private var wanted: [Wish] = []
     private var wantedKeys: Set<TileKey> = []
+    /// Kacheln und Vorschauen, die gerade zu sehen sind; sie gehen mit Vorrang `visible`
+    /// an den Kern, Vorlauf und Nachbarzeilen mit niedrigerem.
+    private var visibleKeys: Set<TileKey> = []
+    private var visiblePreviews: Set<Int> = []
     private var wantedByPage: [Int: Set<TileKey>] = [:]
     /// Kacheln, die in dieser Generation gescheitert sind; kein neuer Versuch.
     private var failed: Set<TileKey> = []
@@ -131,6 +139,7 @@ final class TiledDocumentLayer: TileJobSource {
         rescaleTask = nil
         scheduledScale = nil
         generation += 1
+        previewGeneration += 1
         withoutAnimation {
             for page in pages.values { page.layer.removeFromSuperlayer() }
         }
@@ -138,6 +147,8 @@ final class TiledDocumentLayer: TileJobSource {
         tiles = [:]
         wanted = []
         wantedKeys = []
+        visibleKeys = []
+        visiblePreviews = []
         wantedByPage = [:]
         failed = []
         previews = [:]
@@ -151,6 +162,8 @@ final class TiledDocumentLayer: TileJobSource {
         inkImages.removeAll()
         for wait in inkWaits.values { wait.then() }
         inkWaits = [:]
+        // Aufträge des vorigen Dokuments brechen ab.
+        queue.kick()
     }
 
     /// Zeigt `markups` und die Auswahl `selection` über den Kacheln ihrer Seiten, ohne
@@ -324,6 +337,7 @@ final class TiledDocumentLayer: TileJobSource {
                 page.layer.backgroundColor = style.pageColor
             }
         }
+        previewGeneration += 1
         tiles = [:]
         apply()
     }
@@ -389,6 +403,7 @@ final class TiledDocumentLayer: TileJobSource {
         }
         wishes += nearTiles.map(Wish.tile)
         let visibleSet = Set(visiblePages)
+        visiblePreviews = visibleSet
         wishes += (lookahead.filter { !visibleSet.contains($0) } + outside)
             .filter(needsPreview).map(Wish.preview)
         wishes += farTiles.map(Wish.tile)
@@ -398,6 +413,7 @@ final class TiledDocumentLayer: TileJobSource {
             wanted = wishes
             let specs = nearTiles + farTiles + outsideTiles
             wantedKeys = Set(specs.map(\.key))
+            visibleKeys = Set(nearTiles.map(\.key))
             wantedByPage = Dictionary(grouping: specs.map(\.key), by: \.page).mapValues(Set.init)
         } else {
             // Bis zum neuen Rendern keine Kachel anfordern und keine wegwerfen.
@@ -533,9 +549,10 @@ final class TiledDocumentLayer: TileJobSource {
 
     // MARK: TileJobSource
 
-    func nextTileJob() -> TileJob? {
+    func nextTileJob(excluding running: Set<TileJobID>) -> TileJob? {
         guard let document else { return nil }
         for wish in wanted {
+            let job: TileJob
             switch wish {
             case .preview(let index):
                 guard pages[index] != nil, needsPreview(index) else { continue }
@@ -544,19 +561,42 @@ final class TiledDocumentLayer: TileJobSource {
                     failedPreviews.insert(index)
                     continue
                 }
-                return TileJob(
+                job = TileJob(
                     document: document, spec: preview.spec, renderScale: preview.scale,
-                    generation: generation, style: style, isPreview: true)
+                    generation: previewGeneration, style: style, isPreview: true)
             case .tile(let spec):
                 guard tileScale > 0, pages[spec.key.page] != nil, tiles[spec.key] == nil,
                     !failed.contains(spec.key)
                 else { continue }
-                return TileJob(
+                job = TileJob(
                     document: document, spec: spec, renderScale: tileScale, generation: generation,
                     style: style, isPreview: false)
             }
+            if !running.contains(job.id) { return job }
         }
         return nil
+    }
+
+    func isVisible(_ job: TileJob) -> Bool {
+        job.isPreview ? visiblePreviews.contains(job.spec.key.page) : visibleKeys.contains(job.spec.key)
+    }
+
+    /// Ob `deliver` das Ergebnis noch annähme: eine Vorschau, solange die Seite sie im
+    /// selben Stil noch wünscht, eine Kachel, solange Generation, Skala und Wunsch stimmen.
+    func wants(_ job: TileJob) -> Bool {
+        guard let document, job.document === document else { return false }
+        if job.isPreview {
+            let index = job.spec.key.page
+            let wished = wanted.contains { wish in
+                if case .preview(let page) = wish { return page == index }
+                return false
+            }
+            return job.generation == previewGeneration && job.style == style && wished
+                && needsPreview(index)
+        }
+        let key = job.spec.key
+        return job.generation == generation && job.renderScale == tileScale && wantedKeys.contains(key)
+            && tiles[key] == nil && pages[key.page] != nil
     }
 
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob) {
@@ -592,7 +632,8 @@ final class TiledDocumentLayer: TileJobSource {
 
     private func deliverPreview(_ result: Result<CGImage, CoreError>, for job: TileJob) {
         let index = job.spec.key.page
-        guard let document, job.document === document, job.style == style, needsPreview(index)
+        guard let document, job.document === document, job.generation == previewGeneration,
+            job.style == style, needsPreview(index)
         else { return }
         switch result {
         case .success(let image):

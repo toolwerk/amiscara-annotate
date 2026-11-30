@@ -172,6 +172,21 @@ impl PdfEngine for TestEngine {
         let _busy = self.probe.enter(format!("search:{page}"));
         Ok(Vec::new())
     }
+
+    fn hide_annotations(
+        &mut self,
+        _: DocumentId,
+        page: u32,
+        indexes: &[u32],
+    ) -> Result<(), EngineError> {
+        let _busy = self.probe.enter(format!("hide:{page}:{indexes:?}"));
+        // Position 99 stands for an annotation the engine cannot hide.
+        if page < 3 && !indexes.contains(&99) {
+            Ok(())
+        } else {
+            Err(EngineError::PageOutOfRange)
+        }
+    }
 }
 
 fn start_with(config: WorkerConfig) -> (RenderWorker, Arc<Probe>) {
@@ -786,6 +801,7 @@ fn worker_is_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<RenderWorker>();
     check::<annotate_engine::Ticket<Arc<Tile>>>();
+    check::<annotate_engine::Canceller>();
 }
 
 #[test]
@@ -820,4 +836,161 @@ fn ids_of_an_engine_without_them_are_missing() {
         worker.info_text(unknown, "Title", Priority::Visible).wait(),
         Err(JobError::UnknownDocument)
     );
+}
+
+#[test]
+fn canceller_cancels_from_another_thread() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let blocker = hold(&worker, &probe, doc);
+
+    let ticket = worker.page_text(doc, 1, Priority::Visible);
+    let canceller = ticket.canceller();
+    let waiting = thread::spawn(move || ticket.wait());
+    // Give the thread time to block in `wait`: the cancel has to wake it.
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !waiting.is_finished(),
+        "the job is still queued behind the blocker"
+    );
+    canceller.cancel();
+    canceller.cancel();
+    assert_eq!(
+        waiting.join().expect("waiting thread"),
+        Err(JobError::Cancelled)
+    );
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    settle(&worker, doc);
+    assert_eq!(
+        probe.count("text:"),
+        0,
+        "a cancelled waiting job never runs"
+    );
+
+    // After the result was taken, cancelling changes nothing.
+    let ticket = worker.page_text(doc, 2, Priority::Visible);
+    let canceller = ticket.canceller();
+    assert!(ticket.wait().is_ok());
+    canceller.cancel();
+}
+
+#[test]
+fn call_runs_any_engine_call_in_turn() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let blocker = hold(&worker, &probe, doc);
+
+    let background = worker.page_text(doc, 1, Priority::Background);
+    let size = worker.call(doc, Priority::Visible, |engine, id| engine.page_size(id, 2));
+    let mutable = worker.call(doc, Priority::Visible, |engine, id| {
+        engine.hide_annotations(id, 0, &[4])
+    });
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    assert_eq!(size.wait(), Ok(PAGE));
+    assert_eq!(mutable.wait(), Ok(()));
+    background.wait().expect("text");
+    let calls: Vec<_> = probe.calls().into_iter().skip(2).collect();
+    assert_eq!(calls, ["size:2", "hide:0:[4]", "text:1"]);
+    assert_eq!(probe.overlaps.load(Ordering::SeqCst), 0);
+
+    // Errors and panics of the engine, unknown documents.
+    assert_eq!(
+        worker
+            .call(doc, Priority::Visible, |engine, id| engine.page_size(id, 5))
+            .wait(),
+        Err(JobError::Engine(EngineError::PageOutOfRange))
+    );
+    assert_eq!(
+        worker
+            .call(doc, Priority::Visible, |engine, id| engine
+                .page_text(id, PANIC_PAGE))
+            .wait(),
+        Err(JobError::EnginePanicked)
+    );
+    let before = probe.calls().len();
+    assert_eq!(
+        worker
+            .call(WorkerDocument(99), Priority::Visible, |engine, id| {
+                engine.page_count(id)
+            })
+            .wait(),
+        Err(JobError::UnknownDocument)
+    );
+    assert_eq!(probe.calls().len(), before, "no engine call");
+}
+
+#[test]
+fn close_cancels_a_waiting_call() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let blocker = hold(&worker, &probe, doc);
+    let call = worker.call(doc, Priority::Visible, |engine, id| engine.page_count(id));
+    let closed = worker.close(doc);
+    assert_eq!(call.wait(), Err(JobError::Cancelled));
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    closed.wait().expect("close");
+}
+
+#[test]
+fn hiding_annotations_drops_the_cached_tiles_of_the_page() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    for page in [0, 1] {
+        worker
+            .render_tile(coord(doc, page, 1.0, 0, 0), Priority::Visible)
+            .wait()
+            .expect("tile");
+    }
+    assert_eq!(worker.cache_usage().tiles, 2);
+    worker
+        .hide_annotations(doc, 0, vec![1, 2], Priority::Visible)
+        .wait()
+        .expect("hide");
+    assert_eq!(worker.cache_usage().tiles, 1, "only page 1 stays");
+    assert_eq!(probe.count("hide:0:[1, 2]"), 1);
+
+    // Page 0 renders again, page 1 comes from the cache.
+    let before = probe.count("tile:");
+    for page in [0, 1] {
+        worker
+            .render_tile(coord(doc, page, 1.0, 0, 0), Priority::Visible)
+            .wait()
+            .expect("tile");
+    }
+    assert_eq!(probe.count("tile:"), before + 1);
+
+    // A failed hide keeps the cached tiles of its page.
+    assert_eq!(
+        worker
+            .hide_annotations(doc, 0, vec![99], Priority::Visible)
+            .wait(),
+        Err(JobError::Engine(EngineError::PageOutOfRange))
+    );
+    assert_eq!(worker.cache_usage().tiles, 2);
+    let before = probe.count("tile:");
+    worker
+        .render_tile(coord(doc, 0, 1.0, 0, 0), Priority::Visible)
+        .wait()
+        .expect("tile");
+    assert_eq!(probe.count("tile:"), before, "page 0 still from the cache");
+}
+
+#[test]
+fn open_file_takes_the_given_priority() {
+    let (worker, probe) = start();
+    let doc = open(&worker);
+    let blocker = hold(&worker, &probe, doc);
+    let thumbnail = worker.open_file_with("/tmp/t.pdf", None, Priority::Thumbnail);
+    let size = worker.page_size_with(doc, 2, Priority::Background);
+    let visible = worker.page_text(doc, 1, Priority::Visible);
+    probe.open_gate();
+    blocker.wait().expect("blocker");
+    visible.wait().expect("text");
+    thumbnail.wait().expect("open");
+    size.wait().expect("size");
+    let calls: Vec<_> = probe.calls().into_iter().skip(2).collect();
+    assert_eq!(calls, ["text:1", "open:/tmp/t.pdf", "size:2"]);
 }
