@@ -681,11 +681,18 @@ impl RenderWorker {
 
     /// Size of a displayed page in points (priority [`Priority::Visible`]).
     pub fn page_size(&self, doc: WorkerDocument, page: u32) -> Ticket<PageSize> {
-        self.submit(Priority::Visible.rank(), |slot| Job::PageSize {
-            doc,
-            page,
-            slot,
-        })
+        self.page_size_with(doc, page, Priority::Visible)
+    }
+
+    /// Size of a displayed page in points at `priority`. The first pages of the library
+    /// grid ask at [`Priority::Thumbnail`].
+    pub fn page_size_with(
+        &self,
+        doc: WorkerDocument,
+        page: u32,
+        priority: Priority,
+    ) -> Ticket<PageSize> {
+        self.submit(priority.rank(), |slot| Job::PageSize { doc, page, slot })
     }
 
     /// Renders one tile of the [`TileGrid`]. A cached tile is answered at once without a

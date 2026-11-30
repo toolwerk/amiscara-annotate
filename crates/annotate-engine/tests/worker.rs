@@ -971,11 +971,13 @@ fn open_file_takes_the_given_priority() {
     let doc = open(&worker);
     let blocker = hold(&worker, &probe, doc);
     let thumbnail = worker.open_file_with("/tmp/t.pdf", None, Priority::Thumbnail);
+    let size = worker.page_size_with(doc, 2, Priority::Background);
     let visible = worker.page_text(doc, 1, Priority::Visible);
     probe.open_gate();
     blocker.wait().expect("blocker");
     visible.wait().expect("text");
     thumbnail.wait().expect("open");
+    size.wait().expect("size");
     let calls: Vec<_> = probe.calls().into_iter().skip(2).collect();
-    assert_eq!(calls, ["text:1", "open:/tmp/t.pdf"]);
+    assert_eq!(calls, ["text:1", "open:/tmp/t.pdf", "size:2"]);
 }

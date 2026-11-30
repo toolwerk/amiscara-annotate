@@ -235,7 +235,7 @@ impl DocumentInner {
         {
             return Ok(size);
         }
-        let size = wait(self.worker.page_size(self.doc, page))?;
+        let size = wait(self.worker.page_size_with(self.doc, page, self.priority))?;
         if let Ok(mut sizes) = self.sizes.lock() {
             sizes.insert(page, size);
         }
