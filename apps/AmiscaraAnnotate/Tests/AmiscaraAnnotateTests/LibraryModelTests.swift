@@ -549,12 +549,16 @@ final class LibraryModelTests: XCTestCase {
             let id = try await addedLibrary(model)
             let trash = root.deletingLastPathComponent().appendingPathComponent(trashPath)
             try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            let revision = model.markupRevision
             try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
             try XCTUnwrap(watchers.last).onChange()
             await eventually(within: 4, "nicht erreichbar in \(trashPath)") {
                 model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
             }
             XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+            // Offene Dokumente zeigen danach den Hinweis (#238).
+            XCTAssertGreaterThan(model.markupRevision, revision)
+            XCTAssertEqual(model.markupPlace(of: root.appendingPathComponent("a.pdf")), .unreachable)
         }
     }
 
