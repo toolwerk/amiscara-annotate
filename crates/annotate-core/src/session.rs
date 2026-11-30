@@ -259,18 +259,28 @@ impl DocumentInner {
     /// cannot tell them, the page is treated as having no images and nothing is cached, so
     /// a later tile tries again.
     fn image_rects(&self, page: u32, priority: Priority) -> Arc<Vec<Rect>> {
-        if let Some(images) = self
-            .images
+        self.kept_images(page)
+            .unwrap_or_else(|| self.keep_images(page, self.ask_images(page, priority).wait()))
+    }
+
+    fn kept_images(&self, page: u32) -> Option<Arc<Vec<Rect>>> {
+        self.images
             .lock()
             .ok()
             .and_then(|cache| cache.get(&page).cloned())
-        {
-            return images;
-        }
-        let ticket = self.worker.call(self.doc, priority, move |engine, id| {
+    }
+
+    /// Asks the worker for the image boxes of `page` without waiting.
+    fn ask_images(&self, page: u32, priority: Priority) -> Ticket<Vec<Rect>> {
+        self.worker.call(self.doc, priority, move |engine, id| {
             engine.image_rects(id, page)
-        });
-        match ticket.wait() {
+        })
+    }
+
+    /// Keeps a successful answer of [`DocumentInner::ask_images`]; an error counts as no
+    /// images and is not kept.
+    fn keep_images(&self, page: u32, answer: Result<Vec<Rect>, JobError>) -> Arc<Vec<Rect>> {
+        match answer {
             Ok(images) => {
                 let images = Arc::new(images);
                 if let Ok(mut cache) = self.images.lock() {
@@ -448,6 +458,10 @@ impl Document {
         priority: Priority,
     ) -> TileJob {
         let inner = &self.0;
+        // Night needs the image boxes of the page: asked before the tile, so they come
+        // with it instead of queueing behind the other tiles asked for meanwhile.
+        let images = (style == PageStyle::Night && inner.kept_images(request.page).is_none())
+            .then(|| inner.ask_images(request.page, priority));
         let ticket = match inner.grid_coord(request) {
             Some(coord) => inner.worker.render_tile(coord, priority),
             None => {
@@ -458,8 +472,11 @@ impl Document {
             }
         };
         TileJob {
-            canceller: ticket.canceller(),
+            cancellers: std::iter::once(ticket.canceller())
+                .chain(images.as_ref().map(Ticket::canceller))
+                .collect(),
             ticket: Mutex::new(Some(ticket)),
+            images: Mutex::new(images),
             document: Arc::clone(inner),
             request: *request,
             style,
@@ -541,7 +558,11 @@ impl Document {
 /// dropped.
 pub struct TileJob {
     ticket: Mutex<Option<Ticket<Arc<Tile>>>>,
-    canceller: Canceller,
+    /// The image boxes for [`PageStyle::Night`], asked together with the tile if the
+    /// document does not keep them yet.
+    images: Mutex<Option<Ticket<Vec<Rect>>>>,
+    /// Cancel the tile and the image boxes.
+    cancellers: Vec<Canceller>,
     document: Arc<DocumentInner>,
     request: TileRequest,
     style: PageStyle,
@@ -563,8 +584,16 @@ impl TileJob {
         if self.style != PageStyle::Normal {
             let page = self.request.page;
             let size = self.document.page_size(page).map_err(JobError::Engine)?;
+            let asked = self
+                .images
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let images = if self.style == PageStyle::Night {
-                self.document.image_rects(page, self.priority)
+                match asked {
+                    Some(ticket) => self.document.keep_images(page, ticket.wait()),
+                    None => self.document.image_rects(page, self.priority),
+                }
             } else {
                 Arc::new(Vec::new())
             };
@@ -577,7 +606,9 @@ impl TileJob {
     /// the worker is not rendered; one that renders already goes into the cache. Cancelling
     /// twice or after the tile was taken does nothing.
     pub fn cancel(&self) {
-        self.canceller.cancel();
+        for canceller in &self.cancellers {
+            canceller.cancel();
+        }
     }
 }
 
@@ -1080,6 +1111,66 @@ mod tests {
             "white part"
         );
         assert_eq!(session.cache_usage().tiles, 1);
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn a_smaller_request_at_the_grid_origin_is_not_the_grid_tile() -> TestResult {
+        let path = sample_file("grid-smaller")?;
+        let session = session()?;
+        let document = session.open(&path, None)?;
+        document.page_size(0)?;
+        let part = TileRequest {
+            width: 100,
+            height: 50,
+            ..full_page()
+        };
+        let tile = document.render_tile(&part)?;
+        assert_eq!((tile.width, tile.height), (100, 50));
+        assert_eq!(session.cache_usage().tiles, 0, "rendered without the cache");
+        // The whole grid tile afterwards is not mixed up with the smaller one.
+        let whole = document.render_tile(&full_page())?;
+        assert_eq!((whole.width, whole.height), (200, 100));
+        assert_eq!(session.cache_usage().tiles, 1);
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn a_tile_job_outlives_its_document() -> TestResult {
+        let path = sample_file("job-outlives")?;
+        let document = session()?.open(&path, None)?;
+        let expected = document.render_tile(&full_page())?;
+        let job = document.request_tile(&full_page(), PageStyle::Night, Priority::Visible);
+        let night = document.render_tile_styled(&full_page(), PageStyle::Night)?;
+        drop(document);
+        // The job keeps the document open until it is dropped.
+        let tile = job.wait()?;
+        assert_eq!(tile, night);
+        assert_ne!(tile, expected);
+        drop(job);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_coloured_grid_tile_leaves_the_cached_tile_uncoloured() -> TestResult {
+        let path = sample_file("grid-styled")?;
+        let session = session()?;
+        let document = session.open(&path, None)?;
+        document.page_size(0)?;
+        let night = document
+            .request_tile(&full_page(), PageStyle::Night, Priority::Visible)
+            .wait()?;
+        assert_eq!(session.cache_usage().tiles, 1);
+        let normal = document
+            .request_tile(&full_page(), PageStyle::Normal, Priority::Visible)
+            .wait()?;
+        assert_eq!(session.cache_usage().tiles, 1, "from the cache");
+        assert_ne!(normal, night);
+        assert!(
+            pixel(&normal, 150, 50)[..3].iter().all(|&c| c > 223),
+            "white"
+        );
         cleanup(document, path)
     }
 
