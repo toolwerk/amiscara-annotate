@@ -96,6 +96,20 @@ impl TileCache {
         }
     }
 
+    /// Removes the tiles of one page of a document, at every scale. Later tiles of the
+    /// page are stored again.
+    pub(crate) fn forget_page(&mut self, doc: WorkerDocument, page: u32) {
+        let keys: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|k| k.doc == doc && k.page == page)
+            .copied()
+            .collect();
+        for key in keys {
+            self.remove(&key);
+        }
+    }
+
     pub(crate) fn usage(&self) -> CacheUsage {
         CacheUsage {
             tiles: self.entries.len(),
@@ -171,5 +185,27 @@ mod tests {
         assert!(cache.get(&key(1, 1)).is_none(), "closed document");
         assert!(cache.get(&key(2, 0)).is_some());
         assert_eq!(cache.usage().bytes, 10);
+    }
+
+    #[test]
+    fn forget_page_keeps_other_pages_and_documents() {
+        let mut cache = TileCache::new(1000);
+        let on_page = |doc: u64, page: u32, col: u32| TileKey {
+            page,
+            ..key(doc, col)
+        };
+        cache.insert(on_page(1, 0, 0), tile(10));
+        cache.insert(on_page(1, 0, 1), tile(10));
+        cache.insert(on_page(1, 1, 0), tile(10));
+        cache.insert(on_page(2, 0, 0), tile(10));
+        cache.forget_page(WorkerDocument(1), 0);
+        assert!(cache.get(&on_page(1, 0, 0)).is_none());
+        assert!(cache.get(&on_page(1, 0, 1)).is_none());
+        assert!(cache.get(&on_page(1, 1, 0)).is_some());
+        assert!(cache.get(&on_page(2, 0, 0)).is_some());
+        assert_eq!(cache.usage().bytes, 20);
+        // The page is not closed: a new tile is stored again.
+        cache.insert(on_page(1, 0, 0), tile(10));
+        assert!(cache.get(&on_page(1, 0, 0)).is_some());
     }
 }
