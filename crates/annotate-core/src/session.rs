@@ -1,47 +1,59 @@
-//! A session of the app: one PDF engine, open documents and their tiles.
+//! A session of the app: one render worker with the PDF engine, open documents and their
+//! tiles.
 //!
-//! For now the session calls the engine directly, one call after the other behind a lock.
-//! Moving it onto the [`annotate_engine::RenderWorker`] later keeps this interface.
+//! Every engine call of the session, of its documents and of the full-text index runs on
+//! one [`RenderWorker`], ordered by [`Priority`]: a tile on screen overtakes thumbnails and
+//! indexing. Tiles of the grid of the worker come from its tile cache. A tile can be asked
+//! for without waiting ([`Document::request_tile`]) and cancelled while it waits.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use annotate_engine::worker::{TILE_SIZE, TileRect};
 use annotate_engine::{
-    DocumentId, EngineError, LinkTarget, OutlineEntry, PageLink, PageSize, PageText, PdfAnnotation,
-    PdfEngine, PdfiumEngine, Rect, RenderWorker, Tile, TileRequest, WorkerConfig,
+    Canceller, EngineError, JobError, LinkTarget, OutlineEntry, PageLink, PageSize, PageText,
+    PdfAnnotation, PdfiumEngine, Priority, Rect, RenderWorker, Ticket, Tile, TileCoord, TileGrid,
+    TileRequest, WorkerConfig, WorkerDocument,
 };
 
 use crate::index::{CharRange, IndexError, LibraryIndex};
 use crate::library::LibraryFiles;
 use crate::style::{self, PageStyle};
 
-type SharedEngine = Arc<Mutex<Box<dyn PdfEngine>>>;
-
-fn lock(engine: &SharedEngine) -> Result<MutexGuard<'_, Box<dyn PdfEngine>>, EngineError> {
-    engine
-        .lock()
-        .map_err(|_| EngineError::Engine("session lock poisoned".into()))
+/// The error of a worker request as an error of the engine, for the calls that wait for
+/// their result themselves and are never cancelled.
+pub(crate) fn engine_error(err: JobError) -> EngineError {
+    match err {
+        JobError::Engine(err) => err,
+        JobError::UnknownDocument => EngineError::UnknownDocument,
+        JobError::InvalidRequest(detail) => EngineError::InvalidTile(detail),
+        other => EngineError::Engine(other.to_string()),
+    }
 }
 
-/// Entry point of the app: owns the PDF engine and opens documents.
+fn wait<T>(ticket: Ticket<T>) -> Result<T, EngineError> {
+    ticket.wait().map_err(engine_error)
+}
+
+/// Entry point of the app: owns the render worker and opens documents.
 pub struct Session {
-    engine: SharedEngine,
-    /// Path of the PDFium library, for the engine of the index.
-    pdfium_library: PathBuf,
-    /// Render worker of the index, started with the first index.
-    index_worker: Mutex<Option<Arc<RenderWorker>>>,
+    /// Runs every engine call, shared with the documents and the full-text indexes.
+    worker: Arc<RenderWorker>,
 }
 
 impl Session {
     /// Starts a session with PDFium loaded from `pdfium_library`, the full path of the
     /// library file. The app passes the library it bundles, tests the one in `vendor/`.
+    /// The render worker keeps up to [`annotate_engine::worker::DEFAULT_CACHE_BYTES`] of
+    /// tiles.
     pub fn new(pdfium_library: &Path) -> Result<Self, EngineError> {
-        let engine: Box<dyn PdfEngine> = Box::new(PdfiumEngine::new(pdfium_library)?);
+        let library = pdfium_library.to_owned();
+        let worker =
+            RenderWorker::start(move || PdfiumEngine::new(&library), WorkerConfig::default())
+                .map_err(engine_error)?;
         Ok(Self {
-            engine: Arc::new(Mutex::new(engine)),
-            pdfium_library: pdfium_library.to_owned(),
-            index_worker: Mutex::new(None),
+            worker: Arc::new(worker),
         })
     }
 
@@ -49,68 +61,62 @@ impl Session {
     /// indexing in the background (see [`LibraryIndex`]). `files` is the file access of
     /// the library; the index learns its files through [`LibraryIndex::update`].
     ///
-    /// The index reads text through a render worker of its own with a second PDFium
-    /// engine, started with the first index of the session and shared by all of them.
-    /// Its calls run at the lowest priority; while documents on screen still go through
-    /// the engine of the session, the index can delay a tile by the text of one page.
-    /// With #113 the session moves onto a render worker and the index shares it.
+    /// The index reads text through the render worker of the session at the lowest
+    /// priority, so every tile on screen overtakes it.
     pub fn open_index(
         &self,
         files: Arc<dyn LibraryFiles>,
         dir: &Path,
     ) -> Result<LibraryIndex, IndexError> {
-        LibraryIndex::open(self.index_worker()?, files, dir)
+        LibraryIndex::open(self.index_worker(), files, dir)
     }
 
-    pub(crate) fn index_worker(&self) -> Result<Arc<RenderWorker>, IndexError> {
-        let mut worker = self
-            .index_worker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(worker) = worker.as_ref() {
-            return Ok(Arc::clone(worker));
-        }
-        let library = self.pdfium_library.clone();
-        // No tile cache: the index asks only for text.
-        let started = Arc::new(
-            RenderWorker::start(
-                move || PdfiumEngine::new(&library),
-                WorkerConfig { cache_bytes: 0 },
-            )
-            .map_err(|err| IndexError(format!("cannot start the render worker: {err}")))?,
-        );
-        *worker = Some(Arc::clone(&started));
-        Ok(started)
+    /// The render worker of the session, for the index and for recognizing documents.
+    pub(crate) fn index_worker(&self) -> Arc<RenderWorker> {
+        Arc::clone(&self.worker)
     }
 
     /// Opens a PDF file. `password` unlocks an encrypted document.
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<Document, EngineError> {
-        let mut engine = lock(&self.engine)?;
-        let id = engine.open_file(path, password)?;
-        let page_count = match engine.page_count(id) {
+        self.open_with(path, password, Priority::Visible)
+    }
+
+    /// Opens a PDF file whose calls all run at `priority`.
+    fn open_with(
+        &self,
+        path: &Path,
+        password: Option<&str>,
+        priority: Priority,
+    ) -> Result<Document, EngineError> {
+        let doc = wait(
+            self.worker
+                .open_file_with(path, password.map(str::to_owned), priority),
+        )?;
+        let page_count = match wait(self.worker.page_count_with(doc, priority)) {
             Ok(count) => count,
             Err(err) => {
                 // The document is useless without a page count; do not leak it.
-                let _ = engine.close(id);
+                drop(self.worker.close(doc));
                 return Err(err);
             }
         };
-        drop(engine);
-        Ok(Document {
-            engine: Arc::clone(&self.engine),
-            id,
+        Ok(Document(Arc::new(DocumentInner {
+            worker: Arc::clone(&self.worker),
+            doc,
             page_count,
+            priority,
+            sizes: Mutex::new(HashMap::new()),
             images: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
             texts: Mutex::new(VecDeque::new()),
-        })
+        })))
     }
 
     /// Renders the first page of the PDF at `path` whole, its longer edge `max_edge_px`
     /// pixels long (at most 4096), for the grid of the library. Opens the document and
-    /// closes it again.
+    /// closes it again, at [`Priority::Thumbnail`].
     pub fn thumbnail(&self, path: &Path, max_edge_px: u32) -> Result<Tile, EngineError> {
-        let document = self.open(path, None)?;
+        let document = self.open_with(path, None, Priority::Thumbnail)?;
         Ok(render_whole(&document, 0, max_edge_px)?.0)
     }
 
@@ -132,6 +138,12 @@ impl Session {
             None => Vec::new(),
         };
         Ok(PagePreview { tile, size, rects })
+    }
+
+    /// Current fill of the tile cache of the render worker.
+    #[cfg(test)]
+    pub(crate) fn cache_usage(&self) -> annotate_engine::worker::CacheUsage {
+        self.worker.cache_usage()
     }
 }
 
@@ -182,11 +194,21 @@ const THUMBNAIL_MAX_EDGE: u32 = 4096;
 const THUMBNAIL_MIN_SCALE: f32 = 0.01;
 const THUMBNAIL_MAX_SCALE: f32 = 64.0;
 
-/// An open document. Dropping it closes the document in the engine.
-pub struct Document {
-    engine: SharedEngine,
-    id: DocumentId,
+/// An open document. Dropping it, and every [`TileJob`] of it, closes the document in the
+/// render worker.
+pub struct Document(Arc<DocumentInner>);
+
+/// The state of an open document, shared with its [`TileJob`]s.
+struct DocumentInner {
+    worker: Arc<RenderWorker>,
+    doc: WorkerDocument,
     page_count: u32,
+    /// Priority of the calls that wait for their result: [`Priority::Visible`], for the
+    /// first page of the library grid [`Priority::Thumbnail`].
+    priority: Priority,
+    /// Page sizes asked for so far; a tile request matches the grid of the worker only
+    /// for a page whose size is known.
+    sizes: Mutex<HashMap<u32, PageSize>>,
     /// Image boxes per page, fetched once for [`PageStyle::Night`].
     images: Mutex<HashMap<u32, Arc<Vec<Rect>>>>,
     /// Links per page, fetched once for [`Document::link_at`].
@@ -203,21 +225,114 @@ const TEXT_PAGES: usize = 16;
 /// (files, programs, scripts) is no link for the app.
 const OPEN_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
+impl DocumentInner {
+    fn page_size(&self, page: u32) -> Result<PageSize, EngineError> {
+        if let Some(size) = self
+            .sizes
+            .lock()
+            .ok()
+            .and_then(|sizes| sizes.get(&page).copied())
+        {
+            return Ok(size);
+        }
+        let size = wait(self.worker.page_size(self.doc, page))?;
+        if let Ok(mut sizes) = self.sizes.lock() {
+            sizes.insert(page, size);
+        }
+        Ok(size)
+    }
+
+    /// Runs `call` with the engine on this document and waits for it.
+    fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(
+            &mut dyn annotate_engine::PdfEngine,
+            annotate_engine::DocumentId,
+        ) -> Result<T, EngineError>
+        + Send
+        + 'static,
+    ) -> Result<T, EngineError> {
+        wait(self.worker.call(self.doc, self.priority, call))
+    }
+
+    /// Image boxes of `page`, from the cache or the engine at `priority`. If the engine
+    /// cannot tell them, the page is treated as having no images and nothing is cached, so
+    /// a later tile tries again.
+    fn image_rects(&self, page: u32, priority: Priority) -> Arc<Vec<Rect>> {
+        if let Some(images) = self
+            .images
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&page).cloned())
+        {
+            return images;
+        }
+        let ticket = self.worker.call(self.doc, priority, move |engine, id| {
+            engine.image_rects(id, page)
+        });
+        match ticket.wait() {
+            Ok(images) => {
+                let images = Arc::new(images);
+                if let Ok(mut cache) = self.images.lock() {
+                    cache.insert(page, Arc::clone(&images));
+                }
+                images
+            }
+            Err(_) => Arc::new(Vec::new()),
+        }
+    }
+
+    /// The tile of the worker's grid that `request` names exactly, `None` if it names
+    /// another rectangle or the size of its page is not known yet.
+    fn grid_coord(&self, request: &TileRequest) -> Option<TileCoord> {
+        if !request.x.is_multiple_of(TILE_SIZE) || !request.y.is_multiple_of(TILE_SIZE) {
+            return None;
+        }
+        let size = self.sizes.lock().ok()?.get(&request.page).copied()?;
+        let coord = TileCoord {
+            doc: self.doc,
+            page: request.page,
+            scale: request.scale,
+            col: request.x / TILE_SIZE,
+            row: request.y / TILE_SIZE,
+        };
+        let key = coord.key().ok()?;
+        let rect = TileGrid::new(size, key.scale())
+            .ok()?
+            .tile_rect(coord.col, coord.row)?;
+        let asked = TileRect {
+            x: request.x,
+            y: request.y,
+            width: request.width,
+            height: request.height,
+        };
+        (rect == asked).then_some(coord)
+    }
+}
+
+impl Drop for DocumentInner {
+    fn drop(&mut self) {
+        // Nothing to report from a drop: closing runs in the worker without waiting.
+        drop(self.worker.close(self.doc));
+    }
+}
+
 impl Document {
     /// Number of pages.
     pub fn page_count(&self) -> u32 {
-        self.page_count
+        self.0.page_count
     }
 
-    /// Size of the displayed page in points. Page indexes start at 0.
+    /// Size of the displayed page in points. Page indexes start at 0. Kept after the first
+    /// call, also for [`Document::request_tile`].
     pub fn page_size(&self, page: u32) -> Result<PageSize, EngineError> {
-        lock(&self.engine)?.page_size(self.id, page)
+        self.0.page_size(page)
     }
 
     /// The outline (bookmarks) of the document, flat in reading order
-    /// (see [`PdfEngine::outline`]). Empty if the PDF has none.
+    /// (see [`annotate_engine::PdfEngine::outline`]). Empty if the PDF has none.
     pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {
-        lock(&self.engine)?.outline(self.id)
+        self.0.call(|engine, id| engine.outline(id))
     }
 
     /// Boxes of the characters `start .. start + count` of the text of `page`, one per
@@ -235,13 +350,18 @@ impl Document {
     }
 
     /// Text of `page` in the order of the engine, kept for the last [`TEXT_PAGES`] pages.
-    /// The engine is locked only for a page that is not kept.
+    /// The worker is asked only for a page that is not kept.
     pub fn page_text(&self, page: u32) -> Result<Arc<PageText>, EngineError> {
         if let Some(text) = self.kept_text(page) {
             return Ok(text);
         }
-        let text = Arc::new(lock(&self.engine)?.page_text(self.id, page)?);
-        if let Ok(mut texts) = self.texts.lock() {
+        let inner = &self.0;
+        let text = Arc::new(wait(inner.worker.page_text(
+            inner.doc,
+            page,
+            inner.priority,
+        ))?);
+        if let Ok(mut texts) = inner.texts.lock() {
             texts.retain(|(kept, _)| *kept != page);
             texts.push_front((page, Arc::clone(&text)));
             texts.truncate(TEXT_PAGES);
@@ -250,7 +370,7 @@ impl Document {
     }
 
     fn kept_text(&self, page: u32) -> Option<Arc<PageText>> {
-        let mut texts = self.texts.lock().ok()?;
+        let mut texts = self.0.texts.lock().ok()?;
         let at = texts.iter().position(|(kept, _)| *kept == page)?;
         let entry = texts.remove(at)?;
         let text = Arc::clone(&entry.1);
@@ -294,23 +414,62 @@ impl Document {
     }
 
     /// The annotations that stand in the PDF on `page` (see
-    /// [`PdfEngine::page_annotations`]), places in PDF page space. Locks the engine for this
-    /// page only, so tiles of other pages go on in between.
+    /// [`annotate_engine::PdfEngine::page_annotations`]), places in PDF page space. One
+    /// worker request for this page only, so tiles of other pages go on in between.
     pub fn pdf_annotations(&self, page: u32) -> Result<Vec<PdfAnnotation>, EngineError> {
-        lock(&self.engine)?.page_annotations(self.id, page)
+        self.0
+            .call(move |engine, id| engine.page_annotations(id, page))
     }
 
     /// Hides the annotations of the PDF at the positions `indexes` of `/Annots` of `page`
     /// from the tiles rendered from now on, in memory only (see
-    /// [`PdfEngine::hide_annotations`]): the app draws them itself. Tiles rendered before
-    /// still show them.
+    /// [`annotate_engine::PdfEngine::hide_annotations`]): the app draws them itself. The
+    /// cached tiles of the page are dropped; tiles the app already shows still show them.
     pub fn hide_annotations(&self, page: u32, indexes: &[u32]) -> Result<(), EngineError> {
-        lock(&self.engine)?.hide_annotations(self.id, page, indexes)
+        let inner = &self.0;
+        wait(
+            inner
+                .worker
+                .hide_annotations(inner.doc, page, indexes.to_vec(), inner.priority),
+        )
     }
 
-    /// Renders a tile of a page as RGBA pixels.
+    /// Asks for a tile of a page as RGBA pixels, coloured in `style`, at `priority`, and
+    /// returns at once; [`TileJob::wait`] waits for it, [`TileJob::cancel`] cancels it.
+    ///
+    /// A request that names a tile of the grid of the render worker ([`TileGrid`], tiles
+    /// of 512 pixels, scale in thousandths) comes from its tile cache, once the size of the
+    /// page is known ([`Document::page_size`]). Any other rectangle is rendered without the
+    /// cache.
+    pub fn request_tile(
+        &self,
+        request: &TileRequest,
+        style: PageStyle,
+        priority: Priority,
+    ) -> TileJob {
+        let inner = &self.0;
+        let ticket = match inner.grid_coord(request) {
+            Some(coord) => inner.worker.render_tile(coord, priority),
+            None => {
+                let request = *request;
+                inner.worker.call(inner.doc, priority, move |engine, id| {
+                    engine.render_tile(id, &request).map(Arc::new)
+                })
+            }
+        };
+        TileJob {
+            canceller: ticket.canceller(),
+            ticket: Mutex::new(Some(ticket)),
+            document: Arc::clone(inner),
+            request: *request,
+            style,
+            priority,
+        }
+    }
+
+    /// Renders a tile of a page as RGBA pixels and waits for it.
     pub fn render_tile(&self, request: &TileRequest) -> Result<Tile, EngineError> {
-        lock(&self.engine)?.render_tile(self.id, request)
+        self.render_tile_styled(request, PageStyle::Normal)
     }
 
     /// Renders a tile like [`Document::render_tile`] and colours it in `style`
@@ -320,22 +479,9 @@ impl Document {
         request: &TileRequest,
         style: PageStyle,
     ) -> Result<Tile, EngineError> {
-        if style == PageStyle::Normal {
-            return self.render_tile(request);
-        }
-        let (mut tile, size, images) = {
-            let engine = lock(&self.engine)?;
-            let tile = engine.render_tile(self.id, request)?;
-            let size = engine.page_size(self.id, request.page)?;
-            let images = if style == PageStyle::Night {
-                self.image_rects(&**engine, request.page)
-            } else {
-                Arc::new(Vec::new())
-            };
-            (tile, size, images)
-        };
-        style::apply(&mut tile, request, size, &images, style);
-        Ok(tile)
+        self.request_tile(request, style, self.0.priority)
+            .wait()
+            .map_err(engine_error)
     }
 
     /// Target of the link at the point `x`, `y` of `page` (points of the displayed page).
@@ -372,10 +518,10 @@ impl Document {
         Ok(hit.map(|link| link.target.clone()))
     }
 
-    /// Links of `page`, from the cache or the engine. The engine is locked only when the
-    /// page is not cached yet.
+    /// Links of `page`, from the cache or the engine.
     fn page_links(&self, page: u32) -> Result<Arc<Vec<PageLink>>, EngineError> {
         if let Some(links) = self
+            .0
             .links
             .lock()
             .ok()
@@ -383,46 +529,55 @@ impl Document {
         {
             return Ok(links);
         }
-        let engine = lock(&self.engine)?;
-        // Another call may have fetched the page while this one waited for the engine.
-        if let Some(links) = self
-            .links
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(&page).cloned())
-        {
-            return Ok(links);
-        }
-        let links = Arc::new(engine.page_links(self.id, page)?);
-        drop(engine);
-        if let Ok(mut cache) = self.links.lock() {
+        let links = Arc::new(self.0.call(move |engine, id| engine.page_links(id, page))?);
+        if let Ok(mut cache) = self.0.links.lock() {
             cache.insert(page, Arc::clone(&links));
         }
         Ok(links)
     }
+}
 
-    /// Image boxes of `page`, from the cache or the engine. If the engine cannot tell them,
-    /// the page is treated as having no images and nothing is cached, so a later tile
-    /// tries again.
-    fn image_rects(&self, engine: &dyn PdfEngine, page: u32) -> Arc<Vec<Rect>> {
-        if let Some(images) = self
-            .images
+/// A tile asked for with [`Document::request_tile`]. Keeps its document open until it is
+/// dropped.
+pub struct TileJob {
+    ticket: Mutex<Option<Ticket<Arc<Tile>>>>,
+    canceller: Canceller,
+    document: Arc<DocumentInner>,
+    request: TileRequest,
+    style: PageStyle,
+    priority: Priority,
+}
+
+impl TileJob {
+    /// Waits for the tile and colours it in the style of the request. The tile can be
+    /// taken once: a second call, and every call after [`TileJob::cancel`], ends with
+    /// [`JobError::Cancelled`]. Errors of the engine end as [`JobError::Engine`].
+    pub fn wait(&self) -> Result<Tile, JobError> {
+        let ticket = self
+            .ticket
             .lock()
-            .ok()
-            .and_then(|cache| cache.get(&page).cloned())
-        {
-            return images;
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or(JobError::Cancelled)?;
+        let mut tile = Arc::try_unwrap(ticket.wait()?).unwrap_or_else(|tile| Tile::clone(&tile));
+        if self.style != PageStyle::Normal {
+            let page = self.request.page;
+            let size = self.document.page_size(page).map_err(JobError::Engine)?;
+            let images = if self.style == PageStyle::Night {
+                self.document.image_rects(page, self.priority)
+            } else {
+                Arc::new(Vec::new())
+            };
+            style::apply(&mut tile, &self.request, size, &images, self.style);
         }
-        match engine.image_rects(self.id, page) {
-            Ok(images) => {
-                let images = Arc::new(images);
-                if let Ok(mut cache) = self.images.lock() {
-                    cache.insert(page, Arc::clone(&images));
-                }
-                images
-            }
-            Err(_) => Arc::new(Vec::new()),
-        }
+        Ok(tile)
+    }
+
+    /// Cancels the tile, also while another thread waits for it. A tile still waiting in
+    /// the worker is not rendered; one that renders already goes into the cache. Cancelling
+    /// twice or after the tile was taken does nothing.
+    pub fn cancel(&self) {
+        self.canceller.cancel();
     }
 }
 
@@ -448,15 +603,6 @@ fn distance(rect: &Rect, x: f32, y: f32) -> f32 {
         return f32::INFINITY;
     }
     dx.hypot(dy)
-}
-
-impl Drop for Document {
-    fn drop(&mut self) {
-        // Nothing to report from a drop: a failed close only leaves the document open.
-        if let Ok(mut engine) = lock(&self.engine) {
-            let _ = engine.close(self.id);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -886,6 +1032,128 @@ mod tests {
         drop(document);
         std::fs::remove_file(path)?;
         Ok(())
+    }
+
+    #[test]
+    fn documents_and_index_share_the_render_worker() -> TestResult {
+        let path = sample_file("shared")?;
+        let session = session()?;
+        let document = session.open(&path, None)?;
+        assert!(Arc::ptr_eq(&document.0.worker, &session.index_worker()));
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn grid_tiles_come_from_the_cache() -> TestResult {
+        let path = sample_file("cache")?;
+        let session = session()?;
+        let document = session.open(&path, None)?;
+        // Without a known page size the request renders without the cache.
+        let first = document.request_tile(&full_page(), PageStyle::Normal, Priority::Visible);
+        let first = first.wait()?;
+        assert_eq!(session.cache_usage().tiles, 0);
+
+        document.page_size(0)?;
+        for _ in 0..2 {
+            let tile = document
+                .request_tile(&full_page(), PageStyle::Normal, Priority::Visible)
+                .wait()?;
+            assert_eq!(tile, first);
+        }
+        assert_eq!(session.cache_usage().tiles, 1, "one tile of the grid");
+
+        // A rectangle off the grid renders like before, without the cache.
+        let part = TileRequest {
+            x: 90,
+            width: 20,
+            height: 10,
+            ..full_page()
+        };
+        let tile = document.render_tile(&part)?;
+        assert_eq!((tile.width, tile.height), (20, 10));
+        assert!(
+            pixel(&tile, 5, 5)[..3].iter().all(|&c| c < 32),
+            "black part"
+        );
+        assert!(
+            pixel(&tile, 15, 5)[..3].iter().all(|&c| c > 223),
+            "white part"
+        );
+        assert_eq!(session.cache_usage().tiles, 1);
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn a_tile_job_is_taken_once_and_can_be_cancelled() -> TestResult {
+        let path = sample_file("job")?;
+        let document = session()?.open(&path, None)?;
+        let job = document.request_tile(&full_page(), PageStyle::Normal, Priority::Visible);
+        job.cancel();
+        job.cancel();
+        assert_eq!(job.wait(), Err(JobError::Cancelled));
+
+        let job = document.request_tile(&full_page(), PageStyle::Normal, Priority::Visible);
+        assert_eq!(job.wait()?, document.render_tile(&full_page())?);
+        assert_eq!(job.wait(), Err(JobError::Cancelled), "taken already");
+        job.cancel();
+
+        // Errors of the engine come through.
+        let outside = TileRequest {
+            page: 1,
+            ..full_page()
+        };
+        assert_eq!(
+            document
+                .request_tile(&outside, PageStyle::Normal, Priority::Visible)
+                .wait(),
+            Err(JobError::Engine(EngineError::PageOutOfRange))
+        );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn styled_tile_jobs_match_styled_rendering() -> TestResult {
+        let path = sample_file("job-styled")?;
+        let document = session()?.open(&path, None)?;
+        document.page_size(0)?;
+        for style in [PageStyle::Normal, PageStyle::Sepia, PageStyle::Night] {
+            let job = document.request_tile(&full_page(), style, Priority::Thumbnail);
+            assert_eq!(
+                job.wait()?,
+                document.render_tile_styled(&full_page(), style)?
+            );
+        }
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn hiding_annotations_drops_cached_tiles() -> TestResult {
+        // A blue square annotation on the white right half.
+        let path = write_file(
+            "hide",
+            &pdf_with_page(
+                "/Annots [<< /Type /Annot /Subtype /Square /Rect [120 20 180 80] \
+                 /C [0 0 1] /IC [0 0 1] /BS << /W 2 >> >>]",
+            ),
+        )?;
+        let session = session()?;
+        let document = session.open(&path, None)?;
+        assert_eq!(document.pdf_annotations(0)?.len(), 1);
+        document.page_size(0)?;
+        let before = document.render_tile(&full_page())?;
+        let blue = pixel(&before, 150, 50);
+        assert!(blue[2] > 200 && blue[0] < 64, "annotation drawn {blue:?}");
+        assert_eq!(session.cache_usage().tiles, 1);
+
+        document.hide_annotations(0, &[0])?;
+        assert_eq!(session.cache_usage().tiles, 0, "cached tile dropped");
+        let after = document.render_tile(&full_page())?;
+        let white = pixel(&after, 150, 50);
+        assert!(
+            white[..3].iter().all(|&c| c > 223),
+            "annotation hidden {white:?}"
+        );
+        cleanup(document, path)
     }
 
     #[test]

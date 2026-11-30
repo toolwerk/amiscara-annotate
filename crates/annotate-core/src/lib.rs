@@ -18,7 +18,8 @@ mod testing;
 pub mod tools;
 
 pub use annotate_engine::{
-    EngineError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Rect, Tile, TileRequest,
+    EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
+    TileRequest,
 };
 pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
 pub use annotate_store::{
@@ -51,7 +52,7 @@ pub use reading::{
     ReadingStore, ReadingView, ReadingZoom,
 };
 pub use removed_devices::{REMOVED_DEVICES_FILE, RemovedDevice, RemovedDevices};
-pub use session::{Document, PagePreview, Session};
+pub use session::{Document, PagePreview, Session, TileJob};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
 pub use tools::{
