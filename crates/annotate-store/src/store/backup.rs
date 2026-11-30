@@ -11,6 +11,7 @@
 //! builds its cache again from the logs. What the library still knows, in the trash or
 //! deleted for good as well, stays as it is, so no newer change is overwritten.
 
+use annotate_model::library::COLORS;
 use annotate_model::{ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
 use serde_json::Value;
 
@@ -21,15 +22,6 @@ use crate::library::read_library_id;
 use crate::log::{Change, StoreError};
 use crate::snapshot::{SnapshotError, header_of, read_backup};
 use crate::state::STATE_SCHEMA;
-
-/// Field of the settings of a library with its colors.
-const COLORS: &str = "colors";
-
-/// Field of the tags of an annotation, a set.
-const TAGS: &str = "aa:tags";
-
-/// Field of the known versions of a document, a set.
-const VERSIONS: &str = "versions";
 
 /// What playing back a backup did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -106,6 +98,8 @@ impl LibraryStore {
                 .and_then(|bytes| header_of(&bytes))
                 .is_some_and(|header| header.schema == STATE_SCHEMA);
             if current {
+                // Clean up as well, so a failed clean-up is tried again on the next pass.
+                prune(dir, &library).map_err(|err| StoreError::Backup(err.to_string()))?;
                 done(&today);
                 return Ok(false);
             }
@@ -122,8 +116,10 @@ impl LibraryStore {
             (None, None) => return Ok(false),
         };
         write_file(&path, &bytes).map_err(|err| StoreError::Backup(err.to_string()))?;
-        done(&today);
+        // The day counts as done only after the clean-up: a failed one is tried again on
+        // the next pass, which then finds the backup current.
         prune(dir, &library).map_err(|err| StoreError::Backup(err.to_string()))?;
+        done(&today);
         Ok(true)
     }
 
@@ -207,32 +203,28 @@ impl LibraryStore {
 
     /// An object the local state knows only from a `patch`, `add` or `remove` (its `put`
     /// was lost with the companion folder, and a device wrote to it after the loss): the
-    /// `put` of the backup comes back with the fields the local state has set on top, the
-    /// tags or versions of both together, so the object shows again and keeps the newer
-    /// change. Every other known object is passed over (`false`), as is one whose fields
-    /// together break a rule of the format.
+    /// state of the backup and the local state are merged (`ObjectState::join`, so a field
+    /// set or removed later and tags added or removed later win as in the logs), and the
+    /// fields of the result come back as a `put`, so the object shows again and keeps the
+    /// newer change. Every other known object is passed over (`false`), as is one whose
+    /// states do not merge or whose fields together break a rule of the format.
     fn complete_object(
         &self,
         state: &ObjectState,
         known: &ObjectState,
-        mut fields: serde_json::Map<String, Value>,
     ) -> Result<bool, StoreError> {
         if known.status() != ObjectStatus::Incomplete || state.put_time().is_none() {
             return Ok(false);
         }
-        for (key, value) in known.fields().unwrap_or_default() {
-            let joined = match (fields.get(&key), &value) {
-                (Some(Value::Array(old)), Value::Array(new)) if key == TAGS || key == VERSIONS => {
-                    let mut all = old.clone();
-                    all.extend(new.iter().filter(|item| !old.contains(item)).cloned());
-                    Value::Array(all)
-                }
-                _ => value,
-            };
-            fields.insert(key, joined);
+        let mut joined = state.clone();
+        if joined.join(known).is_err() {
+            return Ok(false);
         }
+        let Some(fields) = joined.fields() else {
+            return Ok(false);
+        };
         let t = state.object_type().clone();
-        let doc = state.doc().or_else(|| known.doc());
+        let doc = joined.doc();
         match self.write(Change {
             op: Op::Put,
             t: t.clone(),
@@ -245,7 +237,7 @@ impl LibraryStore {
             Err(StoreError::Line(_)) => return Ok(false),
             Err(err) => return Err(err),
         }
-        if matches!(state.status(), ObjectStatus::Deleted { .. }) {
+        if matches!(joined.status(), ObjectStatus::Deleted { .. }) {
             self.delete(t, state.id(), doc)?;
         }
         Ok(true)
@@ -266,7 +258,7 @@ impl LibraryStore {
         };
         let id = state.id();
         if let Some(known) = self.object(&t, id)? {
-            return self.complete_object(state, &known, fields);
+            return self.complete_object(state, &known);
         }
         // An anchor of an annotation deleted for good has no state of its own in the local
         // state, but counts as deleted for good with it (data concept 6.3).
