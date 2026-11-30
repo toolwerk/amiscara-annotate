@@ -944,6 +944,51 @@ final class MarkupModelTests: XCTestCase {
         await eventually(libraries.store.calls.contains("note \(id) Kurz vor dem Wechsel []"))
     }
 
+    /// Scheitert das Schreiben einer Notiz in den Store eines vorigen Dokuments, weil dessen
+    /// Bibliothek fehlt, bleibt das neue Dokument bereit (#238).
+    func testUnreachableOldDocumentLeavesTheNewOneAlone() async {
+        let libraries = FakeLibraries()
+        libraries.singleExists = true
+        libraries.single.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        model.editNote("Kurz vor dem Wechsel")
+        libraries.store.failure = .unreachable
+        model.setDocument(FakeRenderer(pages: 1), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
+        await eventually(model.availability == .ready)
+        await eventually(model.message != nil)
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertTrue(model.isSingleFile)
+    }
+
+    /// Eine offene Notiz bleibt mit ihrem Text stehen, wenn die Bibliothek unerreichbar wird, und
+    /// wird geschrieben, sobald sie zurück ist (#238).
+    func testOpenNoteSurvivesAnUnreachableLibrary() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        model.editNote("Während der Trennung")
+        libraries.unreachable = true
+        libraries.store.failure = .unreachable
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNil(model.tool)
+        XCTAssertEqual(model.note?.text, "Während der Trennung")
+
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(libraries.store.calls.contains("note \(id) Während der Trennung []"))
+        await eventually(model.availability == .ready)
+    }
+
     /// Andere Fassungen: Übernehmen setzt ihren Text, Verwerfen behält den eigenen; beide
     /// nennen die Fassung.
     func testOtherVersionsAreTakenOrDropped() async {

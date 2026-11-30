@@ -996,7 +996,12 @@ final class LibraryModel: MarkupLibraries {
     /// ohne lesbares Regal (dann ist unbekannt, ob sie zu einer gehört); sonst in der Ablage
     /// für Einzeldateien.
     func markupPlace(of url: URL) -> MarkupPlace {
-        if let (library, path) = place(of: url) { return .library(id: library, path: path) }
+        if let (library, path) = place(of: url) {
+            // Ein gescheitertes Einlesen lässt den Ordner stehen, die Bibliothek ist trotzdem nicht
+            // erreichbar (#238).
+            if case .unreachable = entry(library)?.status { return .unreachable }
+            return .library(id: library, path: path)
+        }
         guard shelf != nil else { return .unreachable }
         let file = Self.existingCanonical(url).pathComponents
         for entry in libraries {

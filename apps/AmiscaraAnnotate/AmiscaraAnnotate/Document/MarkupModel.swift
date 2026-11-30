@@ -499,17 +499,24 @@ final class MarkupModel {
     /// Die Bibliothek der Datei ist nicht erreichbar (#238): alles zur Datei vergessen, das
     /// Werkzeug aus, der Hinweis statt der Markierungen. Zurück geht es mit `reload()`, sobald
     /// die Bibliothek wieder erreichbar ist.
+    ///
+    /// Eine offene Notiz und ein offenes Textfeld bleiben samt Store stehen, damit kein getippter
+    /// Text verloren geht: Schreiben scheitert dann weiter mit Meldung, und kommt die Bibliothek
+    /// zurück, schreibt das Vergessen beim Wechsel zurück sie in den Store, in dem sie begannen.
     private func becomeUnreachable() {
         guard place != .unreachable || availability != .unreachable else { return }
-        forget()
+        if note == nil, textBox == nil { forget() }
+        tool = nil
         place = .unreachable
         availability = .unreachable
     }
 
-    /// Ein gescheiterter Aufruf: die Meldung zeigen, bei nicht erreichbarer Bibliothek vorher in
-    /// den Hinweis wechseln (#238).
-    private func fail(_ error: MarkupFailure) {
-        if error == .unreachable { becomeUnreachable() }
+    /// Ein gescheiterter Aufruf mit dem Store `store`: die Meldung zeigen, bei nicht erreichbarer
+    /// Bibliothek vorher in den Hinweis wechseln (#238). Das gilt nur für den Store der offenen
+    /// Datei: Schreibt eine Notiz nach einem Wechsel des Dokuments noch in den alten, bleibt das
+    /// neue Dokument, wie es ist.
+    private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)?) {
+        if error == .unreachable, let failed, let current = store, failed === current { becomeUnreachable() }
         message = error.message
     }
 
@@ -818,7 +825,7 @@ final class MarkupModel {
             reload()
         } catch {
             guard generation == self.generation else { return }
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1154,7 +1161,7 @@ final class MarkupModel {
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1213,7 +1220,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, store: store)
             return nil
         }
     }
@@ -1249,7 +1256,7 @@ final class MarkupModel {
             markups[index].opacity = type == .ink ? (markups[index].inkTool ?? .pen).opacity : type.opacity
             markups[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1285,7 +1292,7 @@ final class MarkupModel {
             register(step, String(localized: "Tag hinzufügen"), store: store)
             changeTags(of: id) { tags in if !tags.contains(tag) { tags.append(tag) } }
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1299,7 +1306,7 @@ final class MarkupModel {
             register(step, String(localized: "Tag entfernen"), store: store)
             changeTags(of: id) { tags in tags.removeAll { $0 == tag } }
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1336,7 +1343,7 @@ final class MarkupModel {
             return created.item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, store: target.store)
             return nil
         }
     }
@@ -1356,7 +1363,7 @@ final class MarkupModel {
             bookmarks[index].name = name
             bookmarks[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1570,7 +1577,7 @@ final class MarkupModel {
             markups[index].otherNotes.removeAll { dropping.contains($0.version) }
             markups[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1872,7 +1879,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, store: target.store)
             return nil
         }
     }
@@ -1892,7 +1899,7 @@ final class MarkupModel {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].geometry = original }
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -1956,7 +1963,7 @@ final class MarkupModel {
             guard generation == self.generation else { return }
             markups.removeAll { $0.id == draft.id }
             if selectedShape == draft.id { selectedShape = nil }
-            fail(error)
+            fail(error, store: target.store)
         }
     }
 
@@ -1982,7 +1989,7 @@ final class MarkupModel {
             markups[index].opacity = inkTool.opacity
             markups[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2002,7 +2009,7 @@ final class MarkupModel {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original }
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2024,7 +2031,7 @@ final class MarkupModel {
             markups[index].lineWidth = width
             markups[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2094,7 +2101,7 @@ final class MarkupModel {
             // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
             // Stand des Logs, bis dahin stehen alle wieder da.
             for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }
-            fail(error)
+            fail(error, store: store)
             reload()
         }
     }
@@ -2254,7 +2261,7 @@ final class MarkupModel {
             markups[index].geometry = .rect(editor.rect)
             markups[index].time = Date()
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2283,7 +2290,7 @@ final class MarkupModel {
             try await store.setColors(changed)
             colors = changed
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2309,7 +2316,7 @@ final class MarkupModel {
             markups = shown
             availability = Self.availability(of: fresh.state)
         } catch {
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2327,7 +2334,7 @@ final class MarkupModel {
             showsCandidates = true
         } catch {
             guard generation == self.generation else { return }
-            fail(error)
+            fail(error, store: store)
         }
     }
 
@@ -2350,7 +2357,7 @@ final class MarkupModel {
             reload()
         } catch {
             guard generation == self.generation else { return }
-            fail(error)
+            fail(error, store: store)
         }
     }
 }
