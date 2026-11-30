@@ -135,6 +135,14 @@ impl LibraryFiles for FakeFiles {
         Ok(())
     }
 
+    /// Removes the file in any state.
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        Ok(self.with(|fake| {
+            fake.writes.remove(path);
+            fake.files.remove(path).is_some()
+        }))
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         let mut fake = self.state.lock().expect("fake lock");
         if fake.download_errors.contains(path) {

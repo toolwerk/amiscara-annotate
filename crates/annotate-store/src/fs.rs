@@ -239,6 +239,30 @@ impl LibraryFiles for FsFiles {
         Ok(())
     }
 
+    /// Removes the file and flushes its folder, so the deletion survives a power loss as
+    /// well. A folder at `path` is not removed.
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        let full = self.full(path)?;
+        match fs::symlink_metadata(&full) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(io_error(path)(err)),
+            Ok(meta) if meta.is_dir() => {
+                return Err(FileError::Io(format!("{path}: is a folder")));
+            }
+            Ok(_) => {}
+        }
+        match fs::remove_file(&full) {
+            Ok(()) => {}
+            // Gone in between: another caller removed it.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(io_error(path)(err)),
+        }
+        if let Some(folder) = full.parent() {
+            sync_folders(&[folder.to_owned()]);
+        }
+        Ok(true)
+    }
+
     fn start_download(&self, _path: &str) -> Result<(), FileError> {
         Ok(())
     }
@@ -331,6 +355,30 @@ mod tests {
     }
 
     #[test]
+    fn removes_a_file() {
+        let folder = Folder::new("fs-remove");
+        let files = FsFiles::new(folder.path());
+        files.append("a/b/c.jsonl", b"eins\n").expect("append");
+        files.append("a/b/d.jsonl", b"zwei\n").expect("append");
+        assert_eq!(files.remove("a/b/c.jsonl"), Ok(true));
+        assert_eq!(files.read_from("a/b/c.jsonl", 0), Err(FileError::NotFound));
+        // Missing, or removed before: nothing to do.
+        assert_eq!(files.remove("a/b/c.jsonl"), Ok(false));
+        assert_eq!(files.remove("fehlt/x.jsonl"), Ok(false));
+        // The other file and the folders stay, also an empty folder.
+        assert_eq!(files.remove("a/b/d.jsonl"), Ok(true));
+        assert!(folder.path().join("a/b").is_dir());
+        // A folder is no file.
+        assert!(matches!(files.remove("a/b"), Err(FileError::Io(_))));
+        for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
+            assert!(
+                matches!(files.remove(path), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn lists_one_folder() {
         let folder = Folder::new("fs-folder");
         let files = FsFiles::new(folder.path());
@@ -393,6 +441,10 @@ mod tests {
 
         fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
             self.0.replace(path, data)
+        }
+
+        fn remove(&self, path: &str) -> Result<bool, FileError> {
+            self.0.remove(path)
         }
 
         fn start_download(&self, path: &str) -> Result<(), FileError> {

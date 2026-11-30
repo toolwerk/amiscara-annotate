@@ -61,6 +61,40 @@ enum LibraryFileWriter {
         }
     }
 
+    /// Löscht die Datei `url`, eine ausgelagerte iCloud-Datei samt Platzhalter
+    /// (`.<name>.icloud`), und sichert danach den Ordner, damit das Löschen einen Absturz
+    /// übersteht (#186). Ordner bleiben stehen. `true`, wenn dieser Aufruf etwas gelöscht
+    /// hat; `false`, wenn dort nichts lag. Koordiniert mit `.forDeleting`, so dass iCloud die
+    /// Löschung als solche weitergibt. Nur für eigene Konfliktkopien und den verdichteten
+    /// Stand einer früheren Gerätekennung.
+    static func remove(url: URL) throws(LibraryWriteError) -> Bool {
+        try coordinated(url, options: .forDeleting) { url throws(LibraryWriteError) in
+            let folder = url.deletingLastPathComponent()
+            let placeholder = folder.appendingPathComponent(".\(url.lastPathComponent).icloud")
+            var removed = false
+            for target in [url, placeholder] {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isFolder) else {
+                    continue
+                }
+                if isFolder.boolValue {
+                    throw LibraryWriteError(description: "\(target.lastPathComponent) ist ein Ordner")
+                }
+                do {
+                    try FileManager.default.removeItem(at: target)
+                    removed = true
+                } catch CocoaError.fileNoSuchFile {
+                    // Inzwischen von anderer Seite gelöscht.
+                } catch {
+                    throw LibraryWriteError(
+                        description: "\(target.lastPathComponent) nicht gelöscht: \(error.localizedDescription)")
+                }
+            }
+            if removed { try syncFolder(folder) }
+            return removed
+        }
+    }
+
     /// Führt `body` koordiniert aus, ohne Angabe mit `.forMerging`.
     private static func coordinated(
         _ url: URL, options: NSFileCoordinator.WritingOptions = .forMerging,

@@ -181,6 +181,10 @@ impl LibraryFiles for Reversed<'_> {
         self.0.replace(path, data)
     }
 
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.0.remove(path)
+    }
+
     fn start_download(&self, path: &str) -> Result<(), FileError> {
         self.0.start_download(path)
     }

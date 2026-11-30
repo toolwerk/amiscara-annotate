@@ -677,6 +677,18 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         }
     }
 
+    /// Löscht eine Datei samt iCloud-Platzhalter, koordiniert (nur für die Markierungen,
+    /// `writes`): eigene Konfliktkopien nach dem Übernehmen und den verdichteten Stand einer
+    /// früheren Gerätekennung (#186).
+    func remove(path: String) throws -> Bool {
+        guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        do throws(LibraryWriteError) {
+            return try LibraryFileWriter.remove(url: url(of: path))
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
     /// Stößt das Laden einer ausgelagerten Datei aus iCloud an (nur für die Markierungen);
     /// der Index lädt nichts.
     func startDownload(path: String) throws {

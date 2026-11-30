@@ -214,6 +214,13 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         writes[path, default: 0] += 1
     }
 
+    func remove(path: String) throws -> Bool {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        evicted.remove(path)
+        return contents.removeValue(forKey: path) != nil
+    }
+
     func startDownload(path: String) throws {
         guardLock.lock()
         defer { guardLock.unlock() }
@@ -520,6 +527,14 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
     func replace(path: String, data: Data) throws {
         do throws(LibraryWriteError) {
             try LibraryFileWriter.replace(url: url(path), data: data)
+        } catch {
+            throw FileAccessError.Io(detail: error.description)
+        }
+    }
+
+    func remove(path: String) throws -> Bool {
+        do throws(LibraryWriteError) {
+            return try LibraryFileWriter.remove(url: url(path))
         } catch {
             throw FileAccessError.Io(detail: error.description)
         }

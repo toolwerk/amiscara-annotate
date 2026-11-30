@@ -309,6 +309,30 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         if let writeError { throw Self.accessError(writeError, path: path) }
     }
 
+    /// Löscht die Datei samt Platzhalter, koordiniert mit `.forDeleting` (#186).
+    func remove(path: String) throws -> Bool {
+        let target = url(for: path)
+        var removed = false
+        var writeError: NSError?
+        var coordinationError: NSError?
+        coordinator.coordinate(
+            writingItemAt: target, options: [.forDeleting], error: &coordinationError
+        ) { url in
+            for item in [url, Self.placeholder(of: url)]
+            where FileManager.default.fileExists(atPath: item.path) {
+                do {
+                    try FileManager.default.removeItem(at: item)
+                    removed = true
+                } catch {
+                    writeError = error as NSError
+                }
+            }
+        }
+        if let coordinationError { throw Self.accessError(coordinationError, path: path) }
+        if let writeError { throw Self.accessError(writeError, path: path) }
+        return removed
+    }
+
     func startDownload(path: String) throws {
         do {
             try FileManager.default.startDownloadingUbiquitousItem(at: url(for: path))
