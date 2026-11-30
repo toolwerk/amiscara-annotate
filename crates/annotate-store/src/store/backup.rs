@@ -25,6 +25,12 @@ use crate::state::STATE_SCHEMA;
 /// Field of the settings of a library with its colors.
 const COLORS: &str = "colors";
 
+/// Field of the tags of an annotation, a set.
+const TAGS: &str = "aa:tags";
+
+/// Field of the known versions of a document, a set.
+const VERSIONS: &str = "versions";
+
 /// What playing back a backup did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Restored {
@@ -67,7 +73,19 @@ impl LibraryStore {
         let device = self.log.device()?;
         let now = self.clock.now_ms();
         let today = date_of(now);
-        let (bytes, path, library) = {
+        let done = |day: &str| {
+            if let Ok(mut known) = self.backup_day.lock() {
+                *known = Some(day.to_owned());
+            }
+        };
+        if self
+            .backup_day
+            .lock()
+            .is_ok_and(|known| known.as_deref() == Some(today.as_str()))
+        {
+            return Ok(false);
+        }
+        let (writer, path, library) = {
             let mut state = self.lock()?;
             let Some(library) = state.library()? else {
                 return Ok(false);
@@ -88,15 +106,23 @@ impl LibraryStore {
                 .and_then(|bytes| header_of(&bytes))
                 .is_some_and(|header| header.schema == STATE_SCHEMA);
             if current {
+                done(&today);
                 return Ok(false);
             }
-            let bytes = match snapshot {
-                Some(bytes) => bytes,
-                None => state.export_snapshot(device, now)?.finish()?,
+            let writer = match snapshot {
+                Some(_) => None,
+                None => Some(state.export_snapshot(device, now)?),
             };
-            (bytes, path, library)
+            (writer, path, library)
+        };
+        // Compressed without the lock, as the compacted state.
+        let bytes = match (writer, snapshot) {
+            (Some(writer), _) => writer.finish()?,
+            (None, Some(bytes)) => bytes,
+            (None, None) => return Ok(false),
         };
         write_file(&path, &bytes).map_err(|err| StoreError::Backup(err.to_string()))?;
+        done(&today);
         prune(dir, &library).map_err(|err| StoreError::Backup(err.to_string()))?;
         Ok(true)
     }
@@ -179,6 +205,52 @@ impl LibraryStore {
         Ok(restored)
     }
 
+    /// An object the local state knows only from a `patch`, `add` or `remove` (its `put`
+    /// was lost with the companion folder, and a device wrote to it after the loss): the
+    /// `put` of the backup comes back with the fields the local state has set on top, the
+    /// tags or versions of both together, so the object shows again and keeps the newer
+    /// change. Every other known object is passed over (`false`), as is one whose fields
+    /// together break a rule of the format.
+    fn complete_object(
+        &self,
+        state: &ObjectState,
+        known: &ObjectState,
+        mut fields: serde_json::Map<String, Value>,
+    ) -> Result<bool, StoreError> {
+        if known.status() != ObjectStatus::Incomplete || state.put_time().is_none() {
+            return Ok(false);
+        }
+        for (key, value) in known.fields().unwrap_or_default() {
+            let joined = match (fields.get(&key), &value) {
+                (Some(Value::Array(old)), Value::Array(new)) if key == TAGS || key == VERSIONS => {
+                    let mut all = old.clone();
+                    all.extend(new.iter().filter(|item| !old.contains(item)).cloned());
+                    Value::Array(all)
+                }
+                _ => value,
+            };
+            fields.insert(key, joined);
+        }
+        let t = state.object_type().clone();
+        let doc = state.doc().or_else(|| known.doc());
+        match self.write(Change {
+            op: Op::Put,
+            t: t.clone(),
+            id: state.id(),
+            doc,
+            base: None,
+            data: Some(fields),
+        }) {
+            Ok(_) => {}
+            Err(StoreError::Line(_)) => return Ok(false),
+            Err(err) => return Err(err),
+        }
+        if matches!(state.status(), ObjectStatus::Deleted { .. }) {
+            self.delete(t, state.id(), doc)?;
+        }
+        Ok(true)
+    }
+
     /// Writes one object of a backup back; `false` if it is passed over.
     fn restore_object(&self, state: &ObjectState) -> Result<bool, StoreError> {
         let t = state.object_type().clone();
@@ -193,8 +265,8 @@ impl LibraryStore {
             return Ok(false);
         };
         let id = state.id();
-        if self.object(&t, id)?.is_some() {
-            return Ok(false);
+        if let Some(known) = self.object(&t, id)? {
+            return self.complete_object(state, &known, fields);
         }
         // An anchor of an annotation deleted for good has no state of its own in the local
         // state, but counts as deleted for good with it (data concept 6.3).

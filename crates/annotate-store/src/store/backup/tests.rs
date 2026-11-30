@@ -649,3 +649,46 @@ fn only_the_colors_of_the_library_of_the_backup_come_back() {
         Some(json!([{ "color": "#123456", "meaning": "Eigen" }]))
     );
 }
+
+#[test]
+fn an_object_changed_after_the_loss_comes_back_with_the_change() {
+    let folder = Folder::new("backup-incomplete");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    clock.set(NOV + DAY);
+    let files = Arc::new(FakeFiles::default());
+    // A device that still had the library open changes a note after the loss: only a
+    // `patch` of the annotation is left.
+    let (first, _) = source.live[0];
+    let mut late = Writer::new(9);
+    late.write(
+        &*files,
+        Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id: first,
+            doc: Some(source.doc),
+            base: None,
+            data: Some(object(json!({ "body": body("Nach dem Verlust") }))),
+        },
+        NOV + DAY - 1000,
+    );
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    let before = store
+        .object(&ObjectType::Annotation, first)
+        .expect("query")
+        .expect("incomplete");
+    assert_eq!(before.status(), ObjectStatus::Incomplete);
+    let restored = store.restore_backup(&source.backup).expect("restore");
+    assert_eq!(restored.written, 7, "{restored:?}");
+    let after = store
+        .object(&ObjectType::Annotation, first)
+        .expect("query")
+        .expect("live");
+    assert_eq!(after.status(), ObjectStatus::Live);
+    let fields = after.fields().expect("fields");
+    assert_eq!(fields.get("body"), Some(&body("Nach dem Verlust")));
+    assert_eq!(fields.get("aa:tags"), Some(&json!(["klausur"])));
+    assert_eq!(store.annotations(source.doc).expect("annotations").len(), 2);
+}

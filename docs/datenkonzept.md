@@ -710,7 +710,12 @@ eigenes Log (`put` mit den Feldern, ein Objekt aus dem Papierkorb danach mit `de
 nie die Datei selbst in die Bibliothek: Nur die Logs sind die Quelle, und ein Stand,
 der nur in verdichteten Ständen stünde, wäre beim nächsten Neuaufbau aus den Logs weg.
 Was die Bibliothek noch kennt, auch im Papierkorb oder als Grabstein, bleibt, wie es
-ist; eine neuere Änderung geht so nie verloren. Zurück kommen die Felder mit der Zeit
+ist; eine neuere Änderung, die dieses Gerät schon gelesen hat, geht so nicht verloren.
+Kennt sie ein Objekt nur noch aus Änderungen nach dem Verlust (ohne `put`), kommt das
+`put` der Sicherung mit diesen Änderungen obenauf zurück. Zurückspielen soll nur ein
+Gerät: Die zurückgespielten Felder tragen die Zeit des Zurückspielens und gewinnen
+gegen alles, was das Gerät noch nicht gelesen hat, auch gegen den neueren Stand aus
+der Sicherung eines anderen Geräts. Zurück kommen die Felder mit der Zeit
 des Zurückspielens, nicht ihr Verlauf und keine anderen Fassungen einer Notiz.
 Endgültig Gelöschtes, Lesestellen und Gerätenamen (jedes Gerät schreibt nur seine
 eigenen) kommen nicht zurück, die Farbbedeutungen nur, solange die Bibliothek die

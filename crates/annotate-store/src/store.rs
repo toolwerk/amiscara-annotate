@@ -87,6 +87,9 @@ pub struct LibraryStore {
     /// Folder of the daily backups in the data folder of the app, if this store writes
     /// them (#39, [`crate::backup`]).
     backups: Option<PathBuf>,
+    /// The day whose backup is written or found current in this process, so a pass does
+    /// not read the file again on that day.
+    backup_day: Mutex<Option<String>>,
 }
 
 impl LibraryStore {
@@ -155,6 +158,7 @@ impl LibraryStore {
             state: Mutex::new(state),
             opening: Mutex::new(None),
             backups: backups.map(Path::to_path_buf),
+            backup_day: Mutex::new(None),
         };
         let pass = store.refresh()?;
         if let Ok(mut opening) = store.opening.lock() {
