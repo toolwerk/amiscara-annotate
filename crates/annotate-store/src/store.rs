@@ -192,6 +192,16 @@ impl LibraryStore {
         self.log.device()
     }
 
+    /// [`StoreError::Unreachable`] if the companion folder of the library is not there
+    /// ([`LogStore::reachable`], #238).
+    ///
+    /// # Errors
+    ///
+    /// As above, [`StoreError::File`] if looking failed.
+    pub fn reachable(&self) -> Result<(), StoreError> {
+        self.log.reachable()
+    }
+
     /// The newer format version of `library.json` if the library is open read-only
     /// ([`LogStore::newer_format`], #158): the logs are read, nothing is written.
     #[must_use]
@@ -321,6 +331,11 @@ impl LibraryStore {
                 }
             }
         }
+        // The pass may have taken seconds: a folder gone since then gets nothing written, at
+        // the old place neither (#238).
+        if self.log.reachable().is_err() {
+            return Ok(result);
+        }
         let snapshot = match self.write_snapshot() {
             Ok(bytes) => {
                 result.snapshot_written = bytes.is_some();
@@ -338,6 +353,9 @@ impl LibraryStore {
         }
         // Like deleting for good, only after a whole pass: every log was read, so a copy
         // whose lines seem missing is no half sync (#186).
+        if self.log.reachable().is_err() {
+            return Ok(result);
+        }
         match self.own_ids() {
             Ok(ids) => {
                 let (adopted, adopt_error) = self.adopt_copies(&ids);
