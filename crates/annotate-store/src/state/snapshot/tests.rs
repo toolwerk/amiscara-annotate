@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::clock::{DAY_MS, date_of, month_of};
-use crate::log::log_path;
+use crate::log::{Change, log_path};
 use crate::state::tests::{library, rows};
 use crate::testing::lines::{Writer, annotation, annotation_data, change, device, doc, object};
 use crate::testing::{FakeFiles, Folder};
@@ -542,4 +542,68 @@ fn every_rule_of_a_usable_compacted_state_has_its_reason() {
         reason(&orphan),
         "anchor without state whose annotation is not purged"
     );
+}
+
+#[test]
+fn a_compacted_state_with_a_reading_position_against_the_rules_is_not_taken_over() {
+    let files = library();
+    let position = annotate_model::ReadPos::id_for(doc(), device(5));
+    Writer::new(5).write(
+        &files,
+        Change {
+            op: Op::Put,
+            t: ObjectType::Readpos,
+            id: position,
+            doc: Some(doc()),
+            base: None,
+            data: Some(object(
+                json!({ "page": 47, "offset": 0.25, "view": "continuous" }),
+            )),
+        },
+        NOV,
+    );
+    // Only a `patch` (no `put`): checked as a patch.
+    let patched = annotate_model::ReadPos::id_for(doc(), device(6));
+    Writer::new(6).write(
+        &files,
+        Change {
+            op: Op::Patch,
+            t: ObjectType::Readpos,
+            id: patched,
+            doc: Some(doc()),
+            base: None,
+            data: Some(object(json!({ "page": 9 }))),
+        },
+        NOV,
+    );
+    let writer_folder = Folder::new("snapshot-readpos-writer");
+    let mut writer = open(&writer_folder, LIB);
+    writer.refresh(&files, None, NOV).expect("refresh");
+    let bytes = snapshot_of(&mut writer, device(2), NOV);
+    let take = |bytes: &[u8]| {
+        let folder = Folder::new("snapshot-readpos");
+        let mut state = open(&folder, LIB);
+        state.import_snapshot(bytes, device(2), "2026-11-20", HORIZON)
+    };
+    assert!(take(&bytes).is_ok());
+    for (object, from, to) in [
+        (position, "47", "0"),
+        (position, "0.25", "7"),
+        (patched, "9", "0"),
+    ] {
+        let start = format!("{{\"t\":\"readpos\",\"id\":\"{object}\"");
+        let broken = edited(&bytes, |lines| {
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with(&start))
+                .expect("reading position");
+            let marker = format!("\"value\":{from}");
+            assert!(lines[at].contains(&marker), "{}", lines[at]);
+            lines[at] = lines[at].replacen(&marker, &format!("\"value\":{to}"), 1);
+        });
+        assert!(
+            matches!(take(&broken), Err(SnapshotError::Unusable(detail)) if detail.contains("reading position")),
+            "{from} to {to}"
+        );
+    }
 }

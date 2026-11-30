@@ -730,6 +730,19 @@ protocol MarkupStore: AnyObject, Sendable {
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
     /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)
+    /// Schreibt die Lesestelle `place` dieses Geräts in der Datei `ref` als Lesestelle über
+    /// alle Geräte (#40, docs/app.md, Abschnitt „Lesestelle“), wenn der Kern es verlangt:
+    /// erst jenseits der ersten Seite, dann bei neuer Seite, mit `final` (Verlassen des
+    /// Dokuments) auch bei verschobener Stelle oder anderer Ansicht. true, wenn geschrieben.
+    /// Ohne `moved` ist es die Stelle beim Öffnen; der Kern schreibt sie dann nur beim
+    /// Verlassen und nur, solange kein Gerät eine Lesestelle des Dokuments hat.
+    func setReading(in ref: any MarkupDocumentRef, place: ReadingPlace, final: Bool, moved: Bool)
+        async throws(MarkupFailure) -> Bool
+    /// Wie `setReading` mit `final`, im Thread des Aufrufers und erst zurück, wenn die Zeile im
+    /// Log steht: wenn die App in den Hintergrund geht oder endet. Ein Fehler steht im Log.
+    func setReadingNow(in ref: any MarkupDocumentRef, place: ReadingPlace, moved: Bool)
+    /// Die jüngste Lesestelle der Datei `ref` über alle Geräte; nil ohne. Schreibt nichts.
+    func readingNews(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> SyncedReadingPlace?
     /// Verankert die Markierungen von `ref` in `document` neu (#37): schreibt gefundene Stellen
     /// als Anker dieser Fassung und nennt die verwaisten (docs/app.md, Abschnitt „Neue Fassung“).
     func reanchor(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
@@ -827,6 +840,25 @@ struct OrphanItem: Equatable, Identifiable, Sendable {
     let note: Bool
     let reason: Reason
     let suggestion: Suggestion?
+}
+
+/// Die jüngste Lesestelle eines Dokuments über alle Geräte (#40); eigener Typ, weil der
+/// erzeugte `ReadingNews` heißt.
+struct SyncedReadingPlace: Equatable, Sendable {
+    /// Seite, Index ab 0.
+    var page: Int
+    /// Vordere Kante in der Seite, 0 bis 1, entlang der Achse von `mode`.
+    var offset: CGFloat
+    /// Ansicht dort; nil für eine Ansicht einer neueren Version.
+    var mode: ViewMode?
+    /// Kennung des Geräts, das sie geschrieben hat.
+    var device: String
+    /// Ob das dieses Gerät ist.
+    var own: Bool
+    /// Name des Geräts nach seinem System („Mac“, „iPad“).
+    var deviceName: String
+    /// Wann sie geschrieben wurde, Millisekunden seit 1970.
+    var timeMs: UInt64
 }
 
 /// Was das Neu-Verankern gefunden hat (#37).

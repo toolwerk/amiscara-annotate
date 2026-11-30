@@ -70,7 +70,8 @@ Bibliothek/
 
 Begleitdaten hängen an einer **Dokument-Kennung** (UUIDv7), nicht am Pfad. Sie
 wird vergeben, sobald ein Dokument der Bibliothek zum ersten Mal Begleitdaten
-bekommt (Markierung, Lesestelle). Zu jeder Kennung merkt sich die App:
+bekommt (Markierung, Lesestelle jenseits der ersten Seite, 6.2). Zu jeder Kennung merkt
+sich die App:
 
 | Feld | Zweck |
 |---|---|
@@ -475,6 +476,24 @@ Zeilenende in sich.
 Unbekannte Operationen und Typen einer neueren Version sind kein Fehler: Die App
 liest die Zeile, wendet sie nicht an und lässt sie stehen.
 
+**Lesestelle (`readpos`, #40):** Jedes Gerät hat je Dokument ein eigenes Objekt, das nur
+es selbst schreibt, immer als `put`. Seine Kennung ist die UUIDv5 im Namensraum
+`5d3c9a4e-2b71-4f08-9c6d-e1a2b3f40718` über `<Dokument-Kennung ohne urn:uuid:>/<Gerätekennung>`,
+beide klein geschrieben; `doc` nennt das Dokument und ist Pflicht. `data` hat drei Felder
+(Schema `schema/v1/readpos.schema.json`, Beispiele in
+`crates/annotate-model/tests/fixtures/valid/put-readpos.jsonl`): `page`, die Seite an der
+vorderen Kante der Ansicht, ab 1 gezählt wie im Seitenselektor; `offset`, die vordere
+Kante in dieser Seite von 0 bis 1 entlang der Achse der Ansicht (senkrecht die Oberkante
+in Höhen der Seite, fortlaufend horizontal die linke Kante in Breiten der Seite), auf
+Hundertstel gerundet; `view`, die Ansicht (`continuous`, `continuous_horizontal`,
+`single_page`, `two_pages`). Zoom und Deckblatt bleiben auf dem Gerät. `add` und
+`remove` gibt es auf einer Lesestelle nicht, ein `patch` darf kein Feld entfernen.
+Geschrieben wird erst, wenn die erste Seite verlassen ist, dann bei jedem Seitenwechsel
+und beim Verlassen des Dokuments, wenn sich Stelle oder Ansicht geändert haben; so legt
+das bloße Ansehen einer Datei weder Begleitordner noch Dokument-Kennung an. Eine Stelle,
+die ein Gerät nur lokal kannte (`reading.json`, Abschnitt 10), schreibt es beim Verlassen
+auch unbewegt, solange noch kein Gerät eine Lesestelle des Dokuments hat.
+
 Zeilen mit einer Zeit mehr als 24 Stunden in der Zukunft (bezogen auf die Uhr
 des lesenden Geräts) werden nicht angewendet, sondern in Quarantäne gelegt
 (6.5). Eine falsch gestellte Uhr kann so keine Änderungen für immer gewinnen
@@ -506,7 +525,7 @@ Stand.
 | Position und Größe auf der Leinwand | ein Feld, nicht getrennt nach x und y |
 | Verbindung (`edge`), deren Element gelöscht ist | gilt als gelöscht, solange das Element gelöscht ist |
 | `review` | Ereignisse, keine Felder. Alle werden behalten, der Lernstand wird aus der Folge nach HLC berechnet |
-| `readpos` | gilt je Gerät; angezeigt wird die jüngste über alle Geräte |
+| `readpos` | gilt je Gerät, jedes Gerät hat ein eigenes Objekt; angeboten wird die jüngste über alle Geräte nach der HLC ihres Felds `page` (`annotate_model::readpos::latest`), auch wenn sie auf einer früheren Seite steht; eine im Papierkorb zählt nicht |
 | `document.alias` | Die kleinste Dokument-Kennung, die eine Zeile je genannt hat, gewinnt, unabhängig von der HLC; ein späteres `put`, ein `patch` mit `null` und eine größere Kennung ändern sie nicht, eine Kennung, die nicht kleiner als die des Dokuments ist, verstößt gegen das Format (Abschnitt 4) |
 
 Diese Regeln sind als Eigenschaftstests festgeschrieben
@@ -515,8 +534,8 @@ von bis zu vier simulierten Geräten, in beliebiger Reihenfolge, doppelt und mit
 Lücken angewendet, ergeben auf jedem Gerät denselben Stand, und zwei Stände
 zusammenzuführen ist kommutativ, assoziativ und idempotent. Jeder Fall der
 Tabelle hat einen Tabellentest in `crates/annotate-model/tests/merge.rs`. Die
-Fälle Verbindung, `review` und `readpos` bekommen ihre Tabellentests mit ihren
-Typen in #62, #67 und #40, die Dokumente eines Lernprojekts als Menge in #60.
+Fälle Verbindung und `review` bekommen ihre Tabellentests mit ihren Typen in #62 und
+#67, die Dokumente eines Lernprojekts als Menge in #60.
 `document.alias` und `versions` haben zusätzlich Eigenschaftstests mit Folgen auf
 einem Dokument.
 
@@ -651,7 +670,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `shelf.json` | Favoriten und „Zuletzt“ dieses Geräts: `{"v":1,"favorites":[{"library","path"}],"recent":[{"target","size","modified_ms","opened_ms"}]}`; `target` ist `{"kind":"library","library","path"}` oder für eine einzeln geöffnete Datei `{"kind":"single","name","bookmark"}`, höchstens 30, neueste zuerst |
 | `single/` | Begleitdaten von Einzeldokumenten (Abschnitt 4) in `single/Amiscara Annotate/`, aufgebaut wie der Begleitordner einer Bibliothek (Abschnitt 3): `single/` ist wie der Ordner einer Bibliothek ohne PDFs, mit eigener `library.json` und eigenen Farbbedeutungen, die für alle Einzeldateien dieses Geräts gelten; nicht synchronisiert, der lokale Stand liegt im Cache unter `state/single/` |
 | `exports.json` | Live-Exporte dieses Geräts: Ziel, Vorlage, letzter Stand je Dokument |
-| `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist bis zum Abgleich über Geräte (#40) der Pfad der Datei (nach Umbenennen oder Verschieben beginnt das Dokument wieder auf Seite 1), nur auf diesem Gerät |
+| `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist der Pfad der Datei, nur auf diesem Gerät: der schnelle Ort beim Öffnen, bevor die Datei erkannt ist. Was die anderen Geräte sehen, steht als `readpos` im Log der Bibliothek (6.2); nach Umbenennen oder Verschieben bietet die App die Stelle von dort an |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
 | `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens), Art (`quarantine`, `unreadable`, `device-entry`, `gap`), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
 | `removed-devices.json` | in der Ansicht „Sync“ entfernte Geräte dieses Geräts (6.6): `{"v":1,"removed":[{"library","device","active"}]}`, das Gerät bleibt ausgeblendet, bis sein Eintrag einen späteren Tag als `active` nennt. Eigene Datei statt `settings.toml`, weil die Werkzeuge `settings.toml` ganz aus ihrem Stand beim Start zurückschreiben |

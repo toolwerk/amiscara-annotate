@@ -1084,3 +1084,55 @@ fn a_library_in_a_newer_format_finds_a_move_without_writing_it() {
         Err(crate::StoreError::ReadOnly(2))
     ));
 }
+
+#[test]
+fn reading_positions_of_a_joined_document_are_found_under_both_ids() {
+    let setup = Setup::new("doc-join-readpos");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    let position =
+        |page: u32| object(json!({ "page": page, "offset": 0.25, "view": "continuous" }));
+    let mine = annotate_model::ReadPos::id_for(own, store.device().expect("device"));
+    store
+        .write(Change {
+            op: Op::Put,
+            t: ObjectType::Readpos,
+            id: mine,
+            doc: Some(own),
+            base: None,
+            data: Some(position(3)),
+        })
+        .expect("own position");
+    let mut writer = Writer::new(2);
+    let theirs = annotate_model::ReadPos::id_for(other, writer.device);
+    writer.write(
+        &*setup.files,
+        Change {
+            op: Op::Put,
+            t: ObjectType::Readpos,
+            id: theirs,
+            doc: Some(other),
+            base: None,
+            data: Some(position(47)),
+        },
+        NOV + 20,
+    );
+    assert_eq!(store.refresh().expect("refresh").joined, 1);
+    let mut expected = vec![mine, theirs];
+    expected.sort();
+    for doc in [own, other] {
+        let ids: Vec<ObjectId> = store
+            .readpos(doc)
+            .expect("readpos")
+            .iter()
+            .map(annotate_model::ObjectState::id)
+            .collect();
+        assert_eq!(ids, expected);
+    }
+
+    // In the trash it is no longer found.
+    store
+        .delete(ObjectType::Readpos, mine, Some(own))
+        .expect("delete");
+    assert_eq!(store.readpos(other).expect("readpos").len(), 1);
+}

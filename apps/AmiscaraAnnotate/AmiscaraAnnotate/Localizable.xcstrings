@@ -1010,6 +1010,15 @@
     },
     "Diese Datei passt zu mehreren Dokumenten der Bibliothek. Annotationen gibt es, sobald das Dokument gewählt ist." : {
 
+    },
+    "Auf dem %@ zuletzt Seite %lld · %@" : {
+
+    },
+    "Weiterlesen auf Seite %lld" : {
+
+    },
+    "Ausblenden" : {
+
     }
   },
   "version" : "1.0"

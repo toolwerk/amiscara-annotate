@@ -138,7 +138,7 @@ struct SyncPopover: View {
             HStack(spacing: 12) {
                 Text("Änderungen \(device.bytes.formatted(.byteCount(style: .file)))")
                 if let latest = device.latestMs {
-                    Text("geändert \(Self.when(latest))")
+                    Text("geändert \(SyncSnapshot.when(latest))")
                 }
             }
             .font(.caption)
@@ -229,15 +229,6 @@ struct SyncPopover: View {
         case "windows", "linux": "desktopcomputer"
         default: "questionmark.square.dashed"
         }
-    }
-
-    /// „heute 10:44“, „gestern 21:10“ oder „15.11.“.
-    static func when(_ ms: UInt64) -> String {
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if Calendar.current.isDateInToday(date) { return String(localized: "heute \(time)") }
-        if Calendar.current.isDateInYesterday(date) { return String(localized: "gestern \(time)") }
-        return date.formatted(.dateTime.day().month(.twoDigits))
     }
 
     static func day(_ ms: UInt64) -> String {

@@ -1,12 +1,13 @@
 //! Table tests of the merge rules of data concept 6.3. Every case applies its lines in
 //! every order and expects the same state each time.
 //!
-//! The cases for connections on the canvas (`edge`), reviews and the reading position
-//! follow with their types in #62, #67 and #40, the documents of a study project as a set
-//! in #60.
+//! The cases for connections on the canvas (`edge`) and reviews follow with their types
+//! in #62 and #67, the documents of a study project as a set in #60.
 
+use annotate_model::readpos::latest;
 use annotate_model::{
     DeviceId, Hlc, LogLine, MergeError, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
+    ReadPos,
 };
 use serde_json::{Map, Value, json};
 
@@ -34,7 +35,11 @@ fn id(text: &str) -> ObjectId {
 }
 
 fn line(op: Op, t: ObjectType, object: &str, hlc: Hlc, data: Option<Value>) -> LogLine {
-    let doc = matches!(t, ObjectType::Annotation | ObjectType::Anchor).then(|| id(DOC));
+    let doc = matches!(
+        t,
+        ObjectType::Annotation | ObjectType::Anchor | ObjectType::Readpos
+    )
+    .then(|| id(DOC));
     LogLine {
         v: 1,
         seq: 1,
@@ -927,4 +932,60 @@ fn latest_times_names_the_latest_time_per_device() {
             .latest_times()
             .is_empty()
     );
+}
+
+#[test]
+fn readpos_counts_per_device_and_the_latest_is_shown() {
+    // Each device writes its own object, always as a whole (data concept 6.3, `readpos`).
+    let doc = id(DOC);
+    let place = |page: u32| json!({ "page": page, "offset": 0.5, "view": "continuous" });
+    let of = |n: u8, lines: &[(u64, u32)]| -> Vec<LogLine> {
+        let object = ReadPos::id_for(doc, device(n)).to_string();
+        lines
+            .iter()
+            .map(|(millis, page)| {
+                line(
+                    Op::Put,
+                    ObjectType::Readpos,
+                    &object,
+                    at(*millis, n),
+                    Some(place(*page)),
+                )
+            })
+            .collect()
+    };
+    let page = |state: &ObjectState| ReadPos::of(state).map(|position| position.page);
+
+    // The Mac reads on to page 47, the iPad leaves page 80 later, then goes back to 12.
+    let mac = merged(&of(1, &[(10, 3), (20, 30), (30, 47)]));
+    let ipad = merged(&of(2, &[(25, 80), (40, 12)]));
+    assert_eq!(page(&mac), Some(47), "the last position of its own device");
+    assert_eq!(page(&ipad), Some(12));
+    assert_eq!(mac.doc(), Some(doc));
+
+    // The latest over both is the iPad's, though it stands on an earlier page; in any
+    // order of the states.
+    let states = [mac.clone(), ipad.clone()];
+    let shown = latest(&states).expect("latest");
+    assert_eq!(shown.id(), ipad.id());
+    assert_eq!(
+        shown.field_time("page").map(|hlc| hlc.device),
+        Some(device(2))
+    );
+    let reversed = [ipad.clone(), mac.clone()];
+    assert_eq!(latest(&reversed).map(ObjectState::id), Some(ipad.id()));
+
+    // A position in the trash does not count; without any there is none.
+    let mut deleted = of(2, &[(25, 80), (40, 12)]);
+    deleted.push(line(
+        Op::Del,
+        ObjectType::Readpos,
+        &ipad.id().to_string(),
+        at(50, 2),
+        None,
+    ));
+    let trashed = merged(&deleted);
+    let states = [mac.clone(), trashed];
+    assert_eq!(latest(&states).map(ObjectState::id), Some(mac.id()));
+    assert!(latest(&[] as &[ObjectState]).is_none());
 }
