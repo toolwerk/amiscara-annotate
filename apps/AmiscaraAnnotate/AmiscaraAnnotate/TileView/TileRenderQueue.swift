@@ -1,7 +1,7 @@
 // Warteschlange der Kacheln eines Fensters: Sie fragt die Quellen nach Rang nach der
-// nächsten gewünschten Kachel, gibt bis zu `maxInFlight` Aufträge zugleich an den Kern,
-// was gerade zu sehen ist, mit höherem Vorrang als Vorlauf und Miniaturen, und bricht ab,
-// was keine Quelle mehr will. Reihenfolge, Vorrang vor Index und Miniaturen und
+// nächsten gewünschten Kachel und gibt sie an den Kern, bis zu `maxInFlight` Aufträge mit
+// niedrigem Vorrang (Vorlauf, Nachbarzeilen, Miniaturen) und dazu bis zu `maxInFlight`
+// sichtbare mit höherem; sie bricht ab, was keine Quelle mehr will. Reihenfolge, Vorrang vor Index und Miniaturen und
 // der Kachel-Cache liegen im Render-Worker des Kerns (#113, docs/app.md, Abschnitt
 // „Warteschlange“). Ansicht (Rang 0) und Miniaturen der Seitenleiste (Rang 1) teilen sie.
 // Während eines Strichs der Freihand pausiert sie und bricht alle Aufträge ab, damit
@@ -10,7 +10,8 @@ import CoreGraphics
 import Synchronization
 import os
 
-/// Vorrang einer Kachel im Kern: die Ansicht vor den Miniaturen.
+/// Vorrang einer Kachel im Kern: was zu sehen ist (`visible`) vor Vorlauf, Nachbarzeilen und
+/// Miniaturen (`thumbnail`).
 enum TilePriority: Sendable, Equatable {
     case visible
     case thumbnail
@@ -79,7 +80,7 @@ protocol TileJobSource: AnyObject {
 final class TileRenderQueue {
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "tiles")
 
-    /// Aufträge, die eine Warteschlange zugleich an den Kern gibt.
+    /// Plätze für Aufträge je Warteschlange, siehe `maxInFlight`.
     static let defaultMaxInFlight = 4
 
     /// Eine Quelle mit Rang, schwach gehalten: eine freigegebene Quelle fällt heraus.
@@ -117,7 +118,8 @@ final class TileRenderQueue {
         }
     }
 
-    /// Höchstens so viele Aufträge zugleich.
+    /// Höchstens so viele Aufträge zugleich insgesamt, solange einer mit niedrigem Vorrang
+    /// beginnt; sichtbare zählen nur untereinander, bis zu so vielen dazu.
     let maxInFlight: Int
     /// Quellen nach Rang, bei gleichem Rang in der Reihenfolge der Anmeldung.
     private var sources: [Entry] = []

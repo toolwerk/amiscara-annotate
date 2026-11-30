@@ -424,7 +424,7 @@ impl From<annotate_core::PagePreview> for PagePreview {
 pub enum AnnotatePriority {
     /// Tiles on screen. Highest.
     Visible,
-    /// Thumbnails of the sidebar.
+    /// Thumbnails of the sidebar and tiles of the view ahead of what is on screen.
     Thumbnail,
     /// Everything else. Lowest.
     Background,
