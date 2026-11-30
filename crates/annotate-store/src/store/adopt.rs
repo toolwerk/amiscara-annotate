@@ -36,7 +36,7 @@ const MAX_IDS: usize = 16;
 
 /// Whether `name` is the name of a file of taken over lines,
 /// `adopted-<16 lowercase hex digits>.jsonl`.
-fn is_adopted(name: &str) -> bool {
+pub(super) fn is_adopted(name: &str) -> bool {
     name.strip_prefix(ADOPTED_PREFIX)
         .and_then(|rest| rest.strip_suffix(".jsonl"))
         .is_some_and(|digits| {

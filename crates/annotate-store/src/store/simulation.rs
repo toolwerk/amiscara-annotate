@@ -471,7 +471,7 @@ impl Sim {
                 for path in self.world.cloud(&prefix).into_keys() {
                     let name = &path[prefix.len()..];
                     assert!(
-                        crate::log::month_key(name).is_some() || name.starts_with("adopted-"),
+                        crate::log::month_key(name).is_some() || super::adopt::is_adopted(name),
                         "device {n}: copy left {path}"
                     );
                 }
