@@ -10,7 +10,9 @@ use crate::files::LibraryFiles;
 use crate::log::{Change, log_path};
 use crate::state::LocalState;
 use crate::state::tests::{Row, rows};
-use crate::testing::lines::{Writer, annotation, annotation_data, body, change, doc, object};
+use crate::testing::lines::{
+    Writer, annotation, annotation_data, body, change, device, doc, object,
+};
 use crate::testing::{FakeFiles, Folder, ManualClock};
 
 /// 2026-11-20T14:07:05Z
@@ -257,6 +259,45 @@ fn a_cut_off_file_of_taken_over_lines_counts_with_its_whole_lines() {
 }
 
 #[test]
+fn a_file_of_taken_over_lines_cut_in_its_first_line_gets_its_rest() {
+    let setup = Setup::new("adopt-cut-first");
+    let (old, copy, rest) = bring_back(&setup);
+    let path = adopted_path(&format!("{LOG_FOLDER}{old}/"), rest.as_bytes());
+    // A break while writing left only a piece of the first line.
+    setup.files.put(&path, &rest.as_bytes()[..10]);
+    let store = setup.open();
+    setup.clock.set(NOV + DAY + 1000);
+    let pass = store.refresh().expect("refresh");
+    assert_eq!(pass.adopted, std::slice::from_ref(&copy), "{pass:?}");
+    assert_eq!(pass.adopt_error, None);
+    assert!(!setup.files.exists(&copy));
+    // The same file, now whole; no second one.
+    assert_eq!(adopted(&setup, old), std::slice::from_ref(&path));
+    assert_eq!(setup.files.content(&path), rest);
+    assert_eq!(
+        rows(&store.state.lock().expect("state")),
+        setup.fresh_rows()
+    );
+}
+
+#[test]
+fn a_file_of_taken_over_lines_with_other_lines_is_an_error() {
+    let setup = Setup::new("adopt-other");
+    let (old, copy, rest) = bring_back(&setup);
+    let path = adopted_path(&format!("{LOG_FOLDER}{old}/"), rest.as_bytes());
+    setup.files.put(&path, b"x");
+    let store = setup.open();
+    setup.clock.set(NOV + DAY + 1000);
+    let pass = store.refresh().expect("refresh");
+    assert!(pass.adopted.is_empty());
+    assert!(matches!(
+        pass.adopt_error,
+        Some(StoreError::File(FileError::Io(_)))
+    ));
+    assert!(setup.files.exists(&copy));
+}
+
+#[test]
 fn lines_with_a_wrong_checksum_go_with_the_copy() {
     let setup = Setup::new("adopt-checksum");
     let (old, copy, rest) = bring_back(&setup);
@@ -355,4 +396,57 @@ fn the_state_of_an_earlier_id_goes_once_the_own_one_is_there() {
     assert_eq!(pass.adopt_error, None);
     assert!(setup.files.exists(&own));
     assert!(!setup.files.exists(&old_state));
+}
+
+/// Writes the entry of `id` naming `replaces` as its predecessor.
+fn entry(setup: &Setup, id: DeviceId, replaces: DeviceId) {
+    setup.files.put(
+        &device_entry_path(id),
+        format!(
+            "{{\"v\":1,\"platform\":\"macos\",\"format\":1,\"active\":\"2026-11-20\",\"replaces\":\"{replaces}\"}}\n"
+        )
+        .as_bytes(),
+    );
+}
+
+#[test]
+fn the_ids_of_this_device_follow_the_entries() {
+    let setup = Setup::new("adopt-ids");
+    let store = setup.open();
+    let current = store.device().expect("device");
+    assert_eq!(store.own_ids().expect("ids"), [current]);
+    // Two changes of the id before, the last entry pointing back: the ring ends.
+    entry(&setup, current, device(1));
+    entry(&setup, device(1), device(2));
+    entry(&setup, device(2), current);
+    assert_eq!(
+        store.own_ids().expect("ids"),
+        [current, device(1), device(2)]
+    );
+    // A chain longer than the limit stops there.
+    for n in 2..40 {
+        entry(&setup, device(n), device(n + 1));
+    }
+    let ids = store.own_ids().expect("ids");
+    assert_eq!(ids.len(), MAX_IDS);
+    assert_eq!(ids[..3], [current, device(1), device(2)]);
+    // An entry that cannot be read ends the chain.
+    setup.files.put(&device_entry_path(device(1)), b"kaputt");
+    assert_eq!(store.own_ids().expect("ids"), [current, device(1)]);
+}
+
+#[test]
+fn without_a_readable_entry_the_ids_come_from_the_own_logs() {
+    let setup = Setup::new("adopt-ids-known");
+    let (old, _, _) = bring_back(&setup);
+    let store = setup.open();
+    let current = store.device().expect("device");
+    assert_ne!(current, old);
+    entry(&setup, old, device(3));
+    // The entry of the current id is not on the device: what the store knows counts,
+    // and the chain goes on from there.
+    setup
+        .files
+        .set_state(&device_entry_path(current), FileState::NotDownloaded);
+    assert_eq!(store.own_ids().expect("ids"), [current, old, device(3)]);
 }

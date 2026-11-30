@@ -247,13 +247,20 @@ impl LibraryStore {
         }
         if !missing.is_empty() {
             let path = adopted_path(prefix, &missing);
-            // A file of that name from an earlier pass that was cut off counts with its
-            // whole lines; the rest gets a name of its own in the next pass.
             self.files.create_new(&path, &missing)?;
-            let written = self.files.read_from(&path, 0)?;
+            let mut written = self.files.read_from(&path, 0)?;
+            if written.len() < missing.len() && missing.starts_with(&written) {
+                // An earlier pass was cut off before the first whole line, so this pass
+                // has the same lines and the same name: the file gets its rest. Cut off
+                // later, its whole lines count as held, and the rest has a name of its own.
+                self.files.append(&path, &missing[written.len()..])?;
+                written = self.files.read_from(&path, 0)?;
+            }
             held.add(&written);
             if written != missing {
-                return Ok(false);
+                return Err(StoreError::File(FileError::Io(format!(
+                    "{path} holds other lines than {copy}"
+                ))));
             }
         }
         Ok(self.files.remove(copy)?)
