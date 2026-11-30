@@ -248,6 +248,9 @@ private struct PaneView: View {
                 onScroll: { model.markups.viewMoved() },
                 onCopy: { Task { await model.markups.copy() } }
             )
+            .ignoresSafeArea(edges: .bottom)
+            // Erst danach: Die Überlagerung bleibt im sicheren Bereich und weicht so auf dem
+            // iPad der Bildschirmtastatur aus, mit Notiz samt „Fertig“ (#241).
             .overlay { MarkupOverlay(model: model.markups) }
             .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
             .onChange(of: ObjectIdentifier(model.markups), initial: true) { model.markups.undoManager = undoManager }
@@ -256,7 +259,6 @@ private struct PaneView: View {
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)
             }
-            .ignoresSafeArea(edges: .bottom)
         } else if let missing = model?.missingFile {
             ContentUnavailableView {
                 Label("Datei nicht gefunden: \(missing)", systemImage: "questionmark.folder")
