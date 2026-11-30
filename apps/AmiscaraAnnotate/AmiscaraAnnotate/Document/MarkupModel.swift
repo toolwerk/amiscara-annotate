@@ -505,18 +505,23 @@ final class MarkupModel {
     /// zurück, schreibt das Vergessen beim Wechsel zurück sie in den Store, in dem sie begannen.
     private func becomeUnreachable() {
         guard place != .unreachable || availability != .unreachable else { return }
-        if note == nil, textBox == nil { forget() }
+        if note == nil, textBox == nil {
+            forget()
+        } else {
+            // Ein laufendes Laden zählt nicht mehr, sonst meldete es die Datei wieder bereit.
+            generation += 1
+        }
         tool = nil
         place = .unreachable
         availability = .unreachable
     }
 
-    /// Ein gescheiterter Aufruf mit dem Store `store`: die Meldung zeigen, bei nicht erreichbarer
-    /// Bibliothek vorher in den Hinweis wechseln (#238). Das gilt nur für den Store der offenen
-    /// Datei: Schreibt eine Notiz nach einem Wechsel des Dokuments noch in den alten, bleibt das
-    /// neue Dokument, wie es ist.
-    private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)?) {
-        if error == .unreachable, let failed, let current = store, failed === current { becomeUnreachable() }
+    /// Ein gescheiterter Aufruf: die Meldung zeigen, bei nicht erreichbarer Bibliothek vorher in
+    /// den Hinweis wechseln (#238). Mit `store` nur, wenn das der Store der offenen Datei ist:
+    /// Schreibt eine Notiz nach einem Wechsel des Dokuments noch in den alten, bleibt das neue
+    /// Dokument, wie es ist. Ohne `store` gilt der Aufruf der offenen Datei (Öffnen, Erkennen).
+    private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)? = nil) {
+        if error == .unreachable, failed == nil || failed === store { becomeUnreachable() }
         message = error.message
     }
 
@@ -1220,7 +1225,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error, store: store)
+            fail(error)
             return nil
         }
     }
@@ -1343,7 +1348,7 @@ final class MarkupModel {
             return created.item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error, store: target.store)
+            fail(error)
             return nil
         }
     }
@@ -1497,7 +1502,9 @@ final class MarkupModel {
     private func saveNoteNow(closing: Bool = false) {
         guard let current = note else { return }
         let emptied = closing && Self.noteText(current.text) == nil && isPopupNote(current)
-        guard noteTask != nil || emptied else { return }
+        // Auch ein Text, dessen Schreiben gescheitert ist (etwa bei nicht erreichbarer Bibliothek,
+        // #238), wird erneut versucht.
+        guard noteTask != nil || emptied || noteVersion > writtenVersion else { return }
         noteTask?.cancel()
         noteTask = nil
         let store = store
@@ -1879,7 +1886,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error, store: target.store)
+            fail(error)
             return nil
         }
     }
@@ -1963,7 +1970,7 @@ final class MarkupModel {
             guard generation == self.generation else { return }
             markups.removeAll { $0.id == draft.id }
             if selectedShape == draft.id { selectedShape = nil }
-            fail(error, store: target.store)
+            fail(error)
         }
     }
 

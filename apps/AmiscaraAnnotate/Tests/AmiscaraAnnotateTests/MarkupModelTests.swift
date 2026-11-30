@@ -974,18 +974,23 @@ final class MarkupModelTests: XCTestCase {
         await select(model)
         await model.openNote()
         guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
-        model.editNote("Während der Trennung")
         libraries.unreachable = true
         libraries.store.failure = .unreachable
         model.reload()
         XCTAssertEqual(model.availability, .unreachable)
         XCTAssertNil(model.tool)
+        // Weiter getippt: Das Schreiben nach der Pause scheitert, der Text bleibt stehen.
+        model.editNote("Während der Trennung")
+        let call = "note \(id) Während der Trennung []"
+        await eventually(libraries.store.calls.contains(call))
         XCTAssertEqual(model.note?.text, "Während der Trennung")
+        XCTAssertEqual(model.availability, .unreachable)
 
         libraries.unreachable = false
         libraries.store.failure = nil
         model.reload()
-        await eventually(libraries.store.calls.contains("note \(id) Während der Trennung []"))
+        await eventually(libraries.store.calls.filter { $0 == call }.count == 2)
+        await eventually(libraries.store.notes[id] == "Während der Trennung")
         await eventually(model.availability == .ready)
     }
 
