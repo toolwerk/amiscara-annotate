@@ -442,7 +442,10 @@ final class DocumentModel {
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
         highlight = nil
         list.reset()
-        markups.setDocument(document, url: url, localPlace: stored != nil)
+        // Nur eine neu gewählte Datei öffnet an der gemerkten Stelle; mit Treffer oder Vorgabe
+        // ist die Stelle beim Öffnen keine Lesestelle (#40).
+        markups.setDocument(
+            document, url: url, localPlace: stored != nil, opensAtLocalPlace: target == nil && settings == nil && stored != nil)
         if let target {
             // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
             // Leserichtung; Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
@@ -663,7 +666,7 @@ final class DocumentModel {
     private func save(wait: Bool = false, final: Bool = false) {
         guard document != nil, let path = filePath else { return }
         let place = ReadingPlace(page: position.page, offset: position.offset, settings: settings)
-        if let openedAt, openedAt.page == position.page, abs(openedAt.offset - position.offset) < 0.01,
+        if let openedAt, openedAt.page == position.page, abs(openedAt.offset - position.offset) < ReadingPlace.offsetStep,
             openedAt.mode == settings.mode
         {
             // Seit dem Öffnen nicht bewegt: nur beim Verlassen, und nur unter Bedingungen.

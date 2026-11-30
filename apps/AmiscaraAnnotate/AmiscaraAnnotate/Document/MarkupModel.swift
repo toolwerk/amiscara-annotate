@@ -190,6 +190,9 @@ final class MarkupModel {
     private var dismissedReading: (device: String, timeMs: UInt64)?
     /// Ob die Lesestelle dieses Geräts für den Pfad der Datei bekannt war (`reading.json`).
     @ObservationIgnored private var localPlace = false
+    /// Ob die Hälfte das Dokument an dieser gemerkten Stelle geöffnet hat (nicht an einem
+    /// Treffer oder einer Vorgabe): nur dann gilt eine unbewegte Stelle als Lesestelle.
+    @ObservationIgnored private var opensAtLocalPlace = false
     /// Springt an eine angebotene Lesestelle; setzt `DocumentModel`.
     @ObservationIgnored var onContinueReading: (@MainActor (SyncedReadingPlace) -> Void)?
     /// Letztes Schreiben einer Lesestelle; das nächste wartet darauf, damit nie eine ältere
@@ -376,8 +379,11 @@ final class MarkupModel {
 
     /// Ein anderes Dokument (oder keins) in der Hälfte: eine offene Notiz wird geschrieben,
     /// alles andere verworfen, dann die neue Datei erkannt.
-    /// `localPlace`: ob `reading.json` für den Pfad eine Stelle hatte (#40).
-    func setDocument(_ document: (any OpenedDocument)?, url: URL?, localPlace: Bool = false) {
+    /// `localPlace`: ob `reading.json` für den Pfad eine Stelle hatte, `opensAtLocalPlace`: ob
+    /// das Dokument an ihr öffnet (#40).
+    func setDocument(
+        _ document: (any OpenedDocument)?, url: URL?, localPlace: Bool = false, opensAtLocalPlace: Bool = false
+    ) {
         saveNoteNow(closing: true)
         closeTextBox()
         generation += 1
@@ -405,6 +411,7 @@ final class MarkupModel {
         readingNews = nil
         dismissedReading = nil
         self.localPlace = localPlace
+        self.opensAtLocalPlace = opensAtLocalPlace
         colors = MarkupColor.defaults
         self.url = url
         guard document != nil, let url else {
@@ -555,10 +562,11 @@ final class MarkupModel {
         guard self.place != nil, libraries != nil, document != nil else { return }
         // Unbewegt entscheidet der Kern, ob schon ein Gerät eine Lesestelle hat.
         if !moved {
-            guard final, localPlace, store != nil, ref?.state == .document else { return }
+            guard final, opensAtLocalPlace, store != nil, ref?.state == .document else { return }
         }
         // Die Stelle steht jetzt auch in `reading.json`: die eigene ist kein Angebot mehr.
         localPlace = true
+        if moved { opensAtLocalPlace = false }
         if let state = ref?.state, state == .copy || state == .ambiguous { return }
         readingVersion += 1
         let version = readingVersion

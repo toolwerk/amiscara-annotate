@@ -16,6 +16,15 @@ pub fn core_version() -> String {
     annotate_core::version().to_owned()
 }
 
+/// Smallest move inside a page that counts for the reading position across devices,
+/// `annotate_core::READING_OFFSET_STEP` (Swift: `readingOffsetStep()`); the app keeps the
+/// same value as `ReadingPlace.offsetStep`, the Swift smoke test compares both.
+#[uniffi::export]
+#[must_use]
+pub const fn reading_offset_step() -> f32 {
+    annotate_core::READING_OFFSET_STEP
+}
+
 /// Size of a displayed page in points, mirrors `annotate_core::PageSize`.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct PageSize {

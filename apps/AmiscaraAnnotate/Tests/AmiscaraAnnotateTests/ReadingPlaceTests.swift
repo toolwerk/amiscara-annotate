@@ -395,6 +395,31 @@ final class DocumentModelReadingTests: XCTestCase {
         XCTAssertNil(model.markups.readingOffer)
         model.currentPage = 14
         XCTAssertEqual(model.markups.readingOffer?.page, 13)
+
+        // Der Wechsel der Ansicht zählt ebenso: fortlaufend auf Seite 12 ist 13 nicht zu sehen.
+        model.currentPage = 12
+        XCTAssertNil(model.markups.readingOffer)
+        model.settings.mode = .continuous
+        XCTAssertEqual(model.markups.readingOffer?.page, 13)
+        model.settings.mode = .twoPages
+        XCTAssertNil(model.markups.readingOffer)
+    }
+
+    /// Öffnet das Dokument an einem Treffer, ist die Stelle beim Öffnen keine Lesestelle:
+    /// unbewegt verlassen schreibt nichts (#40).
+    func testOpeningAtASearchHitWritesNothingUnmoved() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        let store = MemoryReadingStore()
+        store.save(ReadingPlace(page: 2, offset: 0, settings: ViewSettings()), for: file.standardizedFileURL.path, wait: true)
+        let model = model(store, libraries: libraries)
+        await model.open(file, target: SearchTarget(page: 9, charStart: 0, charCount: 4))
+        await eventually(model.markups.availability == .ready)
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        model.positionChanged(page: 9, offset: 0, from: document)
+        model.flush()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(libraries.store.readingCalls.isEmpty)
     }
 
     /// Eine Ansicht einer neueren Version: der Sprung geht nur auf die Seite.

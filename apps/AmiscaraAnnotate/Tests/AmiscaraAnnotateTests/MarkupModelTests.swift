@@ -699,6 +699,26 @@ final class MarkupModelTests: XCTestCase {
         model.endSelection(at: CGPoint(x: 200, y: 300))
     }
 
+    /// Ein wartendes Schreiben der Lesestelle, das älter ist als das sofortige beim Wechsel
+    /// in den Hintergrund, entfällt; ein späteres gilt wieder (#40).
+    func testAWaitingOlderReadingWriteGivesWayToOneWrittenAtOnce() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 20), url: file, localPlace: true)
+        await eventually(model.availability == .ready)
+        let place = { (page: Int) in ReadingPlace(page: page, offset: 0, settings: ViewSettings()) }
+        model.saveReading(place(3), final: false)
+        model.saveReading(place(4), final: false)
+        model.saveReading(place(5), final: true, wait: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(libraries.store.readingCalls, ["readingNow 5"])
+
+        model.saveReading(place(6), final: false)
+        await eventually(libraries.store.readingCalls == ["readingNow 5", "reading 6 on"])
+    }
+
     /// Ohne Begleitordner zeigt die Datei nichts und öffnet nichts an; die erste Markierung
     /// legt ihn an, erkennt die Datei und schreibt in Art und Farbe der Wahl.
     func testFirstMarkupCreatesTheCompanionFolder() async {
