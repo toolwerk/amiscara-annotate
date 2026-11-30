@@ -623,7 +623,7 @@ sich nicht schreiben lässt, und fehlende Änderungen stehen im Fehlerprotokoll
 - **Lokaler Stand:** Jedes Gerät hält den zusammengeführten Stand als Cache (SQLite, fest in die App eingebaut, im Cache-Ordner der Bibliothek) mit der gelesenen Position je Log. Beim Start und bei jedem Neueinlesen liest es nur neue Zeilen, aus den Logs aller Geräte, je Log bis vor die erste ungültige Zeile (in den eigenen Logs übergeht es den abgeschlossenen Rest einer abgebrochenen Zeile). Fehlt der Cache, ist er kaputt oder gehört er zu einer anderen Version oder Bibliothek, baut es ihn aus den Logs neu. Jede Änderung steht zuerst im Log und dann im Cache; scheitert nur der Cache, gilt sie trotzdem (`docs/store.md`, Abschnitt „Lokaler Stand“).
 - **Verdichteter Stand:** Jedes Gerät schreibt höchstens einmal am Tag `state/<geraet>.jsonl.zst`: alle Objekte, wie dieses Gerät sie sieht, mit der gelesenen Position in jedem Log. Ein Gerät mit leerem lokalem Stand (neues Gerät, gelöschter Cache, neue Version der Tabellen) startet vom jüngsten passenden Stand und liest nur die Zeilen danach. Das ergibt genau denselben Stand wie alle Logs; die Logs bleiben die Quelle, und ein unbrauchbarer Stand kostet nur Zeit. Aufbau und Regeln unten (7.1).
 - **Alte Logs löschen** (#239): Ein Gerät löscht nur Monatsdateien aus seinem eigenen Ordner und nur, wenn jedes Gerät, das in den letzten 180 Tagen aktiv war, in seinem verdichteten Stand bestätigt, dass es sie gelesen hat. Geräte, die länger nicht aktiv waren, starten beim nächsten Mal vom verdichteten Stand.
-- **Endgültig gelöscht heißt:** Beim Verdichten entfernt jedes Gerät die Inhalte endgültig gelöschter Objekte aus seinen eigenen Logs (die betroffenen Monatsdateien werden ohne diese Inhalte neu geschrieben, nur der Grabstein bleibt), aus seinem verdichteten Stand und aus seinen Sicherungen. Ältere Versionen, die ein Sync-Dienst aufbewahrt (zum Beispiel der Versionsverlauf in Nextcloud), löscht die App nicht. So steht es auch in der Oberfläche.
+- **Endgültig gelöscht heißt:** Beim Verdichten entfernt jedes Gerät die Inhalte endgültig gelöschter Objekte aus seinen eigenen Logs (die betroffenen Monatsdateien werden ohne diese Inhalte neu geschrieben, nur der Grabstein bleibt), aus seinem verdichteten Stand und aus seinen Sicherungen (Abschnitt 10; bis dahin bleibt endgültig gelöschter Text in den Sicherungen davor, bis die letzte davon fällt, #94). Ältere Versionen, die ein Sync-Dienst aufbewahrt (zum Beispiel der Versionsverlauf in Nextcloud), löscht die App nicht. So steht es auch in der Oberfläche.
 
 ### 7.1 Format des verdichteten Stands
 
@@ -687,7 +687,7 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
 | `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens, übernommene eigene Konfliktkopie), Art (`quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt`), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
 | `removed-devices.json` | in der Ansicht „Sync“ entfernte Geräte dieses Geräts (6.6): `{"v":1,"removed":[{"library","device","active"}]}`, das Gerät bleibt ausgeblendet, bis sein Eintrag einen späteren Tag als `active` nennt. Eigene Datei statt `settings.toml`, weil die Werkzeuge `settings.toml` ganz aus ihrem Stand beim Start zurückschreiben |
-| `backup/<jjjj-mm-tt>/` | tägliche Sicherung des zusammengeführten Stands aller Geräte, 14 Tage |
+| `backup/<jjjj-mm-tt>/<bibliothek>.jsonl.zst` | tägliche Sicherung des zusammengeführten Stands aller Geräte je Bibliothek (auch `single/`), in der Form des verdichteten Stands (7.1), geschrieben nach einem vollständigen Abgleich höchstens einmal am Tag in UTC; die App behält je Bibliothek die 14 jüngsten (#39, `docs/store.md`, Abschnitt „Sicherung“) |
 
 `libraries.json`, `shelf.json` und `removed-devices.json` schreibt die App atomar
 (temporäre Datei, umbenennen). Favoriten und „Zuletzt“ hängen am Pfad des Dokuments in seiner
@@ -704,7 +704,19 @@ nie erweitern.
 Die tägliche Sicherung schützt vor dem häufigsten echten Schaden: Ein Gerät
 löscht den Ordner `Amiscara Annotate/`, und der Sync-Dienst verteilt das
 Löschen auf alle anderen. Aus der Sicherung lässt sich die Bibliothek
-wiederherstellen.
+wiederherstellen: Das Gerät schreibt jedes Dokument, jede Annotation und jeden Anker
+der Sicherung, die die Bibliothek gar nicht mehr kennt, als neue Änderung in sein
+eigenes Log (`put` mit den Feldern, ein Objekt aus dem Papierkorb danach mit `del`),
+nie die Datei selbst in die Bibliothek: Nur die Logs sind die Quelle, und ein Stand,
+der nur in verdichteten Ständen stünde, wäre beim nächsten Neuaufbau aus den Logs weg.
+Was die Bibliothek noch kennt, auch im Papierkorb oder als Grabstein, bleibt, wie es
+ist; eine neuere Änderung geht so nie verloren. Zurück kommen die Felder mit der Zeit
+des Zurückspielens, nicht ihr Verlauf und keine anderen Fassungen einer Notiz.
+Endgültig Gelöschtes, Lesestellen und Gerätenamen (jedes Gerät schreibt nur seine
+eigenen) kommen nicht zurück, die Farbbedeutungen nur, solange die Bibliothek die
+Standardfarben hat. Eine Sicherung mit anderer Version des lokalen Stands (`schema`)
+lässt sich nicht zurückspielen; nach einem Update schreibt die App am selben Tag eine
+neue.
 
 ## 11. Cache
 
