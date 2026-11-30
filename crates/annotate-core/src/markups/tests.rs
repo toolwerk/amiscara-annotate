@@ -156,6 +156,69 @@ fn no_companion_folder_without_create() -> TestResult {
 }
 
 #[test]
+fn a_new_device_waits_for_library_json_and_marks_anyway() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(first);
+    // On the new device the logs and entries have come, `library.json` has not.
+    let library_json = fixture.root.join("Amiscara Annotate/library.json");
+    let kept = fs::read(&library_json)?;
+    fs::remove_file(&library_json)?;
+
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let handle = second.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(second.markups(&handle, &document)?.len(), 1);
+    assert!(!library_json.exists());
+    // Marking opens with `create` and still creates no id.
+    drop(second);
+    let second = library(fixture.open(&b, "b-cache", true)?)?;
+    let handle = second.identify(&fixture.session, "Skript.pdf")?;
+    second.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 0,
+            end: 3,
+        },
+        StyleKind::Underline,
+        "#30D158",
+    )?;
+    assert_eq!(second.markups(&handle, &document)?.len(), 2);
+    assert!(!library_json.exists());
+    assert!(!fixture.logs_of(b.device()).contains("\"t\":\"library\""));
+    // The settings wait for the id; the colors are the defaults meanwhile.
+    assert_eq!(second.colors()?, defaults());
+    assert!(matches!(
+        second.set_colors(&defaults()),
+        Err(MarkupError::NoLibraryId)
+    ));
+
+    // The way out: the user creates a new id, the device writes the default colors once.
+    assert!(second.create_library()?);
+    assert!(library_json.is_file());
+    assert_ne!(fs::read(&library_json)?, kept);
+    assert_eq!(
+        fixture
+            .logs_of(b.device())
+            .matches("\"t\":\"library\"")
+            .count(),
+        1
+    );
+    assert!(!second.create_library()?);
+    let mut changed = defaults();
+    changed[2].meaning = Some("Prüfung".into());
+    second.set_colors(&changed)?;
+    assert_eq!(second.colors()?, changed);
+    Ok(())
+}
+
+#[test]
 fn only_the_creating_device_writes_the_colors() -> TestResult {
     let fixture = Fixture::new()?;
     let a = fixture.device("a")?;

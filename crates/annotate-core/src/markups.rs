@@ -33,8 +33,9 @@ use annotate_model::{
     StyleKind, Target, default_context,
 };
 use annotate_store::{
-    Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryStore, Recognition,
-    StoreError, SystemClock, WallClock, normalize_path, read_library_id, time_of,
+    Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryCreation,
+    LibraryStore, Recognition, StoreError, SystemClock, WallClock, companion_data,
+    create_library_files, normalize_path, read_library_id, time_of,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -251,17 +252,24 @@ impl Annotator {
     /// Opens the library behind `files` with its local state in `cache_dir`, the cache
     /// folder of this library.
     ///
-    /// Without `library.json` the library has no companion data yet: then `None` unless
+    /// Without `library.json` and without a device entry or log of any device in the
+    /// companion folder the library has no companion data yet: then `None` unless
     /// `create` is set, and nothing is written. With `create` the store creates the
     /// companion folder, and the device whose store created `library.json` writes
     /// `colors` as the settings of the library once (data concept, section 3); a device
     /// that finds `library.json`, or loses the creation to another one, writes none (#157).
     ///
+    /// If devices have written in the companion folder but `library.json` is missing (not
+    /// arrived yet on a new device, or lost), the library opens without it, with or without
+    /// `create`, and no device creates it by itself (#193): the markups of all devices show,
+    /// new ones are written, the settings wait for the id ([`MarkupError::NoLibraryId`]).
+    /// [`LibraryMarkups::create_library`] creates it when the user asks.
+    ///
     /// # Errors
     ///
-    /// [`MarkupError::Store`] with the errors of [`LibraryStore::open`] and of writing the
-    /// settings; [`StoreError::NotDownloaded`] if a file of the library is evicted (open
-    /// again once it is local).
+    /// [`MarkupError::Store`] with the errors of [`LibraryStore::open`], of listing the
+    /// companion folder and of writing the settings; [`StoreError::NotDownloaded`] if a file
+    /// of the library is evicted (open again once it is local).
     pub fn open_library(
         &self,
         files: Arc<dyn LibraryFiles>,
@@ -274,14 +282,20 @@ impl Annotator {
             Err(FileError::NotFound) => false,
             Err(err) => return Err(err.into()),
         };
-        if !existed && !create {
+        if !existed && !create && !companion_data(&*files).map_err(StoreError::from)? {
             return Ok(None);
         }
-        let store = LibraryStore::open(
+        let creation = if create {
+            LibraryCreation::IfUnused
+        } else {
+            LibraryCreation::Never
+        };
+        let store = LibraryStore::open_with(
             Arc::clone(&files),
             Arc::clone(&self.identity),
             Arc::clone(&self.clock),
             cache_dir,
+            creation,
         )?;
         let library = library_object(&*files);
         let markups = LibraryMarkups {
@@ -1154,6 +1168,34 @@ impl LibraryMarkups {
             .and_then(|value| serde_json::from_value::<Vec<ColorMeaning>>(value).ok())
             .filter(|colors| !colors.is_empty());
         Ok(stored.unwrap_or_else(|| self.defaults.clone()))
+    }
+
+    /// Creates `library.json` (and `LIESMICH.txt`) with a new id while the library has
+    /// none, on the explicit wish of the user (#193): `library.json` of another device has
+    /// not come and may be lost. The device that creates it writes the colors passed at
+    /// opening as the settings, as at the creation of a library. If `library.json` is
+    /// there, evicted or not, or another creator was faster, nothing is written.
+    ///
+    /// Returns whether this call created `library.json`. The local state takes the new id
+    /// when the library is opened again; the colors follow it at once.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] with [`StoreError::ReadOnly`] if the library is open
+    /// read-only, the error of the file access or of writing the settings.
+    pub fn create_library(&self) -> Result<bool, MarkupError> {
+        if let Some(newer) = self.store.newer_format() {
+            return Err(StoreError::ReadOnly(newer).into());
+        }
+        if !create_library_files(&*self.files).map_err(StoreError::from)? {
+            return Ok(false);
+        }
+        if let Some(id) = library_object(&*self.files)
+            && self.store.object(&ObjectType::Library, id)?.is_none()
+        {
+            self.put_colors(id, &self.defaults)?;
+        }
+        Ok(true)
     }
 
     /// Stores `colors` as the colors of the library, for every device.
