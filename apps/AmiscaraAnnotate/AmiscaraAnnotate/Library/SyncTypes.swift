@@ -202,10 +202,13 @@ struct SyncSnapshot: Equatable, Sendable {
     }
 
     /// Ein Dateiname aus dem geteilten Begleitordner, wie er in einem Hinweis erscheint: ohne
-    /// Steuer- und Formatzeichen (auch Bidi), Anführungszeichen und Zeilenumbrüche, höchstens
-    /// 80 Zeichen, damit kein Name den Satz der App fortschreibt.
+    /// Steuer- und Formatzeichen (auch Bidi), doppelte Anführungszeichen und Zeilenumbrüche,
+    /// höchstens 80 Zeichen, damit kein Name das Zitat „…“ schließt und den Satz der App
+    /// fortschreibt. Apostrophe bleiben, etwa in einem Gerätenamen wie „Frank’s MacBook“.
     static func shownName(_ name: String) -> String {
-        let quotes: Set<Character> = ["\"", "„", "“", "”", "«", "»", "‚", "‘", "’"]
+        let quotes: Set<Character> = [
+            "\"", "„", "“", "”", "‟", "«", "»", "‹", "›", "＂", "〝", "〞", "〟", "「", "」", "『", "』",
+        ]
         let kept = name.unicodeScalars.filter { scalar in
             switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator: false

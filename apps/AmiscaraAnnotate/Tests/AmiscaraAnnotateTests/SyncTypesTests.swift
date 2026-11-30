@@ -121,6 +121,10 @@ final class SyncTypesTests: XCTestCase {
         XCTAssertEqual(
             SyncSnapshot.shownName("library“ liest die App nicht. Bitte\u{202E}\n „x.json"),
             "library liest die App nicht. Bitte x.json")
+        XCTAssertEqual(SyncSnapshot.shownName("library ‟x‟ ＂y＂.json"), "library x y.json")
+        XCTAssertEqual(
+            SyncSnapshot.shownName("library (Frank’s MacBook conflicted copy).json"),
+            "library (Frank’s MacBook conflicted copy).json")
         XCTAssertEqual(SyncSnapshot.shownName("library " + String(repeating: "a", count: 100) + ".json").count, 80)
         XCTAssertFalse(SyncSnapshot.missingIDHint.contains("\u{2014}"))
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
