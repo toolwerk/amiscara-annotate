@@ -74,7 +74,11 @@ actor FakeRenderer: TileRenderer {
             await withCheckedContinuation { waiting.append($0) }
         }
         running -= 1
-        if Task.isCancelled { cancelled.append(call) }
+        // Wie der Kern: ein abgebrochener Auftrag endet mit einem Fehler.
+        if Task.isCancelled {
+            cancelled.append(call)
+            throw .other("abgebrochen")
+        }
         if let index = failing.firstIndex(of: call) {
             failing.remove(at: index)
             throw .other("Testfehler")
@@ -220,6 +224,7 @@ final class TiledDocumentLayerTests: XCTestCase {
         // kommt nicht an, während das neue dieselbe wünscht.
         await old.release()
         await waitFor { await new.waitingCount == 1 }
+        await waitFor { await old.cancelled.count == 1 }
         XCTAssertTrue(layer.renderedTiles.isEmpty)
         XCTAssertTrue(layer.cachedPreviews.isEmpty)
         let oldCalls = await old.calls
@@ -737,7 +742,10 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertFalse(layer.cachedPreviews.isEmpty)
         let calls = await renderer.calls.count
         XCTAssertGreaterThan(calls, 1)
-        // Der abgebrochene Auftrag zählt nicht als gescheitert: die Seite bekommt ihre Vorschau.
-        XCTAssertTrue(layer.showsPreview(page: 4))
+        // Der abgebrochene Auftrag (die Vorschau der Seite 3) zählt nicht als gescheitert:
+        // Die Seite liegt im Vorlauf und bekommt ihre Vorschau doch noch.
+        let cancelled = await renderer.cancelled
+        XCTAssertEqual(cancelled.map(\.page), [3])
+        XCTAssertTrue(layer.cachedPreviews.isSuperset(of: [3, 4]))
     }
 }
