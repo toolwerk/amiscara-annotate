@@ -311,6 +311,11 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
 
     /// Löscht die Datei samt Platzhalter, koordiniert mit `.forDeleting` (#186).
     func remove(path: String) throws -> Bool {
+        // Nur innerhalb der Bibliothek, wie in der App.
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw FileAccessError.Io(detail: "\(path) ist kein Pfad in der Bibliothek")
+        }
         let target = url(for: path)
         var removed = false
         var writeError: NSError?
