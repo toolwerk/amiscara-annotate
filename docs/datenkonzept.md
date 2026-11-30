@@ -771,7 +771,7 @@ Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 | Logs | bis zum Verdichten (7) |
 | Agenten-Protokoll | 90 Tage |
 | Fehlerprotokoll `errors.jsonl` | 90 Tage, gekürzt beim Start der App |
-| Sicherungen im Datenordner | 14 Tage |
+| Sicherungen im Datenordner | die 14 jüngsten je Bibliothek (10) |
 | Begleitdaten eines Dokuments, dessen Datei fehlt | bleiben, bis der Nutzer sie im Bereich „Fehlende Dokumente“ löscht |
 | Bibliothek entfernen | löscht nur den Eintrag in der App; „Begleitdaten löschen“ entfernt zusätzlich den Ordner `Amiscara Annotate/` nach Rückfrage |
 

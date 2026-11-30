@@ -44,7 +44,9 @@ impl LibraryMarkups {
     /// anchor the library does not know any more comes back as a change of this device.
     /// The colors of the backup come back only if the library has none of its own, that is
     /// only the colors passed at opening, as a library created again after its companion
-    /// folder was lost; without `library.json` they wait ([`RestoredBackup::colors`]).
+    /// folder was lost ([`RestoredBackup::colors`]). Without `library.json`, or with another
+    /// one than at opening, nothing is played back: open the library again, with `create`
+    /// after a lost companion folder.
     ///
     /// # Errors
     ///
