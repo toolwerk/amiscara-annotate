@@ -9,7 +9,7 @@ scripts/icon.sh              # alle Formate
 scripts/icon.sh --konzepte   # nur die Entwürfe a bis d, Übersicht und Logo in konzepte/
 ```
 
-Voraussetzungen: `python3`, `rsvg-convert` (`brew install librsvg`), `npx` (Node) und Xcode ab Version 26 (liefert `ictool` im Icon Composer). Fehlt etwas, nennt das Skript es mit der Installation. Es lädt `@tauri-apps/cli` über `npx` und braucht dafür Netz oder das Paket im Cache von npm, deshalb ist es nicht Teil von `scripts/check.sh`.
+Voraussetzungen: `python3`, `rsvg-convert` (`brew install librsvg`), `npx` (Node) und Xcode ab Version 26 (liefert `ictool` im Icon Composer). Fehlt etwas, nennt das Skript es mit der Installation. Es lädt `@tauri-apps/cli` in der im Skript festgelegten Version über `npx` und braucht dafür Netz oder das Paket im Cache von npm, deshalb ist es nicht Teil von `scripts/check.sh`.
 
 Die Ausgabe ist deterministisch. Ein zweiter Lauf ändert keine `.svg`- und `.json`-Datei. Die PNG-, `.icns`- und `.ico`-Dateien können in Metadaten abweichen.
 

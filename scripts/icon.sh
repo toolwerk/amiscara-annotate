@@ -44,7 +44,8 @@ python3 "$ICON/build.py"
 # Desktop-Icons (Windows und Linux, V2) aus dem flachen Icon
 rsvg-convert -w 1024 -h 1024 "$ICON/icon.svg" -o "$TMP/icon.png"
 # Erst in ein Temp-Verzeichnis, damit ein Fehler (z. B. ohne Netz) die eingecheckten Icons nicht löscht.
-npx --yes @tauri-apps/cli@2 icon "$TMP/icon.png" -o "$TMP/desktop"
+# Feste Version, weil npx den Code ohne Rückfrage ausführt.
+npx --yes @tauri-apps/cli@2.12.4 icon "$TMP/icon.png" -o "$TMP/desktop"
 # Mobile und Store-Formate braucht die Desktop-Hülle nicht: iPad aus apple/, Android folgt mit V3.
 rm -rf "$TMP/desktop/android" "$TMP/desktop/ios"
 rm -f "$TMP"/desktop/Square*.png "$TMP/desktop/StoreLogo.png"
