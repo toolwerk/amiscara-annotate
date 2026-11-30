@@ -518,17 +518,28 @@ mod tests {
         setup
             .files
             .put(&copy, &text, crate::library::FileState::Local);
+        // A copy that cannot be deleted is an error, once while it stays so.
+        setup
+            .files
+            .with(|fake| fake.remove_errors.insert(copy.clone()));
+        setup.markups.refresh().expect("refresh");
+        setup.markups.refresh().expect("again");
+        let lines = setup.error_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["kind"], "adopt");
+        assert_eq!(lines[0]["level"], "error");
+        setup.files.with(|fake| fake.remove_errors.clear());
         setup.markups.refresh().expect("refresh");
         assert_eq!(
             crate::LibraryFiles::read_from(&*setup.files, &copy, 0),
             Err(FileError::NotFound)
         );
         let lines = setup.error_lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert_eq!(lines[0]["kind"], "adopted");
-        assert_eq!(lines[0]["level"], "hint");
-        assert_eq!(lines[0]["path"], Value::from(copy));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["kind"], "adopted");
+        assert_eq!(lines[1]["level"], "hint");
+        assert_eq!(lines[1]["path"], Value::from(copy));
         setup.markups.refresh().expect("again");
-        assert_eq!(setup.error_lines().len(), 1);
+        assert_eq!(setup.error_lines().len(), 2);
     }
 }

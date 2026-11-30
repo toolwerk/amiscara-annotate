@@ -568,6 +568,7 @@ fn check(refreshed: &Refreshed) {
     assert_eq!(refreshed.purge_error, None);
     assert_eq!(refreshed.join_error, None);
     assert_eq!(refreshed.purged, 0);
+    assert_eq!(refreshed.adopt_error, None);
 }
 
 fn run(count: usize, skews: &[u64], actions: &[Action], together: bool) {
