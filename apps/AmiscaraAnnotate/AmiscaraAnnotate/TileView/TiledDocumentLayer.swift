@@ -57,6 +57,10 @@ final class TiledDocumentLayer: TileJobSource {
     private var tiles: [TileKey: CALayer] = [:]
     private var wanted: [Wish] = []
     private var wantedKeys: Set<TileKey> = []
+    /// Kacheln und Vorschauen, die gerade zu sehen sind; sie gehen mit Vorrang `visible`
+    /// an den Kern, Vorlauf und Nachbarzeilen mit niedrigerem.
+    private var visibleKeys: Set<TileKey> = []
+    private var visiblePreviews: Set<Int> = []
     private var wantedByPage: [Int: Set<TileKey>] = [:]
     /// Kacheln, die in dieser Generation gescheitert sind; kein neuer Versuch.
     private var failed: Set<TileKey> = []
@@ -143,6 +147,8 @@ final class TiledDocumentLayer: TileJobSource {
         tiles = [:]
         wanted = []
         wantedKeys = []
+        visibleKeys = []
+        visiblePreviews = []
         wantedByPage = [:]
         failed = []
         previews = [:]
@@ -397,6 +403,7 @@ final class TiledDocumentLayer: TileJobSource {
         }
         wishes += nearTiles.map(Wish.tile)
         let visibleSet = Set(visiblePages)
+        visiblePreviews = visibleSet
         wishes += (lookahead.filter { !visibleSet.contains($0) } + outside)
             .filter(needsPreview).map(Wish.preview)
         wishes += farTiles.map(Wish.tile)
@@ -406,6 +413,7 @@ final class TiledDocumentLayer: TileJobSource {
             wanted = wishes
             let specs = nearTiles + farTiles + outsideTiles
             wantedKeys = Set(specs.map(\.key))
+            visibleKeys = Set(nearTiles.map(\.key))
             wantedByPage = Dictionary(grouping: specs.map(\.key), by: \.page).mapValues(Set.init)
         } else {
             // Bis zum neuen Rendern keine Kachel anfordern und keine wegwerfen.
@@ -567,6 +575,10 @@ final class TiledDocumentLayer: TileJobSource {
             if !running.contains(job.id) { return job }
         }
         return nil
+    }
+
+    func isVisible(_ job: TileJob) -> Bool {
+        job.isPreview ? visiblePreviews.contains(job.spec.key.page) : visibleKeys.contains(job.spec.key)
     }
 
     /// Ob `deliver` das Ergebnis noch annähme: eine Vorschau, solange die Seite sie im

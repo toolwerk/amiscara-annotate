@@ -1,6 +1,7 @@
 // Warteschlange der Kacheln eines Fensters: Sie fragt die Quellen nach Rang nach der
-// nächsten gewünschten Kachel, gibt bis zu `maxInFlight` Aufträge zugleich an den Kern und
-// bricht ab, was keine Quelle mehr will. Reihenfolge, Vorrang vor Index und Miniaturen und
+// nächsten gewünschten Kachel, gibt bis zu `maxInFlight` Aufträge zugleich an den Kern,
+// was gerade zu sehen ist, mit höherem Vorrang als Vorlauf und Miniaturen, und bricht ab,
+// was keine Quelle mehr will. Reihenfolge, Vorrang vor Index und Miniaturen und
 // der Kachel-Cache liegen im Render-Worker des Kerns (#113, docs/app.md, Abschnitt
 // „Warteschlange“). Ansicht (Rang 0) und Miniaturen der Seitenleiste (Rang 1) teilen sie.
 // Während eines Strichs der Freihand pausiert sie und bricht alle Aufträge ab, damit
@@ -67,6 +68,9 @@ protocol TileJobSource: AnyObject {
     /// Ob die Quelle das Ergebnis des Auftrags noch annähme; sonst bricht die
     /// Warteschlange ihn ab.
     func wants(_ job: TileJob) -> Bool
+    /// Ob die Kachel oder Vorschau gerade zu sehen ist: Dann geht sie mit Vorrang
+    /// `visible` an den Kern, sonst (Vorlauf, Nachbarzeilen) mit `thumbnail`.
+    func isVisible(_ job: TileJob) -> Bool
     /// Ergebnis einer Kachel; die Quelle prüft Generation und Wunsch selbst.
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob)
 }
@@ -88,6 +92,7 @@ final class TileRenderQueue {
     private struct Flight {
         let job: TileJob
         let entry: Entry
+        let priority: TilePriority
     }
 
     /// Die Tasks der laufenden Aufträge, auch aus `deinit` abbrechbar: Wird die Warteschlange
@@ -163,21 +168,43 @@ final class TileRenderQueue {
     /// Bricht sofort ab, was keine Quelle mehr will, und füllt in der nächsten Runde des
     /// Main Actors nach Rang auf, falls nicht pausiert: Mehrere Änderungen der Wünsche
     /// hintereinander zählen so zusammen. Jede Quelle ruft das nach einer Änderung auf.
+    /// Ein Auftrag mit niedrigem Vorrang, dessen Kachel inzwischen zu sehen ist, wird
+    /// ebenso abgebrochen und mit Vorrang `visible` neu angefragt: Der Kern kann den
+    /// Vorrang eines wartenden Auftrags nicht heben. Rendert er sie schon, kommt sie danach
+    /// aus seinem Cache.
     func kick() {
-        for (number, flight) in flights where !(flight.entry.source?.wants(flight.job) ?? false) {
-            cancel(number)
+        for (number, flight) in flights {
+            guard let source = flight.entry.source, source.wants(flight.job) else {
+                cancel(number)
+                continue
+            }
+            if flight.priority != .visible, priority(of: flight.job, entry: flight.entry) == .visible {
+                cancel(number)
+            }
         }
         guard pauses == 0, !fillScheduled else { return }
         fillScheduled = true
         Task { [weak self] in self?.fill() }
     }
 
+    /// Bis zu `maxInFlight` Aufträge mit niedrigem Vorrang zugleich, solange nicht mehr
+    /// insgesamt laufen; sichtbare Aufträge dürfen bis zu `maxInFlight` dazukommen, auch
+    /// wenn alle Plätze mit niedrigem Vorrang belegt sind, und überholen diese im Kern.
     private func fill() {
         fillScheduled = false
         guard pauses == 0 else { return }
-        while flights.count < maxInFlight, let next = nextJob() {
-            start(next.job, entry: next.entry)
+        while let next = nextJob() {
+            let priority = priority(of: next.job, entry: next.entry)
+            let visible = flights.values.filter { $0.priority == .visible }.count
+            let room = priority == .visible ? visible < maxInFlight : flights.count < maxInFlight
+            guard room else { return }
+            start(next.job, entry: next.entry, priority: priority)
         }
+    }
+
+    /// Vorrang im Kern: `visible` nur für Sichtbares der Quelle mit Rang 0.
+    private func priority(of job: TileJob, entry: Entry) -> TilePriority {
+        entry.rank == 0 && (entry.source?.isVisible(job) ?? false) ? .visible : .thumbnail
     }
 
     /// Pausiert: Alle Aufträge werden abgebrochen, keiner beginnt bis `resume()`. Eine
@@ -195,10 +222,9 @@ final class TileRenderQueue {
         kick()
     }
 
-    private func start(_ job: TileJob, entry: Entry) {
+    private func start(_ job: TileJob, entry: Entry, priority: TilePriority) {
         let number = nextFlight
         nextFlight += 1
-        let priority: TilePriority = entry.rank == 0 ? .visible : .thumbnail
         let task = Task { [weak self] in
             let result: Result<CGImage, CoreError>
             do throws(CoreError) {
@@ -211,7 +237,7 @@ final class TileRenderQueue {
             }
             self?.finish(number, result)
         }
-        flights[number] = Flight(job: job, entry: entry)
+        flights[number] = Flight(job: job, entry: entry, priority: priority)
         tasks.insert(task, for: number)
     }
 

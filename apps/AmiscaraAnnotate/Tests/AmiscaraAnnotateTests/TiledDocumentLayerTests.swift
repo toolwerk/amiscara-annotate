@@ -698,9 +698,12 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(view.count, calls.count - 3)
         XCTAssertEqual(Set(thumbnails.images.keys), [0, 1, 2])
         XCTAssertEqual(layer.renderedTiles, Set(layout.wantedTiles(visible: visible, renderScale: 1).map(\.key)))
-        // Die Ansicht fragt den Kern mit Vorrang „sichtbar“, die Miniaturen mit „Miniatur“.
+        // Die Miniaturen fragen den Kern mit Vorrang „Miniatur“; den Vorrang der Ansicht
+        // prüft `TileRenderQueueTests`.
         let priorities = await renderer.priorities
-        XCTAssertEqual(priorities, isThumbnail.map { $0 ? .thumbnail : .visible })
+        for (thumbnail, priority) in zip(isThumbnail, priorities) where thumbnail {
+            XCTAssertEqual(priority, .thumbnail)
+        }
     }
 
     /// Während eines Strichs der Freihand bricht die Pause den laufenden Auftrag ab und

@@ -94,6 +94,9 @@ final class ThumbnailStore: TileJobSource {
         return nil
     }
 
+    /// Miniaturen gehen immer mit Vorrang `thumbnail` an den Kern.
+    func isVisible(_ job: TileJob) -> Bool { false }
+
     /// Ob `deliver` das Ergebnis noch annähme und die Zelle der Seite noch zu sehen ist.
     func wants(_ job: TileJob) -> Bool {
         let page = job.spec.key.page
