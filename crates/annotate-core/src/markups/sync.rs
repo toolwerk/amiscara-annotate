@@ -27,9 +27,11 @@ pub(super) struct Reported {
 }
 
 impl LibraryMarkups {
-    /// Id of the library as `library.json` names it, empty without one.
+    /// Id of the library as `library.json` names it now (else as it did at opening), empty
+    /// without one: a library that waited for its `library.json` gets the key once it has
+    /// come or was created (#193).
     fn library_key(&self) -> String {
-        self.opened_library
+        self.library_id()
             .map(|id| {
                 let text = id.to_string();
                 text.strip_prefix("urn:uuid:").unwrap_or(&text).to_owned()

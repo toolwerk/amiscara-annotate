@@ -97,4 +97,43 @@ final class SyncTypesTests: XCTestCase {
             "Diese Bibliothek stammt aus einer neueren Version von Amiscara Annotate. Markierungen lassen sich ansehen, aber erst nach einem Update ändern."
         )
     }
+
+    /// Ohne `library.json` lädt die Wolke, vor Achtung erst nach ihr; eine Konfliktkopie von
+    /// `library.json` ändert den Zustand nicht, sie wird nur erklärt (#193).
+    func testAMissingLibraryIDLoadsAndACopyIsExplained() {
+        let quiet = device("a", platform: "ios")
+        var waiting = SyncSnapshot(devices: [quiet], quarantine: [])
+        waiting.libraryMissing = true
+        XCTAssertEqual(waiting.state, .loading)
+        waiting.devices = [device("a", platform: "ios", silent: true)]
+        XCTAssertEqual(waiting.state, .attention)
+        waiting.devices = [device("a", platform: "ios", evicted: 1, waiting: 1)]
+        XCTAssertEqual(waiting.state, .waiting)
+        XCTAssertNil(waiting.copyHint)
+
+        var copied = SyncSnapshot(devices: [quiet], quarantine: [])
+        copied.libraryCopies = ["library (conflicted copy 2026-11-29 101010).json", "library 2.json"]
+        XCTAssertEqual(copied.state, .synced)
+        XCTAssertEqual(
+            copied.copyHint,
+            "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „library (conflicted copy 2026-11-29 101010).json“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
+        )
+        XCTAssertEqual(
+            SyncSnapshot.shownName("library“ liest die App nicht. Bitte\u{202E}\n „x.json"),
+            "library liest die App nicht. Bitte x.json")
+        XCTAssertEqual(SyncSnapshot.shownName("library ‟x‟ ＂y＂.json"), "library x y.json")
+        XCTAssertEqual(
+            SyncSnapshot.shownName("library (Frank’s MacBook conflicted copy).json"),
+            "library (Frank’s MacBook conflicted copy).json")
+        XCTAssertEqual(SyncSnapshot.shownName("library " + String(repeating: "a", count: 100) + ".json").count, 80)
+        // Fehlt library.json selbst, rät der Hinweis zum Umbenennen statt zum Löschen.
+        copied.libraryMissing = true
+        XCTAssertEqual(
+            copied.copyHint,
+            "Eine Kopie „library (conflicted copy 2026-11-29 101010).json“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen."
+        )
+        XCTAssertFalse(SyncSnapshot.missingIDHint.contains("\u{2014}"))
+        XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Geräte entfernen"))
+        XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
+    }
 }
