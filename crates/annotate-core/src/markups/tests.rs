@@ -3315,14 +3315,31 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
         true,
         &defaults(),
     )?)?;
-    // Two single documents from one template (same PDF id).
+    let downloads = fixture.dir.0.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    fs::write(
+        downloads.join("Blatt.pdf"),
+        text_pdf_with(
+            &[&"Aufgabe eins ".repeat(60), "Seite 2", "Seite 3"],
+            Some(&[0xa1, 0x07]),
+            None,
+        ),
+    )?;
+    let folder = FsFiles::new(&downloads);
+    let fingerprint = fixture
+        .session
+        .document_facts(&folder, "Blatt.pdf")?
+        .fingerprint;
+    assert!(fingerprint.is_some());
+    // Two single documents with the fingerprint of the file (the PDF id alone would not
+    // count, #164).
     let week = |name: &str, sha: &str| DocumentFacts {
         path: name.into(),
         sha256: sha.into(),
         size: 100,
-        pages: 1,
+        pages: 3,
         pdfid: Some("a107".into()),
-        fingerprint: None,
+        fingerprint: fingerprint.clone(),
         embedded: None,
     };
     let first = markups
@@ -3331,10 +3348,6 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
     markups
         .store
         .register(&week("Blatt Woche 2.pdf", &"2".repeat(64)))?;
-    let downloads = fixture.dir.0.join("Downloads");
-    fs::create_dir_all(&downloads)?;
-    fs::copy(fixture.root.join("Skript.pdf"), downloads.join("Blatt.pdf"))?;
-    let folder = FsFiles::new(&downloads);
     let handle = markups.identify_single(&fixture.session, &folder, "Blatt.pdf")?;
     assert!(
         matches!(handle.status(), DocumentStatus::Ambiguous { .. }),
@@ -3411,6 +3424,31 @@ fn two_single_sheets_from_one_template_keep_their_own_markups() -> TestResult {
     assert_eq!(changed.status(), DocumentStatus::Document(week));
     let document = fixture.session.open(&downloads.join("Blatt.pdf"), None)?;
     assert_eq!(markups.markups(&changed, &document)?.len(), 1);
+    drop(document);
+
+    // The second sheet marked as well: a third one is unknown, not ambiguous between them.
+    fs::write(
+        downloads.join("Blatt (2).pdf"),
+        text_pdf_with(&[&second, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let handle = markups.identify_single(&fixture.session, &folder, "Blatt (2).pdf")?;
+    let document = fixture
+        .session
+        .open(&downloads.join("Blatt (2).pdf"), None)?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_ne!(doc_of(&handle)?, week);
+    drop(document);
+    let third = "Aufgabe drei ".repeat(60);
+    fs::write(
+        downloads.join("Blatt (3).pdf"),
+        text_pdf_with(&[&third, "Seite 2", "Seite 3"], template, None),
+    )?;
+    let other = markups.identify_single(&fixture.session, &folder, "Blatt (3).pdf")?;
+    assert_eq!(other.status(), DocumentStatus::Unknown);
+    let document = fixture
+        .session
+        .open(&downloads.join("Blatt (3).pdf"), None)?;
+    assert!(markups.markups(&other, &document)?.is_empty());
     Ok(())
 }
 

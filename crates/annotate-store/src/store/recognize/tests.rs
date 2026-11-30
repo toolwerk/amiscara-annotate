@@ -499,7 +499,8 @@ fn a_single_file_is_recognized_by_its_content_not_its_name() {
             .expect("other file"),
         Recognition::Unknown
     );
-    // Of two single documents from one template, the name does not decide.
+    // Of two single documents from one template, neither the name nor the PDF id decides:
+    // a third sheet is unknown, not ambiguous.
     let template = |path: &str, sha: &str, fingerprint: &str| {
         let mut facts = facts(path, sha);
         facts.pdfid = Some("0011".into());
@@ -512,12 +513,12 @@ fn a_single_file_is_recognized_by_its_content_not_its_name() {
     store
         .register(&template("Blatt (1).pdf", &"7".repeat(64), &"5".repeat(64)))
         .expect("second week");
-    assert!(matches!(
+    assert_eq!(
         store
             .recognize_single(&template("Blatt.pdf", &"8".repeat(64), &"6".repeat(64)))
             .expect("third week"),
-        Recognition::Ambiguous { .. }
-    ));
+        Recognition::Unknown
+    );
     // A changed file with an embedded id under the name of another document is still its
     // own document.
     let mut embedded = facts("Brief.pdf", &"9".repeat(64));
@@ -608,6 +609,91 @@ fn a_single_file_needs_a_fitting_fingerprint_besides_the_pdf_id() {
             )
             .expect("library"),
         Recognition::NewVersion { doc: week }
+    );
+}
+
+#[test]
+fn a_single_file_of_several_documents_by_pdf_id_goes_by_its_fingerprint() {
+    let sheet = |path: &str, sha: &str, fingerprint: &str| {
+        let mut facts = facts(path, sha);
+        facts.pdfid = Some("0011".into());
+        facts.fingerprint = Some(fingerprint.into());
+        facts
+    };
+    let setup = Setup::new("doc-single-pdfid-several");
+    let store = setup.open();
+    let first = store
+        .register(&sheet("Blatt Woche 1.pdf", SHA, FINGERPRINT))
+        .expect("first week");
+    let second = store
+        .register(&sheet("Blatt Woche 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("second week");
+    // The fingerprint fits exactly one of them: its new version, whatever the name.
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", SHA3, &"5".repeat(64)))
+            .expect("second again"),
+        Recognition::NewVersion { doc: second }
+    );
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt Woche 2.pdf", &"7".repeat(64), FINGERPRINT))
+            .expect("first again"),
+        Recognition::NewVersion { doc: first }
+    );
+    // It fits none: unknown, not ambiguous among the sheets.
+    assert_eq!(
+        store
+            .recognize_single(&sheet(
+                "Blatt Woche 1.pdf",
+                &"8".repeat(64),
+                &"6".repeat(64)
+            ))
+            .expect("third week"),
+        Recognition::Unknown
+    );
+    // It fits a third document without the PDF id: that one, as without a PDF id.
+    let mut script = facts("Skript.pdf", &"9".repeat(64));
+    script.fingerprint = Some("6".repeat(64));
+    let third = store.register(&script).expect("third");
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", &"a".repeat(64), &"6".repeat(64)))
+            .expect("fingerprint elsewhere"),
+        Recognition::NewVersion { doc: third }
+    );
+    // It fits several documents: ambiguous among those, the PDF id does not narrow it.
+    let mut twin = facts("Skript Kopie.pdf", &"b".repeat(64));
+    twin.fingerprint = Some("6".repeat(64));
+    let fourth = store.register(&twin).expect("fourth");
+    let mut both = vec![third, fourth];
+    both.sort();
+    assert_eq!(
+        store
+            .recognize_single(&sheet("Blatt.pdf", &"c".repeat(64), &"6".repeat(64)))
+            .expect("fingerprint twice"),
+        Recognition::Ambiguous { candidates: both }
+    );
+
+    // In a library several documents by PDF id without a fitting fingerprint stay ambiguous.
+    let setup = Setup::new("doc-library-pdfid-several");
+    let store = setup.open();
+    let first = store
+        .register(&sheet("Blatt Woche 1.pdf", SHA, FINGERPRINT))
+        .expect("first week");
+    let second = store
+        .register(&sheet("Blatt Woche 2.pdf", SHA2, &"5".repeat(64)))
+        .expect("second week");
+    let mut sheets = vec![first, second];
+    sheets.sort();
+    assert_eq!(
+        store
+            .recognize(
+                &sheet("Blatt.pdf", SHA3, &"6".repeat(64)),
+                &listing(&["Blatt.pdf"])
+            )
+            .expect("library"),
+        Recognition::Ambiguous { candidates: sheets }
     );
 }
 

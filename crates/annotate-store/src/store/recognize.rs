@@ -102,7 +102,11 @@ impl LibraryStore {
     /// #164): its path is only its name, and there is no listing, so a file never is a copy,
     /// and a renamed one moved. The name alone recognizes no file: two unrelated files of
     /// the same name (`scan.pdf` in Downloads) would take the markups of each other; for the
-    /// same reason the name does not decide among several documents either.
+    /// same reason the name does not decide among several documents either. Nor does the
+    /// PDF id alone, which sheets from one template share: it counts only together with a
+    /// fitting fingerprint on exactly one document; else the fingerprint alone decides as
+    /// without a PDF id (one document: its new version, several: ambiguous), and without a
+    /// hit there the file is unknown.
     ///
     /// # Errors
     ///
@@ -111,8 +115,11 @@ impl LibraryStore {
         self.recognize_with(facts, &[], false)
     }
 
-    /// [`Self::recognize`]; `by_path`: the path counts, as the last rule and among several
-    /// documents found by PDF id or fingerprint.
+    /// [`Self::recognize`]; `by_path`: a file of a library. The path counts, as the last rule
+    /// and among several documents found by PDF id or fingerprint, and the PDF id of exactly
+    /// one document decides on its own. Without it (a single file) neither the path nor the
+    /// PDF id alone decides: the PDF id only with a fitting fingerprint on exactly one
+    /// document, else the fingerprint alone, else the file is unknown.
     fn recognize_with(
         &self,
         facts: &DocumentFacts,
@@ -172,28 +179,33 @@ impl LibraryStore {
         if let Some(pdfid) = &facts.pdfid {
             let rows = state.documents_with_pdfid(pdfid)?;
             let found = groups(&state, &rows)?;
-            // For a single file the PDF id alone decides nothing, as the name does not (#164):
-            // two exercise sheets from one template would share their markups. Only with a
-            // fitting fingerprint is it a new version; else the fingerprint alone may still
-            // find a document below, and without one the file is unknown.
-            let fits = |row: &DocumentRow| {
-                facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint
-            };
-            if found.len() == 1 && (by_path || rows.iter().any(fits)) {
-                return weak_hit(&state, &found, &here, &present);
-            }
-            if found.len() > 1 {
-                // A template: the PDF id alone does not count, the fingerprint may decide.
-                let fitting: Vec<DocumentRow> =
-                    rows.iter().filter(|row| fits(row)).cloned().collect();
-                let decided = groups(&state, &fitting)?;
-                if decided.len() == 1 {
-                    return weak_hit(&state, &decided, &here, &present);
+            let fitting: Vec<DocumentRow> = rows
+                .iter()
+                .filter(|row| facts.fingerprint.is_some() && row.fingerprint == facts.fingerprint)
+                .cloned()
+                .collect();
+            let decided = groups(&state, &fitting)?;
+            if by_path {
+                if found.len() == 1 {
+                    return weak_hit(&state, &found, &here, &present);
                 }
-                if let Some(placed) = at_path(&found, &here).filter(|_| by_path) {
-                    return weak_hit(&state, &placed, &here, &present);
+                if found.len() > 1 {
+                    // A template: the PDF id alone does not count, the fingerprint may decide.
+                    if decided.len() == 1 {
+                        return weak_hit(&state, &decided, &here, &present);
+                    }
+                    if let Some(placed) = at_path(&found, &here) {
+                        return weak_hit(&state, &placed, &here, &present);
+                    }
+                    return candidates(&state, found);
                 }
-                return candidates(&state, found);
+            } else if decided.len() == 1 {
+                // For a single file the PDF id alone decides nothing, as the name does not
+                // (#164): sheets from one template would share their markups or have to
+                // choose among each other. Only one document with the PDF id and a fitting
+                // fingerprint decides; else the fingerprint alone may still find one below,
+                // and without one the file is unknown.
+                return weak_hit(&state, &decided, &here, &present);
             }
         }
         if let Some(fingerprint) = &facts.fingerprint {

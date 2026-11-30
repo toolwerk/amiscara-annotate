@@ -118,11 +118,12 @@ Namen). Der Name allein erkennt keine Datei und entscheidet auch nicht unter meh
 Dokumenten, weil zwei verschiedene Dateien desselben Namens (`scan.pdf`,
 `Übungsblatt.pdf` jede Woche) sonst die Markierungen der anderen bekämen. Aus demselben
 Grund genügt die Dokument-ID allein nicht: Zwei Übungsblätter aus derselben Vorlage
-haben oft dieselbe. Passt eine Einzeldatei über die Dokument-ID zu einem Dokument, ist
-sie nur mit passendem Fingerabdruck seine neue Fassung; sonst zählt nur noch der
-Fingerabdruck (wie ohne Dokument-ID), und ohne Treffer dort ist sie unbekannt. Passt
-sie über die Dokument-ID zu mehreren Dokumenten und der Fingerabdruck zu keinem,
-bleibt sie mehrdeutig. Das ändert nur das Erkennen, nicht das Datenformat. Eine Datei
+haben oft dieselbe. Passen Dokument-ID und Fingerabdruck einer Einzeldatei zusammen auf
+genau ein Dokument, ist sie dessen neue Fassung, auch wenn die Dokument-ID zu weiteren
+Dokumenten passt. Sonst zählt nur noch der Fingerabdruck, wie ohne Dokument-ID: Passt
+er zu einem Dokument, ist sie dessen neue Fassung, passt er zu mehreren, ist sie
+mehrdeutig, und ohne Treffer ist sie unbekannt, auch wenn die Dokument-ID zu mehreren
+Dokumenten passt. Das ändert nur das Erkennen, nicht das Datenformat. Eine Datei
 in einer Bibliothek, die gerade nicht erreichbar ist, bekommt keine Begleitdaten,
 bis die Bibliothek wieder da ist; sonst landeten sie in `single/` und fehlten später
 in der Bibliothek. Kommt ein Einzeldokument später in eine Bibliothek, bleiben seine
