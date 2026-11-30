@@ -3751,3 +3751,74 @@ fn an_unmoved_place_is_written_only_when_leaving_while_no_device_has_one() -> Te
     assert_eq!((news.page, news.own), (6, false));
     Ok(())
 }
+
+#[test]
+fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let own = vec![color("#123456", Some("Eigen")), color("#654321", None)];
+    markups.set_colors(&own)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.set_note(created.markup.id, Some("Gilt hier."), &[])?;
+    let DocumentStatus::Document(doc) = handle.status() else {
+        return Err("no document after the first markup".into());
+    };
+    // The backup lies in the data folder after a whole pass.
+    markups.refresh()?;
+    let backups = device.backups()?;
+    assert_eq!(backups.len(), 1);
+    assert!(
+        backups[0]
+            .path
+            .starts_with(fixture.dir.0.join("a").join(BACKUP_FOLDER))
+    );
+    drop(markups);
+
+    // A device deletes the companion folder, and the sync service deletes it everywhere.
+    fs::remove_dir_all(fixture.root.join("Amiscara Annotate"))?;
+    let again = library(fixture.open(&device, "a-cache-new", true)?)?;
+    assert_eq!(again.colors()?, defaults());
+    let restored = again.restore_backup(&backups[0].path)?;
+    assert!(restored.waiting.is_empty());
+    assert_eq!(restored.written, 3, "{restored:?}");
+    assert!(restored.colors);
+    assert_eq!(again.colors()?, own);
+    let handle = again.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
+    let shown = again.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].id, created.markup.id);
+    assert_eq!(shown[0].note.as_deref(), Some("Gilt hier."));
+
+    // Colors changed since then stay.
+    let newer = vec![color("#ABCDEF", Some("Neu"))];
+    again.set_colors(&newer)?;
+    let twice = again.restore_backup(&backups[0].path)?;
+    assert_eq!((twice.written, twice.colors), (0, false));
+    assert_eq!(again.colors()?, newer);
+    Ok(())
+}
+
+#[test]
+fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let single = fixture.dir.0.join("a").join("single");
+    fs::create_dir_all(&single)?;
+    let files: Arc<dyn LibraryFiles> = Arc::new(FsFiles::new(&single));
+    let alone = library(device.open_library_alone(
+        files,
+        &fixture.dir.0.join("single-cache"),
+        true,
+        &defaults(),
+    )?)?;
+    alone.refresh()?;
+    let id = read_library_id(&FsFiles::new(&single))?.ok_or("no library id")?;
+    let backups = device.backups()?;
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(backups[0].library, id);
+    Ok(())
+}

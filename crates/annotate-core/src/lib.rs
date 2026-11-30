@@ -22,6 +22,7 @@ pub use annotate_engine::{
     TileRequest,
 };
 pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
+pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};
 pub use annotate_store::{
     DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,
     SyncStatus,
@@ -36,6 +37,7 @@ pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
 };
+pub use markups::RestoredBackup;
 pub use markups::{
     Annotator, Candidate, Created, DocumentHandle, DocumentStatus, InkPoint, InkStroke,
     LibraryMarkups, MARKER_OPACITY, Markup, MarkupError, MarkupsRefreshed, Orphan, OrphanReason,

@@ -1,0 +1,78 @@
+//! The daily backups of the merged state in the data folder of the app and playing one
+//! back (#39, data concept, section 10, `docs/store.md`, "Sicherung").
+//!
+//! The store writes the backup of every library it opens through [`Annotator`] once a day
+//! after a whole pass, the store of single files (`single/`) included. Playing back is a
+//! wish of the user: a button follows in the app.
+
+use std::path::Path;
+
+use annotate_model::ColorMeaning;
+use annotate_store::{BackupEntry, list_backups};
+
+use super::{Annotator, LibraryMarkups, MarkupError};
+
+/// What playing back a backup did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoredBackup {
+    /// Objects written back into the own log.
+    pub written: usize,
+    /// Objects of the backup passed over (still known to the library, deleted for good,
+    /// or of a type that is not played back).
+    pub skipped: usize,
+    /// Logs of the library that were evicted, unreadable or waited at a line in transfer:
+    /// then nothing was written, and the same call works once they are read.
+    pub waiting: Vec<String>,
+    /// Whether the colors of the backup became the colors of the library.
+    pub colors: bool,
+}
+
+impl Annotator {
+    /// The backups in the data folder of the app, latest day first, of every library.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Io`] if the folder of the backups cannot be read.
+    pub fn backups(&self) -> Result<Vec<BackupEntry>, MarkupError> {
+        list_backups(&self.backups).map_err(|err| MarkupError::Io(format!("backups: {err}")))
+    }
+}
+
+impl LibraryMarkups {
+    /// Plays the backup at `path` back into this library (#39,
+    /// [`annotate_store::LibraryStore::restore_backup`]): every document, annotation and
+    /// anchor the library does not know any more comes back as a change of this device.
+    /// The colors of the backup come back only if the library has none of its own, that is
+    /// only the colors passed at opening, as a library created again after its companion
+    /// folder was lost; without `library.json` they wait ([`RestoredBackup::colors`]).
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Io`] if the file cannot be read, [`MarkupError::Store`] with the
+    /// errors of playing back ([`annotate_store::StoreError::Backup`] for an unusable
+    /// file), [`MarkupError::Invalid`] for colors against the rules of the format.
+    pub fn restore_backup(&self, path: &Path) -> Result<RestoredBackup, MarkupError> {
+        let bytes = std::fs::read(path)
+            .map_err(|err| MarkupError::Io(format!("backup {}: {err}", path.display())))?;
+        let restored = self.store.restore_backup(&bytes)?;
+        let mut result = RestoredBackup {
+            written: restored.written,
+            skipped: restored.skipped,
+            waiting: restored.waiting,
+            colors: false,
+        };
+        let colors = restored
+            .colors
+            .and_then(|value| serde_json::from_value::<Vec<ColorMeaning>>(value).ok())
+            .filter(|colors| !colors.is_empty());
+        if let Some(colors) = colors
+            && self.library_id().is_some()
+            && self.colors()? == self.defaults
+            && colors != self.defaults
+        {
+            self.set_colors(&colors)?;
+            result.colors = true;
+        }
+        Ok(result)
+    }
+}

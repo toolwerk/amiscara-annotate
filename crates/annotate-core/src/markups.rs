@@ -33,8 +33,8 @@ use annotate_model::{
     StyleKind, Target, default_context,
 };
 use annotate_store::{
-    Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE, LibraryCreation,
-    LibraryStore, Recognition, StoreError, SystemClock, WallClock, companion_data,
+    BACKUP_FOLDER, Change, DeviceError, DeviceIdentity, DocumentFacts, LIBRARY_FILE,
+    LibraryCreation, LibraryStore, Recognition, StoreError, SystemClock, WallClock, companion_data,
     create_library_files, normalize_path, read_library_id, time_of,
 };
 use serde_json::{Map, Value};
@@ -46,6 +46,7 @@ use crate::library::{FileError, LibraryFiles};
 use crate::removed_devices::RemovedDevices;
 use crate::session::{Document, Session};
 
+mod backup;
 mod bookmarks;
 mod choose;
 mod import;
@@ -58,6 +59,7 @@ mod sync;
 mod tags;
 mod undo;
 
+pub use backup::RestoredBackup;
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
@@ -196,6 +198,8 @@ pub struct Annotator {
     error_log: Arc<ErrorLog>,
     /// `removed-devices.json` in the data folder, shared by every library (#36).
     removed: Arc<RemovedDevices>,
+    /// Folder of the daily backups in the data folder, shared by every library (#39).
+    backups: PathBuf,
 }
 
 impl Annotator {
@@ -224,6 +228,7 @@ impl Annotator {
             clock,
             error_log,
             removed: Arc::new(RemovedDevices::new(data_folder)),
+            backups: data_folder.join(BACKUP_FOLDER),
         })
     }
 
@@ -321,12 +326,13 @@ impl Annotator {
         } else {
             LibraryCreation::Never
         };
-        let store = LibraryStore::open_with(
+        let store = LibraryStore::open_with_backups(
             Arc::clone(&files),
             Arc::clone(&self.identity),
             Arc::clone(&self.clock),
             cache_dir,
             creation,
+            Some(&self.backups),
         )?;
         let library = library_object(&*files);
         let markups = LibraryMarkups {
