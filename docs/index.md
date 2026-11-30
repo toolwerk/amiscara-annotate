@@ -64,6 +64,6 @@ cargo test -p annotate-index --release --test bench --locked -- --ignored --noca
 
 Der Aufbau des Index dauert dabei rund eine Minute, weil jede Datei einzeln gespeichert wird wie in der App. Auf einem Mac mit Apple Silicon liegt die längste Suche bei rund 30 bis 90 ms, die meisten unter 10 ms.
 
-## Übergang bis #113
+## Render-Worker
 
-Die Sitzung ruft die Engine bis #113 noch direkt auf. Der Index liest deshalb über einen eigenen `RenderWorker` mit einem zweiten `PdfiumEngine`, den die Sitzung mit dem ersten `open_index` startet und für alle Indizes teilt (ohne Kachel-Cache). Beide Engines nutzen dieselbe Bindung an PDFium, die Aufrufe serialisiert. Eine Kachel kann deshalb um die Textauslese einer Seite warten. Mit #113 läuft die Sitzung über einen Render-Worker, und der Index teilt ihn; dann überholt jede sichtbare Kachel das Indizieren.
+Alle Indizes lesen über den einen `RenderWorker` der Sitzung, über den auch die Dokumente auf dem Bildschirm laufen (#113). Der Index öffnet und liest mit `Background`, jede sichtbare Kachel und jede Miniatur überholt ihn also; eine Kachel wartet höchstens auf die Textauslese der Seite, die gerade läuft.

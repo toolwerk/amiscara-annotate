@@ -229,7 +229,7 @@ final class CoreDocument: TileRenderer {
 
     /// Link an `point` der Seite `page` (Punkte der Seite, oben links 0) oder höchstens
     /// `tolerance` Punkte daneben; nil ohne Link und bei einem Fehler des Kerns. Läuft
-    /// außerhalb des Main Actors, weil der Kern die Engine während jeder Kachel sperrt.
+    /// außerhalb des Main Actors, weil der Kern auf den Render-Worker wartet.
     func link(page: Int, at point: CGPoint, tolerance: CGFloat) async -> CoreLink? {
         guard page >= 0, page <= Int(UInt32.max) else { return nil }
         let document = document
