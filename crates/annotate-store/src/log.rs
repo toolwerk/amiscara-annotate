@@ -711,6 +711,16 @@ impl LogStore {
         Ok(self.lock()?.device)
     }
 
+    /// The id this device wrote under before the one it writes under now, as far as this
+    /// store knows it (`replaces` in the device entry, #188).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::File`] if the lock is poisoned.
+    pub(crate) fn replaces(&self) -> Result<Option<DeviceId>, StoreError> {
+        Ok(self.lock()?.replaces)
+    }
+
     /// Appends `change` as the next own line and returns when it is on the disk.
     ///
     /// The line goes to the file of the month of its time, never to an older month than

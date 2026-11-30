@@ -167,6 +167,12 @@ pub struct Refreshed {
     /// Why the compacted state of this device could not be written, if it could not. The
     /// next pass tries again.
     pub snapshot_error: Option<StoreError>,
+    /// Conflict copies of the own log that this pass took over and deleted (#186): their
+    /// lines stand in another file of the same folder now.
+    pub adopted: Vec<String>,
+    /// Why taking over a conflict copy of the own log or deleting the compacted state of
+    /// an earlier id failed, the first error if several did. The next pass tries again.
+    pub adopt_error: Option<StoreError>,
 }
 
 /// An object in the trash.
@@ -697,13 +703,13 @@ fn mark_rests(
 }
 
 /// The bytes of a line as text and as a log line: `Err(None)` if they are no UTF-8.
-fn decode(raw: &[u8]) -> Result<LogLine, Option<LineError>> {
+pub(crate) fn decode(raw: &[u8]) -> Result<LogLine, Option<LineError>> {
     let text = std::str::from_utf8(raw).map_err(|_| None)?;
     LogLine::decode(text).map_err(Some)
 }
 
 /// Whether the checksum of a line was found right: it was transferred whole.
-const fn checked(decoded: &Result<LogLine, Option<LineError>>) -> bool {
+pub(crate) const fn checked(decoded: &Result<LogLine, Option<LineError>>) -> bool {
     matches!(
         decoded,
         Ok(_)
