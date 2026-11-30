@@ -472,7 +472,8 @@ pub struct Markup {
     pub time: String,
     /// Author name, if the annotation carries one.
     pub author: Option<String>,
-    /// Whether this device created it.
+    /// Whether this device created it; one taken over from the PDF has the author of the
+    /// PDF, although this device wrote it (#242).
     pub own: bool,
     /// Whether it was taken over from the PDF (`aa:pdf.origin` `pdf`, data concept 5.4):
     /// the width of its ink is then the width of the line in the PDF.
@@ -600,6 +601,13 @@ fn from_pdf(annotation: &Annotation) -> bool {
         .pdf
         .as_ref()
         .is_some_and(|pdf| pdf.origin == PdfOrigin::Pdf)
+}
+
+/// Whether this device created `annotation`. One taken over from the PDF is not its own:
+/// the device that read it in is its writer, its author the one of the PDF, or none (#242).
+/// Read from `aa:pdf.origin`, so it also holds for those taken over before.
+fn is_own(annotation: &Annotation, device: ObjectId) -> bool {
+    annotation.creator.device == device && !from_pdf(annotation)
 }
 
 /// Opacity of a markup of `kind`.
@@ -838,7 +846,7 @@ impl LibraryMarkups {
                 .clone()
                 .unwrap_or_else(|| annotation.created.clone()),
             author: annotation.creator.name.clone(),
-            own: annotation.creator.device == device,
+            own: is_own(annotation, device),
             from_pdf: from_pdf(annotation),
             geometry: None,
             line_width: None,
