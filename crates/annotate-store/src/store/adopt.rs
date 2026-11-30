@@ -153,11 +153,17 @@ impl LibraryStore {
 
     fn adopt_folder(&self, device: DeviceId, removed: &mut Vec<String>) -> Result<(), StoreError> {
         let prefix = format!("{LOG_FOLDER}{device}/");
+        // The whole folder of the logs, not the one of the device: no listing follows a
+        // symbolic link to a folder there, so a link `log/<id>` that points elsewhere
+        // yields no files to delete.
         let mut entries: Vec<_> = self
             .files
-            .list_folder(&prefix)?
+            .list_folder(LOG_FOLDER)?
             .into_iter()
-            .filter(|entry| log_file(&entry.path).is_some_and(|(id, _)| id == device))
+            .filter(|entry| {
+                entry.path.starts_with(&prefix)
+                    && log_file(&entry.path).is_some_and(|(id, _)| id == device)
+            })
             .collect();
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         let is_copy = |path: &str| {

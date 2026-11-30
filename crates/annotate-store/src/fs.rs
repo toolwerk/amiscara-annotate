@@ -240,9 +240,23 @@ impl LibraryFiles for FsFiles {
     }
 
     /// Removes the file and flushes its folder, so the deletion survives a power loss as
-    /// well. A folder at `path` is not removed.
+    /// well. A folder at `path` is not removed, nor anything behind a symbolic link to a
+    /// folder on the way, which could point out of the library.
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         let full = self.full(path)?;
+        let mut folder = self.root.clone();
+        let parts: Vec<_> = Path::new(path).components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            folder.push(part);
+            match fs::symlink_metadata(&folder) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(io_error(path)(err)),
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(FileError::Io(format!("{path}: a link on the way")));
+                }
+                Ok(_) => {}
+            }
+        }
         match fs::symlink_metadata(&full) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(err) => return Err(io_error(path)(err)),
@@ -370,6 +384,21 @@ mod tests {
         assert!(folder.path().join("a/b").is_dir());
         // A folder is no file.
         assert!(matches!(files.remove("a/b"), Err(FileError::Io(_))));
+        // Nothing behind a link to a folder outside, only the link itself.
+        #[cfg(unix)]
+        {
+            let outside = Folder::new("fs-remove-outside");
+            fs::create_dir_all(outside.path()).expect("outside");
+            fs::write(outside.path().join("x.jsonl"), b"fremd").expect("write");
+            std::os::unix::fs::symlink(outside.path(), folder.path().join("a/link")).expect("link");
+            assert!(matches!(
+                files.remove("a/link/x.jsonl"),
+                Err(FileError::Io(_))
+            ));
+            assert!(outside.path().join("x.jsonl").exists());
+            assert_eq!(files.remove("a/link"), Ok(true));
+            assert!(outside.path().join("x.jsonl").exists());
+        }
         for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
             assert!(
                 matches!(files.remove(path), Err(FileError::Io(_))),
