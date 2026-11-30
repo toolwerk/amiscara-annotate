@@ -173,6 +173,11 @@ pub struct Refreshed {
     /// Why taking over a conflict copy of the own log or deleting the compacted state of
     /// an earlier id failed, the first error if several did. The next pass tries again.
     pub adopt_error: Option<StoreError>,
+    /// Whether this pass wrote the daily backup into the data folder of the app (#39).
+    pub backup_written: bool,
+    /// Why the daily backup could not be written, if it could not; the next whole pass
+    /// tries again.
+    pub backup_error: Option<StoreError>,
 }
 
 /// An object in the trash.

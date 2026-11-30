@@ -107,6 +107,17 @@ impl LocalState {
             .map_err(cache)
     }
 
+    /// Whether this state has read a log.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub(crate) fn has_logs(&self) -> Result<bool, StoreError> {
+        self.conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM logs)", [], |row| row.get(0))
+            .map_err(cache)
+    }
+
     /// The id of the library this state belongs to, `None` while `library.json` is
     /// missing or broken.
     ///

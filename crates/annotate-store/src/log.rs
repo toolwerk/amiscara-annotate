@@ -76,6 +76,9 @@ pub enum StoreError {
     /// `library.json` names this newer format version: the library is open read-only
     /// until the app restarts, and nothing was written (#158).
     ReadOnly(u64),
+    /// A backup could not be read, is not usable or could not be written (#39); the
+    /// library is unchanged by it.
+    Backup(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -90,6 +93,7 @@ impl std::fmt::Display for StoreError {
             Self::ReadOnly(v) => {
                 write!(f, "the library has the newer format version {v}: read-only")
             }
+            Self::Backup(detail) => write!(f, "backup: {detail}"),
         }
     }
 }
