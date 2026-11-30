@@ -10,6 +10,8 @@ import AppKit
 
 /// Was die Ansicht vom Fenster braucht.
 struct LibraryActions {
+    /// Macht die Hälfte zur aktiven, bei einem Tippen oder Klick in die Bibliothek.
+    let activate: () -> Void
     let open: (CatalogItem) -> Void
     /// Öffnet ein Dokument an einem Treffer der Suche.
     let openHit: (CatalogItem, SearchTarget) -> Void
@@ -51,9 +53,15 @@ struct LibraryView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 240)
+                #if os(macOS)
+                // Auf dem Mac stört die Geste die Liste nicht; so wird die Hälfte auch beim
+                // Klick auf die gewählte Zeile oder die leere Fläche aktiv.
+                .simultaneousGesture(TapGesture().onEnded { actions.activate() })
+                #endif
             Divider()
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .simultaneousGesture(TapGesture().onEnded { actions.activate() })
         }
         .onAppear {
             if selection == nil {
@@ -153,8 +161,22 @@ struct LibraryView: View {
 
     // MARK: Seitenleiste
 
+    /// Auswahl, die nur die Liste der Seitenleiste setzt; das Tippen auf eine Zeile macht die
+    /// Hälfte zur aktiven. Eine Geste um die Liste nähme auf dem iPad das Tippen auf eine
+    /// Zeile (#243). Schreibt die Liste dieselbe Auswahl erneut oder setzt sie zurück (Zeile
+    /// verschwunden), bleibt die aktive Hälfte.
+    private var sidebarSelection: Binding<LibrarySelection?> {
+        Binding(
+            get: { selection },
+            set: { new in
+                let changed = new != selection
+                selection = new
+                if changed, new != nil { actions.activate() }
+            })
+    }
+
     private var sidebar: some View {
-        List(selection: $selection) {
+        List(selection: sidebarSelection) {
             Section {
                 Label("Zuletzt", systemImage: "clock")
                     .badge(library.recent.count)

@@ -8,6 +8,12 @@
 //! start of the other, both stay, one of them as a conflict copy
 //! `<name> (Konflikt <device>-<n>).<ending>` in the same folder.
 //!
+//! A file that a device deletes ([`LibraryFiles::remove`], #186) goes from the cloud only
+//! if the cloud still has the version the device deleted; otherwise the version of the
+//! cloud comes back. Another device loses the file when the deletion comes down, unless it
+//! changed the file: then its version goes up again. A whole file counts as
+//! unchanged as long as the device has not written it itself since.
+//!
 //! A file that a device writes whole ([`LibraryFiles::replace`], such as its entry in
 //! `devices/`) is a file of one writer: the service takes the newer version of that device
 //! over the older one and brings it to the others whole, as real services do with a file
@@ -27,6 +33,10 @@ enum Kind {
     Download,
     /// An older version of the cloud comes back to the device, over a newer one.
     Revert,
+    /// The deletion of the device goes to the cloud.
+    Remove,
+    /// The deletion of the cloud goes to the device.
+    Vanish,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +58,9 @@ struct Replica {
     online: bool,
     /// Files this device has written whole and not uploaded since, with their version.
     pending: BTreeMap<String, u64>,
+    /// Files this device has deleted and whose deletion has not gone up yet, with the
+    /// version it deleted (an evicted file stands for the version of the cloud).
+    removed: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +78,8 @@ struct World {
     whole: BTreeMap<String, u64>,
     /// The last version handed out for a whole file.
     versions: u64,
+    /// Files a deletion took from the cloud, with the version it took.
+    deleted: BTreeMap<String, Vec<u8>>,
 }
 
 /// Whether `start` is the start of `bytes` and shorter.
@@ -135,6 +150,10 @@ impl World {
     fn download(&mut self, transfer: &mut Transfer, piece: usize) -> bool {
         let device = transfer.device;
         let path = transfer.path.clone();
+        if !self.cloud.contains_key(&path) && self.deleted.contains_key(&path) {
+            // Deleted in the meantime: nothing comes down any more.
+            return true;
+        }
         if self.whole.contains_key(&path) {
             // A whole file comes whole, unless the device has a newer one of its own.
             if !self.devices[device].pending.contains_key(&path) {
@@ -202,10 +221,67 @@ impl World {
             }
             Kind::Download => self.download(&mut transfer, piece.max(1)),
             Kind::Revert => self.download(&mut transfer, usize::MAX),
+            Kind::Remove => {
+                self.remove(&transfer);
+                true
+            }
+            Kind::Vanish => {
+                self.vanish(&transfer);
+                true
+            }
         };
         if !done {
             self.transfers.insert(index, transfer);
         }
+    }
+
+    /// A deletion arrives in the cloud: the file goes only if the cloud still has the
+    /// version the device deleted.
+    fn remove(&mut self, transfer: &Transfer) {
+        let replica = &mut self.devices[transfer.device];
+        if replica.removed.get(&transfer.path) == Some(&transfer.snapshot) {
+            replica.removed.remove(&transfer.path);
+        }
+        if self.cloud.get(&transfer.path) == Some(&transfer.snapshot) {
+            self.cloud.remove(&transfer.path);
+            self.deleted
+                .insert(transfer.path.clone(), transfer.snapshot.clone());
+        }
+    }
+
+    /// Whether the file at `path` on `device` is one the cloud deleted and the device has
+    /// not changed: evicted, the deleted version or a start of it, or of a whole file any
+    /// version the device has not written itself since (an older one).
+    fn gone(&self, device: usize, path: &str) -> bool {
+        if self.cloud.contains_key(path) {
+            return false;
+        }
+        let Some(deleted) = self.deleted.get(path) else {
+            return false;
+        };
+        if self.whole.contains_key(path) {
+            return self.devices[device].files.contains_key(path)
+                && !self.devices[device].pending.contains_key(path);
+        }
+        self.devices[device]
+            .files
+            .get(path)
+            .is_some_and(|(bytes, state)| *state != FileState::Local || deleted.starts_with(bytes))
+    }
+
+    /// A deletion of the cloud arrives on a device: the file goes unless it changed.
+    fn vanish(&mut self, transfer: &Transfer) {
+        if self.gone(transfer.device, &transfer.path) {
+            let replica = &mut self.devices[transfer.device];
+            replica.files.remove(&transfer.path);
+            replica.pending.remove(&transfer.path);
+        }
+    }
+
+    /// Whether `device` deleted the file of the cloud at `path` and that deletion has
+    /// not gone up yet: then the file does not come down again.
+    fn deleting(&self, device: usize, path: &str) -> bool {
+        self.devices[device].removed.get(path) == self.cloud.get(path)
     }
 
     fn start(&mut self, device: usize, path: &str, kind: Kind, snapshot: Vec<u8>) {
@@ -245,7 +321,8 @@ impl World {
     fn even(&self) -> bool {
         self.transfers.is_empty()
             && self.devices.iter().all(|replica| {
-                replica.files.len() == self.cloud.len()
+                replica.removed.is_empty()
+                    && replica.files.len() == self.cloud.len()
                     && replica.files.iter().all(|(path, (bytes, state))| {
                         *state == FileState::Local && self.cloud.get(path) == Some(bytes)
                     })
@@ -266,6 +343,7 @@ impl SyncWorld {
                     files: BTreeMap::new(),
                     online: true,
                     pending: BTreeMap::new(),
+                    removed: BTreeMap::new(),
                 };
                 devices
             ],
@@ -297,18 +375,26 @@ impl SyncWorld {
         if !world.devices[device].online {
             return;
         }
-        let candidates: Vec<(String, Vec<u8>)> = world.devices[device]
+        let replica = &world.devices[device];
+        let candidates: Vec<(String, Vec<u8>, Kind)> = replica
             .files
             .iter()
             .filter(|(path, (bytes, state))| {
                 *state == FileState::Local
                     && world.cloud.get(*path) != Some(bytes)
                     && !world.stale(device, path)
+                    && !world.gone(device, path)
             })
-            .map(|(path, (bytes, _))| (path.clone(), bytes.clone()))
+            .map(|(path, (bytes, _))| (path.clone(), bytes.clone(), Kind::Upload))
+            .chain(
+                replica
+                    .removed
+                    .iter()
+                    .map(|(path, bytes)| (path.clone(), bytes.clone(), Kind::Remove)),
+            )
             .collect();
-        if let Some((path, bytes)) = pick_one(&candidates, pick) {
-            world.start(device, &path, Kind::Upload, bytes);
+        if let Some((path, bytes, kind)) = pick_one(&candidates, pick) {
+            world.start(device, &path, kind, bytes);
         }
     }
 
@@ -320,7 +406,7 @@ impl SyncWorld {
             return;
         }
         let replica = &world.devices[device];
-        let candidates: Vec<(String, Vec<u8>)> = world
+        let candidates: Vec<(String, Vec<u8>, Kind)> = world
             .cloud
             .iter()
             .filter(|(path, bytes)| {
@@ -328,11 +414,19 @@ impl SyncWorld {
                     .files
                     .get(*path)
                     .is_none_or(|(local, state)| *state == FileState::Local && local != *bytes)
+                    && !world.deleting(device, path)
             })
-            .map(|(path, bytes)| (path.clone(), bytes.clone()))
+            .map(|(path, bytes)| (path.clone(), bytes.clone(), Kind::Download))
+            .chain(
+                replica
+                    .files
+                    .keys()
+                    .filter(|path| world.gone(device, path))
+                    .map(|path| (path.clone(), Vec::new(), Kind::Vanish)),
+            )
             .collect();
-        if let Some((path, bytes)) = pick_one(&candidates, pick) {
-            world.start(device, &path, Kind::Download, bytes);
+        if let Some((path, bytes, kind)) = pick_one(&candidates, pick) {
+            world.start(device, &path, kind, bytes);
         }
     }
 
@@ -428,9 +522,19 @@ impl SyncWorld {
                     .iter()
                     .map(|(path, (bytes, state))| (path.clone(), bytes.clone(), *state))
                     .collect();
+                let removed: Vec<(String, Vec<u8>)> = world.devices[device]
+                    .removed
+                    .iter()
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect();
+                for (path, bytes) in removed {
+                    world.start(device, &path, Kind::Remove, bytes);
+                }
                 for (path, bytes, state) in files {
                     let cloud = world.cloud.get(&path).cloned();
-                    if state != FileState::Local {
+                    if world.gone(device, &path) {
+                        world.start(device, &path, Kind::Vanish, Vec::new());
+                    } else if state != FileState::Local {
                         world.request(device, &path);
                     } else if world.whole.contains_key(&path) {
                         if world.devices[device].pending.contains_key(&path) {
@@ -454,7 +558,10 @@ impl SyncWorld {
                 let missing: Vec<(String, Vec<u8>)> = world
                     .cloud
                     .iter()
-                    .filter(|(path, _)| !world.devices[device].files.contains_key(*path))
+                    .filter(|(path, _)| {
+                        !world.devices[device].files.contains_key(*path)
+                            && !world.deleting(device, path)
+                    })
                     .map(|(path, bytes)| (path.clone(), bytes.clone()))
                     .collect();
                 for (path, bytes) in missing {
@@ -551,6 +658,7 @@ impl LibraryFiles for DeviceFiles {
             return Err(FileError::NotDownloaded);
         }
         file.0.extend_from_slice(data);
+        world.devices[self.device].removed.remove(path);
         Ok(())
     }
 
@@ -558,11 +666,14 @@ impl LibraryFiles for DeviceFiles {
     /// yet does not count, as with a real sync service.
     fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
         let mut world = self.world.lock();
-        let files = &mut world.devices[self.device].files;
-        if files.contains_key(path) {
+        let replica = &mut world.devices[self.device];
+        if replica.files.contains_key(path) {
             return Ok(false);
         }
-        files.insert(path.to_owned(), (data.to_vec(), FileState::Local));
+        replica
+            .files
+            .insert(path.to_owned(), (data.to_vec(), FileState::Local));
+        replica.removed.remove(path);
         Ok(true)
     }
 
@@ -577,7 +688,27 @@ impl LibraryFiles for DeviceFiles {
             .files
             .insert(path.to_owned(), (data.to_vec(), FileState::Local));
         replica.pending.insert(path.to_owned(), version);
+        replica.removed.remove(path);
         Ok(())
+    }
+
+    /// Deletes on the device; the deletion goes up with the next upload.
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        let mut world = self.world.lock();
+        let cloud = world.cloud.get(path).cloned();
+        let replica = &mut world.devices[self.device];
+        let Some((bytes, state)) = replica.files.remove(path) else {
+            return Ok(false);
+        };
+        replica.pending.remove(path);
+        // A placeholder stands for the version of the cloud.
+        let deleted = if state == FileState::Local {
+            bytes
+        } else {
+            cloud.unwrap_or_default()
+        };
+        replica.removed.insert(path.to_owned(), deleted);
+        Ok(true)
     }
 
     fn start_download(&self, path: &str) -> Result<(), FileError> {

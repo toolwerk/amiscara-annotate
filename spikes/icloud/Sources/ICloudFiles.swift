@@ -309,6 +309,53 @@ final class ICloudFiles: LibraryFiles, @unchecked Sendable {
         if let writeError { throw Self.accessError(writeError, path: path) }
     }
 
+    /// Löscht die Datei samt Platzhalter, koordiniert mit `.forDeleting` (#186).
+    func remove(path: String) throws -> Bool {
+        // Nur innerhalb der Bibliothek, wie in der App.
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw FileAccessError.Io(detail: "\(path) ist kein Pfad in der Bibliothek")
+        }
+        let target = url(for: path)
+        // Kein Symlink auf einen Ordner auf dem Weg: Er könnte aus der Bibliothek führen.
+        let expected = parts.dropLast().reduce(root.standardizedFileURL.resolvingSymlinksInPath()) {
+            $0.appendingPathComponent(String($1))
+        }
+        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
+            throw FileAccessError.Io(detail: "\(path) liegt hinter einem Link")
+        }
+        var removed = false
+        var writeError: NSError?
+        var coordinationError: NSError?
+        coordinator.coordinate(
+            writingItemAt: target, options: [.forDeleting], error: &coordinationError
+        ) { url in
+            for item in [url, Self.placeholder(of: url)] {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: item.path, isDirectory: &isFolder) else {
+                    continue
+                }
+                // Ordner bleiben stehen, wie in der App.
+                if isFolder.boolValue {
+                    writeError = NSError(
+                        domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                        userInfo: [NSLocalizedDescriptionKey: "\(item.lastPathComponent) ist ein Ordner"])
+                    return
+                }
+                do {
+                    try FileManager.default.removeItem(at: item)
+                    removed = true
+                } catch {
+                    writeError = error as NSError
+                }
+            }
+        }
+        if let coordinationError { throw Self.accessError(coordinationError, path: path) }
+        if let writeError { throw Self.accessError(writeError, path: path) }
+        return removed
+    }
+
     func startDownload(path: String) throws {
         do {
             try FileManager.default.startDownloadingUbiquitousItem(at: url(for: path))

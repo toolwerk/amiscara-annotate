@@ -23,6 +23,8 @@ pub(crate) struct FakeState {
     pub(crate) download_errors: BTreeSet<String>,
     /// `list` fails with this error instead of listing.
     pub(crate) list_error: Option<FileError>,
+    /// `remove` fails for these paths and deletes nothing.
+    pub(crate) remove_errors: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -133,6 +135,17 @@ impl LibraryFiles for FakeFiles {
             *fake.writes.entry(path.to_owned()).or_default() += 1;
         });
         Ok(())
+    }
+
+    /// Removes the file in any state.
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.with(|fake| {
+            if fake.remove_errors.contains(path) {
+                return Err(FileError::Io("removal refused".into()));
+            }
+            fake.writes.remove(path);
+            Ok(fake.files.remove(path).is_some())
+        })
     }
 
     fn start_download(&self, path: &str) -> Result<(), FileError> {

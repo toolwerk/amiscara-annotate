@@ -300,6 +300,10 @@ mod tests {
             self.inner.replace(path, data)
         }
 
+        fn remove(&self, path: &str) -> Result<bool, FileError> {
+            self.inner.remove(path)
+        }
+
         fn start_download(&self, path: &str) -> Result<(), FileError> {
             self.inner.start_download(path)
         }
