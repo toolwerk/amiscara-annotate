@@ -493,8 +493,9 @@ struct LibraryView: View {
         }
     }
 
-    /// Kante des Pfeils der Ansicht „Sync“. Auf dem iPad hängt sie unter dem Knopf, über ihm
-    /// in der Kopfzeile war nur ein Streifen Platz (#240).
+    /// Kante des Pfeils der Ansicht „Sync“. Auf dem Mac die Kante des Knopfs, auf dem iPad die
+    /// des Popovers: `.top` hängt es unter den Knopf, über ihm in der Kopfzeile war nur ein
+    /// Streifen Platz (#240).
     private var syncArrowEdge: Edge {
         #if os(macOS)
         .bottom
