@@ -778,6 +778,48 @@ fn joined_pair(setup: &Setup, store: &LibraryStore) -> (ObjectId, ObjectId) {
 }
 
 #[test]
+fn a_group_lies_elsewhere_only_without_a_member_at_the_path() {
+    let setup = Setup::new("doc-lies-elsewhere");
+    let store = setup.open();
+    let (own, other) = joined_pair(&setup, &store);
+    store.refresh().expect("join");
+    assert_eq!(store.canonical(own).expect("canonical"), other);
+    // The member of device 2 is moved elsewhere: the group lies at two paths.
+    Writer::new(2).write(
+        &*setup.files,
+        Change {
+            op: Op::Patch,
+            t: ObjectType::Document,
+            id: other,
+            doc: None,
+            base: None,
+            data: Some(object(json!({ "path": "Anders.pdf" }))),
+        },
+        NOV + 20,
+    );
+    store.refresh().expect("move");
+    let both = listing(&["Skript.pdf", "Anders.pdf"]);
+    // A member at the path of the file: a new version, even with the other one listed.
+    assert!(
+        !store
+            .lies_elsewhere(own, "Skript.pdf", &both)
+            .expect("here")
+    );
+    // No member at the path, one listed elsewhere: a copy.
+    assert!(
+        store
+            .lies_elsewhere(own, "Neu.pdf", &both)
+            .expect("elsewhere")
+    );
+    // No member listed at all: missing, so a new version.
+    assert!(
+        !store
+            .lies_elsewhere(own, "Neu.pdf", &listing(&["Neu.pdf"]))
+            .expect("missing")
+    );
+}
+
+#[test]
 fn joining_waits_while_a_log_is_missing() {
     let setup = Setup::new("doc-join-wait");
     let store = setup.open();
