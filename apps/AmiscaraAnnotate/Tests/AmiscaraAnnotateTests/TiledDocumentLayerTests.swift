@@ -12,6 +12,10 @@ actor FakeRenderer: TileRenderer {
 
     nonisolated let pageSizes: [CGSize]
     private(set) var calls: [Call] = []
+    /// Vorrang je Aufruf, in der Reihenfolge von `calls`.
+    private(set) var priorities: [TilePriority] = []
+    /// Aufrufe, deren Task während des Wartens abgebrochen wurde.
+    private(set) var cancelled: [Call] = []
     private(set) var maxConcurrent = 0
     private var running = 0
     private var held = false
@@ -56,10 +60,12 @@ actor FakeRenderer: TileRenderer {
 
     var waitingCount: Int { waiting.count }
 
-    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle)
+    func renderTile(page: Int, rect: TilePixelRect, scale: Double, style: TileStyle, priority: TilePriority)
         async throws(CoreError) -> CGImage
     {
-        calls.append(Call(page: page, rect: rect, scale: scale, style: style))
+        let call = Call(page: page, rect: rect, scale: scale, style: style)
+        calls.append(call)
+        priorities.append(priority)
         running += 1
         maxConcurrent = max(maxConcurrent, running)
         // Suspension-Punkt, damit ein zweiter paralleler Aufruf sichtbar würde.
@@ -68,7 +74,7 @@ actor FakeRenderer: TileRenderer {
             await withCheckedContinuation { waiting.append($0) }
         }
         running -= 1
-        let call = Call(page: page, rect: rect, scale: scale, style: style)
+        if Task.isCancelled { cancelled.append(call) }
         if let index = failing.firstIndex(of: call) {
             failing.remove(at: index)
             throw .other("Testfehler")
@@ -85,6 +91,9 @@ actor FakeRenderer: TileRenderer {
     }()
 }
 
+/// Die Tests der Kachelansicht prüfen die Reihenfolge ihrer Wünsche mit einer Warteschlange,
+/// die einen Auftrag zur Zeit gibt; mehrere zugleich und den Abbruch prüft
+/// `TileRenderQueueTests`.
 @MainActor
 final class TiledDocumentLayerTests: XCTestCase {
     /// Zoom 1 bei Skala 1: Seiten 612 x 792, je 2 x 2 Kacheln, Seite i ab 16 + i * 808.
@@ -127,7 +136,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Vorschauen im Vorlauf, dann die Kacheln im Vorlauf; nie zwei Aufrufe gleichzeitig.
     func testPreviewBeforeTilesCenterFirstOneAtATime() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -170,7 +179,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// kommt nur noch, was am neuen Ort gebraucht wird.
     func testTileScrolledAwayDuringRenderIsDropped() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -195,7 +204,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     func testNewDocumentDiscardsOldResult() async {
         let old = FakeRenderer(pages: 10)
         await old.hold()
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(old)
         layer.update(layout: continuous(old), displayScale: 1, zoom: 1, visible: visible)
         await waitFor { await old.waitingCount == 1 }
@@ -207,8 +216,8 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertGreaterThan(layer.generation, generation)
         layer.update(layout: continuous(new), displayScale: 1, zoom: 1, visible: visible)
 
-        // Das alte Ergebnis (die Vorschau) kommt an, während das neue Dokument dieselbe
-        // wünscht; die Warteschlange ruft das neue erst danach auf.
+        // Das neue Dokument bricht den Auftrag des alten ab; dessen Ergebnis (die Vorschau)
+        // kommt nicht an, während das neue dieselbe wünscht.
         await old.release()
         await waitFor { await new.waitingCount == 1 }
         XCTAssertTrue(layer.renderedTiles.isEmpty)
@@ -225,7 +234,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// steigt die Generation und es wird in der neuen Skala gerendert.
     func testZoomChangeKeepsOldTilesThenRerenders() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.rescaleDelay = .milliseconds(50)
         layer.setDocument(renderer)
         let layout = continuous(renderer)
@@ -258,7 +267,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Die Kacheln der vorigen Skala bleiben unter den neuen, bis diese die Seite abdecken.
     func testStaleTilesStayUntilCovered() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -289,7 +298,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// vollständige Ebene der vorigen Skala bleibt, die angefangene fällt weg.
     func testSecondZoomKeepsCompleteStaleLayer() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -319,7 +328,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Scrollen bei ausstehender Skala schiebt das Neurendern nicht auf.
     func testScrollingDoesNotPostponeRescale() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.rescaleDelay = .milliseconds(80)
         layer.setDocument(renderer)
         let layout = continuous(renderer)
@@ -340,7 +349,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Zurück auf den alten Zoom vor Ablauf der Pause: kein Neurendern.
     func testZoomBackBeforeDelayKeepsTiles() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.rescaleDelay = .milliseconds(100)
         layer.setDocument(renderer)
         let layout = continuous(renderer)
@@ -366,7 +375,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// nach dem Loslassen in der neuen Skala.
     func testLiveZoomRequestsNothingUntilSettled() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.rescaleDelay = .milliseconds(20)
         layer.setDocument(renderer)
         let layout = continuous(renderer)
@@ -397,7 +406,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Dokument; nach dem Blättern hängt sie mit ihren Kacheln, ohne neuen Aufruf.
     func testPrefetchRendersNeighborPage() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let sizes = renderer.pageSizes
         let row = TileLayout(pageSizes: sizes, spreads: [[3]])
@@ -427,7 +436,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Höchstens 40 Vorschauen im Speicher, die zuletzt gebrauchten bleiben.
     func testPreviewCacheKeepsMostRecent() async {
         let renderer = FakeRenderer(pages: 60)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         for page in 0..<60 {
@@ -449,7 +458,7 @@ final class TiledDocumentLayerTests: XCTestCase {
         let renderer = FakeRenderer(pages: 10)
         await renderer.fail(
             FakeRenderer.Call(page: 3, rect: TilePixelRect(x: 0, y: 0, width: 395, height: 512), scale: previewScale))
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -468,7 +477,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// wiederholt, in der nächsten schon.
     func testFailedTileIsNotRetriedInSameGeneration() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         guard let target = layout.wantedTiles(visible: visible, renderScale: 1).first else {
@@ -505,7 +514,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Kacheln und die alte Vorschau bleiben stehen, bis die neuen da sind.
     func testStyleChangeRerendersAndKeepsOldLayersUntilCovered() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
@@ -542,7 +551,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// mit `nil` und mit einem neuen Dokument.
     func testHighlightStaysOnTopAcrossScaleAndStyle() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         let marks = [CGRect(x: 72, y: 100, width: 80, height: 12), CGRect(x: 72, y: 114, width: 40, height: 12)]
         // Vor dem Layout gibt es die Ebene der Seite noch nicht.
@@ -574,7 +583,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Derselbe Stil noch einmal fordert nichts an.
     func testSameStyleRequestsNothing() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         layer.setStyle(.sepia)
         layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
@@ -595,7 +604,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     func testPreviewOfOldStyleIsDropped() async {
         let renderer = FakeRenderer(pages: 10)
         await renderer.hold()
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
         await waitFor { await renderer.waitingCount == 1 }
@@ -617,7 +626,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Stil stehen zu bleiben.
     func testFailedPreviewAfterStyleChangeDropsOldPreview() async {
         let renderer = FakeRenderer(pages: 10)
-        let layer = TiledDocumentLayer()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
         layer.setDocument(renderer)
         layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
         await waitUntilIdle(layer)
@@ -638,7 +647,7 @@ final class TiledDocumentLayerTests: XCTestCase {
     /// Miniaturen; jedes Ergebnis geht an die Quelle seines Auftrags.
     func testThumbnailsWaitForTheView() async {
         let renderer = FakeRenderer(pages: 10)
-        let queue = TileRenderQueue()
+        let queue = TileRenderQueue(maxInFlight: 1)
         let layer = TiledDocumentLayer(queue: queue)
         let thumbnails = ThumbnailStore(queue: queue)
         layer.setDocument(renderer)
@@ -663,30 +672,35 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(view.count, calls.count - 3)
         XCTAssertEqual(Set(thumbnails.images.keys), [0, 1, 2])
         XCTAssertEqual(layer.renderedTiles, Set(layout.wantedTiles(visible: visible, renderScale: 1).map(\.key)))
+        // Die Ansicht fragt den Kern mit Vorrang „sichtbar“, die Miniaturen mit „Miniatur“.
+        let priorities = await renderer.priorities
+        XCTAssertEqual(priorities, isThumbnail.map { $0 ? .thumbnail : .visible })
     }
 
-    /// Während eines Strichs der Freihand beginnt kein Auftrag, eine fertige Kachel wartet
-    /// bis zum Ende der Pause; ein `resume()` ohne Pause bewirkt nichts.
-    func testPausedQueueStartsNothingAndHoldsFinishedTiles() async {
+    /// Während eines Strichs der Freihand bricht die Pause den laufenden Auftrag ab und
+    /// beginnt keinen; sein Ergebnis kommt nicht an (der Kern hat es im Cache). Ein
+    /// `resume()` ohne Pause bewirkt nichts.
+    func testPausedQueueCancelsAndStartsNothing() async {
         let renderer = FakeRenderer(pages: 10)
-        let queue = TileRenderQueue()
+        let queue = TileRenderQueue(maxInFlight: 1)
         let layer = TiledDocumentLayer(queue: queue)
         layer.setDocument(renderer)
         queue.resume()
         XCTAssertFalse(queue.isPaused)
 
-        // Ein Auftrag läuft, dann kommt die Pause: er rendert zu Ende, sein Ergebnis wartet.
+        // Ein Auftrag läuft, dann kommt die Pause: er wird abgebrochen, sein Ergebnis verworfen.
         await renderer.hold()
         layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible)
         await waitFor { await renderer.waitingCount == 1 }
         queue.pause()
         queue.pause()
+        XCTAssertFalse(queue.isRunning)
         await renderer.release()
+        await waitFor { await renderer.cancelled.count == 1 }
         try? await Task.sleep(for: .milliseconds(30))
         let paused = await renderer.calls.count
         XCTAssertEqual(paused, 1)
-        XCTAssertTrue(layer.cachedPreviews.isEmpty, "das Ergebnis wartet bis zum Ende der Pause")
-        XCTAssertTrue(queue.isRunning)
+        XCTAssertTrue(layer.cachedPreviews.isEmpty, "das abgebrochene Ergebnis kommt nicht an")
 
         // Neue Wünsche während der Pause starten nichts; erst die letzte Pause endet.
         layer.update(layout: continuous(renderer), displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 808))
@@ -702,5 +716,7 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertFalse(layer.cachedPreviews.isEmpty)
         let calls = await renderer.calls.count
         XCTAssertGreaterThan(calls, 1)
+        // Der abgebrochene Auftrag zählt nicht als gescheitert: die Seite bekommt ihre Vorschau.
+        XCTAssertTrue(layer.showsPreview(page: 4))
     }
 }

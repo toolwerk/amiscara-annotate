@@ -7,8 +7,10 @@ final class ThumbnailStoreTests: XCTestCase {
     private let scale = Double(
         TileLayout.previewScale(pageSize: CGSize(width: 612, height: 792), longEdge: ThumbnailStore.longEdge))
 
+    /// Eine Warteschlange mit einem Auftrag zur Zeit, damit die Reihenfolge der Aufrufe
+    /// feststeht; mehrere zugleich prüft `TileRenderQueueTests`.
     private func store(_ renderer: FakeRenderer) -> (ThumbnailStore, TileRenderQueue) {
-        let queue = TileRenderQueue()
+        let queue = TileRenderQueue(maxInFlight: 1)
         let store = ThumbnailStore(queue: queue)
         store.setDocument(renderer)
         return (store, queue)

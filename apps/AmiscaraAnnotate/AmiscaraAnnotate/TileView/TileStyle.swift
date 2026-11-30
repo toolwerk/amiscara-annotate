@@ -3,7 +3,7 @@
 import CoreGraphics
 
 /// Wie der Kern die Kacheln einfärbt: normal, Sepia oder Nacht.
-enum TileStyle: Sendable, Equatable {
+enum TileStyle: Sendable, Hashable {
     case normal
     case sepia
     case night

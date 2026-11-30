@@ -151,6 +151,8 @@ final class TiledDocumentLayer: TileJobSource {
         inkImages.removeAll()
         for wait in inkWaits.values { wait.then() }
         inkWaits = [:]
+        // Aufträge des vorigen Dokuments brechen ab.
+        queue.kick()
     }
 
     /// Zeigt `markups` und die Auswahl `selection` über den Kacheln ihrer Seiten, ohne
@@ -533,9 +535,10 @@ final class TiledDocumentLayer: TileJobSource {
 
     // MARK: TileJobSource
 
-    func nextTileJob() -> TileJob? {
+    func nextTileJob(excluding running: Set<TileJobID>) -> TileJob? {
         guard let document else { return nil }
         for wish in wanted {
+            let job: TileJob
             switch wish {
             case .preview(let index):
                 guard pages[index] != nil, needsPreview(index) else { continue }
@@ -544,19 +547,37 @@ final class TiledDocumentLayer: TileJobSource {
                     failedPreviews.insert(index)
                     continue
                 }
-                return TileJob(
+                job = TileJob(
                     document: document, spec: preview.spec, renderScale: preview.scale,
                     generation: generation, style: style, isPreview: true)
             case .tile(let spec):
                 guard tileScale > 0, pages[spec.key.page] != nil, tiles[spec.key] == nil,
                     !failed.contains(spec.key)
                 else { continue }
-                return TileJob(
+                job = TileJob(
                     document: document, spec: spec, renderScale: tileScale, generation: generation,
                     style: style, isPreview: false)
             }
+            if !running.contains(job.id) { return job }
         }
         return nil
+    }
+
+    /// Ob `deliver` das Ergebnis noch annähme: eine Vorschau, solange die Seite sie im
+    /// selben Stil noch wünscht, eine Kachel, solange Generation, Skala und Wunsch stimmen.
+    func wants(_ job: TileJob) -> Bool {
+        guard let document, job.document === document else { return false }
+        if job.isPreview {
+            let index = job.spec.key.page
+            let wished = wanted.contains { wish in
+                if case .preview(let page) = wish { return page == index }
+                return false
+            }
+            return job.style == style && wished && needsPreview(index)
+        }
+        let key = job.spec.key
+        return job.generation == generation && job.renderScale == tileScale && wantedKeys.contains(key)
+            && tiles[key] == nil && pages[key.page] != nil
     }
 
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob) {
