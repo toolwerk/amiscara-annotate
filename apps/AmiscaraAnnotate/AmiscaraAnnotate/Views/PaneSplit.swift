@@ -277,7 +277,6 @@ private struct PaneView: View {
         } else {
             // Ohne Dokument die Bibliothek; ein PDF daraus öffnet in dieser Hälfte.
             LibraryView(library: LibraryModel.shared, actions: libraryActions)
-                .simultaneousGesture(TapGesture().onEnded { window.activate(pane.id) })
         }
     }
 
@@ -286,6 +285,7 @@ private struct PaneView: View {
         let id = pane.id
         let library = LibraryModel.shared
         return LibraryActions(
+            activate: { window.activate(id) },
             open: { item in
                 guard let url = library.openableURL(of: item) else { return }
                 window.activate(id)
