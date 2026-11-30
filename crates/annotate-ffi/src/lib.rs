@@ -222,6 +222,8 @@ pub enum AnnotateError {
     Storage { detail: String },
     /// The full-text index failed.
     Index { detail: String },
+    /// The tile was cancelled (`AnnotateTileJob.cancel`) or taken already.
+    Cancelled,
 }
 
 impl From<annotate_core::EngineError> for AnnotateError {
@@ -253,6 +255,24 @@ impl From<AnnotateError> for annotate_core::EngineError {
             AnnotateError::Engine { detail }
             | AnnotateError::Storage { detail }
             | AnnotateError::Index { detail } => Self::Engine(detail),
+            AnnotateError::Cancelled => {
+                Self::Engine(annotate_core::JobError::Cancelled.to_string())
+            }
+        }
+    }
+}
+
+impl From<annotate_core::JobError> for AnnotateError {
+    fn from(err: annotate_core::JobError) -> Self {
+        use annotate_core::JobError as J;
+        match err {
+            J::Cancelled => Self::Cancelled,
+            J::Engine(err) => err.into(),
+            J::UnknownDocument => Self::UnknownDocument,
+            J::InvalidRequest(detail) => Self::InvalidTile { detail },
+            other @ (J::Stopped | J::EnginePanicked) => Self::Engine {
+                detail: other.to_string(),
+            },
         }
     }
 }
@@ -398,6 +418,50 @@ impl From<annotate_core::PagePreview> for PagePreview {
     }
 }
 
+/// Urgency of a tile, mirrors `annotate_core::Priority`. Named apart from the priority of
+/// the app's own queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AnnotatePriority {
+    /// Tiles on screen. Highest.
+    Visible,
+    /// Thumbnails of the sidebar and tiles of the view ahead of what is on screen.
+    Thumbnail,
+    /// Everything else. Lowest.
+    Background,
+}
+
+impl From<AnnotatePriority> for annotate_core::Priority {
+    fn from(priority: AnnotatePriority) -> Self {
+        match priority {
+            AnnotatePriority::Visible => Self::Visible,
+            AnnotatePriority::Thumbnail => Self::Thumbnail,
+            AnnotatePriority::Background => Self::Background,
+        }
+    }
+}
+
+/// A tile asked for with `AnnotateDocument.request_tile`, wraps `annotate_core::TileJob`.
+/// Keeps its document open until released.
+#[derive(uniffi::Object)]
+pub struct AnnotateTileJob {
+    inner: annotate_core::TileJob,
+}
+
+#[uniffi::export]
+impl AnnotateTileJob {
+    /// Blocks until the tile is there. Once only: a second call and every call after
+    /// `cancel` fail with `Cancelled`.
+    pub fn wait(&self) -> Result<Tile, AnnotateError> {
+        Ok(self.inner.wait()?.into())
+    }
+
+    /// Cancels the tile, also while another thread waits in `wait`. A tile that renders
+    /// already still goes into the cache.
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+}
+
 /// An open document, wraps `annotate_core::Document`. Released, it closes the document.
 #[derive(uniffi::Object)]
 pub struct AnnotateDocument {
@@ -477,6 +541,22 @@ impl AnnotateDocument {
             .inner
             .render_tile_styled(&request.into(), style.into())?
             .into())
+    }
+
+    /// Asks for a tile coloured in `style` at `priority` and returns at once. `wait` on the
+    /// job blocks until the tile is there, `cancel` drops it while it waits. A tile of the
+    /// grid of 512 pixels comes from the tile cache once the size of its page was asked for.
+    pub fn request_tile(
+        &self,
+        request: TileRequest,
+        style: PageStyle,
+        priority: AnnotatePriority,
+    ) -> Arc<AnnotateTileJob> {
+        Arc::new(AnnotateTileJob {
+            inner: self
+                .inner
+                .request_tile(&request.into(), style.into(), priority.into()),
+        })
     }
 
     /// Target of the link at the point `x`, `y` of `page` (points of the displayed page),
@@ -2319,7 +2399,7 @@ pub struct Markup {
     /// Time of the last change, else of creation, `yyyy-mm-ddThh:mm:ssZ`.
     pub time: String,
     pub author: Option<String>,
-    /// Whether this device created it.
+    /// Whether this device created it; not one taken over from the PDF (#242).
     pub own: bool,
     /// Whether it was taken over from the PDF; the width of its ink is the width of the
     /// line in the PDF.

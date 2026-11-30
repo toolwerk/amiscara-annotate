@@ -2086,7 +2086,19 @@ fn annotations_of_the_pdf_are_taken_over_once() -> TestResult {
     assert_eq!(highlight.note.as_deref(), Some("Wichtig"));
     assert_eq!(highlight.author.as_deref(), Some("Anna"));
     assert_eq!(highlight.time, "2024-01-02T02:04:05Z");
-    assert!(highlight.own);
+    // This device wrote it, but its author is the one of the PDF (#242): the list names
+    // Anna, and one without /T has no name.
+    assert_eq!(
+        ListItem::from(highlight).author,
+        AuthorKey::Named("Anna".into())
+    );
+    assert!(shown.iter().all(|m| !m.own));
+    assert!(
+        shown
+            .iter()
+            .filter(|m| m.id != highlight.id)
+            .all(|m| ListItem::from(m).author == AuthorKey::Unnamed)
+    );
 
     let note = of(StyleKind::Note)[0];
     assert_eq!(note.note.as_deref(), Some("Eine Notiz"));

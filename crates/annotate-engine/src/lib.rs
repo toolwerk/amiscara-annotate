@@ -29,7 +29,8 @@ pub use types::{
     PageSize, PageText, PdfAnnotation, Rect, SearchHit, SearchOptions, TextChar, Tile, TileRequest,
 };
 pub use worker::{
-    JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig, WorkerDocument,
+    Canceller, JobError, Priority, RenderWorker, Ticket, TileCoord, TileGrid, WorkerConfig,
+    WorkerDocument,
 };
 
 /// Version of PDFium the workspace is built and tested with: the release tag of the

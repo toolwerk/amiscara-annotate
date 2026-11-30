@@ -40,6 +40,7 @@ final class ThumbnailStore: TileJobSource {
         self.document = document
         requested = []
         reset()
+        queue.kick()
     }
 
     /// Anderer Stil: die Miniaturen werden neu gerendert, die Anfragen bleiben.
@@ -69,11 +70,13 @@ final class ThumbnailStore: TileJobSource {
     func release(_ page: Int, of document: (any TileRenderer)? = nil) {
         guard let current = self.document, document.map({ $0 === current }) ?? true else { return }
         requested.removeAll { $0 == page }
+        // Bricht den Auftrag der Seite ab, solange er im Kern noch wartet.
+        queue.kick()
     }
 
     // MARK: TileJobSource
 
-    func nextTileJob() -> TileJob? {
+    func nextTileJob(excluding running: Set<TileJobID>) -> TileJob? {
         guard let document else { return nil }
         for page in requested.reversed() where images[page] == nil && !failed.contains(page) {
             guard
@@ -83,11 +86,22 @@ final class ThumbnailStore: TileJobSource {
                 failed.insert(page)
                 continue
             }
-            return TileJob(
+            let job = TileJob(
                 document: document, spec: preview.spec, renderScale: preview.scale,
                 generation: generation, style: style, isPreview: true)
+            if !running.contains(job.id) { return job }
         }
         return nil
+    }
+
+    /// Miniaturen gehen immer mit Vorrang `thumbnail` an den Kern.
+    func isVisible(_ job: TileJob) -> Bool { false }
+
+    /// Ob `deliver` das Ergebnis noch annähme und die Zelle der Seite noch zu sehen ist.
+    func wants(_ job: TileJob) -> Bool {
+        let page = job.spec.key.page
+        guard let document, job.document === document, job.generation == generation else { return false }
+        return images[page] == nil && requested.contains(page)
     }
 
     func deliver(_ result: Result<CGImage, CoreError>, for job: TileJob) {

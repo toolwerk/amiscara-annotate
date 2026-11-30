@@ -95,6 +95,25 @@ do {
     let white = pixel(of: image, x: 150, y: 50)
     guard white[0..<3].allSatisfy({ $0 > 223 }) else { fail("Pixel rechts nicht weiß: \(white)") }
 
+    // Kachelauftrag des Render-Workers (#113): dieselben Pixel, einmal abholbar, abbrechbar.
+    let request = TileRequest(page: 0, x: 0, y: 0, width: 200, height: 100, scale: 1)
+    let job = document.requestTile(request: request, style: .normal, priority: .visible)
+    guard try job.wait() == tile else { fail("Kachelauftrag ergibt andere Pixel") }
+    do {
+        _ = try job.wait()
+        fail("Kachelauftrag zweimal abgeholt")
+    } catch AnnotateError.Cancelled {
+        // erwartet
+    }
+    let cancelled = document.requestTile(request: request, style: .night, priority: .thumbnail)
+    cancelled.cancel()
+    do {
+        _ = try cancelled.wait()
+        fail("abgebrochener Kachelauftrag lieferte eine Kachel")
+    } catch AnnotateError.Cancelled {
+        // erwartet
+    }
+
     // Titelseite für das Raster: längere Kante 320 Pixel, das Seitenverhältnis bleibt.
     let thumbnail = try session.thumbnail(path: file.path, maxEdgePx: 320)
     guard abs(Int(thumbnail.width) - 320) <= 1, abs(Int(thumbnail.height) - 160) <= 1 else {
