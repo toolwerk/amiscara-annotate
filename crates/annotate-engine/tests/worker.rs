@@ -180,7 +180,8 @@ impl PdfEngine for TestEngine {
         indexes: &[u32],
     ) -> Result<(), EngineError> {
         let _busy = self.probe.enter(format!("hide:{page}:{indexes:?}"));
-        if page < 3 {
+        // Position 99 stands for an annotation the engine cannot hide.
+        if page < 3 && !indexes.contains(&99) {
             Ok(())
         } else {
             Err(EngineError::PageOutOfRange)
@@ -961,14 +962,20 @@ fn hiding_annotations_drops_the_cached_tiles_of_the_page() {
     }
     assert_eq!(probe.count("tile:"), before + 1);
 
-    // A failed hide keeps the cache.
+    // A failed hide keeps the cached tiles of its page.
     assert_eq!(
         worker
-            .hide_annotations(doc, 5, vec![0], Priority::Visible)
+            .hide_annotations(doc, 0, vec![99], Priority::Visible)
             .wait(),
         Err(JobError::Engine(EngineError::PageOutOfRange))
     );
     assert_eq!(worker.cache_usage().tiles, 2);
+    let before = probe.count("tile:");
+    worker
+        .render_tile(coord(doc, 0, 1.0, 0, 0), Priority::Visible)
+        .wait()
+        .expect("tile");
+    assert_eq!(probe.count("tile:"), before, "page 0 still from the cache");
 }
 
 #[test]
