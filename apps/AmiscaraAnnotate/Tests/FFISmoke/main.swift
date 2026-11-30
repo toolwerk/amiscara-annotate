@@ -199,6 +199,11 @@ final class MemoryFiles: LibraryFiles, @unchecked Sendable {
         try list().filter { $0.path.hasPrefix(folder) }
     }
 
+    /// Da, sobald eine Datei darunter liegt (#238).
+    func folderExists(folder: String) throws -> Bool {
+        try !listFolder(folder: folder).isEmpty
+    }
+
     func readFrom(path: String, offset: UInt64) throws -> Data {
         guardLock.lock()
         defer { guardLock.unlock() }
@@ -513,6 +518,11 @@ final class DiskFiles: LibraryFiles, @unchecked Sendable {
 
     func listFolder(folder: String) throws -> [FileEntry] {
         try entries().filter { $0.path.hasPrefix(folder) }
+    }
+
+    /// Da, sobald eine Datei darunter liegt (#238).
+    func folderExists(folder: String) throws -> Bool {
+        try !listFolder(folder: folder).isEmpty
     }
 
     func readFrom(path: String, offset: UInt64) throws -> Data {

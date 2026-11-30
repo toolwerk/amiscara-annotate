@@ -719,6 +719,12 @@ pub trait LibraryFiles: Send + Sync {
     /// paths relative to the root. A folder that does not exist yields no files.
     fn list_folder(&self, folder: String) -> Result<Vec<FileEntry>, FileAccessError>;
 
+    /// Whether the folder `folder` (relative to the root, ends in `/`) lies in the library,
+    /// also with only evicted files in it; `false` if it or the root is missing. Looks at
+    /// the folder alone, without walking it: the store asks before every write whether the
+    /// companion folder is reachable (#238).
+    fn folder_exists(&self, folder: String) -> Result<bool, FileAccessError>;
+
     /// Reads the file from `offset` to its end. A file that is not downloaded is not
     /// fetched but reported as `NotDownloaded`.
     fn read_from(&self, path: String, offset: u64) -> Result<Vec<u8>, FileAccessError>;
@@ -974,6 +980,10 @@ impl annotate_core::LibraryFiles for ForeignFiles {
             .into_iter()
             .map(Into::into)
             .collect::<Vec<_>>())
+    }
+
+    fn folder_exists(&self, folder: &str) -> Result<bool, annotate_core::FileError> {
+        Ok(self.files.folder_exists(folder.to_owned())?)
     }
 
     fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, annotate_core::FileError> {

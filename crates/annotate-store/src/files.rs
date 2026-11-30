@@ -92,6 +92,18 @@ pub trait LibraryFiles: Send + Sync {
             .collect())
     }
 
+    /// Whether the folder `folder` lies in the library (#238). `folder` is relative to the
+    /// root and ends in `/`. A folder with evicted files counts as there. The store asks
+    /// this for its companion folder before it writes or takes a new device id: a library
+    /// that is not reachable (unmounted volume, folder moved away) looks the same as an
+    /// own log that a sync service cut, and must not be taken for one.
+    ///
+    /// The default asks [`LibraryFiles::list_folder`] whether the folder holds a file; an
+    /// implementation that can look at the folder alone should do that instead.
+    fn folder_exists(&self, folder: &str) -> Result<bool, FileError> {
+        Ok(!self.list_folder(folder)?.is_empty())
+    }
+
     /// Reads the file from `offset` to its end. An `offset` at or past the end yields no bytes.
     fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError>;
 

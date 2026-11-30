@@ -274,6 +274,11 @@ impl LibraryFiles for FakeFiles {
         })
     }
 
+    /// There if any file in any state lies below it; not counted in `lists`.
+    fn folder_exists(&self, folder: &str) -> Result<bool, FileError> {
+        Ok(self.with(|fake| fake.files.keys().any(|path| path.starts_with(folder))))
+    }
+
     /// Removes the file in any state, an evicted one with its placeholder.
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         self.with(|fake| {

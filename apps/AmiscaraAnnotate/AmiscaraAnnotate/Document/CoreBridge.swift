@@ -630,6 +630,15 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
         return try Self.entries(of: url, prefix: folder.hasSuffix("/") ? folder : folder + "/")
     }
 
+    /// Ob der Ordner `folder` (relativ, endet auf `/`) da ist, ohne ihn abzulaufen: Der Kern
+    /// fragt das vor jedem Schreiben für den Begleitordner (#238). Fehlt die Wurzel, etwa auf
+    /// einem ausgehängten Laufwerk, ist er nicht da; ausgelagerte Dateien darin ändern nichts.
+    func folderExists(folder: String) throws -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url(of: folder).path, isDirectory: &isFolder)
+            && isFolder.boolValue
+    }
+
     private static func entries(of root: URL, prefix: String) throws -> [FileEntry] {
         do throws(FolderScanError) {
             return try FolderScanner.scan(root: root).map {
