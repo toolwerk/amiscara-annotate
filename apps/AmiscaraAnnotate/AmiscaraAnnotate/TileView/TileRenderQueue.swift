@@ -34,7 +34,8 @@ struct TileJob: Sendable {
     let renderScale: CGFloat
     let generation: Int
     let style: TileStyle
-    /// Vorschau der ganzen Seite statt einer Kachel; gilt über Generationen hinweg.
+    /// Vorschau der ganzen Seite statt einer Kachel. Ihre `generation` ist die der Quelle
+    /// für Vorschauen; in der Kachelansicht ändert der Zoom sie nicht.
     let isPreview: Bool
 }
 
