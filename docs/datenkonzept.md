@@ -712,11 +712,13 @@ der nur in verdichteten Ständen stünde, wäre beim nächsten Neuaufbau aus den
 Was die Bibliothek noch kennt, auch im Papierkorb oder als Grabstein, bleibt, wie es
 ist; eine neuere Änderung, die dieses Gerät schon gelesen hat, geht so nicht verloren.
 Kennt sie ein Objekt nur noch aus Änderungen nach dem Verlust (ohne `put`), kommt das
-`put` der Sicherung mit diesen Änderungen obenauf zurück. Zurückspielen soll nur ein
-Gerät: Die zurückgespielten Felder tragen die Zeit des Zurückspielens und gewinnen
-gegen alles, was das Gerät noch nicht gelesen hat, auch gegen den neueren Stand aus
-der Sicherung eines anderen Geräts. Zurück kommen die Felder mit der Zeit
-des Zurückspielens, nicht ihr Verlauf und keine anderen Fassungen einer Notiz.
+`put` der Sicherung mit diesen Änderungen obenauf zurück (zusammengeführt wie in 6.3).
+Zurück kommen die Felder mit der Zeit des Zurückspielens, nicht ihr Verlauf und keine
+anderen Fassungen einer Notiz. Zurückspielen soll deshalb nur ein Gerät: Die
+zurückgespielten Felder gewinnen gegen alles, was das Gerät noch nicht gelesen hat,
+auch gegen den neueren Stand aus der Sicherung eines anderen Geräts. Tragen zwei
+Bibliotheken dieselbe Kennung (eine kopierte Bibliothek, #93), teilen sie sich die
+Sicherung des Tages.
 Endgültig Gelöschtes, Lesestellen und Gerätenamen (jedes Gerät schreibt nur seine
 eigenen) kommen nicht zurück, die Farbbedeutungen nur, solange die Bibliothek die
 Standardfarben hat. Eine Sicherung mit anderer Version des lokalen Stands (`schema`)
