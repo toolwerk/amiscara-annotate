@@ -6,7 +6,7 @@ use super::*;
 use crate::clock::{WallClock, date_of, month_of};
 use crate::device::DeviceIdentity;
 use crate::files::LibraryFiles;
-use crate::log::{device_entry_path, log_path};
+use crate::log::{LibraryCreation, device_entry_path, log_path};
 use crate::state::QuarantineReason;
 use crate::testing::lines::{Writer, annotation, annotation_data, change, device, doc};
 use crate::testing::{FakeFiles, Folder, ManualClock};
@@ -382,4 +382,41 @@ fn the_status_names_a_newer_format() {
     // This device is still listed, with the day it was last active.
     assert!(status.devices[0].this);
     assert_eq!(status.devices[0].active.as_deref(), Some("2026-11-20"));
+}
+
+#[test]
+fn the_status_names_a_missing_library_json_and_its_copies() {
+    let setup = Setup::new("sync-library");
+    setup.entry(1, 0, None);
+    let store = LibraryStore::open_with(
+        Arc::clone(&setup.files) as Arc<dyn LibraryFiles>,
+        Arc::clone(&setup.identity),
+        Arc::clone(&setup.clock) as Arc<dyn WallClock>,
+        &setup.folder.path().join("cache"),
+        LibraryCreation::IfUnused,
+    )
+    .expect("open");
+    let waiting = status(&store);
+    assert!(waiting.library_missing);
+    assert!(waiting.library_copies.is_empty());
+    // The other device is listed while the id is missing.
+    assert!(find(&waiting, 1).is_some());
+
+    let library = "{\"v\":1,\"id\":\"01937b00-0000-7000-8000-00000000000a\"}\n";
+    setup.files.put(LIBRARY_FILE, library.as_bytes());
+    setup.files.put(
+        "Amiscara Annotate/library (conflicted copy 2026-11-29 101010).json",
+        library.as_bytes(),
+    );
+    let arrived = status(&store);
+    assert!(!arrived.library_missing);
+    assert_eq!(
+        arrived.library_copies,
+        vec!["library (conflicted copy 2026-11-29 101010).json".to_owned()]
+    );
+    // Evicted is not missing.
+    setup
+        .files
+        .set_state(LIBRARY_FILE, crate::files::FileState::NotDownloaded);
+    assert!(!status(&store).library_missing);
 }

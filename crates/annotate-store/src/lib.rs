@@ -31,10 +31,13 @@ pub use files::{
 };
 pub use fs::FsFiles;
 pub use library::{
-    LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, create_library_files, read_library_format,
-    read_library_id,
+    LIBRARY_FILE, LIBRARY_FORMAT, README_FILE, companion_data, create_library_files,
+    library_copies, read_library_format, read_library_id,
 };
-pub use log::{Appended, Change, DeviceEntry, LogStore, StoreError, device_entry_path, log_path};
+pub use log::{
+    Appended, Change, DeviceEntry, LibraryCreation, LogStore, StoreError, device_entry_path,
+    log_path,
+};
 pub use snapshot::{SNAPSHOT_FORMAT, STATE_FOLDER, SnapshotError, state_path};
 pub use state::{
     DocumentRow, KnownLog, LocalState, QuarantineEntry, QuarantineReason, Refreshed, STATE_FILE,

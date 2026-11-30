@@ -18,7 +18,9 @@ use serde_json::{Map, Value};
 use crate::clock::{WallClock, date_of, days_of, month_name, month_parts};
 use crate::device::{DeviceError, DeviceIdentity};
 use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
-use crate::library::{LIBRARY_FILE, LIBRARY_FORMAT, create_library_files, read_library_format};
+use crate::library::{
+    LIBRARY_FILE, LIBRARY_FORMAT, companion_data, create_library_files, exists, read_library_format,
+};
 
 /// Format version of the device entry `devices/<device>.json`.
 const DEVICE_ENTRY_FORMAT: u64 = 1;
@@ -473,6 +475,22 @@ fn close(
     }
 }
 
+/// Whether opening a store creates `library.json` and `LIESMICH.txt` when `library.json`
+/// is missing (#193).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryCreation {
+    /// Always, as soon as `library.json` is missing ([`create_library_files`]). For a
+    /// folder only this device writes in, and for tests.
+    Always,
+    /// Only while the companion folder holds no device entry and no log of any device
+    /// ([`companion_data`]): otherwise `library.json` is on its way or lost, and creating
+    /// one would give the library a second id. Then the store waits for it and writes its
+    /// logs and its device entry anyway.
+    IfUnused,
+    /// Never: the store opens without `library.json` and waits for it.
+    Never,
+}
+
 /// The own logs of this device in one library. One store per library and process: two
 /// stores on the same library would count `seq` twice.
 pub struct LogStore {
@@ -514,9 +532,35 @@ impl LogStore {
         identity: Arc<DeviceIdentity>,
         clock: Arc<dyn WallClock>,
     ) -> Result<Self, StoreError> {
+        Self::open_with(files, identity, clock, LibraryCreation::Always)
+    }
+
+    /// Opens like [`Self::open`], but creates `library.json` only as `creation` says
+    /// (#193). Without it the store goes on as with a `library.json` that names no newer
+    /// version: it reads and closes the own log and writes its device entry and its lines.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`]; with [`LibraryCreation::IfUnused`] also the error of listing the
+    /// companion folder, before anything is written.
+    pub fn open_with(
+        files: Arc<dyn LibraryFiles>,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn WallClock>,
+        creation: LibraryCreation,
+    ) -> Result<Self, StoreError> {
         let now = clock.now_ms();
         let device = identity.id();
-        let created_library = create_library_files(&*files)?;
+        let created_library = match creation {
+            LibraryCreation::Always => create_library_files(&*files)?,
+            // The folders are listed only while `library.json` is missing.
+            LibraryCreation::IfUnused => {
+                !exists(&*files, LIBRARY_FILE)?
+                    && !companion_data(&*files)?
+                    && create_library_files(&*files)?
+            }
+            LibraryCreation::Never => false,
+        };
         let newer = if created_library {
             None
         } else {
@@ -650,8 +694,8 @@ impl LogStore {
     }
 
     /// Whether opening this store created `library.json`, so the library is new and this
-    /// device gave it its id. `false` if the file was there, evicted or not, or another
-    /// creator was faster (#157).
+    /// device gave it its id. `false` if the file was there, evicted or not, another
+    /// creator was faster (#157) or the store waits for it ([`LibraryCreation`], #193).
     #[must_use]
     pub fn created_library(&self) -> bool {
         self.created_library
