@@ -185,15 +185,16 @@ final class LibraryModel: MarkupLibraries {
     /// Öffnet die Ablage für Einzeldateien (Begleitordner anlegen); nil ohne Begleitordner.
     /// Läuft außerhalb des Main Actors (#164).
     @ObservationIgnored private let openSingleMarkups: @Sendable (Bool) throws(MarkupFailure) -> (any MarkupStore)?
-    /// Die Ablage für Einzeldateien, eine je Prozess, und ihr laufendes Öffnen.
+    /// Die Ablage für Einzeldateien, eine je Prozess; ihr Öffnen läuft unter `singleKey`.
     @ObservationIgnored private var singleStore: (any MarkupStore)?
-    @ObservationIgnored private var singleOpening: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>?
+    private static let singleKey = "single"
     /// Stores entfernter Bibliotheken nach ihrem Ordner: Offene Dokumente halten sie noch,
     /// und kommt derselbe Ordner wieder dazu, gilt derselbe Store statt eines zweiten.
     @ObservationIgnored private var retiredStores: [String: any MarkupStore] = [:]
-    /// Laufendes Öffnen je Bibliothek; ein zweites wartet darauf.
+    /// Laufendes Öffnen je Bibliothek (und unter `singleKey` der Ablage für Einzeldateien) mit
+    /// dem Ordner, für den es läuft; ein zweites wartet darauf.
     @ObservationIgnored private var markupOpening:
-        [String: (task: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>, root: URL)] = [:]
+        [String: (task: Task<Result<(any MarkupStore)?, MarkupFailure>, Never>, root: URL?)] = [:]
     /// Steigt nach jedem Einlesen einer Bibliothek und wenn ein Abgleich Änderungen anderer
     /// Geräte gelesen hat; offene Dokumente zeigen danach ihre Markierungen neu.
     private(set) var markupRevision = 0
@@ -1016,31 +1017,17 @@ final class LibraryModel: MarkupLibraries {
     }
 
     /// Die Ablage für Einzeldateien, geöffnet beim ersten Bedarf; ohne Begleitordner nil, außer
-    /// mit `create`. Öffnet gerade jemand, wartet dieser Aufruf darauf; ein gescheitertes Öffnen
-    /// bleibt nicht gemerkt.
+    /// mit `create`. Wie bei einer Bibliothek öffnet nie zweimal zugleich (#164).
     private func singleMarkupStore(create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
-        while let running = singleOpening {
-            let result = await running.value
-            if singleOpening == running { singleOpening = nil }
-            if case .success(let store?) = result, singleStore == nil { singleStore = store }
-            if let singleStore { return singleStore }
-            if !create { return try result.get() }
-        }
-        if let singleStore { return singleStore }
-        let open = openSingleMarkups
-        let task = Task.detached(priority: .userInitiated) { () -> Result<(any MarkupStore)?, MarkupFailure> in
-            do throws(MarkupFailure) {
-                return .success(try open(create))
-            } catch {
-                return .failure(error)
-            }
-        }
-        singleOpening = task
-        let result = await task.value
-        if singleOpening == task { singleOpening = nil }
-        if case .success(let store?) = result, singleStore == nil { singleStore = store }
-        if let singleStore { return singleStore }
-        return try result.get()
+        try await openOnce(
+            Self.singleKey, create: create, stored: { singleStore },
+            start: { () throws(MarkupFailure) in
+                let open = openSingleMarkups
+                return (nil, { () throws(MarkupFailure) in try open(create) })
+            },
+            keep: { result, _ in
+                if case .success(let store?) = result, singleStore == nil { singleStore = store }
+            })
     }
 
     /// Die Markierungen der Bibliothek `id`, geöffnet beim ersten Bedarf; ohne Begleitordner
@@ -1048,39 +1035,64 @@ final class LibraryModel: MarkupLibraries {
     /// Aufruf darauf. Ein gescheitertes Öffnen (etwa eine noch nicht geladene Datei) bleibt
     /// nicht gemerkt, der nächste Aufruf versucht es erneut.
     func markupStore(library id: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
-        // Läuft schon ein Öffnen, wartet dieser Aufruf darauf; wer zuerst weiterläuft, räumt
-        // es ab, damit keiner auf ein fertiges wartet und keine zwei zugleich laufen.
-        while let running = markupOpening[id] {
+        try await openOnce(
+            id, create: create, stored: { markupStores[id] },
+            start: { () throws(MarkupFailure) in
+                guard let root = entry(id)?.url else {
+                    throw .failed(String(localized: "Die Bibliothek ist nicht erreichbar."))
+                }
+                if let store = retiredStores.removeValue(forKey: Self.canonicalPath(root)) {
+                    store.setRoot(root)
+                    markupStores[id] = store
+                    return nil
+                }
+                let open = openMarkups
+                return (root, { () throws(MarkupFailure) in try open(id, root, create) })
+            },
+            keep: { result, root in
+                if let root { keep(result, for: id, root: root) }
+            },
+            opened: { result in
+                // Nur wer geöffnet hat, zählt den Fehlschlag, nicht jeder, der darauf wartete.
+                if case .failure(.notDownloaded) = result { retryOpening(id) }
+            })
+    }
+
+    /// Öffnet Markierungen unter `key` höchstens einmal zugleich. Läuft schon ein Öffnen,
+    /// wartet dieser Aufruf darauf; wer zuerst weiterläuft, räumt es ab, damit keiner auf ein
+    /// fertiges wartet und keine zwei zugleich laufen. `stored` ist der gemerkte Store, `start`
+    /// liefert Ordner und Öffner (nil, wenn es selbst einen Store gemerkt hat), `keep` merkt ein
+    /// Ergebnis, `opened` sieht nur das eigene Öffnen. Das Öffnen läuft außerhalb des Main Actors.
+    private func openOnce(
+        _ key: String, create: Bool, stored: () -> (any MarkupStore)?,
+        start: () throws(MarkupFailure) -> (
+            root: URL?, open: @Sendable () throws(MarkupFailure) -> (any MarkupStore)?
+        )?,
+        keep: (Result<(any MarkupStore)?, MarkupFailure>, URL?) -> Void,
+        opened: (Result<(any MarkupStore)?, MarkupFailure>) -> Void = { _ in }
+    ) async throws(MarkupFailure) -> (any MarkupStore)? {
+        while let running = markupOpening[key] {
             let result = await running.task.value
-            if markupOpening[id]?.task == running.task { markupOpening[id] = nil }
-            keep(result, for: id, root: running.root)
-            if let store = markupStores[id] { return store }
+            if markupOpening[key]?.task == running.task { markupOpening[key] = nil }
+            keep(result, running.root)
+            if let store = stored() { return store }
             if !create { return try result.get() }
         }
-        if let store = markupStores[id] { return store }
-        guard let root = entry(id)?.url else {
-            throw .failed(String(localized: "Die Bibliothek ist nicht erreichbar."))
-        }
-        if let store = retiredStores.removeValue(forKey: Self.canonicalPath(root)) {
-            store.setRoot(root)
-            markupStores[id] = store
-            return store
-        }
-        let open = openMarkups
+        if let store = stored() { return store }
+        guard let (root, open) = try start() else { return stored() }
         let task = Task.detached(priority: .userInitiated) { () -> Result<(any MarkupStore)?, MarkupFailure> in
             do throws(MarkupFailure) {
-                return .success(try open(id, root, create))
+                return .success(try open())
             } catch {
                 return .failure(error)
             }
         }
-        markupOpening[id] = (task, root)
+        markupOpening[key] = (task, root)
         let result = await task.value
-        if markupOpening[id]?.task == task { markupOpening[id] = nil }
-        // Nur wer geöffnet hat, zählt den Fehlschlag, nicht jeder, der darauf wartete.
-        if case .failure(.notDownloaded) = result { retryOpening(id) }
-        keep(result, for: id, root: root)
-        if let store = markupStores[id] { return store }
+        if markupOpening[key]?.task == task { markupOpening[key] = nil }
+        opened(result)
+        keep(result, root)
+        if let store = stored() { return store }
         return try result.get()
     }
 
