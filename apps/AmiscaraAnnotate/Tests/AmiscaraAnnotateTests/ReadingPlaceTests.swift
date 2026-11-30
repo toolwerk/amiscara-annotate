@@ -55,11 +55,12 @@ final class AnyFolderLibraries: MarkupLibraries {
     var exists = true
     private(set) var opened: [Bool] = []
 
-    func markupPlace(of url: URL) -> (library: String, path: String)? {
-        ("lib", url.lastPathComponent)
+    func markupPlace(of url: URL) -> MarkupPlace {
+        .library(id: "lib", path: url.lastPathComponent)
     }
 
-    func markupStore(library: String, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+    func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        guard case .library = place else { throw .notMarkable }
         opened.append(create)
         guard exists || create else { return nil }
         exists = true
