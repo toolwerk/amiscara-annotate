@@ -248,6 +248,9 @@ private struct PaneView: View {
                 onScroll: { model.markups.viewMoved() },
                 onCopy: { Task { await model.markups.copy() } }
             )
+            .ignoresSafeArea(edges: .bottom)
+            // Erst danach: Die Überlagerung bleibt im sicheren Bereich und weicht so auf dem
+            // iPad der Bildschirmtastatur aus, mit Notiz samt „Fertig“ (#241).
             .overlay { MarkupOverlay(model: model.markups) }
             .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
             .onChange(of: ObjectIdentifier(model.markups), initial: true) { model.markups.undoManager = undoManager }
@@ -256,7 +259,6 @@ private struct PaneView: View {
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)
             }
-            .ignoresSafeArea(edges: .bottom)
         } else if let missing = model?.missingFile {
             ContentUnavailableView {
                 Label("Datei nicht gefunden: \(missing)", systemImage: "questionmark.folder")
@@ -277,7 +279,6 @@ private struct PaneView: View {
         } else {
             // Ohne Dokument die Bibliothek; ein PDF daraus öffnet in dieser Hälfte.
             LibraryView(library: LibraryModel.shared, actions: libraryActions)
-                .simultaneousGesture(TapGesture().onEnded { window.activate(pane.id) })
         }
     }
 
@@ -286,6 +287,7 @@ private struct PaneView: View {
         let id = pane.id
         let library = LibraryModel.shared
         return LibraryActions(
+            activate: { window.activate(id) },
             open: { item in
                 guard let url = library.openableURL(of: item) else { return }
                 window.activate(id)
@@ -297,7 +299,13 @@ private struct PaneView: View {
                 Task { await window.replace(id, with: url, target: target) }
             },
             openPDF: { onImport(showsHeader ? .pane(id) : .window) },
-            addLibrary: { onImport(.newLibrary) },
-            rechoose: { library in onImport(.libraryFolder(library)) })
+            addLibrary: {
+                window.activate(id)
+                onImport(.newLibrary)
+            },
+            rechoose: { library in
+                window.activate(id)
+                onImport(.libraryFolder(library))
+            })
     }
 }
