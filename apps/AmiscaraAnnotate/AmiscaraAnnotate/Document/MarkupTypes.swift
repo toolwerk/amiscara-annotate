@@ -631,7 +631,7 @@ enum MarkupFailure: Error, Equatable, Sendable {
         case .noLibraryId:
             String(
                 localized:
-                    "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen lassen sich erst danach ändern; in der Ansicht „Sync“ lässt sie sich neu anlegen."
+                    "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen ändern und Geräte entfernen geht erst danach; in der Ansicht „Sync“ lässt sie sich neu anlegen."
             )
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }

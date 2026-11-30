@@ -126,7 +126,14 @@ final class SyncTypesTests: XCTestCase {
             SyncSnapshot.shownName("library (Frank’s MacBook conflicted copy).json"),
             "library (Frank’s MacBook conflicted copy).json")
         XCTAssertEqual(SyncSnapshot.shownName("library " + String(repeating: "a", count: 100) + ".json").count, 80)
+        // Fehlt library.json selbst, rät der Hinweis zum Umbenennen statt zum Löschen.
+        copied.libraryMissing = true
+        XCTAssertEqual(
+            copied.copyHint,
+            "Eine Kopie „library (conflicted copy 2026-11-29 101010).json“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen."
+        )
         XCTAssertFalse(SyncSnapshot.missingIDHint.contains("\u{2014}"))
+        XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Geräte entfernen"))
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
     }
 }

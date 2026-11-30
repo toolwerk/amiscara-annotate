@@ -191,10 +191,17 @@ struct SyncSnapshot: Equatable, Sendable {
     }
 
     /// Erklärung einer Konfliktkopie von `library.json` (#193), mit dem Namen der ersten; nil
-    /// ohne Kopie.
+    /// ohne Kopie. Fehlt `library.json` selbst, trägt die Kopie die bisherige Kennung: Dann
+    /// rät der Hinweis zum Umbenennen statt zum Löschen.
     var copyHint: String? {
         guard let first = libraryCopies.first else { return nil }
         let copy = Self.shownName(first)
+        if libraryMissing {
+            return String(
+                localized:
+                    "Eine Kopie „\(copy)“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen."
+            )
+        }
         return String(
             localized:
                 "Zwei Geräte haben diese Bibliothek gleichzeitig angelegt. Es gilt „library.json“, die Kopie „\(copy)“ liest die App nicht. Keine Markierung geht verloren. Nur Farbbedeutungen, die ein Gerät vor dem Abgleich geändert hat, können zurückgesetzt sein. Die Kopie darf gelöscht werden."
