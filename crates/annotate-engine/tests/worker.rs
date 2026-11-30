@@ -846,6 +846,12 @@ fn canceller_cancels_from_another_thread() {
     let ticket = worker.page_text(doc, 1, Priority::Visible);
     let canceller = ticket.canceller();
     let waiting = thread::spawn(move || ticket.wait());
+    // Give the thread time to block in `wait`: the cancel has to wake it.
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !waiting.is_finished(),
+        "the job is still queued behind the blocker"
+    );
     canceller.cancel();
     canceller.cancel();
     assert_eq!(
