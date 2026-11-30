@@ -190,6 +190,10 @@ impl LibraryStore {
     /// `restore` of another device in it would otherwise be overtaken by a `purge` that
     /// cannot be taken back.
     ///
+    /// After that, and only then, conflict copies of the own log are taken over and
+    /// deleted, and the compacted states of earlier ids of this device once its own one
+    /// lies on the device ([`Refreshed::adopted`], [`Refreshed::adopt_error`], #186).
+    ///
     /// Before and after reading, the own log is checked against the numbers the local
     /// state knows of it: if a sync service brought back an older version, the store
     /// takes a new device id at once ([`LogStore::verify`], #188).
@@ -283,6 +287,19 @@ impl LibraryStore {
         match self.write_snapshot() {
             Ok(written) => result.snapshot_written = written,
             Err(err) => result.snapshot_error = Some(err),
+        }
+        // Like deleting for good, only after a whole pass: every log was read, so a copy
+        // whose lines seem missing is no half sync (#186).
+        match self.own_ids() {
+            Ok(ids) => {
+                let (adopted, adopt_error) = self.adopt_copies(&ids);
+                result.adopted = adopted;
+                result.adopt_error = adopt_error;
+                if let Err(err) = self.remove_old_states(&ids) {
+                    result.adopt_error.get_or_insert(err);
+                }
+            }
+            Err(err) => result.adopt_error = Some(err),
         }
         Ok(result)
     }
@@ -610,6 +627,7 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
     }
 }
 
+mod adopt;
 mod recognize;
 #[cfg(test)]
 mod simulation;

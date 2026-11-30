@@ -61,6 +61,58 @@ enum LibraryFileWriter {
         }
     }
 
+    /// Löscht die Datei `url`, eine ausgelagerte iCloud-Datei samt Platzhalter
+    /// (`.<name>.icloud`), und sichert danach den Ordner, damit das Löschen einen Absturz
+    /// übersteht (#186). Ordner bleiben stehen. `true`, wenn dieser Aufruf etwas gelöscht
+    /// hat; `false`, wenn dort nichts lag. Koordiniert mit `.forDeleting`, so dass iCloud die
+    /// Löschung als solche weitergibt. Nur für eigene Konfliktkopien und den verdichteten
+    /// Stand einer früheren Gerätekennung.
+    static func remove(url: URL) throws(LibraryWriteError) -> Bool {
+        try coordinated(url, options: .forDeleting) { url throws(LibraryWriteError) in
+            let folder = url.deletingLastPathComponent()
+            let placeholder = folder.appendingPathComponent(".\(url.lastPathComponent).icloud")
+            var removed = false
+            for target in [url, placeholder] {
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isFolder) else {
+                    continue
+                }
+                if isFolder.boolValue {
+                    throw LibraryWriteError(description: "\(target.lastPathComponent) ist ein Ordner")
+                }
+                do {
+                    try FileManager.default.removeItem(at: target)
+                    removed = true
+                } catch CocoaError.fileNoSuchFile {
+                    // Inzwischen von anderer Seite gelöscht.
+                } catch {
+                    throw LibraryWriteError(
+                        description: "\(target.lastPathComponent) nicht gelöscht: \(error.localizedDescription)")
+                }
+            }
+            if removed { try syncFolder(folder) }
+            return removed
+        }
+    }
+
+    /// Die Datei `path` (relativ, Teile mit `/`) unter `root`, wenn `remove` sie löschen darf:
+    /// kein leerer, absoluter oder zurückführender Pfad und kein Symlink auf einen Ordner
+    /// auf dem Weg, der aus der Bibliothek führen könnte (#186).
+    static func removableURL(root: URL, path: String) throws(LibraryWriteError) -> URL {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw LibraryWriteError(description: "\(path) ist kein Pfad in der Bibliothek")
+        }
+        let target = parts.reduce(root) { $0.appendingPathComponent(String($1)) }
+        let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        let expected = parts.dropLast().reduce(resolvedRoot) { $0.appendingPathComponent(String($1)) }
+        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
+            throw LibraryWriteError(description: "\(path) liegt hinter einem Link")
+        }
+        return target
+    }
+
     /// Führt `body` koordiniert aus, ohne Angabe mit `.forMerging`.
     private static func coordinated(
         _ url: URL, options: NSFileCoordinator.WritingOptions = .forMerging,

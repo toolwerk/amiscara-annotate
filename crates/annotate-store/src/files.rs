@@ -125,6 +125,17 @@ pub trait LibraryFiles: Send + Sync {
     /// There is no default: appending cannot replace a file.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError>;
 
+    /// Deletes the file at `path`, an evicted file included together with its placeholder
+    /// (#186). Folders stay, also when they are empty then.
+    ///
+    /// `Ok(true)` if this call deleted the file; the deletion is on the disk then, as the
+    /// bytes after [`LibraryFiles::append`]. `Ok(false)` if nothing lay at `path`. Only for
+    /// files the store may delete by the data concept: conflict copies of the own log once
+    /// their lines are safe, and the compacted state of an earlier id of this device.
+    ///
+    /// There is no default: no other method can delete.
+    fn remove(&self, path: &str) -> Result<bool, FileError>;
+
     /// Asks the system to fetch the content of an evicted file. Returns as soon as the
     /// request is placed, not when the file has arrived.
     fn start_download(&self, path: &str) -> Result<(), FileError>;
