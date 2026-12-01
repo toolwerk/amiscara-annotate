@@ -203,6 +203,17 @@ fn a_new_device_waits_for_library_json_and_marks_anyway() -> TestResult {
         Err(MarkupError::NoLibraryId)
     ));
 
+    // While the folder is away (#238) no new library comes up at the old place.
+    let away = fixture.dir.0.join("weg");
+    fs::rename(&fixture.root, &away)?;
+    assert!(
+        second
+            .create_library()
+            .is_err_and(|err| err.is_unreachable())
+    );
+    assert!(!fixture.root.exists());
+    fs::rename(&away, &fixture.root)?;
+
     // The way out: the user creates a new id, the device writes the default colors once,
     // under that id.
     assert!(second.create_library()?);

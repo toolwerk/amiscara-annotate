@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::{Duration, Instant};
 
 use annotate_model::Anchor;
@@ -1095,4 +1096,48 @@ fn a_clock_set_back_ends_the_waiting_for_a_compacted_state() {
     let refreshed = new.refresh().expect("clock back");
     assert_eq!(refreshed.started_from, None);
     assert!(!refreshed.evicted.contains(&path), "{refreshed:?}");
+}
+
+#[test]
+fn a_library_that_is_not_reachable_is_neither_read_nor_written() {
+    // #238 on a real folder: the library is moved away (or its volume unmounted) while
+    // the folder above stays writable.
+    let folder = Folder::new("store-unreachable");
+    let root = folder.path().join("Bib");
+    let away = folder.path().join("weg");
+    let data = folder.path().join("data");
+    let identity = Arc::new(DeviceIdentity::open(&data).expect("identity"));
+    let store = LibraryStore::open(
+        Arc::new(FsFiles::new(&root)) as Arc<dyn LibraryFiles>,
+        Arc::clone(&identity),
+        Arc::new(ManualClock::new(NOV)) as Arc<dyn WallClock>,
+        &folder.path().join("cache"),
+    )
+    .expect("open");
+    store.write(put(annotation(1), Some("eins"))).expect("one");
+    let device = identity.id();
+    let device_json = fs::read(data.join(crate::DEVICE_FILE)).expect("device.json");
+
+    fs::rename(&root, &away).expect("move away");
+    assert_eq!(store.refresh().err(), Some(StoreError::Unreachable));
+    assert_eq!(
+        store.write(put(annotation(2), Some("zwei"))).err(),
+        Some(StoreError::Unreachable)
+    );
+    assert!(!root.exists(), "no folder at the old place");
+    assert_eq!(identity.id(), device);
+    assert_eq!(
+        fs::read(data.join(crate::DEVICE_FILE)).expect("device.json"),
+        device_json
+    );
+
+    fs::rename(&away, &root).expect("back");
+    store.refresh().expect("refresh");
+    let written = store.write(put(annotation(2), Some("zwei"))).expect("two");
+    assert_eq!(identity.id(), device);
+    assert_eq!(written.appended.line.seq, 2);
+    let logs = fs::read_dir(root.join("Amiscara Annotate/log"))
+        .expect("logs")
+        .count();
+    assert_eq!(logs, 1, "one device folder");
 }

@@ -239,6 +239,17 @@ impl LibraryFiles for FsFiles {
         Ok(())
     }
 
+    /// Looks at the folder alone: there if it is a folder, also behind a symbolic link;
+    /// missing (the root included) is `false`, a file in its place `false` as well.
+    fn folder_exists(&self, folder: &str) -> Result<bool, FileError> {
+        let full = self.full(folder.trim_end_matches('/'))?;
+        match fs::metadata(&full) {
+            Ok(meta) => Ok(meta.is_dir()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(FileError::Io(format!("{folder}: {err}"))),
+        }
+    }
+
     /// Removes the file and flushes its folder, so the deletion survives a power loss as
     /// well. A folder at `path` is not removed, nor anything behind a symbolic link to a
     /// folder on the way, which could point out of the library.
@@ -363,6 +374,31 @@ mod tests {
         for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
             assert!(
                 matches!(files.replace(path, b"x"), Err(FileError::Io(_))),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn tells_whether_a_folder_exists() {
+        let folder = Folder::new("fs-folder-exists");
+        let files = FsFiles::new(folder.path().join("Bib"));
+        // The root itself is missing, as on an unmounted volume.
+        assert_eq!(files.folder_exists("Amiscara Annotate/"), Ok(false));
+        files
+            .append("Amiscara Annotate/log/a.jsonl", b"x")
+            .expect("append");
+        assert_eq!(files.folder_exists("Amiscara Annotate/"), Ok(true));
+        assert_eq!(files.folder_exists("Amiscara Annotate/log/"), Ok(true));
+        assert_eq!(files.folder_exists("fehlt/"), Ok(false));
+        // A file is no folder.
+        assert_eq!(
+            files.folder_exists("Amiscara Annotate/log/a.jsonl/"),
+            Ok(false)
+        );
+        for path in ["", "/", "../", "/etc/"] {
+            assert!(
+                matches!(files.folder_exists(path), Err(FileError::Io(_))),
                 "{path}"
             );
         }

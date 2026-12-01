@@ -59,6 +59,14 @@ enum LibraryFileReader {
         return try result.get()
     }
 
+    /// Ob unter `url` ein Ordner liegt, ohne ihn abzulaufen und ohne Koordination; ein Link auf
+    /// einen Ordner zählt, eine Datei nicht. Für den Begleitordner vor jedem Schreiben (#238):
+    /// Fehlt die Wurzel, etwa auf einem ausgehängten Laufwerk, ist er nicht da.
+    static func folderExists(url: URL) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
     private static func plainRead(_ url: URL, from offset: UInt64) -> Result<Data, LibraryReadError> {
         do {
             let handle = try FileHandle(forReadingFrom: url)

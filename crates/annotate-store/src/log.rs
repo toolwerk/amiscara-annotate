@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::clock::{WallClock, date_of, days_of, month_name, month_parts};
 use crate::device::{DeviceError, DeviceIdentity};
-use crate::files::{DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
+use crate::files::{DATA_FOLDER, DEVICES_FOLDER, FileError, FileState, LOG_FOLDER, LibraryFiles};
 use crate::library::{
     LIBRARY_FILE, LIBRARY_FORMAT, companion_data, create_library_files, exists, read_library_format,
 };
@@ -79,6 +79,10 @@ pub enum StoreError {
     /// A backup could not be read, is not usable or could not be written (#39); the
     /// library is unchanged by it.
     Backup(String),
+    /// The companion folder of the library is not there: the folder is not reachable
+    /// (unmounted volume, folder moved away or into the trash, #238). Nothing was written
+    /// and the device id stays; the store writes again once the folder is back.
+    Unreachable,
 }
 
 impl std::fmt::Display for StoreError {
@@ -94,6 +98,7 @@ impl std::fmt::Display for StoreError {
                 write!(f, "the library has the newer format version {v}: read-only")
             }
             Self::Backup(detail) => write!(f, "backup: {detail}"),
+            Self::Unreachable => f.write_str("the library folder is not reachable"),
         }
     }
 }
@@ -667,6 +672,23 @@ impl LogStore {
         }
     }
 
+    /// [`StoreError::Unreachable`] if the companion folder of the library is not there
+    /// (#238): the library is not reachable, and a missing own log file says nothing about
+    /// the log. Asked before every write and right before every new device id, so neither
+    /// a write creates the folders again at the old place nor a short absence costs the
+    /// device its id. A failed look is [`StoreError::File`].
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    pub fn reachable(&self) -> Result<(), StoreError> {
+        if self.files.folder_exists(DATA_FOLDER)? {
+            Ok(())
+        } else {
+            Err(StoreError::Unreachable)
+        }
+    }
+
     /// [`StoreError::ReadOnly`] if the library is open read-only.
     fn writable(&self) -> Result<(), StoreError> {
         self.newer_format()
@@ -681,10 +703,13 @@ impl LogStore {
     ///
     /// The error of writing the entry ([`StoreError::File`]); the next call tries again.
     /// The error of taking over the id, [`StoreError::File`] if the lock is poisoned.
+    /// [`StoreError::Unreachable`] without the companion folder ([`Self::reachable`]),
+    /// nothing written.
     pub fn touch(&self) -> Result<(), StoreError> {
         if self.newer_format().is_some() {
             return Ok(());
         }
+        self.reachable()?;
         let mut state = self.lock()?;
         let now = self.clock.now_ms();
         let current = self.identity.id();
@@ -736,13 +761,16 @@ impl LogStore {
     ///
     /// [`StoreError::Line`] and [`StoreError::Clock`] write nothing, nor does
     /// [`StoreError::ReadOnly`] for a library in a newer format version
-    /// ([`Self::newer_format`]). [`StoreError::NotDownloaded`] if the own file has been
+    /// ([`Self::newer_format`]), nor [`StoreError::Unreachable`] without the companion
+    /// folder ([`Self::reachable`], #238), which keeps the device id as well.
+    /// [`StoreError::NotDownloaded`] if the own file has been
     /// evicted. [`StoreError::File`]
     /// after a failed write: the line may still have landed, the next append (or the
     /// check on reading, [`Self::verify`]) finds out and counts it.
     pub fn append(&self, change: Change) -> Result<Appended, StoreError> {
         let mut state = self.lock()?;
         self.writable()?;
+        self.reachable()?;
         let now = self.clock.now_ms();
         let current = self.identity.id();
         if current != state.device {
@@ -790,6 +818,9 @@ impl LogStore {
                 None => false,
             };
             if left_foreign || self.is_foreign(&path, offset)? {
+                // The folder may have gone since the check above: then the file is missing,
+                // not cut.
+                self.reachable()?;
                 let renewed = self.identity.renew(state.device)?;
                 self.switch(&mut state, renewed, now)?;
                 continue;
@@ -854,8 +885,9 @@ impl LogStore {
     ///
     /// Does nothing if the store no longer writes under `device`, another store of this
     /// device has renewed the id (the next append switches) or the library is open
-    /// read-only ([`Self::newer_format`]), and leaves out the check of the file while it
-    /// is evicted.
+    /// read-only ([`Self::newer_format`]) or its companion folder is not there
+    /// ([`Self::reachable`], #238), and leaves out the check of the file while it is
+    /// evicted.
     ///
     /// Returns whether the store took a new id.
     ///
@@ -873,6 +905,10 @@ impl LogStore {
             || self.identity.id() != state.device
             || self.newer_format().is_some()
         {
+            return Ok(false);
+        }
+        // Without the companion folder every own file is missing: no sign of a cut log.
+        if self.reachable().is_err() {
             return Ok(false);
         }
         let now = self.clock.now_ms();
@@ -907,6 +943,7 @@ impl LogStore {
         if !behind && !cut {
             return Ok(false);
         }
+        self.reachable()?;
         let renewed = self.identity.renew(state.device)?;
         self.switch(&mut state, renewed, now)?;
         Ok(true)
@@ -1018,6 +1055,11 @@ impl LogStore {
                 Ok(())
             }
             _ => {
+                // A missing file of an unreachable library is no sign: the try stays.
+                if let Err(err) = self.reachable() {
+                    state.pending = Some(pending);
+                    return Err(err);
+                }
                 let renewed = self.identity.renew(state.device)?;
                 self.switch(state, renewed, now)
             }

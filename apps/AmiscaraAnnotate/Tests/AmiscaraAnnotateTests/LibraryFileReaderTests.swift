@@ -18,6 +18,21 @@ final class LibraryFileReaderTests: XCTestCase {
 
     private var log: URL { root.appendingPathComponent("log.jsonl") }
 
+    /// Der Begleitordner vor jedem Schreiben (#238): da, fehlend samt Wurzel, eine Datei an seiner
+    /// Stelle, ein Link auf einen Ordner.
+    func testFolderExists() throws {
+        let companion = root.appendingPathComponent("Amiscara Annotate")
+        XCTAssertFalse(LibraryFileReader.folderExists(url: companion))
+        try FileManager.default.createDirectory(at: companion, withIntermediateDirectories: true)
+        XCTAssertTrue(LibraryFileReader.folderExists(url: companion))
+        XCTAssertFalse(LibraryFileReader.folderExists(url: log), "eine Datei ist kein Ordner")
+        let link = root.appendingPathComponent("Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: companion)
+        XCTAssertTrue(LibraryFileReader.folderExists(url: link))
+        let gone = root.appendingPathComponent("weg").appendingPathComponent("Amiscara Annotate")
+        XCTAssertFalse(LibraryFileReader.folderExists(url: gone), "fehlende Wurzel")
+    }
+
     func testReadsFromTheMiddle() throws {
         XCTAssertEqual(try LibraryFileReader.read(url: log, from: 5), Data("zwei\n".utf8))
         XCTAssertEqual(try LibraryFileReader.read(url: log, from: 0), Data("eins\nzwei\n".utf8))

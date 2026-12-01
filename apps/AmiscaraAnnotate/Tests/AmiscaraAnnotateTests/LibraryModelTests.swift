@@ -498,6 +498,7 @@ final class LibraryModelTests: XCTestCase {
 
         let file = root.appendingPathComponent("a.pdf")
         try FileManager.default.removeItem(at: root)
+        let revision = model.markupRevision
         model.refresh(id)
         for _ in 0..<200 {
             if case .unreachable = model.entry(id)?.status { break }
@@ -506,6 +507,8 @@ final class LibraryModelTests: XCTestCase {
         guard case .unreachable = model.entry(id)?.status else {
             return XCTFail("nicht als unerreichbar erkannt")
         }
+        // Offene Dokumente zeigen danach den Hinweis (#238).
+        XCTAssertGreaterThan(model.markupRevision, revision)
         XCTAssertEqual(model.markupPlace(of: file), .unreachable)
         XCTAssertEqual(model.markupPlace(of: outside), .single(outside))
         do {
@@ -546,13 +549,41 @@ final class LibraryModelTests: XCTestCase {
             let id = try await addedLibrary(model)
             let trash = root.deletingLastPathComponent().appendingPathComponent(trashPath)
             try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            let revision = model.markupRevision
             try FileManager.default.moveItem(at: root, to: trash.appendingPathComponent("Studium"))
             try XCTUnwrap(watchers.last).onChange()
             await eventually(within: 4, "nicht erreichbar in \(trashPath)") {
                 model.entry(id)?.status == .unreachable(String(localized: "Ordner im Papierkorb"))
             }
             XCTAssertTrue(model.entry(id)?.documents.isEmpty ?? false)
+            // Offene Dokumente zeigen danach den Hinweis (#238).
+            XCTAssertGreaterThan(model.markupRevision, revision)
+            XCTAssertEqual(model.markupPlace(of: root.appendingPathComponent("a.pdf")), .unreachable)
         }
+    }
+
+    /// Scheitert das Einlesen nur an einem unlesbaren Unterordner, bleibt die Bibliothek für das
+    /// Markieren erreichbar: gesperrt wird nur, wenn ihr Ordner fehlt (#238).
+    func testUnreadableSubfolderDoesNotLockMarking() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let locked = root.appendingPathComponent("Gesperrt")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let revision = model.markupRevision
+        model.refresh(id)
+        await eventually(within: 4, "Einlesen gescheitert") {
+            if case .unreachable = model.entry(id)?.status { true } else { false }
+        }
+        XCTAssertGreaterThan(model.markupRevision, revision, "offene Dokumente bewerten den Ort neu")
+        let file = root.appendingPathComponent("a.pdf")
+        XCTAssertEqual(model.markupPlace(of: file), .library(id: id, path: "a.pdf"))
+        // Fehlt der Ordner selbst, ist die Datei gesperrt.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        try FileManager.default.removeItem(at: root)
+        XCTAssertEqual(model.markupPlace(of: file), .unreachable)
     }
 
     /// Wird der Ordner umbenannt, während eine Datei lädt, wartet sie weiter.

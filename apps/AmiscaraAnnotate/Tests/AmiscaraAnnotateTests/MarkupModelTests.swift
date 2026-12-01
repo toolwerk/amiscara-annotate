@@ -944,6 +944,56 @@ final class MarkupModelTests: XCTestCase {
         await eventually(libraries.store.calls.contains("note \(id) Kurz vor dem Wechsel []"))
     }
 
+    /// Scheitert das Schreiben einer Notiz in den Store eines vorigen Dokuments, weil dessen
+    /// Bibliothek fehlt, bleibt das neue Dokument bereit (#238).
+    func testUnreachableOldDocumentLeavesTheNewOneAlone() async {
+        let libraries = FakeLibraries()
+        libraries.singleExists = true
+        libraries.single.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        model.editNote("Kurz vor dem Wechsel")
+        libraries.store.failure = .unreachable
+        model.setDocument(FakeRenderer(pages: 1), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
+        await eventually(model.availability == .ready)
+        await eventually(model.message != nil)
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertTrue(model.isSingleFile)
+    }
+
+    /// Eine offene Notiz bleibt mit ihrem Text stehen, wenn die Bibliothek unerreichbar wird, und
+    /// wird geschrieben, sobald sie zurück ist (#238).
+    func testOpenNoteSurvivesAnUnreachableLibrary() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        libraries.unreachable = true
+        libraries.store.failure = .unreachable
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNil(model.tool)
+        // Weiter getippt: Das Schreiben nach der Pause scheitert, der Text bleibt stehen.
+        model.editNote("Während der Trennung")
+        let call = "note \(id) Während der Trennung []"
+        await eventually(libraries.store.calls.contains(call))
+        XCTAssertEqual(model.note?.text, "Während der Trennung")
+        XCTAssertEqual(model.availability, .unreachable)
+
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(libraries.store.calls.filter { $0 == call }.count == 2)
+        await eventually(libraries.store.notes[id] == "Während der Trennung")
+        await eventually(model.availability == .ready)
+    }
+
     /// Andere Fassungen: Übernehmen setzt ihren Text, Verwerfen behält den eigenen; beide
     /// nennen die Fassung.
     func testOtherVersionsAreTakenOrDropped() async {
@@ -1043,6 +1093,91 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(libraries.opened, [false])
         XCTAssertEqual(libraries.store.calls, ["identify Statistik/Skript.pdf"])
         XCTAssertFalse(model.isSingleFile)
+    }
+
+    /// Wird die Bibliothek eines offenen Dokuments unerreichbar (ausgehängt, weggezogen), zeigt
+    /// es den Hinweis, das Werkzeug ist aus, und nichts wird geschrieben; ist sie zurück, geht
+    /// es ohne Zutun weiter (#238).
+    func testLibraryGoingUnreachableStopsMarking() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .ink(.marker)
+        let calls = libraries.store.calls.count
+
+        libraries.unreachable = true
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNil(model.tool)
+        XCTAssertFalse(model.canMark)
+        XCTAssertNil(model.message, "kein Fehlerdialog")
+        model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 50, y: 50)))
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(libraries.store.calls.count, calls, "nichts geschrieben")
+        XCTAssertEqual(libraries.singleOpened, [], "nicht in die Ablage für Einzeldateien")
+
+        libraries.unreachable = false
+        model.reload()
+        await eventually(model.availability == .ready)
+        XCTAssertFalse(model.isSingleFile)
+    }
+
+    /// Merkt erst der Kern beim Schreiben, dass die Bibliothek fehlt, wechselt das Dokument in
+    /// den Hinweis und nennt ihn statt eines Dateifehlers (#238).
+    func testUnreachableWhileWritingShowsTheHint() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        libraries.store.failure = .unreachable
+        await select(model)
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertEqual(model.message, String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar."))
+        XCTAssertNil(model.tool)
+
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.availability == .ready)
+    }
+
+    /// Eine neue Pop-up-Notiz, deren erstes Zeichen erst nach dem Wegfall der Bibliothek kam,
+    /// entsteht nach ihrer Rückkehr mit diesem Text (#238).
+    func testNewNoteTypedWhileAwayIsCreatedOnReturn() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .note
+        model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero)
+        await eventually(model.note != nil)
+
+        libraries.unreachable = true
+        libraries.store.failure = .unreachable
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        model.editNote("H")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(model.markups.contains { $0.type == .note }, "noch nicht angelegt")
+        XCTAssertEqual(model.note?.text, "H")
+
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.markups.contains { $0.type == .note })
+        await eventually(model.availability == .ready)
+        let created = libraries.store.calls.filter { $0.hasPrefix("shape") && $0.hasSuffix(" H") }
+        XCTAssertFalse(created.isEmpty)
+        XCTAssertNotNil(model.note, "die Notiz bleibt offen")
+        XCTAssertNil(model.note?.place, "jetzt eine angelegte Notiz")
     }
 
     /// Eine Lesestelle eines anderen Geräts, wie sie die Bibliothek anbieten würde.

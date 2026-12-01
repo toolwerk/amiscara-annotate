@@ -613,6 +613,9 @@ enum MarkupFailure: Error, Equatable, Sendable {
     /// Die Bibliothek hat auf diesem Gerät noch keine Kennung (`library.json` nicht angekommen
     /// oder verloren, #193): Ihre Vorgaben wie die Farbbedeutungen warten darauf.
     case noLibraryId
+    /// Der Ordner der Bibliothek ist nicht erreichbar (ausgehängt, weggezogen, #238); nichts
+    /// wurde geschrieben, die Gerätekennung bleibt.
+    case unreachable
     /// Jeder andere Fehler, mit dem Text des Kerns.
     case failed(String)
 
@@ -633,6 +636,7 @@ enum MarkupFailure: Error, Equatable, Sendable {
                 localized:
                     "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen ändern und Geräte entfernen geht erst danach; in der Ansicht „Sync“ lässt sie sich neu anlegen."
             )
+        case .unreachable: String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar.")
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }
     }

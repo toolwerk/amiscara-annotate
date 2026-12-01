@@ -1306,3 +1306,82 @@ fn a_failed_append_with_an_evicted_file_waits_in_the_check() {
     assert_eq!(store.append(change()).expect("next").line.seq, 3);
     assert_eq!(seqs(&setup.files, &path), [1, 2, 3]);
 }
+
+/// Takes every file of the library away, as an unmounted volume or a folder moved away
+/// does, and returns them to put back.
+fn take_library(files: &FakeFiles) -> std::collections::BTreeMap<String, (Vec<u8>, FileState)> {
+    files.with(|fake| std::mem::take(&mut fake.files))
+}
+
+fn put_library(files: &FakeFiles, kept: std::collections::BTreeMap<String, (Vec<u8>, FileState)>) {
+    files.with(|fake| fake.files = kept);
+}
+
+#[test]
+fn a_library_that_is_not_reachable_keeps_the_id() {
+    // #238: the folder is gone for a while (unmounted, moved away); a missing own file is
+    // then no cut log.
+    let setup = Setup::new("unreachable");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    let device = setup.device();
+    let device_json = fs::read(setup.data.join(DEVICE_FILE)).expect("device.json");
+    let kept = take_library(&setup.files);
+    let appends = setup.files.with(|fake| fake.appends);
+    let replaces = setup.files.with(|fake| fake.replaces);
+    assert_eq!(store.append(change()).err(), Some(StoreError::Unreachable));
+    assert_eq!(store.touch(), Err(StoreError::Unreachable));
+    assert_eq!(store.verify(device, Some(1)), Ok(false));
+    assert_eq!(store.verify(device, Some(9)), Ok(false));
+    assert_eq!(setup.device(), device);
+    assert_eq!(store.device(), Ok(device));
+    // Nothing written, no folder created again at the old place.
+    assert!(setup.files.paths("").is_empty());
+    assert_eq!(setup.files.with(|fake| fake.appends), appends);
+    assert_eq!(setup.files.with(|fake| fake.replaces), replaces);
+    assert_eq!(
+        fs::read(setup.data.join(DEVICE_FILE)).expect("device.json"),
+        device_json
+    );
+    // Back again: the next line follows the first under the same id.
+    put_library(&setup.files, kept);
+    let next = store.append(change()).expect("back");
+    assert_eq!(next.line.seq, 2);
+    assert_eq!(next.line.hlc.device, device);
+    assert_eq!(next.path, first.path);
+    assert_eq!(seqs(&setup.files, &first.path), [1, 2]);
+}
+
+#[test]
+fn a_failed_append_waits_while_the_library_is_not_reachable() {
+    let setup = Setup::new("unreachable-pending");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    let device = setup.device();
+    setup
+        .files
+        .fail_next(usize::MAX, FileError::Io("gone".into()));
+    assert!(store.append(change()).is_err());
+    let kept = take_library(&setup.files);
+    assert_eq!(store.append(change()).err(), Some(StoreError::Unreachable));
+    assert_eq!(store.verify(device, Some(2)), Ok(false));
+    put_library(&setup.files, kept);
+    // The line of the failed try landed whole: it counts, the id stays.
+    let next = store.append(change()).expect("back");
+    assert_eq!(setup.device(), device);
+    assert_eq!(next.line.seq, 3);
+    assert_eq!(seqs(&setup.files, &first.path), [1, 2, 3]);
+}
+
+#[test]
+fn a_vanished_own_file_in_a_reachable_library_still_renews_the_id() {
+    // The companion folder is there, only the own file is gone: a cut log as before.
+    let setup = Setup::new("unreachable-not");
+    let store = setup.open();
+    let first = store.append(change()).expect("one");
+    let old = setup.device();
+    setup.files.with(|fake| fake.files.remove(&first.path));
+    assert!(setup.files.folder_exists(DATA_FOLDER).expect("look"));
+    store.append(change()).expect("renewed");
+    assert_ne!(setup.device(), old);
+}

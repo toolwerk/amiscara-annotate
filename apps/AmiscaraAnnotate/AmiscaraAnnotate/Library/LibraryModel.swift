@@ -559,6 +559,7 @@ final class LibraryModel: MarkupLibraries {
                 libraries[index].status = .unreachable(Self.reason(error))
                 pending[id] = nil
                 arrived[id] = nil
+                markupRevision += 1
             }
         }
     }
@@ -567,6 +568,8 @@ final class LibraryModel: MarkupLibraries {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
         libraries[index].status = status
         libraries[index].url = url
+        // Offene Dokumente dieser Bibliothek wechseln in den Hinweis (#238).
+        if case .unreachable = status { markupRevision += 1 }
         if url == nil {
             libraries[index].documents = []
             libraries[index].folders = []
@@ -993,7 +996,16 @@ final class LibraryModel: MarkupLibraries {
     /// ohne lesbares Regal (dann ist unbekannt, ob sie zu einer gehört); sonst in der Ablage
     /// für Einzeldateien.
     func markupPlace(of url: URL) -> MarkupPlace {
-        if let (library, path) = place(of: url) { return .library(id: library, path: path) }
+        if let (library, path) = place(of: url) {
+            // Ein gescheitertes Einlesen lässt den Ordner stehen. Gesperrt wird nur, wenn der Ordner
+            // selbst fehlt oder nicht erreichbar ist, nicht bei einem unlesbaren Unterordner (#238).
+            if case .unreachable = entry(library)?.status, let root = entry(library)?.url,
+                (try? root.checkResourceIsReachable()) != true
+            {
+                return .unreachable
+            }
+            return .library(id: library, path: path)
+        }
         guard shelf != nil else { return .unreachable }
         let file = Self.existingCanonical(url).pathComponents
         for entry in libraries {

@@ -152,6 +152,13 @@ impl MarkupError {
     pub const fn is_read_only(&self) -> bool {
         matches!(self, Self::Store(StoreError::ReadOnly(_)))
     }
+
+    /// Whether the companion folder of the library is not there, so the library is not
+    /// reachable (#238): nothing was written, and the device id stayed.
+    #[must_use]
+    pub const fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Store(StoreError::Unreachable))
+    }
 }
 
 impl From<StoreError> for MarkupError {
@@ -1227,8 +1234,8 @@ impl LibraryMarkups {
     /// # Errors
     ///
     /// [`MarkupError::Store`] with [`StoreError::ReadOnly`] if `library.json` is missing
-    /// and the library is open read-only all the same, the error of the file access or of
-    /// writing the settings.
+    /// and the library is open read-only all the same, [`StoreError::Unreachable`] without
+    /// the companion folder, the error of the file access or of writing the settings.
     pub fn create_library(&self) -> Result<bool, MarkupError> {
         // A library open read-only has its `library.json`: then there is nothing to create.
         match self.files.read_from(LIBRARY_FILE, 0) {
@@ -1239,6 +1246,9 @@ impl LibraryMarkups {
         if let Some(newer) = self.store.newer_format() {
             return Err(StoreError::ReadOnly(newer).into());
         }
+        // Without the companion folder the library is not reachable: no new library at the
+        // old place (#238).
+        self.store.reachable()?;
         if !create_library_files(&*self.files).map_err(StoreError::from)? {
             return Ok(false);
         }

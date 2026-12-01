@@ -192,6 +192,16 @@ impl LibraryStore {
         self.log.device()
     }
 
+    /// [`StoreError::Unreachable`] if the companion folder of the library is not there
+    /// ([`LogStore::reachable`], #238).
+    ///
+    /// # Errors
+    ///
+    /// As above, [`StoreError::File`] if looking failed.
+    pub fn reachable(&self) -> Result<(), StoreError> {
+        self.log.reachable()
+    }
+
     /// The newer format version of `library.json` if the library is open read-only
     /// ([`LogStore::newer_format`], #158): the logs are read, nothing is written.
     #[must_use]
@@ -235,13 +245,21 @@ impl LibraryStore {
     /// day ([`LogStore::touch`], #36); if that fails, [`Refreshed::entry_error`] says why
     /// and the pass goes on.
     ///
+    /// Before anything else the store looks for the companion folder: without it the
+    /// library is not reachable, and the pass ends with [`StoreError::Unreachable`] before
+    /// it reads or writes anything; the device id stays (#238).
+    ///
     /// # Errors
     ///
-    /// The error of reading the logs, of the local state, of the clock or of renewing
-    /// the device id. Joining and
+    /// [`StoreError::Unreachable`] without the companion folder. The error of reading the
+    /// logs, of the local state, of the clock or of renewing the device id. Joining and
     /// deleting for good stop at their first error, which [`Refreshed::join_error`] and
     /// [`Refreshed::purge_error`] carry.
     pub fn refresh(&self) -> Result<Refreshed, StoreError> {
+        // Without the companion folder the library is not reachable (#238): every log
+        // would look missing, the own one cut, and every write would create the folders
+        // again at the old place. Nothing is read, written, backed up or taken over.
+        self.log.reachable()?;
         // While `library.json` cannot be read, it may name a newer version: joining and
         // deleting for good wait, as for an evicted log.
         let format_read = self.log.check_format();
@@ -313,6 +331,11 @@ impl LibraryStore {
                 }
             }
         }
+        // The pass may have taken seconds: a folder gone since then gets nothing written, at
+        // the old place neither (#238).
+        if self.log.reachable().is_err() {
+            return Ok(result);
+        }
         let snapshot = match self.write_snapshot() {
             Ok(bytes) => {
                 result.snapshot_written = bytes.is_some();
@@ -330,6 +353,9 @@ impl LibraryStore {
         }
         // Like deleting for good, only after a whole pass: every log was read, so a copy
         // whose lines seem missing is no half sync (#186).
+        if self.log.reachable().is_err() {
+            return Ok(result);
+        }
         match self.own_ids() {
             Ok(ids) => {
                 let (adopted, adopt_error) = self.adopt_copies(&ids);
