@@ -28,6 +28,11 @@ FARBEN = {
 
 S = 40  # Strichstärke
 
+# Formen, gemeinsam für die Entwürfe und die Ebenen
+FENSTER_HINTEN = 'x="327" y="200" width="560" height="430" rx="72"'
+FENSTER_MITTE = 'x="232" y="295" width="560" height="430" rx="72"'
+PUNKT = 'cx="805" cy="282" r="38"'
+
 
 def line(x1, y1, x2, y2, w=S):
     return f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke-width="{w}" stroke-linecap="round"/>'
@@ -120,11 +125,11 @@ def icon(key, modus, gid=None):
     return (f'<defs><linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{c["grund"][0]}"/>'
             f'<stop offset="1" stop-color="{c["grund"][1]}"/></linearGradient></defs>'
             f'<rect x="32" y="32" width="960" height="960" rx="216" fill="url(#{gid})"/>'
-            f'<rect x="327" y="200" width="560" height="430" rx="72" fill="{c["hinten"][0]}" fill-opacity="{c["hinten"][1]}"/>'
-            f'<rect x="232" y="295" width="560" height="430" rx="72" fill="{c["mitte"][0]}" fill-opacity="{c["mitte"][1]}"/>'
+            f'<rect {FENSTER_HINTEN} fill="{c["hinten"][0]}" fill-opacity="{c["hinten"][1]}"/>'
+            f'<rect {FENSTER_MITTE} fill="{c["mitte"][0]}" fill-opacity="{c["mitte"][1]}"/>'
             + vorn(c, ohr)
             + f'<g fill="{c["symbol"]}" stroke="{c["symbol"]}">{fn(c)}</g>'
-            f'<circle cx="805" cy="282" r="38" fill="{c["punkt"]}"/>')
+            f'<circle {PUNKT} fill="{c["punkt"]}"/>')
 
 
 def svg(inner, w=1024, h=1024, bg=None):
@@ -191,14 +196,14 @@ def konzepte():
 def ebenen():
     """Die Ebenen des Entwurfs d als SVG-Fragmente (weiß, ohne Farbe), von hinten nach vorn."""
     return {
-        "1-pane-back": '<rect x="327" y="200" width="560" height="430" rx="72"/>',
-        "2-pane-mid": '<rect x="232" y="295" width="560" height="430" rx="72"/>',
+        "1-pane-back": f'<rect {FENSTER_HINTEN}/>',
+        "2-pane-mid": f'<rect {FENSTER_MITTE}/>',
         "3-page-front": f'<path d="{seite_pfad()}"/>',
         "4-ear": f'<path d="{ohr_pfad()}"/>',
         "5-marker": f'<rect {MARKER_D}/>',
         "6-lines": f'<g stroke="#FFFFFF">{zeilen_d()}</g>',
         "7-ink": f'<g stroke="#FFFFFF">{tinte_d()}</g>',
-        "8-dot": '<circle cx="805" cy="282" r="38"/>',
+        "8-dot": f'<circle {PUNKT}/>',
     }
 
 
