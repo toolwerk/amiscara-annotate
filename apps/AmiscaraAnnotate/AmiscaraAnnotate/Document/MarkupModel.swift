@@ -472,6 +472,20 @@ final class MarkupModel {
         }
         if let current = place, current == .unreachable || Self.isSingle(current), let url, let libraries {
             let found = libraries.markupPlace(of: url)
+            if found != current, case .library = found, current == .unreachable, note != nil || textBox != nil {
+                // Zurück mit offener Notiz oder offenem Textfeld (#238): beide bleiben, und nach dem
+                // Laden wird geschrieben, was in der Zwischenzeit getippt ist, auch eine neue
+                // Notiz, deren erstes Zeichen nach dem Wegfall kam.
+                place = found
+                availability = .loading
+                let generation = generation
+                Task {
+                    await self.load(generation)
+                    guard generation == self.generation, self.availability == .ready else { return }
+                    self.writeKeptEditors()
+                }
+                return
+            }
             if found != current {
                 forget()
                 place = found
@@ -502,7 +516,7 @@ final class MarkupModel {
     ///
     /// Eine offene Notiz und ein offenes Textfeld bleiben samt Store stehen, damit kein getippter
     /// Text verloren geht: Schreiben scheitert dann weiter mit Meldung, und kommt die Bibliothek
-    /// zurück, schreibt das Vergessen beim Wechsel zurück sie in den Store, in dem sie begannen.
+    /// zurück, bleiben sie offen und `writeKeptEditors` schreibt nach dem Laden ihren Stand.
     private func becomeUnreachable() {
         guard place != .unreachable || availability != .unreachable else { return }
         if note == nil, textBox == nil {
@@ -523,6 +537,17 @@ final class MarkupModel {
     private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)? = nil) {
         if error == .unreachable, failed == nil || failed === store { becomeUnreachable() }
         message = error.message
+    }
+
+    /// Schreibt nach der Rückkehr der Bibliothek, was in der offenen Notiz und im offenen Textfeld
+    /// noch nicht im Log steht (#238).
+    private func writeKeptEditors() {
+        if note != nil, noteVersion > writtenVersion { saveNoteNow() }
+        if let editor = textBox, textDirty {
+            textTask?.cancel()
+            textTask = nil
+            queueTextWrite(editor, closing: false)
+        }
     }
 
     private static func isSingle(_ place: MarkupPlace) -> Bool {

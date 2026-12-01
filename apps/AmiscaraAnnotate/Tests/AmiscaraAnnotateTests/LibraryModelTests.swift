@@ -562,6 +562,30 @@ final class LibraryModelTests: XCTestCase {
         }
     }
 
+    /// Scheitert das Einlesen nur an einem unlesbaren Unterordner, bleibt die Bibliothek für das
+    /// Markieren erreichbar: gesperrt wird nur, wenn ihr Ordner fehlt (#238).
+    func testUnreadableSubfolderDoesNotLockMarking() async throws {
+        try put("a.pdf")
+        let model = model()
+        let id = try await addedLibrary(model)
+        let locked = root.appendingPathComponent("Gesperrt")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let revision = model.markupRevision
+        model.refresh(id)
+        await eventually(within: 4, "Einlesen gescheitert") {
+            if case .unreachable = model.entry(id)?.status { true } else { false }
+        }
+        XCTAssertGreaterThan(model.markupRevision, revision, "offene Dokumente bewerten den Ort neu")
+        let file = root.appendingPathComponent("a.pdf")
+        XCTAssertEqual(model.markupPlace(of: file), .library(id: id, path: "a.pdf"))
+        // Fehlt der Ordner selbst, ist die Datei gesperrt.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        try FileManager.default.removeItem(at: root)
+        XCTAssertEqual(model.markupPlace(of: file), .unreachable)
+    }
+
     /// Wird der Ordner umbenannt, während eine Datei lädt, wartet sie weiter.
     func testDownloadSurvivesRenamedRoot() async throws {
         try put(".x.pdf.icloud")

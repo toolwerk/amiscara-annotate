@@ -997,9 +997,13 @@ final class LibraryModel: MarkupLibraries {
     /// für Einzeldateien.
     func markupPlace(of url: URL) -> MarkupPlace {
         if let (library, path) = place(of: url) {
-            // Ein gescheitertes Einlesen lässt den Ordner stehen, die Bibliothek ist trotzdem nicht
-            // erreichbar (#238).
-            if case .unreachable = entry(library)?.status { return .unreachable }
+            // Ein gescheitertes Einlesen lässt den Ordner stehen. Gesperrt wird nur, wenn der Ordner
+            // selbst fehlt oder nicht erreichbar ist, nicht bei einem unlesbaren Unterordner (#238).
+            if case .unreachable = entry(library)?.status, let root = entry(library)?.url,
+                (try? root.checkResourceIsReachable()) != true
+            {
+                return .unreachable
+            }
             return .library(id: library, path: path)
         }
         guard shelf != nil else { return .unreachable }

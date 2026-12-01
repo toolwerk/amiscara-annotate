@@ -1147,6 +1147,39 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.availability == .ready)
     }
 
+    /// Eine neue Pop-up-Notiz, deren erstes Zeichen erst nach dem Wegfall der Bibliothek kam,
+    /// entsteht nach ihrer Rückkehr mit diesem Text (#238).
+    func testNewNoteTypedWhileAwayIsCreatedOnReturn() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        model.tool = .note
+        model.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero)
+        await eventually(model.note != nil)
+
+        libraries.unreachable = true
+        libraries.store.failure = .unreachable
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        model.editNote("H")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(model.markups.contains { $0.type == .note }, "noch nicht angelegt")
+        XCTAssertEqual(model.note?.text, "H")
+
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.markups.contains { $0.type == .note })
+        await eventually(model.availability == .ready)
+        let created = libraries.store.calls.filter { $0.hasPrefix("shape") && $0.hasSuffix(" H") }
+        XCTAssertFalse(created.isEmpty)
+        XCTAssertNotNil(model.note, "die Notiz bleibt offen")
+        XCTAssertNil(model.note?.place, "jetzt eine angelegte Notiz")
+    }
+
     /// Eine Lesestelle eines anderen Geräts, wie sie die Bibliothek anbieten würde.
     private static let otherDevice = SyncedReadingPlace(
         page: 7, offset: 0, mode: .continuous, device: "anderes", own: false, deviceName: "iPad",
