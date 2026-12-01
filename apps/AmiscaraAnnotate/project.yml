@@ -51,6 +51,8 @@ targets:
           - "**/*.entitlements"
           # Erzeugt aus `info:` unten, gehört nicht in die Ressourcen.
           - Info.plist
+      # App-Icon für Mac und iPad im Format von Icon Composer, erzeugt von scripts/icon.sh.
+      - path: ../../design/icon/apple/AppIcon.icon
       - path: Generated/annotate_ffi.swift
         optional: true
     # Xcode führt diese Info.plist mit den INFOPLIST_KEY_* zusammen. Sie entsteht bei
@@ -89,6 +91,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "2"
         SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Amiscara Annotate
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Frank Neumann-Staude"
