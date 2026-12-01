@@ -26,6 +26,8 @@ Die Ausgabe ist deterministisch. Ein zweiter Lauf ändert keine `.svg`- und `.js
 
 Xcode übersetzt `AppIcon.icon` beim Bauen. Für macOS 15 und iPadOS 18 legt es dabei flache Bilder ins Bundle (`AppIcon.icns` auf dem Mac, `AppIcon*.png` auf dem iPad), neuere Systeme zeichnen die Ebenen selbst.
 
+Die einzelnen Dateien `icon.png`, `icon.icns` und `icon.ico` in `desktop/` bleiben bei der dunklen Fassung, das Icon-Composer-Dokument behält helles und dunkles Aussehen (entschieden am 2026-12-01).
+
 ## Farben
 
 | Rolle | Hell | Dunkel |
