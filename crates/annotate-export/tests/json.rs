@@ -150,6 +150,12 @@ fn withheld_quotes_leave_no_nested_text_quote() {
     value["target"]["selector"][0]["refinedBy"] =
         serde_json::json!({"type": "TextQuoteSelector", "exact": "verfeinert geheim"});
     value["aa:context"] = serde_json::json!([{"type": "TextQuoteSelector", "exact": "neu geheim"}]);
+    value["aa:more"] = serde_json::json!([
+        {"type": ["TextQuoteSelector"], "exact": "Liste geheim"},
+        {"@type": "oa:TextQuoteSelector", "exact": "Präfix geheim"},
+        {"type": "http://www.w3.org/ns/oa#TextQuoteSelector", "exact": "IRI geheim"},
+        {"type": "XPathSelector", "value": "/p[3]"}
+    ]);
     let annotation: Annotation = serde_json::from_value(value).expect("annotation");
 
     let json = export(&[annotation], true);
@@ -157,8 +163,13 @@ fn withheld_quotes_leave_no_nested_text_quote() {
     let text = json.to_string();
     assert!(!text.contains("geheim"), "{text}");
     assert!(!text.contains("TextQuoteSelector"), "{text}");
-    // The other selectors stay.
-    let selectors = &json["first"]["items"][0]["target"]["selector"];
+    // The page stays; the range without its start goes as a whole, other values stay.
+    let item = &json["first"]["items"][0];
+    let selectors = item["target"]["selector"].as_array().expect("selectors");
+    assert_eq!(selectors.len(), 1);
     assert_eq!(selectors[0]["value"], "page=12");
-    assert_eq!(selectors[1]["endSelector"]["value"], "/p[2]");
+    assert_eq!(
+        item["aa:more"],
+        serde_json::json!([{"type": "XPathSelector", "value": "/p[3]"}])
+    );
 }

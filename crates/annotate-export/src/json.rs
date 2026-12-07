@@ -70,20 +70,45 @@ fn withhold(item: &mut Value) {
     }
 }
 
-/// Removes every object of type `TextQuoteSelector` at any depth, from lists and from fields
-/// such as `refinedBy`, so no quote passes in a selector this version does not know.
+/// Removes every quote at any depth, from lists and from fields such as `refinedBy` or a
+/// field of a newer version: each object of type `TextQuoteSelector` ([`is_quote`]) and
+/// each selector with such an end (a `RangeSelector` without it would be invalid). Quote
+/// text in another form is not recognised; the format keeps it in `TextQuoteSelector`.
 fn strip_quotes(value: &mut Value) {
-    let is_quote =
-        |value: &Value| value.get("type").and_then(Value::as_str) == Some("TextQuoteSelector");
     match value {
         Value::Object(map) => {
-            map.retain(|_, field| !is_quote(field));
+            map.retain(|_, field| !holds_quote(field));
             map.values_mut().for_each(strip_quotes);
         }
         Value::Array(items) => {
-            items.retain(|item| !is_quote(item));
+            items.retain(|item| !holds_quote(item));
             items.iter_mut().for_each(strip_quotes);
         }
         _ => {}
     }
+}
+
+/// A quote, or a selector whose start or end is one.
+fn holds_quote(value: &Value) -> bool {
+    is_quote(value)
+        || ["startSelector", "endSelector"]
+            .iter()
+            .any(|end| value.get(end).is_some_and(is_quote))
+}
+
+/// Whether `value` is a `TextQuoteSelector`: `type` or `@type` as text or in a list, also
+/// with the prefix `oa:` or as the full IRI.
+fn is_quote(value: &Value) -> bool {
+    let named = |name: &Value| {
+        name.as_str().is_some_and(|name| {
+            name == "TextQuoteSelector"
+                || name == "oa:TextQuoteSelector"
+                || name == "http://www.w3.org/ns/oa#TextQuoteSelector"
+        })
+    };
+    ["type", "@type"].iter().any(|key| match value.get(key) {
+        Some(Value::Array(names)) => names.iter().any(named),
+        Some(name) => named(name),
+        None => false,
+    })
 }
