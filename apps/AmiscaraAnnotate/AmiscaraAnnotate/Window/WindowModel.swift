@@ -18,7 +18,10 @@ final class WindowModel {
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
     /// Erklärung zu einem Link aus dem Export, der nichts öffnet (#45).
-    var linkNotice: LinkNotice?
+    /// Solange sie steht, wartet die Reihe wie bei `openError`.
+    var linkNotice: LinkNotice? {
+        didSet { if linkNotice == nil { resumeOpenQueue() } }
+    }
 
     @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
     @ObservationIgnored private let passwordStore: any PasswordStore
@@ -177,14 +180,14 @@ final class WindowModel {
         resumeOpenQueue()
     }
 
-    /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
-    /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
-    /// Annotation; nil ist ein Link, den die App nicht lesen kann.
     /// So lange wartet ein Link höchstens auf einen Tab, der seine Datei wiederherstellt.
     static let linkRestoreWait: Duration = .seconds(10)
 
-    /// Kommt in dieselbe Reihe wie PDFs von außen, damit ein Link weder eine wartende
-    /// Abfrage des Passworts noch ein laufendes Öffnen verdrängt.
+    /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
+    /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
+    /// Annotation; nil ist ein Link, den die App nicht lesen kann. Kommt in dieselbe Reihe
+    /// wie PDFs von außen, damit ein Link weder eine wartende Abfrage des Passworts noch ein
+    /// laufendes Öffnen oder eine Meldung verdrängt.
     func openLink(_ link: AnnotationLink?) {
         guard !closed else { return }
         openQueue.append(.link(link))
@@ -208,13 +211,16 @@ final class WindowModel {
             await open(url)
             let path = url.standardizedFileURL.path
             // Ein Tab, der die Datei gerade wiederherstellt (Kaltstart), wird erst noch fertig.
+            // Eine Abfrage des Passworts, eine Meldung oder eine fehlende Datei beenden das
+            // Warten sofort: dann gibt es keinen Sprung (docs/app.md, Grenzen).
             let deadline = ContinuousClock.now + Self.linkRestoreWait
             while !closed, activeModel?.filePath != path, activeModel?.document == nil,
+                passwordModel == nil, openError == nil, activeModel?.missingFile == nil,
                 ContinuousClock.now < deadline
             {
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            guard !closed, let model = activeModel, model.filePath == path else { return }
+            guard !closed, passwordModel == nil, let model = activeModel, model.filePath == path else { return }
             await model.reveal(annotation: annot, fallbackPage: page.map { $0 - 1 })
         case .unknownLibrary: linkNotice = .unknownLibrary
         case .missingDocument(let name): linkNotice = .missingDocument(name)
@@ -235,7 +241,7 @@ final class WindowModel {
     /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt, ein neues
     /// Dokument noch keinen Tab hat oder eine Meldung steht.
     private func drainOpenQueue() async {
-        while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil {
+        while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil, linkNotice == nil {
             switch openQueue.removeFirst() {
             case .file(let url): await open(url)
             case .link(let link): await followLink(link)

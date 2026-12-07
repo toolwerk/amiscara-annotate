@@ -562,6 +562,69 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(window.state.tabs.first?.panes.first?.file, nil)
     }
 
+    /// Eine verwaiste Annotation: die Seite aus dem Link und die Liste der Verwaisten.
+    func testAnOrphanOpensItsListAtThePageOfTheLink() async throws {
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 1, found: 0, anchored: 0,
+            orphans: [
+                OrphanItem(
+                    id: "urn:uuid:0190a0b0-0000-7000-8000-00000000000b", type: .highlight, color: "#FFD60A",
+                    quote: "weg", page: 2, note: false, reason: .notFound, suggestion: nil)
+            ], newVersion: true, pagesNow: 20)
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "0190a0b0-0000-7000-8000-00000000000b", page: 6)
+        let window = window()
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000b", page: 6))
+        await eventually { window.activeModel?.markups.showsOrphans == true }
+        let model = try XCTUnwrap(window.activeModel)
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 5, top: nil)))
+        XCTAssertNil(model.highlight)
+    }
+
+    /// Lädt die Hälfte ihre Markierungen noch, wartet der Link darauf, statt gleich auf die
+    /// Seite aus dem Link zu springen.
+    func testALinkWaitsForTheMarkupsToLoad() async throws {
+        let item = MarkupItem(
+            id: "a1", type: .underline, color: "#FFD60A", opacity: 1, page: 9,
+            corners: [
+                MarkupCorners(
+                    topLeft: CGPoint(x: 72, y: 100), topRight: CGPoint(x: 172, y: 100),
+                    bottomLeft: CGPoint(x: 72, y: 112), bottomRight: CGPoint(x: 172, y: 112))
+            ], chars: 0..<4, quote: "Wort", note: nil, time: Date(), author: nil, own: true)
+        libraries.store.add(item)
+        libraries.store.holdMarkups()
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "a1", page: 1)
+        let window = window()
+        window.openLink(link(annot: "a1", page: 1))
+        await eventually { libraries.store.markupsWaitingCount == 1 }
+        XCTAssertNil(window.activeModel?.navigation, "noch kein Sprung")
+        libraries.store.releaseMarkups()
+        await eventually { window.activeModel?.highlight != nil }
+        XCTAssertEqual(window.activeModel?.navigation?.action, .follow(CanvasLocation(page: 9, top: 100 - 24)))
+    }
+
+    /// Kaltstart: Der wiederhergestellte Tab zeigt die Datei des Links noch nicht; der Link
+    /// wartet auf ihn und springt dann.
+    func testALinkWaitsForTheTabThatRestoresItsFile() async throws {
+        let file = folder.appendingPathComponent("b.pdf")
+        let first = window()
+        await first.open(file)
+        let snapshot = first.snapshot
+        first.close()
+        await opener.hold()
+        libraries.target = .document(file, annot: nil, page: 8)
+        let restored = WindowModel(
+            stored: snapshot, initialTab: nil, session: .success(opener), passwordStore: MemoryPasswordStore(),
+            markupLibraries: libraries)
+        restored.openLink(link(page: 8))
+        await opener.waitForHeld()
+        await opener.release()
+        await eventually { restored.activeModel?.navigation != nil }
+        XCTAssertEqual(restored.activeModel?.navigation?.action, .follow(CanvasLocation(page: 7, top: nil)))
+        XCTAssertEqual(restored.state.tabs.count, 1)
+    }
+
     /// Ein Link wartet in der Reihe, solange ein geschütztes PDF von außen auf sein Passwort
     /// wartet, statt dessen Abfrage zu verdrängen.
     func testALinkWaitsBehindAPasswordPrompt() async {

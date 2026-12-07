@@ -775,8 +775,6 @@ final class LibraryModel: MarkupLibraries {
         notDownloaded(in: libraries).reduce(0) { count, item in download(item) ? count + 1 : count }
     }
 
-    // MARK: Markierungen
-
     // MARK: Links aus dem Export (#45)
 
     /// So lange wartet ein Link höchstens darauf, dass die Bibliotheken eingelesen sind.
@@ -889,6 +887,8 @@ final class LibraryModel: MarkupLibraries {
         }
         return .downloading(entry.name)
     }
+
+    // MARK: Markierungen
 
     /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die
     /// offenen Dokumente sie neu.

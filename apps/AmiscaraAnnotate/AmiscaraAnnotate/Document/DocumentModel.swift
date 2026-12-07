@@ -513,7 +513,10 @@ final class DocumentModel {
     /// (ab 0) aus dem Link, und die Liste der Verwaisten geht auf; ohne sie gilt nur die Seite.
     func reveal(annotation: String?, fallbackPage: Int?) async {
         if let annotation {
+            let path = filePath
             await markups.whenLoaded()
+            // Hat die Hälfte inzwischen ein anderes Dokument, gilt der Link nicht mehr.
+            guard filePath == path else { return }
             let key = Self.linkKey(annotation)
             if let item = markups.markups.first(where: { Self.linkKey($0.id) == key }) {
                 go(page: item.page, top: max(0, MarkupModel.top(of: item) - MarkupListModel.jumpMargin))
@@ -564,14 +567,7 @@ final class DocumentModel {
         } else if let geometry = item.geometry {
             rects = [geometry.bounds()]
         } else {
-            rects = item.corners.map { corners in
-                let points = [corners.topLeft, corners.topRight, corners.bottomLeft, corners.bottomRight]
-                let xs = points.map(\.x)
-                let ys = points.map(\.y)
-                return CGRect(
-                    x: xs.min() ?? 0, y: ys.min() ?? 0, width: (xs.max() ?? 0) - (xs.min() ?? 0),
-                    height: (ys.max() ?? 0) - (ys.min() ?? 0))
-            }
+            rects = item.corners.map(\.bounds)
         }
         guard !rects.isEmpty else { return }
         let shown = PageHighlight(page: item.page, rects: rects)
