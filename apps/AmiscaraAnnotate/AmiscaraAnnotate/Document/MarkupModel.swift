@@ -873,19 +873,27 @@ final class MarkupModel {
             // anderes Dokument zeigt (wie beim Löschen).
             register(step, String(localized: "Als freie Notiz behalten"), store: store)
             guard generation == self.generation else { return }
-            if placing?.id == orphan.id { placing = nil }
-            // Keine Markierung am Text mehr: Sie zählt im Hinweis nicht mehr mit.
-            if let notice = reanchorNotice, notice.total > 0 {
-                reanchorNotice?.total = notice.total - 1
-            }
-            orphans.removeAll { $0.id == orphan.id }
-            reanchorNotice?.orphans.removeAll { $0.id == orphan.id }
-            if orphans.isEmpty { showsOrphans = false }
+            dropOrphan(orphan.id)
             reload()
         } catch {
             guard generation == self.generation else { return }
             fail(error, store: store)
         }
+    }
+
+    /// Nimmt die Verwaiste `id` aus Liste und Hinweis, nach Löschen oder „Als freie Notiz
+    /// behalten“: Eine mit Zitat zählt im Hinweis nicht mehr zu den Markierungen am Text. Ohne
+    /// Verwaiste schließt die Liste.
+    private func dropOrphan(_ id: String) {
+        if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
+            notice.total > 0
+        {
+            reanchorNotice?.total = notice.total - 1
+        }
+        orphans.removeAll { $0.id == id }
+        reanchorNotice?.orphans.removeAll { $0.id == id }
+        if placing?.id == id { placing = nil }
+        if orphans.isEmpty { showsOrphans = false }
     }
 
     private static func availability(of state: MarkupDocumentState) -> Availability {
@@ -1207,15 +1215,7 @@ final class MarkupModel {
             markups.removeAll { $0.id == id }
             bookmarks.removeAll { $0.id == id }
             // Eine gelöschte Verwaiste verschwindet aus Liste und Hinweis; Rückgängig lädt neu.
-            if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
-                notice.total > 0
-            {
-                reanchorNotice?.total = notice.total - 1
-            }
-            orphans.removeAll { $0.id == id }
-            reanchorNotice?.orphans.removeAll { $0.id == id }
-            if placing?.id == id { placing = nil }
-            if orphans.isEmpty { showsOrphans = false }
+            dropOrphan(id)
             register(
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
