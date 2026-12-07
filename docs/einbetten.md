@@ -25,6 +25,8 @@ Bis #47 schreibt die App nur in eine Kopie, nie ins Original: Ein zweites Einbet
 
 - Verschlüsselte PDFs nimmt das Crate nicht an, auch nicht solche, die nur Nutzungsrechte einschränken und sich ohne Passwort öffnen lassen (`WriteError::Encrypted`). Sie bleiben ohne eingebettete Annotationen, bis ein eigenes Issue das löst. Im Testkorpus betrifft das `iso32000.pdf`.
 - Ein linearisiertes PDF ist nach dem Update nicht mehr linearisiert; das ist bei jedem inkrementellen Update so.
+- Die Kopie trägt noch keine `/AmiscaraDocID` und ersetzt keine Annotationen mit gleichem `/NM`; beides kommt mit #47. Wird eine eingebettete Kopie selbst zur Datei des Dokuments (etwa über das Original gelegt), schreibt ein weiteres `embed_copy` jede Annotation ein zweites Mal mit demselben `/NM`, und das Einlesen übernimmt ältere Annotationen mit kurzem `aa:pdf.nm` noch einmal aus dem PDF, weil es das lange `/NM` ohne `/AmiscaraDocID` nicht als eigenes erkennt. Neue Annotationen erkennt es über `aa:pdf.nm`.
+- Die Kopie bekommt die Rechte des Originals. Die temporäre Datei neben `target` wird neu angelegt, eine Datei oder ein Link gleichen Namens wird vorher entfernt, nicht verfolgt.
 - Die Abweichungen der Freihand zum Bild der App mit PencilKit: Die Stücke zwischen zwei Punkten sind gerade statt geglättet, die Höhe des Stifts zum Blatt (`altitude`) ändert die Spitze nicht, und der Füller wird nicht mit der Zugrichtung breiter oder schmaler. Bei dicht gesetzten Punkten, wie sie der Stift auf dem iPad liefert, ist das kaum zu sehen.
 - Das kleine Notizsymbol, das die App an einer Markierung, Form oder Freihand mit Notiz zeigt, steht nicht im Bild; andere Programme zeigen die Notiz aus `/Contents` auf ihre Weise.
 
