@@ -8,6 +8,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Added
 
+- Sicherung zurückspielen in der App (#255): Die Ansicht „Sync“ zeigt auf Mac und iPad die täglichen Sicherungen der Bibliothek, auch die ihrer Kennung vor einem verlorenen Begleitordner, und spielt eine nach Rückfrage mit Herkunft und Warnung zurück; ohne Begleitordner legt „Aus Sicherung wiederherstellen …“ ihn zuerst neu an. Ein scheiterndes Sichern steht als Hinweis in „Sync“ und einmal im Fehlerprotokoll. Sicherungen über 256 MiB werden abgelehnt, die übrigen erst ganz geprüft und dann Objekt für Objekt gelesen, ohne alle Objekte im Speicher zu halten.
 - Cargo-Workspace (Edition 2024) mit den Crates `annotate-model`, `annotate-engine`, `annotate-core` und `annotate-ffi`, Workspace-Lints, Lizenzprüfung mit `cargo deny` sowie `scripts/check.sh`, `scripts/test-linux.sh` und `setup.sh` (#1)
 - PDFium-Binärdateien aus `bblanchon/pdfium-binaries` mit festgehaltener Version und Prüfsummen (`vendor/pdfium.lock`), `scripts/fetch-pdfium.sh` für Laden, Prüfen und ein XCFramework mit Slices für macOS (arm64 und x86_64), iOS-Gerät und iOS-Simulator, Lizenztexte in `third_party/pdfium/` (#2)
 - Trait `PdfEngine` in `annotate-engine` (öffnen, Seitengröße, Kachel als RGBA-Bytes, Text mit Zeichenboxen, Suche) und die Umsetzung `PdfiumEngine` mit `pdfium-render`, getestet mit echtem PDFium auf dem Mac und unter Linux (#3)
