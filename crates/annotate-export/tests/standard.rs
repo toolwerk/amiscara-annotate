@@ -66,6 +66,7 @@ fn document() -> ExportDocument {
                 ..ExportAnnotation::default()
             },
         ],
+        quotes_withheld: false,
     }
 }
 
