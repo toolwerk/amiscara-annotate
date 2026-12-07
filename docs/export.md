@@ -11,7 +11,7 @@ Das Crate `annotate-export` schreibt die Annotationen eines Dokuments als Markdo
 
 ## Rücksprung-Link
 
-`amiscara-annotate://open?lib=<bibliothek>&doc=<dokument>&page=<n>&annot=<annotation>`: Kennungen als UUID in Kleinbuchstaben mit Bindestrichen (ohne `urn:uuid:`), `lib` die Kennung aus `library.json`, `page` ab 1. Der Link auf das Dokument hat nur `lib` und `doc`; ohne lesbare `library.json` fehlt `lib`. Das Öffnen an der Stelle kommt mit #45.
+`amiscara-annotate://open?lib=<bibliothek>&doc=<dokument>&page=<n>&annot=<annotation>`: Kennungen als UUID in Kleinbuchstaben mit Bindestrichen (ohne `urn:uuid:`), `lib` die Kennung aus `library.json`, `page` ab 1. Der Link auf das Dokument hat nur `lib` und `doc`; ohne lesbare `library.json` fehlt `lib`. Gebaut wird der Link mit `OpenLink` in `annotate-model`, das ihn auch liest; das Öffnen an der Stelle beschreibt `docs/app.md`, Abschnitt „Links aus dem Export“ (#45).
 
 ## Vorlagen
 

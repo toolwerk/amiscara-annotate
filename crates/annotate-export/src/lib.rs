@@ -76,7 +76,7 @@ pub struct ExportAnnotation {
 
 /// Link back into the app: `amiscara-annotate://open?lib=…&doc=…&page=…&annot=…` with the
 /// ids as UUIDs in lower case with hyphens and the page from 1; missing parts are left out
-/// (data concept, section 12).
+/// (data concept, section 12). Built by [`OpenLink`], which also reads it.
 #[must_use]
 pub fn link(
     lib: Option<ObjectId>,
