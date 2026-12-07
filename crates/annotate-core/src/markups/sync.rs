@@ -131,7 +131,9 @@ impl LibraryMarkups {
             ));
         }
         reported.adopt_error = adopt_error;
-        let backup_error = refreshed.backup_error.as_ref().map(ToString::to_string);
+        // As the store keeps it: a pass that ends before the backup leaves it as it was,
+        // so a lasting failure is written once.
+        let backup_error = self.store.backup_error();
         if let Some(detail) = &backup_error
             && reported.backup_error.as_ref() != Some(detail)
         {

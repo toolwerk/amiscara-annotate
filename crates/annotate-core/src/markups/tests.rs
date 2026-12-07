@@ -3789,8 +3789,9 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     drop(markups);
 
     // A device deletes the companion folder, and the sync service deletes it everywhere.
+    // The library opens again with its cache, which knows the id before (#255).
     fs::remove_dir_all(fixture.root.join("Amiscara Annotate"))?;
-    let again = library(fixture.open(&device, "a-cache-new", true)?)?;
+    let again = library(fixture.open(&device, "a-cache", true)?)?;
     assert_eq!(again.colors()?, defaults());
     let restored = again.restore_backup(&backups[0].path)?;
     assert!(restored.waiting.is_empty());
@@ -3883,13 +3884,34 @@ fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
     markups.refresh()?;
     assert_eq!(markups.sync_status()?.backup_error, None);
 
-    let large = fixture.dir.0.join("gross.jsonl.zst");
-    fs::File::create(&large)?.set_len(annotate_store::MAX_BACKUP_BYTES + 1)?;
+    // A backup of this library larger than the limit, as the list names it.
+    markups.refresh()?;
+    let listed = markups.backups()?;
+    let large = listed.first().ok_or("no backup")?.entry.path.clone();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)?
+        .set_len(annotate_store::MAX_BACKUP_BYTES + 1)?;
     let err = markups
         .restore_backup(&large)
         .err()
         .ok_or("a large backup was played back")?;
     assert!(err.to_string().contains("larger than"), "{err}");
+    // A file that is no backup of this library is not played back.
+    let other = fixture.dir.0.join("fremd.jsonl.zst");
+    fs::copy(&large, &other)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&other)?
+        .set_len(10)?;
+    let err = markups
+        .restore_backup(&other)
+        .err()
+        .ok_or("a foreign file was played back")?;
+    assert!(
+        err.to_string().contains("no backup of this library"),
+        "{err}"
+    );
     Ok(())
 }
 

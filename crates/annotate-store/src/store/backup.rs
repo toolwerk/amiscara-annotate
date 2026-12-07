@@ -94,11 +94,13 @@ impl LibraryStore {
                 return Ok(false);
             }
             // The id comes from `library.json`, which any device can write: only a UUID
-            // names a file, so the backup stays in its folder and is found again.
+            // names a file, so the backup stays in its folder and is found again. The text
+            // of the id stays out of the error, which the view "Sync" and the error log
+            // show (#255).
             if !is_library_id(&library) {
-                return Err(StoreError::Backup(format!(
-                    "library id {library:?} is no UUID: no backup"
-                )));
+                return Err(StoreError::Backup(
+                    "the library id in library.json is no UUID: no backup".into(),
+                ));
             }
             let path = backup_path(dir, &today, &library);
             let current = std::fs::read(&path)

@@ -6,6 +6,7 @@
 //! wish of the user: the view "Sync" of a library offers the backups of that library
 //! ([`LibraryMarkups::backups`], #255).
 
+use std::io::Read;
 use std::path::Path;
 
 use annotate_model::ColorMeaning;
@@ -110,24 +111,38 @@ impl LibraryMarkups {
     /// one than at opening, nothing is played back: open the library again, with `create`
     /// after a lost companion folder.
     ///
+    /// Only a backup that [`Self::backups`] names is played back (#255), and no more than
+    /// [`MAX_BACKUP_BYTES`] of it are read.
+    ///
     /// # Errors
     ///
     /// [`MarkupError::Io`] if the file cannot be read, [`MarkupError::Store`] with the
     /// errors of playing back ([`annotate_store::StoreError::Backup`] for an unusable
-    /// file, and for one larger than [`MAX_BACKUP_BYTES`] before it is read, #255),
-    /// [`MarkupError::Invalid`] for colors against the rules of the format.
+    /// file, for one larger than [`MAX_BACKUP_BYTES`] and for a path that is no backup of
+    /// this library, #255), [`MarkupError::Invalid`] for colors against the rules of the
+    /// format.
     pub fn restore_backup(&self, path: &Path) -> Result<RestoredBackup, MarkupError> {
-        let size = std::fs::metadata(path)
-            .map_err(|err| MarkupError::Io(format!("backup {}: {err}", path.display())))?
-            .len();
-        if size > MAX_BACKUP_BYTES {
+        if !self
+            .backups()?
+            .iter()
+            .any(|backup| backup.entry.path == path)
+        {
             return Err(StoreError::Backup(format!(
-                "backup of {size} bytes, larger than {MAX_BACKUP_BYTES}"
+                "{} is no backup of this library",
+                path.display()
             ))
             .into());
         }
-        let bytes = std::fs::read(path)
-            .map_err(|err| MarkupError::Io(format!("backup {}: {err}", path.display())))?;
+        let io = |err: std::io::Error| MarkupError::Io(format!("backup {}: {err}", path.display()));
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(MAX_BACKUP_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(io)?;
+        if bytes.len() as u64 > MAX_BACKUP_BYTES {
+            return Err(
+                StoreError::Backup(format!("backup larger than {MAX_BACKUP_BYTES} bytes")).into(),
+            );
+        }
         let restored = self.store.restore_backup(&bytes)?;
         let mut result = RestoredBackup {
             written: restored.written,
