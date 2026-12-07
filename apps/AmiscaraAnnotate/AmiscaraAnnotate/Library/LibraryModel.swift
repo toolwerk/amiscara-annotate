@@ -893,18 +893,26 @@ final class LibraryModel: MarkupLibraries {
         }
     }
 
-    /// Namen der anderen Bibliotheken, deren `library.json` die Kennung `key` trägt (#255):
-    /// eine kopierte Bibliothek teilt sich mit ihrem Original die Sicherungen. Nicht
-    /// erreichbare Bibliotheken und solche ohne lesbare Kennung zählen nicht.
-    func sharingNames(library id: String, key: String) async -> [String] {
-        let others = libraries.compactMap { entry -> (String, URL)? in
-            guard entry.id != id, entry.status == .ready, let url = entry.url else { return nil }
-            return (entry.name, url)
+    /// Die anderen Bibliotheken der Liste, deren `library.json` die Kennung `key` trägt
+    /// (#255): Eine kopierte Bibliothek teilt sich mit ihrem Original die Sicherungen. Dazu
+    /// die, deren Kennung sich nicht lesen lässt (nicht erreichbar, `library.json` fehlt oder
+    /// ist nicht geladen), damit die Rückfrage auch sie nennt.
+    func sharing(library id: String, key: String) async -> BackupSharing {
+        let others = libraries.filter { $0.id != id }.map { entry in
+            (entry.name, entry.status == .ready ? entry.url : nil)
         }
-        guard !others.isEmpty else { return [] }
+        guard !others.isEmpty else { return BackupSharing() }
         let read = libraryKey
         return await Task.detached(priority: .userInitiated) {
-            others.filter { read($0.1) == key }.map(\.0)
+            var sharing = BackupSharing()
+            for (name, url) in others {
+                switch url.flatMap(read) {
+                case key?: sharing.shared.append(name)
+                case nil: sharing.unchecked.append(name)
+                case _?: break
+                }
+            }
+            return sharing
         }.value
     }
 
@@ -920,7 +928,7 @@ final class LibraryModel: MarkupLibraries {
             }
             restored = try await store.restoreBackup(path: backup.path)
         } catch {
-            return error.message
+            return restoreFailure(id, error)
         }
         if let store {
             await updateSync(id, store: store)
@@ -928,6 +936,27 @@ final class LibraryModel: MarkupLibraries {
         }
         markupRevision += 1
         return Self.restoredText(restored)
+    }
+
+    /// Meldung, warum das Zurückspielen in die Bibliothek `id` scheiterte, mit dem nächsten
+    /// Schritt (#255).
+    private func restoreFailure(_ id: String, _ error: MarkupFailure) -> String {
+        switch error {
+        case .libraryChanged where syncSnapshots[id]?.libraryMissing == true:
+            String(
+                localized:
+                    "Der Bibliothek fehlt ihre Kennung. Lege sie mit „Kennung neu anlegen …“ neu an, starte die App neu und spiele die Sicherung dann zurück."
+            )
+        case .unreachable where entry(id)?.status == .ready:
+            String(
+                localized:
+                    "Der Begleitordner der Bibliothek fehlt. Starte die App neu, dann bietet „Sync“ „Aus Sicherung wiederherstellen …“ an."
+            )
+        case .failed(let detail):
+            String(localized: "Die Sicherung ließ sich nicht zurückspielen: \(detail)")
+        default:
+            error.message
+        }
     }
 
     /// Meldung nach dem Zurückspielen einer Sicherung.

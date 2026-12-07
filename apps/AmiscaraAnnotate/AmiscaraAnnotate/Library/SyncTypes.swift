@@ -205,7 +205,7 @@ struct SyncSnapshot: Equatable, Sendable {
 
     /// Text der Rückfrage vor dem Zurückspielen (#255): Herkunft, Warnung für mehrere Geräte
     /// und bei geteilter Kennung die anderen Bibliotheken.
-    static func restoreWarning(library: String, backup: LibraryBackup, sharing: [String]) -> String {
+    static func restoreWarning(library: String, backup: LibraryBackup, sharing: BackupSharing) -> String {
         var text = String(
             localized:
                 "Aus der Sicherung der Bibliothek „\(shownName(library))“ kommt zurück, was die Bibliothek nicht mehr kennt. Nur auf einem Gerät zurückspielen: Zurückgespielte Markierungen gelten als neu und gewinnen gegen Änderungen, die dieses Gerät noch nicht gelesen hat."
@@ -214,11 +214,17 @@ struct SyncSnapshot: Equatable, Sendable {
             text += " " + String(
                 localized: "Die Sicherung gehört zur Kennung, die die Bibliothek vor dem Verlust ihres Begleitordners hatte.")
         }
-        if !sharing.isEmpty {
-            let names = sharing.map { "„\(shownName($0))“" }.joined(separator: ", ")
+        if !sharing.shared.isEmpty {
+            let names = sharing.shared.map { "„\(shownName($0))“" }.joined(separator: ", ")
             text += " " + String(
                 localized:
                     "Dieselbe Kennung trägt auch \(names). Die Sicherung kann Markierungen dieser Bibliothek enthalten.")
+        }
+        if !sharing.unchecked.isEmpty {
+            let names = sharing.unchecked.map { "„\(shownName($0))“" }.joined(separator: ", ")
+            text += " " + String(
+                localized:
+                    "Nicht prüfen ließ sich, ob \(names) dieselbe Kennung trägt (nicht erreichbar oder nicht geladen).")
         }
         return text
     }

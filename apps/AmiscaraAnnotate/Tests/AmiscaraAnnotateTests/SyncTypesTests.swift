@@ -144,12 +144,14 @@ final class SyncTypesTests: XCTestCase {
         let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b", size: 1200, earlier: true)
         let line = SyncSnapshot.backupLine(backup)
         XCTAssertTrue(line.hasPrefix("07.12.2026 · ") && line.hasSuffix(" · frühere Kennung"), line)
-        let warning = SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: ["Kopie"])
+        let warning = SyncSnapshot.restoreWarning(
+            library: "Studium", backup: backup, sharing: BackupSharing(shared: ["Kopie"], unchecked: ["Weg"]))
         XCTAssertTrue(warning.contains("„Studium“"), warning)
         XCTAssertTrue(warning.contains("Nur auf einem Gerät"), warning)
-        XCTAssertTrue(warning.contains("„Kopie“"), warning)
-        XCTAssertFalse(
-            SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: []).contains("Dieselbe Kennung"))
+        XCTAssertTrue(warning.contains("Dieselbe Kennung trägt auch „Kopie“"), warning)
+        XCTAssertTrue(warning.contains("ob „Weg“ dieselbe Kennung trägt"), warning)
+        let alone = SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: BackupSharing())
+        XCTAssertFalse(alone.contains("Dieselbe Kennung") || alone.contains("Nicht prüfen"), alone)
         XCTAssertTrue(SyncSnapshot.backupErrorHint("voll").hasSuffix("voll"))
         for text in [line, warning, MarkupFailure.libraryChanged.message] {
             XCTAssertFalse(text.contains("\u{2014}"))

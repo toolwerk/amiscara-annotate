@@ -843,7 +843,8 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertTrue(text.contains("Farbbedeutungen"), text)
     }
 
-    /// Warten noch Logs, ist nichts geschrieben; ein Fehler kommt als Meldung (#255).
+    /// Warten noch Logs, ist nichts geschrieben; ein Fehler kommt als Meldung mit dem
+    /// nächsten Schritt (#255).
     func testRestoreReportsWaitingLogsAndFailures() async throws {
         let (model, id, _, store) = try await liveModel()
         let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b/1", size: 1, earlier: false)
@@ -853,6 +854,20 @@ final class LibraryModelTests: XCTestCase {
         store.restoreResult = .failure(.libraryChanged)
         let changed = await model.restoreBackup(library: id, backup: backup)
         XCTAssertEqual(changed, MarkupFailure.libraryChanged.message)
+        store.restoreResult = .failure(.unreachable)
+        let gone = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(gone.contains("Begleitordner"), gone)
+        store.restoreResult = .failure(.failed("zu groß"))
+        let failed = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(failed.hasPrefix("Die Sicherung ließ sich nicht zurückspielen"), failed)
+        // Fehlt library.json, nennt die Meldung „Kennung neu anlegen …“ vor dem Neustart.
+        var missing = SyncSnapshot(devices: [], quarantine: [])
+        missing.libraryMissing = true
+        store.sync = missing
+        await model.loadSync(id)
+        store.restoreResult = .failure(.libraryChanged)
+        let noID = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(noID.contains("Kennung neu anlegen"), noID)
     }
 
     /// Andere Bibliotheken mit derselben Kennung nennt die Rückfrage (#255).
@@ -864,10 +879,10 @@ final class LibraryModelTests: XCTestCase {
         })
         let otherID = try XCTUnwrap(model.addLibrary(other))
         await wait(model, otherID, for: .ready)
-        let names = await model.sharingNames(library: id, key: "lib")
-        XCTAssertEqual(names, ["Kopie"])
-        let none = await model.sharingNames(library: id, key: "fremd")
-        XCTAssertEqual(none, [])
+        let shared = await model.sharing(library: id, key: "lib")
+        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: []))
+        let none = await model.sharing(library: id, key: "fremd")
+        XCTAssertEqual(none, BackupSharing())
     }
 
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn

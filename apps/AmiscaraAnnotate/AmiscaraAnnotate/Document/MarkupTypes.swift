@@ -834,6 +834,14 @@ struct LibraryBackup: Equatable, Identifiable, Sendable {
     var id: String { path }
 }
 
+/// Andere Bibliotheken der Liste, die eine Sicherung betreffen könnten (#255).
+struct BackupSharing: Equatable, Sendable {
+    /// Bibliotheken mit derselben Kennung.
+    var shared: [String] = []
+    /// Bibliotheken, deren Kennung sich nicht lesen ließ.
+    var unchecked: [String] = []
+}
+
 /// Was das Zurückspielen einer Sicherung getan hat (#255).
 struct RestoredBackup: Equatable, Sendable {
     /// Zurückgeschriebene Objekte.

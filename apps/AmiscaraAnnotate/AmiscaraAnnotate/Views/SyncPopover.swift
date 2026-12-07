@@ -18,8 +18,8 @@ struct SyncPopover: View {
     @State private var creatingID = false
     /// Sicherung, die nach Rückfrage zurückgespielt wird (#255).
     @State private var restoring: LibraryBackup?
-    /// Andere Bibliotheken mit derselben Kennung wie die Sicherung in `restoring`.
-    @State private var sharing: [String] = []
+    /// Andere Bibliotheken mit derselben oder einer nicht lesbaren Kennung.
+    @State private var sharing = BackupSharing()
     /// Rückfrage, bevor der Begleitordner für das Wiederherstellen neu angelegt wird.
     @State private var recreating = false
     /// Läuft gerade ein Zurückspielen.
@@ -135,7 +135,7 @@ struct SyncPopover: View {
     /// Fragt nach, nachdem die Namen anderer Bibliotheken mit derselben Kennung gelesen sind.
     private func ask(_ backup: LibraryBackup) {
         Task {
-            sharing = await library.sharingNames(library: id, key: backup.library)
+            sharing = await library.sharing(library: id, key: backup.library)
             restoring = backup
         }
     }
