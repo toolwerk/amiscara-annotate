@@ -18,8 +18,9 @@
 //!   store confirmed;
 //! - every confirmed line stands word for word in a log of the cloud, and no two of them
 //!   share a time (device and HLC);
-//! - no conflict copy of a log is left in the folders of the ids of a device: each one
-//!   was taken over and deleted (#186);
+//! - no conflict copy of a log is left in the folders of the ids of a device, as its
+//!   `device.json` names them across restarts: each one was taken over and deleted (#186,
+//!   #254);
 //! - only broken pieces are in quarantine (`rest`, `damaged`).
 //!
 //! 256 runs in each of the two normal tests, one per way of creating the library
@@ -265,8 +266,14 @@ impl Sim {
             }
             Action::Restart { device } => {
                 let n = self.device(device);
-                self.devices[n].store = None;
-                self.devices[n].store();
+                let device = &mut self.devices[n];
+                device.store = None;
+                // The app reads its ids anew from `device.json`, the earlier ones as well
+                // (#254).
+                device.identity = Arc::new(
+                    DeviceIdentity::open(&device.folder.path().join("data")).expect("identity"),
+                );
+                device.store();
             }
             Action::Advance { ms } => {
                 if self.time + ms <= MAX_TIME {

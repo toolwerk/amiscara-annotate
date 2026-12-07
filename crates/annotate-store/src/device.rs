@@ -5,6 +5,11 @@
 //! (`isExcludedFromBackup`) with [`DeviceIdentity::path`]. A restored backup or a moved
 //! device therefore finds no `device.json` and takes a new id, so it never writes into the
 //! log of another device.
+//!
+//! The file also names the ids this device wrote under before (`earlier`, newest first,
+//! #254): only those count as its own when it takes over conflict copies of its logs and
+//! deletes compacted states of earlier ids. A device entry in a library, which any member
+//! of a shared library can change, does not widen that.
 
 use std::fs;
 use std::io::{self, Write};
@@ -21,6 +26,9 @@ pub const DEVICE_FILE: &str = "device.json";
 
 /// Format version of `device.json`.
 const FORMAT: u64 = 1;
+
+/// Earlier ids `device.json` keeps beside the current one, the newest ones.
+pub(crate) const MAX_EARLIER: usize = 15;
 
 /// Error of the device id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +56,20 @@ impl std::error::Error for DeviceError {}
 #[derive(Debug)]
 pub struct DeviceIdentity {
     folder: PathBuf,
-    id: Mutex<DeviceId>,
+    ids: Mutex<Ids>,
+}
+
+/// The current id and the ones before it, newest first.
+#[derive(Debug, Clone)]
+struct Ids {
+    current: DeviceId,
+    earlier: Vec<DeviceId>,
 }
 
 /// What reading `device.json` gave.
 enum Loaded {
     Missing,
-    Read(DeviceId),
+    Read(Ids),
     /// Not readable as this format: set aside, take a new id.
     Broken,
 }
@@ -64,7 +79,10 @@ impl DeviceIdentity {
     ///
     /// A missing file gets a new id (UUIDv7), written atomically. A file that is no
     /// readable JSON of this format or holds no valid id is renamed to
-    /// `device.json.broken-<ms>` and replaced by a new id.
+    /// `device.json.broken-<ms>` and replaced by a new id. Both start without earlier
+    /// ids. Of the earlier ids (`earlier`) only valid ones count: an entry that is no id
+    /// as the store writes it, the current id or one named before is left out, as is a
+    /// field that is no list; the file stays as it is.
     ///
     /// # Errors
     ///
@@ -72,24 +90,35 @@ impl DeviceIdentity {
     /// [`DeviceError::Io`] if the file cannot be read, set aside or written.
     pub fn open(data_folder: &Path) -> Result<Self, DeviceError> {
         let path = data_folder.join(DEVICE_FILE);
-        let id = match read(&path)? {
-            Loaded::Read(id) => id,
-            Loaded::Missing => write_new(data_folder)?,
+        let ids = match read(&path)? {
+            Loaded::Read(ids) => ids,
+            Loaded::Missing => fresh(data_folder)?,
             Loaded::Broken => {
                 set_aside(&path)?;
-                write_new(data_folder)?
+                fresh(data_folder)?
             }
         };
         Ok(Self {
             folder: data_folder.to_owned(),
-            id: Mutex::new(id),
+            ids: Mutex::new(ids),
         })
     }
 
     /// The current id.
     #[must_use]
     pub fn id(&self) -> DeviceId {
-        *self.lock()
+        self.lock().current
+    }
+
+    /// The ids of this device: the current one first, then the ones it wrote under
+    /// before, newest first, at most 15 of them (#254). Only ids this device
+    /// has taken itself ([`Self::renew`]) are in it.
+    #[must_use]
+    pub fn ids(&self) -> Vec<DeviceId> {
+        let ids = self.lock();
+        std::iter::once(ids.current)
+            .chain(ids.earlier.iter().copied())
+            .collect()
     }
 
     /// Path of `device.json`, for the shell to exclude it from backups.
@@ -101,25 +130,32 @@ impl DeviceIdentity {
     /// Replaces the id `replaced` by a new one, because this device found lines in its own
     /// log it did not write (data concept, section 6.1).
     ///
+    /// The new id is written together with `replaced` in front of the earlier ids, at
+    /// most 15 of them ([`Self::ids`]).
+    ///
     /// If the id is no longer `replaced`, another store has renewed it already: the current
-    /// id is returned and nothing is written. On error the old id stays.
+    /// id is returned and nothing is written. On error the old id and the earlier ids stay.
     ///
     /// # Errors
     ///
     /// [`DeviceError::Io`] if the new id cannot be written.
     pub fn renew(&self, replaced: DeviceId) -> Result<DeviceId, DeviceError> {
-        let mut id = self.lock();
-        if *id != replaced {
-            return Ok(*id);
+        let mut ids = self.lock();
+        if ids.current != replaced {
+            return Ok(ids.current);
         }
-        *id = write_new(&self.folder)?;
-        Ok(*id)
+        let mut earlier = vec![replaced];
+        earlier.extend(ids.earlier.iter().filter(|id| **id != replaced));
+        earlier.truncate(MAX_EARLIER);
+        let current = write_new(&self.folder, &earlier)?;
+        *ids = Ids { current, earlier };
+        Ok(current)
     }
 
-    /// The id is a plain value that a panic cannot leave half written, so a poisoned lock
+    /// The ids are plain values that a panic cannot leave half written, so a poisoned lock
     /// is taken as it is.
-    fn lock(&self) -> MutexGuard<'_, DeviceId> {
-        self.id.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Ids> {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -142,11 +178,45 @@ fn read(path: &Path) -> Result<Loaded, DeviceError> {
         Some(FORMAT) => {}
         _ => return Ok(Loaded::Broken),
     }
-    Ok(value
+    let Some(current) = value
         .get("id")
         .and_then(Value::as_str)
         .and_then(|text| text.parse::<DeviceId>().ok())
-        .map_or(Loaded::Broken, Loaded::Read))
+    else {
+        return Ok(Loaded::Broken);
+    };
+    let mut earlier: Vec<DeviceId> = Vec::new();
+    for text in value
+        .get("earlier")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if earlier.len() == MAX_EARLIER {
+            break;
+        }
+        // Only an id as the store writes it, lowercase without `urn:uuid:`.
+        let Some(id) = text
+            .parse::<DeviceId>()
+            .ok()
+            .filter(|id| id.to_string() == text)
+        else {
+            continue;
+        };
+        if id != current && !earlier.contains(&id) {
+            earlier.push(id);
+        }
+    }
+    Ok(Loaded::Read(Ids { current, earlier }))
+}
+
+/// A new id without earlier ones, written to `device.json` in `folder`.
+fn fresh(folder: &Path) -> Result<Ids, DeviceError> {
+    Ok(Ids {
+        current: write_new(folder, &[])?,
+        earlier: Vec::new(),
+    })
 }
 
 /// Renames a broken `device.json` to `device.json.broken-<ms>`, so it is not lost.
@@ -159,11 +229,20 @@ fn set_aside(path: &Path) -> Result<(), DeviceError> {
     fs::rename(path, &aside).map_err(io_error(path))
 }
 
-/// Writes a new id to `device.json` in `folder`: temporary file, flushed to the disk, then
-/// renamed over the old one.
-fn write_new(folder: &Path) -> Result<DeviceId, DeviceError> {
+/// Writes a new id with the ids before it (`earlier`, left out while empty) to
+/// `device.json` in `folder`: temporary file, flushed to the disk, then renamed over the
+/// old one.
+fn write_new(folder: &Path, earlier: &[DeviceId]) -> Result<DeviceId, DeviceError> {
     let id = DeviceId::from_uuid(Uuid::now_v7());
-    let mut json = serde_json::json!({ "v": FORMAT, "id": id.to_string() }).to_string();
+    let mut value = serde_json::json!({ "v": FORMAT, "id": id.to_string() });
+    if let (false, Some(object)) = (earlier.is_empty(), value.as_object_mut()) {
+        let list = earlier
+            .iter()
+            .map(|id| Value::from(id.to_string()))
+            .collect();
+        object.insert("earlier".into(), Value::Array(list));
+    }
+    let mut json = value.to_string();
     json.push('\n');
     let target = folder.join(DEVICE_FILE);
     fs::create_dir_all(folder).map_err(io_error(folder))?;
@@ -285,6 +364,110 @@ mod tests {
     }
 
     #[test]
+    fn renew_keeps_the_earlier_ids_newest_first() {
+        let folder = Folder::new("device-earlier");
+        let identity = DeviceIdentity::open(folder.path()).expect("open");
+        let first = identity.id();
+        assert_eq!(identity.ids(), [first]);
+        let second = identity.renew(first).expect("renew");
+        let third = identity.renew(second).expect("renew again");
+        assert_eq!(identity.ids(), [third, second, first]);
+        let text = fs::read_to_string(identity.path()).expect("device.json");
+        assert_eq!(
+            text,
+            format!("{{\"v\":1,\"id\":\"{third}\",\"earlier\":[\"{second}\",\"{first}\"]}}\n")
+        );
+        // After a restart of the app the same ids.
+        let reopened = DeviceIdentity::open(folder.path()).expect("reopen");
+        assert_eq!(reopened.ids(), [third, second, first]);
+    }
+
+    #[test]
+    fn at_most_fifteen_earlier_ids_stay() {
+        let folder = Folder::new("device-earlier-limit");
+        let identity = DeviceIdentity::open(folder.path()).expect("open");
+        let mut taken = vec![identity.id()];
+        for _ in 0..20 {
+            taken.push(identity.renew(identity.id()).expect("renew"));
+        }
+        taken.reverse();
+        let ids = identity.ids();
+        assert_eq!(ids.len(), MAX_EARLIER + 1);
+        assert_eq!(ids, taken[..=MAX_EARLIER]);
+        assert_eq!(
+            DeviceIdentity::open(folder.path()).expect("reopen").ids(),
+            ids
+        );
+    }
+
+    #[test]
+    fn a_file_with_too_many_earlier_ids_is_read_up_to_the_limit() {
+        let folder = Folder::new("device-earlier-too-many");
+        fs::create_dir_all(folder.path()).expect("folder");
+        let id = |n: u8| format!("01937b00-0000-7000-8000-0000000000{n:02x}");
+        let earlier: Vec<String> = (1..=20).map(|n| format!("\"{}\"", id(n))).collect();
+        let content = format!(
+            r#"{{"v":1,"id":"{}","earlier":[{}]}}"#,
+            id(0),
+            earlier.join(",")
+        );
+        fs::write(folder.path().join(DEVICE_FILE), content).expect("file");
+        let ids: Vec<String> = DeviceIdentity::open(folder.path())
+            .expect("open")
+            .ids()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let expected: Vec<String> = (0..=15).map(id).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn a_file_without_earlier_ids_has_only_the_current_one() {
+        let folder = Folder::new("device-earlier-none");
+        fs::create_dir_all(folder.path()).expect("folder");
+        let content = r#"{"v":1,"id":"01937b00-0000-7000-8000-00000000000a"}"#;
+        fs::write(folder.path().join(DEVICE_FILE), content).expect("old file");
+        let identity = DeviceIdentity::open(folder.path()).expect("open");
+        assert_eq!(identity.ids(), [identity.id()]);
+    }
+
+    #[test]
+    fn invalid_earlier_ids_are_left_out_and_keep_the_id() {
+        let current = "01937b00-0000-7000-8000-00000000000a";
+        let good = "01937b00-0000-7000-8000-00000000000b";
+        let other = "01937b00-0000-7000-8000-00000000000c";
+        for (earlier, expected) in [
+            (
+                format!(
+                    r#"[1,"{}","urn:uuid:{other}","kaputt","{current}","{good}",null,"{good}","{other}"]"#,
+                    good.to_uppercase()
+                ),
+                vec![good, other],
+            ),
+            (format!(r#"{{"a":"{good}"}}"#), vec![]),
+            ("\"kaputt\"".to_owned(), vec![]),
+            ("null".to_owned(), vec![]),
+        ] {
+            let folder = Folder::new("device-earlier-invalid");
+            fs::create_dir_all(folder.path()).expect("folder");
+            let content = format!(r#"{{"v":1,"id":"{current}","earlier":{earlier}}}"#);
+            fs::write(folder.path().join(DEVICE_FILE), &content).expect("file");
+            let identity = DeviceIdentity::open(folder.path()).expect("open");
+            let ids: Vec<String> = identity.ids().iter().map(ToString::to_string).collect();
+            let mut wanted = vec![current];
+            wanted.extend(expected);
+            assert_eq!(ids, wanted, "{earlier}");
+            // Nothing set aside, the file unchanged.
+            assert_eq!(folder.names(), [DEVICE_FILE], "{earlier}");
+            assert_eq!(
+                fs::read_to_string(folder.path().join(DEVICE_FILE)).expect("read"),
+                content
+            );
+        }
+    }
+
+    #[test]
     fn a_failed_renew_keeps_the_old_id() {
         let folder = Folder::new("device-renew-fails");
         let identity = DeviceIdentity::open(folder.path()).expect("open");
@@ -294,6 +477,7 @@ mod tests {
         fs::write(folder.path(), "kein Ordner").expect("file");
         assert!(matches!(identity.renew(old), Err(DeviceError::Io(_))));
         assert_eq!(identity.id(), old);
+        assert_eq!(identity.ids(), [old]);
         fs::remove_file(folder.path()).expect("cleanup");
     }
 }
