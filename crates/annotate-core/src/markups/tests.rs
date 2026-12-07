@@ -4145,6 +4145,38 @@ fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
 }
 
 #[test]
+fn a_link_finds_its_library_and_the_path_of_its_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    drop(document);
+
+    let json = fs::read_to_string(fixture.root.join(LIBRARY_FILE))?;
+    let lib = markups.library_uuid().ok_or("no library id")?;
+    assert!(json.contains(&lib.hyphenated().to_string()), "{json}");
+    assert_eq!(markups.document_path(doc)?.as_deref(), Some("Skript.pdf"));
+    assert_eq!(markups.document_path(new_id())?, None);
+
+    // Moved: the path follows the file once it is recognized again.
+    fs::create_dir_all(fixture.root.join("Kapitel"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kapitel/Skript 1.pdf"),
+    )?;
+    let moved = markups.identify(&fixture.session, "Kapitel/Skript 1.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(doc));
+    assert_eq!(
+        markups.document_path(doc)?.as_deref(),
+        Some("Kapitel/Skript 1.pdf")
+    );
+    Ok(())
+}
+
+#[test]
 fn the_export_shows_markups_with_text_and_orphans_at_the_end() -> TestResult {
     let fixture = Fixture::new()?;
     let old = text_pdf_with(
@@ -4348,6 +4380,40 @@ fn the_export_keeps_the_order_of_the_page_and_reads_title_and_authors() -> TestR
             .collect::<Vec<_>>(),
         vec![Some(1), Some(1), Some(2)]
     );
+    Ok(())
+}
+
+#[test]
+fn a_link_with_a_joined_document_id_finds_the_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = library(fixture.open(&fixture.device("a")?, "a-cache", true)?)?;
+    let b = library(fixture.open(&fixture.device("b")?, "b-cache", true)?)?;
+    // Both devices take up the same new file before they see each other: two ids.
+    let document = fixture.document("Skript.pdf")?;
+    let on_a = a.identify(&fixture.session, "Skript.pdf")?;
+    a.create(&on_a, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let on_b = b.identify(&fixture.session, "Skript.pdf")?;
+    b.create(&on_b, &document, WORD, StyleKind::Underline, "#FFD60A")?;
+    let (first, second) = (doc_of(&on_a)?, doc_of(&on_b)?);
+    assert_ne!(first, second);
+    a.refresh()?;
+    assert_eq!(
+        a.store.canonical(first.max(second))?,
+        first.min(second),
+        "joined"
+    );
+    // The file moves: only the document that counts gets the new path. Whichever id a
+    // link names, it leads to the file where it is now.
+    drop(document);
+    fs::create_dir_all(fixture.root.join("Neu"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Neu/Skript.pdf"),
+    )?;
+    let moved = a.identify(&fixture.session, "Neu/Skript.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(first.min(second)));
+    assert_eq!(a.document_path(first)?.as_deref(), Some("Neu/Skript.pdf"));
+    assert_eq!(a.document_path(second)?.as_deref(), Some("Neu/Skript.pdf"));
     Ok(())
 }
 

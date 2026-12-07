@@ -17,6 +17,11 @@ final class WindowModel {
     }
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
+    /// Erklärung zu einem Link aus dem Export, der nichts öffnet (#45).
+    /// Solange sie steht, wartet die Reihe wie bei `openError`.
+    var linkNotice: LinkNotice? {
+        didSet { if linkNotice == nil { resumeOpenQueue() } }
+    }
 
     @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
     @ObservationIgnored private let passwordStore: any PasswordStore
@@ -37,8 +42,9 @@ final class WindowModel {
     private(set) var pendingOpen: DocumentModel?
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
     @ObservationIgnored private var newTabSettings: ViewSettings?
-    /// PDFs von außen (Finder, Teilen, Dateien-App), die noch nicht geöffnet sind.
-    @ObservationIgnored private var openQueue: [URL] = []
+    /// PDFs (Finder, Teilen, Dateien-App) und Links aus dem Export (#45) von außen, die noch
+    /// nicht geöffnet sind, in der Reihenfolge ihrer Ankunft.
+    @ObservationIgnored private var openQueue: [ExternalOpen] = []
     /// Die Reihe wird gerade abgearbeitet.
     @ObservationIgnored private var draining = false
 
@@ -170,8 +176,59 @@ final class WindowModel {
     /// Meldung, bis der Nutzer sie bestätigt.
     func openExternal(_ url: URL) {
         guard url.isFileURL, !closed else { return }
-        openQueue.append(url)
+        openQueue.append(.file(url))
         resumeOpenQueue()
+    }
+
+    /// So lange wartet ein Link höchstens auf einen Tab, der seine Datei wiederherstellt.
+    static let linkRestoreWait: Duration = .seconds(10)
+
+    /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
+    /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
+    /// Annotation; nil ist ein Link, den die App nicht lesen kann. Kommt in dieselbe Reihe
+    /// wie PDFs von außen, damit ein Link weder eine wartende Abfrage des Passworts noch ein
+    /// laufendes Öffnen oder eine Meldung verdrängt.
+    func openLink(_ link: AnnotationLink?) {
+        guard !closed else { return }
+        openQueue.append(.link(link))
+        resumeOpenQueue()
+    }
+
+    /// Folgt einem Link aus der Reihe. Fragt das Dokument nach einem Passwort, öffnet es nach
+    /// der Eingabe an seiner Lesestelle, ohne Sprung zur Annotation.
+    private func followLink(_ link: AnnotationLink?) async {
+        guard !closed else { return }
+        guard let link else {
+            linkNotice = .invalid
+            return
+        }
+        guard let markupLibraries else {
+            linkNotice = .unknownLibrary
+            return
+        }
+        switch await markupLibraries.resolve(link) {
+        case .document(let url, let annot, let page):
+            await open(url)
+            let path = url.standardizedFileURL.path
+            // Ein Tab, der die Datei gerade wiederherstellt (Kaltstart), wird erst noch fertig.
+            // Eine Abfrage des Passworts, eine Meldung oder eine fehlende Datei beenden das
+            // Warten sofort: dann gibt es keinen Sprung (docs/app.md, Grenzen).
+            let deadline = ContinuousClock.now + Self.linkRestoreWait
+            while !closed, activeModel?.filePath != path, activeModel?.document == nil,
+                passwordModel == nil, openError == nil, activeModel?.missingFile == nil,
+                ContinuousClock.now < deadline
+            {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard !closed, passwordModel == nil, let model = activeModel, model.filePath == path else { return }
+            await model.reveal(annotation: annot, fallbackPage: page.map { $0 - 1 })
+        case .unknownLibrary: linkNotice = .unknownLibrary
+        case .missingDocument(let name): linkNotice = .missingDocument(name)
+        case .unreachable(let name): linkNotice = .unreachable(name)
+        case .single: linkNotice = .single
+        case .downloading(let name): linkNotice = .downloading(name)
+        case .failed(let message): linkNotice = .failed(message)
+        }
     }
 
     /// Setzt die Reihe fort, wenn sie nicht schon läuft.
@@ -184,8 +241,11 @@ final class WindowModel {
     /// Öffnet die Reihe nacheinander, bis sie leer ist, das Fenster schließt, ein neues
     /// Dokument noch keinen Tab hat oder eine Meldung steht.
     private func drainOpenQueue() async {
-        while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil {
-            await open(openQueue.removeFirst())
+        while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil, linkNotice == nil {
+            switch openQueue.removeFirst() {
+            case .file(let url): await open(url)
+            case .link(let link): await followLink(link)
+            }
         }
         draining = false
     }
@@ -415,4 +475,43 @@ final class WindowModel {
         for model in models.values { model.close() }
         models = [:]
     }
+}
+
+/// Warum ein Link aus dem Export nichts öffnet (#45); die App erklärt es, statt einen
+/// Fehler zu melden.
+enum LinkNotice: Equatable, Sendable {
+    case invalid
+    case unknownLibrary
+    case missingDocument(String)
+    case unreachable(String)
+    case single
+    case downloading(String)
+    case failed(String)
+
+    var message: String {
+        switch self {
+        case .invalid: String(localized: "Der Link ist unvollständig oder beschädigt.")
+        case .unknownLibrary:
+            String(
+                localized: "Der Link führt in eine Bibliothek, die auf diesem Gerät nicht eingerichtet ist. Füge ihren Ordner mit „Bibliothek hinzufügen…“ hinzu, dann öffnet der Link das Dokument."
+            )
+        case .missingDocument(let name):
+            String(localized: "Das Dokument des Links liegt nicht mehr in der Bibliothek „\(name)“.")
+        case .unreachable(let name):
+            String(localized: "Die Bibliothek „\(name)“ ist gerade nicht erreichbar. Versuche es wieder, wenn ihr Ordner da ist.")
+        case .single:
+            String(
+                localized: "Der Link gehört zu einer Datei außerhalb jeder Bibliothek. Öffne die Datei selbst, dann sind ihre Markierungen da."
+            )
+        case .downloading(let name):
+            String(localized: "Die Datei wird gerade aus iCloud in die Bibliothek „\(name)“ geladen. Öffne den Link gleich noch einmal.")
+        case .failed(let message): String(localized: "Der Link ließ sich nicht öffnen: \(message)")
+        }
+    }
+}
+
+/// Etwas von außen, das das Fenster der Reihe nach öffnet.
+private enum ExternalOpen {
+    case file(URL)
+    case link(AnnotationLink?)
 }

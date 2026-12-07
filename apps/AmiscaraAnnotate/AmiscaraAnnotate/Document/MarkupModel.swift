@@ -1290,6 +1290,17 @@ final class MarkupModel {
         }
     }
 
+    // MARK: Links aus dem Export (#45)
+
+    /// Wartet, bis die Markierungen der offenen Datei gelesen und neu verankert sind,
+    /// höchstens `timeout`; danach gilt, was da ist.
+    func whenLoaded(timeout: Duration = .seconds(10)) async {
+        let deadline = ContinuousClock.now + timeout
+        while loading || availability == .loading, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     // MARK: Export
 
     /// Ob es etwas nach Markdown zu exportieren gibt (#42): eine Markierung oder eine

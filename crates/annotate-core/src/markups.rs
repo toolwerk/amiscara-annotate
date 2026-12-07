@@ -1204,6 +1204,25 @@ impl LibraryMarkups {
         library_object(&*self.files).or(self.opened_library)
     }
 
+    /// The id of the library from `library.json` as a UUID, as links name it (#45); `None`
+    /// while the library has none.
+    #[must_use]
+    pub fn library_uuid(&self) -> Option<Uuid> {
+        self.library_id().map(|id| *id.as_uuid())
+    }
+
+    /// Path (relative to the library) of the live document `doc` or of the document that
+    /// counts for it after two ids were joined (#45, a link from the export); `None` for an
+    /// unknown document or one in the trash.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn document_path(&self, doc: ObjectId) -> Result<Option<String>, MarkupError> {
+        let canonical = self.store.canonical(doc)?;
+        Ok(self.store.document(canonical)?.map(|row| row.path))
+    }
+
     /// The colors of the library with their meanings; the colors passed at opening if the
     /// library has none stored.
     ///

@@ -3471,6 +3471,28 @@ impl AnnotateLibraryMarkups {
         })
     }
 
+    /// The id of the library from `library.json` (UUID), as links name it; `None` while
+    /// the library has none (#45).
+    pub fn library_uuid(&self) -> Option<String> {
+        self.inner
+            .library_uuid()
+            .map(|id| id.hyphenated().to_string())
+    }
+
+    /// Path in the library of the document `doc` (UUID, with or without `urn:uuid:`, read by
+    /// `annotate_core::parse_id`), or of the document that counts for it; `None` for an
+    /// unknown or deleted one, an error for text that is no id (#45).
+    pub fn document_path(&self, doc: String) -> Result<Option<String>, MarkupError> {
+        let Some(id) = annotate_core::parse_id(&doc) else {
+            return Err(MarkupError::Failed {
+                detail: format!("{doc:?} is no document id"),
+            });
+        };
+        Ok(self
+            .inner
+            .document_path(annotate_core::ObjectId::from_uuid(id))?)
+    }
+
     /// What the Markdown export shows of the file of `handle`, open as `document` and
     /// named `file`, exported on `today` (`yyyy-mm-dd`); never writes (#42).
     pub fn markdown_source(
@@ -3578,6 +3600,38 @@ impl AnnotateLibraryMarkups {
     }
 }
 
+/// A link back into the app, mirrors `annotate_core::OpenLink` (#45); ids as UUIDs in lower
+/// case.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenLink {
+    pub lib: Option<String>,
+    pub doc: String,
+    /// Page from 1.
+    pub page: Option<u32>,
+    pub annot: Option<String>,
+}
+
+/// Why a text is no link the app opens, mirrors `annotate_core::LinkError`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum LinkFailure {
+    /// Another scheme or another action than `open`.
+    NotALink,
+    /// No `doc`.
+    MissingDocument,
+    /// The parameter `name` has no valid value.
+    Invalid { name: String },
+}
+
+impl std::fmt::Display for LinkFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotALink => write!(f, "no link"),
+            Self::MissingDocument => write!(f, "link without doc"),
+            Self::Invalid { name } => write!(f, "link with invalid {name}"),
+        }
+    }
+}
+
 /// What is wrong with a template, mirrors `annotate_core::TemplateErrorKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum TemplateProblem {
@@ -3627,6 +3681,25 @@ impl From<annotate_core::TemplateError> for TemplateFailure {
             name,
         }
     }
+}
+
+impl std::error::Error for LinkFailure {}
+
+/// Reads a link `amiscara-annotate://open?...` (#45).
+#[uniffi::export]
+pub fn parse_open_link(text: String) -> Result<OpenLink, LinkFailure> {
+    use annotate_core::LinkError as E;
+    let link = annotate_core::OpenLink::parse(&text).map_err(|err| match err {
+        E::NotALink => LinkFailure::NotALink,
+        E::MissingDocument => LinkFailure::MissingDocument,
+        E::Invalid(name) => LinkFailure::Invalid { name },
+    })?;
+    Ok(OpenLink {
+        lib: link.lib.map(|id| id.hyphenated().to_string()),
+        doc: link.doc.hyphenated().to_string(),
+        page: link.page,
+        annot: link.annot.map(|id| id.hyphenated().to_string()),
+    })
 }
 
 impl From<annotate_core::TemplateStoreError> for TemplateFailure {

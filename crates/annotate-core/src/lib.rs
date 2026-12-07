@@ -26,7 +26,9 @@ pub use annotate_export::{
     STANDARD_TEMPLATE, Template, TemplateError, TemplateErrorKind, TemplateStore,
     TemplateStoreError, file_name,
 };
-pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
+pub use annotate_model::{
+    ColorMeaning, DeviceId, InkTool, LinkError, ObjectId, OpenLink, StyleKind, parse_id,
+};
 pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};
 pub use annotate_store::{
     DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,

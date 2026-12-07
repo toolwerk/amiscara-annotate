@@ -738,6 +738,12 @@ protocol MarkupStore: AnyObject, Sendable {
     func deleteAll(_ ids: [String]) async throws(MarkupFailure) -> (any MarkupUndoStep)?
     /// Wendet einen Schritt als neue Änderung im eigenen Log an.
     func apply(_ step: any MarkupUndoStep) async throws(MarkupFailure) -> MarkupUndoResult
+    /// Kennung der Bibliothek aus `library.json` (UUID), wie Links sie nennen; nil, solange
+    /// sie keine hat (#45).
+    func libraryUUID() async -> String?
+    /// Pfad des Dokuments `doc` (UUID) in der Bibliothek, auch über eine zusammengelegte
+    /// Kennung; nil für ein unbekanntes oder gelöschtes (#45).
+    func documentPath(_ doc: String) async throws(MarkupFailure) -> String?
     /// Farben der Bibliothek mit Bedeutung.
     func colors() async -> [MarkupColor]
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
@@ -904,6 +910,43 @@ protocol MarkupLibraries: AnyObject {
     func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)?
     /// Ein Rückgängig hat Markierungen geändert: alle offenen Dokumente zeigen sie neu.
     func markupsChanged()
+    /// Wohin ein Link aus dem Export führt (#45).
+    func resolve(_ link: AnnotationLink) async -> AnnotationLinkTarget
+}
+
+extension MarkupLibraries {
+    /// Ohne Bibliotheken kennt das Gerät keine.
+    func resolve(_ link: AnnotationLink) async -> AnnotationLinkTarget { .unknownLibrary }
+}
+
+/// Ein Link `amiscara-annotate://open?lib=…&doc=…&page=…&annot=…` aus dem Export (#45,
+/// Datenkonzept 12); Kennungen als UUID in Kleinbuchstaben.
+struct AnnotationLink: Equatable, Sendable {
+    static let scheme = "amiscara-annotate"
+
+    let lib: String?
+    let doc: String
+    /// Seite ab 1.
+    let page: Int?
+    let annot: String?
+}
+
+/// Wohin ein Link führt.
+enum AnnotationLinkTarget: Equatable, Sendable {
+    /// Die Datei des Dokuments, dazu Annotation und Seite (ab 1) aus dem Link.
+    case document(URL, annot: String?, page: Int?)
+    /// Die Bibliothek ist auf diesem Gerät nicht eingerichtet.
+    case unknownLibrary
+    /// Die Bibliothek `name` kennt das Dokument nicht mehr, oder seine Datei fehlt.
+    case missingDocument(String)
+    /// Die Bibliothek `name` ist gerade nicht erreichbar.
+    case unreachable(String)
+    /// Das Dokument liegt in keiner Bibliothek, sondern war eine Einzeldatei.
+    case single
+    /// Seine Datei wird aus iCloud geladen und ist noch nicht da (Bibliothek `name`).
+    case downloading(String)
+    /// Lesen oder Laden scheiterte, mit Meldung.
+    case failed(String)
 }
 
 /// Ein Dokument, in dessen Text sich auswählen lässt; in der App `CoreDocument`.

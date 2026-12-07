@@ -13,13 +13,11 @@
 mod store;
 mod template;
 
-use annotate_model::ObjectId;
+use annotate_model::{ObjectId, OpenLink};
 
+pub use annotate_model::LINK_SCHEME;
 pub use store::{MAX_NAME_CHARS, TEMPLATES_FOLDER, TemplateStore, TemplateStoreError};
 pub use template::{MAX_TEMPLATE_BYTES, NAMES, Template, TemplateError, TemplateErrorKind};
-
-/// Scheme of the links back into the app (data concept, section 12).
-pub const LINK_SCHEME: &str = "amiscara-annotate";
 
 /// Name of the built-in template; no own template may have it, in any case.
 pub const STANDARD_NAME: &str = "Standard";
@@ -86,18 +84,13 @@ pub fn link(
     page: Option<u32>,
     annot: Option<ObjectId>,
 ) -> String {
-    let mut text = format!("{LINK_SCHEME}://open?");
-    if let Some(lib) = lib {
-        text.push_str(&format!("lib={}&", lib.as_uuid().hyphenated()));
+    OpenLink {
+        lib: lib.map(|id| *id.as_uuid()),
+        doc: *doc.as_uuid(),
+        page,
+        annot: annot.map(|id| *id.as_uuid()),
     }
-    text.push_str(&format!("doc={}", doc.as_uuid().hyphenated()));
-    if let Some(page) = page {
-        text.push_str(&format!("&page={page}"));
-    }
-    if let Some(annot) = annot {
-        text.push_str(&format!("&annot={}", annot.as_uuid().hyphenated()));
-    }
-    text
+    .to_url()
 }
 
 /// File name of the export of a document titled `title`: `/`, `\`, `:` and control
@@ -150,6 +143,24 @@ mod tests {
         assert_eq!(
             link(None, doc, None, None),
             "amiscara-annotate://open?doc=0190a0b0-0000-7000-8000-000000000002"
+        );
+        assert_eq!(
+            OpenLink::parse(&link(Some(lib), doc, Some(47), Some(annot))),
+            Ok(OpenLink {
+                lib: Some(*lib.as_uuid()),
+                doc: *doc.as_uuid(),
+                page: Some(47),
+                annot: Some(*annot.as_uuid()),
+            })
+        );
+        assert_eq!(
+            OpenLink::parse(&link(None, doc, None, None)),
+            Ok(OpenLink {
+                lib: None,
+                doc: *doc.as_uuid(),
+                page: None,
+                annot: None,
+            })
         );
     }
 
