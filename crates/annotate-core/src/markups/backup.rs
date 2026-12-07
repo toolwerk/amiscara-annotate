@@ -11,7 +11,8 @@ use std::path::Path;
 
 use annotate_model::ColorMeaning;
 use annotate_store::{
-    BackupEntry, LibraryFiles, MAX_BACKUP_BYTES, StoreError, list_backups, read_library_id,
+    BackupEntry, LIBRARY_CHANGED, LibraryFiles, MAX_BACKUP_BYTES, StoreError, list_backups,
+    read_library_id,
 };
 
 use super::{Annotator, LibraryMarkups, MarkupError};
@@ -122,6 +123,11 @@ impl LibraryMarkups {
     /// this library, #255), [`MarkupError::Invalid`] for colors against the rules of the
     /// format.
     pub fn restore_backup(&self, path: &Path) -> Result<RestoredBackup, MarkupError> {
+        // Another id than at opening: the list follows `library.json` already, the local
+        // state not yet. Said first, so the app can name the next step (#255).
+        if super::library_object(&*self.files) != self.opened_library {
+            return Err(StoreError::Backup(LIBRARY_CHANGED.into()).into());
+        }
         if !self
             .backups()?
             .iter()

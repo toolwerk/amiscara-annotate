@@ -3897,6 +3897,19 @@ fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
         .err()
         .ok_or("a large backup was played back")?;
     assert!(err.to_string().contains("larger than"), "{err}");
+    // Another id in library.json since opening: the library has to be opened again.
+    let json = fixture.root.join("Amiscara Annotate").join("library.json");
+    let before = fs::read(&json)?;
+    fs::write(
+        &json,
+        b"{\"v\":1,\"id\":\"01937b00-0000-7000-8000-0000000000ee\"}\n",
+    )?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("played back into a changed library")?;
+    assert!(err.is_library_changed(), "{err}");
+    fs::write(&json, before)?;
     // A file that is no backup of this library is not played back.
     let other = fixture.dir.0.join("fremd.jsonl.zst");
     fs::copy(&large, &other)?;
