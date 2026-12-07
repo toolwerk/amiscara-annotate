@@ -90,6 +90,8 @@ pub struct LibraryStore {
     /// The day whose backup is written or found current in this process, so a pass does
     /// not read the file again on that day.
     backup_day: Mutex<Option<String>>,
+    /// Why the last try to write the backup failed (#255, [`Self::backup_error`]).
+    backup_failed: Mutex<Option<String>>,
 }
 
 impl LibraryStore {
@@ -159,6 +161,7 @@ impl LibraryStore {
             opening: Mutex::new(None),
             backups: backups.map(Path::to_path_buf),
             backup_day: Mutex::new(None),
+            backup_failed: Mutex::new(None),
         };
         let pass = store.refresh()?;
         if let Ok(mut opening) = store.opening.lock() {
@@ -207,6 +210,28 @@ impl LibraryStore {
     #[must_use]
     pub fn newer_format(&self) -> Option<u64> {
         self.log.newer_format()
+    }
+
+    /// Why the daily backup failed in the last whole pass ([`Refreshed::backup_error`]),
+    /// `None` before the first one and after one without error (#255). A pass that does
+    /// not get as far as the backup leaves it as it was.
+    #[must_use]
+    pub fn backup_error(&self) -> Option<String> {
+        self.backup_failed
+            .lock()
+            .ok()
+            .and_then(|failed| failed.clone())
+    }
+
+    /// The id of the library before the local state was built again for another one
+    /// ([`LocalState::previous_library`], #255): the backups of a library that lost its
+    /// companion folder lie under it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`] if the local state fails.
+    pub fn previous_library(&self) -> Result<Option<String>, StoreError> {
+        self.lock()?.previous_library()
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, LocalState>, StoreError> {
@@ -350,6 +375,9 @@ impl LibraryStore {
         match self.write_backup(snapshot) {
             Ok(written) => result.backup_written = written,
             Err(err) => result.backup_error = Some(err),
+        }
+        if let Ok(mut failed) = self.backup_failed.lock() {
+            *failed = result.backup_error.as_ref().map(ToString::to_string);
         }
         // Like deleting for good, only after a whole pass: every log was read, so a copy
         // whose lines seem missing is no half sync (#186).
@@ -696,7 +724,7 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 mod adopt;
 mod backup;
 mod recognize;
-pub use backup::Restored;
+pub use backup::{LIBRARY_CHANGED, Restored};
 #[cfg(test)]
 mod simulation;
 pub mod sync;

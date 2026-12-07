@@ -353,6 +353,37 @@ fn another_library_version_or_file_builds_the_cache_again() {
     empty(Some(LIB));
 }
 
+/// A local state built again for another library keeps the id before it, also across a
+/// rebuild for a new version of the tables; the first id has none (#255).
+#[test]
+fn a_state_built_for_another_library_keeps_the_one_before() {
+    let folder = Folder::new("state-previous");
+    let path = folder.path().join(STATE_FILE);
+    let other = "01937b00-0000-7000-8000-0000000000bb";
+    let previous = |library: Option<&str>| {
+        LocalState::open(folder.path(), library)
+            .expect("open")
+            .previous_library()
+            .expect("read")
+    };
+    assert_eq!(previous(Some(LIB)), None);
+    assert_eq!(previous(Some(LIB)), None, "same library, no rebuild");
+    assert_eq!(previous(Some(other)), Some(LIB.to_owned()));
+    {
+        let conn = Connection::open(&path).expect("raw");
+        conn.pragma_update(None, "user_version", STATE_SCHEMA + 1)
+            .expect("version");
+    }
+    assert_eq!(
+        previous(Some(other)),
+        Some(LIB.to_owned()),
+        "kept across a new schema"
+    );
+    assert_eq!(previous(None), Some(other.to_owned()));
+    // Back to that id: the one before would be itself, so none is kept.
+    assert_eq!(previous(Some(other)), None);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cache_folder_without_write_access_is_an_error() {
