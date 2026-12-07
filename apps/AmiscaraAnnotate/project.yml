@@ -69,6 +69,10 @@ targets:
             LSItemContentTypes: [com.adobe.pdf]
         # Dateien aus der Dateien-App am Ort öffnen statt als Kopie.
         LSSupportsOpeningDocumentsInPlace: true
+        # Links aus dem Export öffnen das Dokument an der Annotation (#45, Datenkonzept 12).
+        CFBundleURLTypes:
+          - CFBundleURLName: net.staude.amiscara.annotate
+            CFBundleURLSchemes: [amiscara-annotate]
     dependencies:
       - target: AnnotateFFI
       - framework: Generated/AnnotateFFI.xcframework
@@ -119,7 +123,7 @@ targets:
     # Rückgängig mit echtem UndoManager samt den Knöpfen Widerrufen und Wiederholen und der
     # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen,
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
-    # Reiter der Seitenleiste.
+    # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -167,6 +171,8 @@ targets:
       - path: AmiscaraAnnotate/Views/Sidebar.swift
       - path: AmiscaraAnnotate/Views/AnnotationList.swift
       - path: AmiscaraAnnotate/Views/OrphanList.swift
+      - path: AmiscaraAnnotate/Views/PopoverEdge.swift
+      - path: AmiscaraAnnotate/Document/MarkdownExport.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

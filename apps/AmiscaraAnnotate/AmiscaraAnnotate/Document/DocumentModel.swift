@@ -502,6 +502,103 @@ final class DocumentModel {
         passwordPrompt = nil
     }
 
+    // MARK: Links aus dem Export (#45)
+
+    /// So lange leuchtet eine Annotation nach einem Link auf.
+    static let flashDuration: Duration = .milliseconds(1500)
+
+    /// Springt nach einem Link zur Annotation `annotation` (UUID) an ihre heutige Stelle und
+    /// lässt sie kurz aufleuchten (docs/app.md, Abschnitt „Links aus dem Export“). Ein
+    /// Lesezeichen springt an seine Seite. Ist sie verwaist, gilt die Seite `fallbackPage`
+    /// (ab 0) aus dem Link, und die Liste der Verwaisten geht auf; ohne sie gilt nur die Seite.
+    func reveal(annotation: String?, fallbackPage: Int?) async {
+        if let annotation {
+            let path = filePath
+            await markups.whenLoaded()
+            // Hat die Hälfte inzwischen ein anderes Dokument, gilt der Link nicht mehr.
+            guard filePath == path else { return }
+            let key = Self.linkKey(annotation)
+            if let item = markups.markups.first(where: { Self.linkKey($0.id) == key }) {
+                go(page: item.page, top: max(0, MarkupModel.top(of: item) - MarkupListModel.jumpMargin))
+                flash(item)
+                return
+            }
+            if let bookmark = markups.bookmarks.first(where: { Self.linkKey($0.id) == key }) {
+                go(page: bookmark.page, top: nil)
+                return
+            }
+            if markups.orphans.contains(where: { Self.linkKey($0.id) == key }) {
+                if let fallbackPage { go(page: fallbackPage, top: nil) }
+                markups.showsOrphans = true
+                return
+            }
+        }
+        if let fallbackPage { go(page: fallbackPage, top: nil) }
+    }
+
+    /// Springt für einen Link an `page` und `top`: Die Kachelansicht, die schon steht, folgt
+    /// dem Sprung; eine, die erst mit dem Wechsel des Tabs entsteht, verwirft Sprünge von
+    /// vorher und beginnt an der Stelle, die hier mit gesetzt wird.
+    private func go(page: Int, top: CGFloat?) {
+        guard let document, document.pageSizes.indices.contains(page) else { return }
+        let horizontal = settings.mode.axis == .horizontal
+        let size = document.pageSizes[page]
+        let length = horizontal ? size.width : size.height
+        var offset: CGFloat = 0
+        if let top, !horizontal, length > 0 {
+            offset = min(max(top / length, 0), 1)
+        }
+        position = (page, offset)
+        currentPage = page
+        jump(page: page, top: top)
+    }
+
+    /// Kennung einer Annotation ohne `urn:uuid:`, klein, wie Links sie nennen.
+    static func linkKey(_ id: String) -> String {
+        let lower = id.lowercased()
+        return lower.hasPrefix("urn:uuid:") ? String(lower.dropFirst(9)) : lower
+    }
+
+    /// Lässt `item` kurz in der Farbe eines Treffers aufleuchten.
+    private func flash(_ item: MarkupItem) {
+        let rects: [CGRect]
+        if let bounds = item.inkBounds {
+            rects = [bounds]
+        } else if let geometry = item.geometry {
+            rects = [geometry.bounds()]
+        } else {
+            rects = item.corners.map(\.bounds)
+        }
+        guard !rects.isEmpty else { return }
+        let shown = PageHighlight(page: item.page, rects: rects)
+        highlight = shown
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.flashDuration)
+            if self?.highlight == shown { self?.highlight = nil }
+        }
+    }
+
+    // MARK: Export
+
+    /// Ob „Als Markdown exportieren…“ geht: Dokument offen und etwas zu exportieren (#42).
+    var canExportMarkdown: Bool { document != nil && markups.canExport }
+
+    /// Das Modell des Sheets „Als Markdown exportieren“ für das offene Dokument; nil, wenn es
+    /// nichts zu exportieren gibt. Ein Fehler beim Lesen steht als Meldung der Markierungen da.
+    func markdownExport(
+        templates: any ExportTemplateStore, defaults: UserDefaults = .standard, today: Date = .now
+    ) async -> MarkdownExportModel? {
+        guard canExportMarkdown, let fileName else { return nil }
+        let day = today.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day().dateSeparator(.dash))
+        do throws(MarkupFailure) {
+            guard let source = try await markups.markdownSource(file: fileName, today: day) else { return nil }
+            return MarkdownExportModel(source: source, templates: templates, defaults: defaults)
+        } catch {
+            markups.message = error.message
+            return nil
+        }
+    }
+
     // MARK: Seitenleiste
 
     /// Springt auf `page`, mit `top` (Punkte der Seite) an diese Stelle; eine Seite, die es

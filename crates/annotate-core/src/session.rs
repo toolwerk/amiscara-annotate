@@ -339,6 +339,13 @@ impl Document {
         self.0.page_size(page)
     }
 
+    /// The text under `key` in the info dictionary of the PDF, such as `Title` or `Author`
+    /// (see [`annotate_engine::PdfEngine::info_text`]); `None` if the PDF has none.
+    pub fn info_text(&self, key: &str) -> Result<Option<String>, EngineError> {
+        let key = key.to_owned();
+        self.0.call(move |engine, id| engine.info_text(id, &key))
+    }
+
     /// The outline (bookmarks) of the document, flat in reading order
     /// (see [`annotate_engine::PdfEngine::outline`]). Empty if the PDF has none.
     pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {

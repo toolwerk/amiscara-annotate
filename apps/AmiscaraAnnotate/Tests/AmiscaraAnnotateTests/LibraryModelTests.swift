@@ -522,6 +522,106 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(without.markupPlace(of: outside), .unreachable)
     }
 
+    /// Ein Link aus dem Export findet seine Bibliothek über deren Kennung, sonst das Dokument
+    /// in jeder erreichbaren Bibliothek; sonst erklärt die App, was fehlt (#45).
+    func testLinksFindTheirLibraryAndDocument() async throws {
+        try put("Kapitel/Skript.pdf")
+        try put(".Weg.pdf.icloud")
+        let store = FakeMarkupStore()
+        store.libraryID = "0190a0b0-0000-7000-8000-000000000001"
+        store.documentPaths = [
+            "doc-1": "Kapitel/Skript.pdf", "doc-2": "Weg.pdf", "doc-3": "Gelöscht.pdf",
+        ]
+        let single = FakeMarkupStore()
+        single.libraryID = "0190a0b0-0000-7000-8000-00000000000f"
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, openMarkups: { _, _, _ in store }, openSingleMarkups: { _ in single })
+        _ = try await addedLibrary(model)
+        let file = root.appendingPathComponent("Kapitel/Skript.pdf")
+
+        let byID = AnnotationLink(lib: "0190A0B0-0000-7000-8000-000000000001", doc: "doc-1", page: 3, annot: "a")
+        guard case .document(let url, let annot, let page) = await model.resolve(byID) else {
+            return XCTFail("Dokument nicht gefunden")
+        }
+        XCTAssertEqual(url.standardizedFileURL.path, file.standardizedFileURL.path)
+        XCTAssertEqual(annot, "a")
+        XCTAssertEqual(page, 3)
+
+        // Andere Kennung (etwa ohne library.json): das Dokument in irgendeiner Bibliothek.
+        let elsewhere = AnnotationLink(lib: "0190a0b0-0000-7000-8000-0000000000aa", doc: "doc-1", page: nil, annot: nil)
+        guard case .document = await model.resolve(elsewhere) else { return XCTFail("nicht über das Dokument gefunden") }
+        // Ein ausgelagertes Dokument wird erst geladen; scheitert das, steht der Grund da.
+        let evicted = AnnotationLink(lib: store.libraryID, doc: "doc-2", page: nil, annot: nil)
+        downloads.set("Weg.pdf", .failed("kein Netz"))
+        let failedTarget = await model.resolve(evicted)
+        XCTAssertEqual(failedTarget, .failed(String(localized: "Die Datei lässt sich nicht laden: kein Netz")))
+        downloads.set("Weg.pdf", .local)
+        guard case .document = await model.resolve(evicted) else { return XCTFail("Platzhalter nicht geladen") }
+        XCTAssertTrue(downloads.started.contains("Weg.pdf"))
+        // Bekannt, aber die Datei fehlt; unbekannt in der richtigen Bibliothek.
+        let gone = AnnotationLink(lib: store.libraryID, doc: "doc-3", page: nil, annot: nil)
+        let unknownDoc = AnnotationLink(lib: store.libraryID, doc: "doc-9", page: nil, annot: nil)
+        let name = root.lastPathComponent
+        let goneTarget = await model.resolve(gone)
+        let unknownTarget = await model.resolve(unknownDoc)
+        XCTAssertEqual(goneTarget, .missingDocument(name))
+        XCTAssertEqual(unknownTarget, .missingDocument(name))
+        // Die Ablage für Einzeldateien und eine fremde Bibliothek.
+        let toSingle = AnnotationLink(lib: single.libraryID, doc: "doc-9", page: nil, annot: nil)
+        let foreign = AnnotationLink(lib: "0190a0b0-0000-7000-8000-0000000000bb", doc: "doc-9", page: nil, annot: nil)
+        let singleTarget = await model.resolve(toSingle)
+        let foreignTarget = await model.resolve(foreign)
+        XCTAssertEqual(singleTarget, .single)
+        XCTAssertEqual(foreignTarget, .unknownLibrary)
+
+        // Kann die Bibliothek nicht lesen, sagt der Link das statt „nicht eingerichtet“.
+        store.failure = .failed("Cache kaputt")
+        let broken = await model.resolve(foreign)
+        XCTAssertEqual(broken, .failed(MarkupFailure.failed("Cache kaputt").message))
+    }
+
+    /// Ein Link gleich beim Start wartet, bis die Bibliothek eingelesen ist (#45).
+    func testALinkWaitsWhileTheLibraryIsLoading() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        store.libraryID = "0190a0b0-0000-7000-8000-000000000001"
+        store.documentPaths = ["doc-1": "a.pdf"]
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, openMarkups: { _, _, _ in store })
+        let id = try XCTUnwrap(model.addLibrary(root))
+        XCTAssertEqual(model.entry(id)?.status, .loading)
+        let target = await model.resolve(AnnotationLink(lib: store.libraryID, doc: "doc-1", page: nil, annot: nil))
+        guard case .document = target else { return XCTFail("nicht gefunden: \(target)") }
+        XCTAssertEqual(model.entry(id)?.status, .ready)
+    }
+
+    /// Eine nicht erreichbare Bibliothek, deren Kennung schon bekannt war, meldet sich als
+    /// solche statt als unbekannt (#45).
+    func testALinkIntoAnUnreachableLibraryNamesIt() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        store.libraryID = "0190a0b0-0000-7000-8000-000000000001"
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, openMarkups: { _, _, _ in store })
+        let id = try await addedLibrary(model)
+        _ = try await model.markupStore(library: id, create: false)
+        try FileManager.default.removeItem(at: root)
+        model.refresh(id)
+        for _ in 0..<200 {
+            if case .unreachable = model.entry(id)?.status { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let link = AnnotationLink(lib: store.libraryID, doc: "doc-1", page: nil, annot: nil)
+        let target = await model.resolve(link)
+        XCTAssertEqual(target, .unreachable(root.lastPathComponent))
+    }
+
     /// Solange eine Bibliothek eingelesen wird oder Dateien aus iCloud kommen, sucht die
     /// Suche weiter.
     func testLoadingWhileScanningAndDownloading() async throws {

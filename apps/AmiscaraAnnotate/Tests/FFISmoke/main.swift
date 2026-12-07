@@ -759,6 +759,40 @@ do {
         listed.colors.first?.value == "#FFD60A", listed.colors.first?.count == 49
     else { fail("Liste \(listed)") }
 
+    // Links aus dem Export (#45): lesen, Bibliothek und Pfad des Dokuments.
+    guard case .document(let docID) = handle.status(), let libID = library.libraryUuid() else {
+        fail("Kennung von Bibliothek oder Dokument fehlt")
+    }
+    let link = try parseOpenLink(text: "amiscara-annotate://open?lib=\(libID.uppercased())&doc=\(docID)&page=2")
+    guard link.lib == libID, docID.hasSuffix(link.doc), link.page == 2, link.annot == nil else { fail("Link \(link)") }
+    guard try library.documentPath(doc: link.doc) == "Skript.pdf", try library.documentPath(doc: libID) == nil else {
+        fail("Pfad des Dokuments")
+    }
+    do {
+        _ = try parseOpenLink(text: "amiscara-annotate://open?page=1")
+        fail("Link ohne Dokument angenommen")
+    } catch LinkFailure.MissingDocument {}
+    // Markdown-Export (#42): Quelle, Standardvorlage, Fehler mit Zeile, eigene Vorlagen.
+    let source = try library.markdownSource(handle: handle, document: document, file: "Skript.pdf", today: "2026-12-07")
+    let markdown = try source.render(template: standardTemplate())
+    guard source.count() > 0, markdown.hasPrefix("---\ntitle: "), markdown.contains("amiscara-annotate://open?"),
+        source.fileName().hasSuffix(".md")
+    else { fail("Markdown \(markdown)") }
+    do {
+        try checkTemplate(template: "a\n{{titel}}")
+        fail("Vorlage mit Fehler angenommen")
+    } catch TemplateFailure.Template(let line, let problem, let name) {
+        guard line == 2, problem == .unknownName, name == "titel" else { fail("Fehler \(line) \(problem) \(name)") }
+    }
+    let templateFolder = FileManager.default.temporaryDirectory.appending(path: "ffi-smoke-templates-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: templateFolder) }
+    let templates = AnnotateExportTemplates(dataFolder: templateFolder.path)
+    try templates.save(name: "Zettel", text: "# {{title}}")
+    guard try templates.list() == ["Zettel"], try templates.text(name: "Zettel") == "# {{title}}" else {
+        fail("Vorlagen \(try templates.list())")
+    }
+    try templates.delete(name: "Zettel")
+
     let sorted = times.sorted()
     let median = (sorted[24] + sorted[25]) / 2
     let maximum = sorted.last ?? 0

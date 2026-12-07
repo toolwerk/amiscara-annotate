@@ -63,6 +63,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var syncSnapshot = SyncSnapshot.empty
     private var syncs = 0
     private var removedDevices: [String] = []
+    private var storedLibraryID: String?
+    private var paths: [String: String] = [:]
 
     /// Was `syncStatus` meldet; `removeDevice` nimmt Geräte daraus.
     var sync: SyncSnapshot {
@@ -422,6 +424,23 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             items[index].inkTool = tool
             return step
         }
+    }
+
+    /// Kennung der Bibliothek und Pfade der Dokumente nach Kennung, für Links (#45).
+    var libraryID: String? {
+        get { lock.withLock { storedLibraryID } }
+        set { lock.withLock { storedLibraryID = newValue } }
+    }
+    var documentPaths: [String: String] {
+        get { lock.withLock { paths } }
+        set { lock.withLock { paths = newValue } }
+    }
+
+    func libraryUUID() async -> String? { libraryID }
+
+    func documentPath(_ doc: String) async throws(MarkupFailure) -> String? {
+        try record("documentPath \(doc)")
+        return documentPaths[doc]
     }
 
     func colors() async -> [MarkupColor] { lock.withLock { stored } }

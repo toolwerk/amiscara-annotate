@@ -26,20 +26,30 @@ struct ContentView: View {
                         let library = LibraryModel.shared
                         model.onOpened = { url in library.noteOpened(file: url) }
                         window = model
-                        for url in waiting { model.openExternal(url) }
+                        for url in waiting { Self.route(url, to: model) }
                         waiting = []
                     }
             }
         }
         .onOpenURL { url in
             if let window {
-                window.openExternal(url)
+                Self.route(url, to: window)
             } else {
                 waiting.append(url)
             }
         }
         // Ein offenes Fenster nimmt die Datei; nur ohne Fenster legt SwiftUI eins an.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+    }
+
+    /// Ein Link `amiscara-annotate://` aus dem Export (#45) geht an `openLink`, eine Datei an
+    /// `openExternal`.
+    private static func route(_ url: URL, to window: WindowModel) {
+        if url.scheme?.lowercased() == AnnotationLink.scheme {
+            window.openLink(CoreLinks.parse(url))
+        } else {
+            window.openExternal(url)
+        }
     }
 }
 
@@ -52,6 +62,8 @@ private struct WindowView: View {
     @State private var library = LibraryModel.shared
     @State private var showImporter = false
     @State private var importTarget = ImportTarget.window
+    /// Das offene Sheet „Als Markdown exportieren“ (#42).
+    @State private var markdownExport: MarkdownExportModel?
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
     @State private var password = ""
@@ -107,6 +119,23 @@ private struct WindowView: View {
                 Text(message)
             }
             .focusedSceneValue(\.windowActions, windowActions)
+            .alert(
+                "Link aus dem Export",
+                isPresented: Binding(
+                    get: { window.linkNotice != nil },
+                    set: { if !$0 { window.linkNotice = nil } }),
+                presenting: window.linkNotice
+            ) { notice in
+                if notice == .unknownLibrary, library.shelfError == nil {
+                    Button("Bibliothek hinzufügen…") {
+                        window.linkNotice = nil
+                        showImporter(for: .newLibrary)
+                    }
+                }
+                Button("OK", role: .cancel) { window.linkNotice = nil }
+            } message: { notice in
+                Text(notice.message)
+            }
             .alert(
                 "Link öffnen?",
                 isPresented: Binding(
@@ -200,6 +229,17 @@ private struct WindowView: View {
         }
         .onChange(of: window.passwordModel?.passwordPrompt) { password = "" }
         .modifier(BookmarkRenameAlert(model: model))
+        .sheet(
+            isPresented: Binding(get: { markdownExport != nil }, set: { if !$0 { markdownExport = nil } })
+        ) {
+            if let markdownExport { MarkdownExportSheet(model: markdownExport) }
+        }
+    }
+
+    /// Öffnet „Als Markdown exportieren“ für die aktive Hälfte.
+    private func exportMarkdown() {
+        guard let model else { return }
+        Task { markdownExport = await model.markdownExport(templates: CoreExportTemplates.shared) }
     }
 
     private func submitPassword(remember: Bool) {
@@ -278,7 +318,8 @@ private struct WindowView: View {
             canGoBack: model.canGoBack, canGoForward: model.canGoForward,
             goBack: model.goBack, goForward: model.goForward, canBookmark: model.markups.canMark,
             hasBookmark: model.markups.bookmark(onPage: model.currentPage) != nil,
-            toggleBookmark: { Task { await model.toggleBookmark() } })
+            toggleBookmark: { Task { await model.toggleBookmark() } },
+            canExport: model.canExportMarkdown, exportMarkdown: exportMarkdown)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -320,6 +361,15 @@ private struct WindowView: View {
             }
         }
         #endif
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                exportMarkdown()
+            } label: {
+                Label("Als Markdown exportieren", systemImage: "square.and.arrow.up")
+            }
+            .help("Annotationen als Markdown exportieren")
+            .disabled(model?.canExportMarkdown != true)
+        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 SplitMenuItems(actions: windowActions)
@@ -459,6 +509,15 @@ extension WindowView {
                     ? LocalizedStringKey("Lesezeichen dieser Seite entfernen (⌘D)")
                     : "Lesezeichen für diese Seite setzen (⌘D)")
             .disabled(navigationActions?.canBookmark != true)
+        }
+        ToolbarItem(id: "export") {
+            Button {
+                navigationActions?.exportMarkdown()
+            } label: {
+                Label("Als Markdown exportieren", systemImage: "square.and.arrow.up")
+            }
+            .help("Annotationen als Markdown exportieren (⇧⌘E)")
+            .disabled(navigationActions?.canExport != true)
         }
         ToolbarItem(id: "split") {
             Menu {
@@ -605,6 +664,9 @@ struct NavigationActions {
     /// Ob die aktuelle Seite schon ein Lesezeichen hat.
     let hasBookmark: Bool
     let toggleBookmark: () -> Void
+    /// Ob es etwas nach Markdown zu exportieren gibt (#42).
+    let canExport: Bool
+    let exportMarkdown: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der

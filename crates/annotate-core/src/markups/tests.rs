@@ -10,7 +10,7 @@ use annotate_model::{AnchorSource, Hlc};
 use annotate_store::FsFiles;
 
 use super::*;
-use crate::testing::{pdfium_library, text_pdf_turned, text_pdf_with};
+use crate::testing::{pdfium_library, text_pdf_info, text_pdf_turned, text_pdf_with};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -617,7 +617,34 @@ fn page_and_nm_of_a_new_annotation() {
     let id: ObjectId = "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f"
         .parse()
         .expect("id");
-    assert_eq!(pdf_nm(id), "aa-01937c1e7a2b");
+    assert_eq!(pdf_nm(id), "aa-01937c1e7a2b7c3d9e8f0a1b2c3d4e5f");
+}
+
+#[test]
+fn pdf_nm_is_unique_within_a_millisecond() {
+    use std::collections::HashSet;
+
+    // Two ids of the same millisecond: the old rule gave both `aa-01937c1e7a2b`.
+    let fixed: Vec<ObjectId> = [
+        "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
+        "urn:uuid:01937c1e-7a2b-7000-8000-000000000001",
+    ]
+    .iter()
+    .map(|id| id.parse().expect("id"))
+    .collect();
+    let ids: Vec<ObjectId> = fixed
+        .into_iter()
+        .chain((0..10_000).map(|_| new_id()))
+        .collect();
+    let names: HashSet<String> = ids.iter().map(|id| pdf_nm(*id)).collect();
+    assert_eq!(names.len(), ids.len());
+    // The generated ids share milliseconds too, so the test meets the case it is about.
+    let times: HashSet<String> = ids
+        .iter()
+        .skip(2)
+        .map(|id| id.as_uuid().simple().to_string()[..12].to_owned())
+        .collect();
+    assert!(times.len() < ids.len() - 2, "no two ids in one millisecond");
 }
 
 #[test]
@@ -1675,17 +1702,17 @@ fn line_widths_of_shapes_are_checked() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn an_own_change_that_is_no_step_stops_undo_as_a_change_here() -> TestResult {
-    let fixture = Fixture::new()?;
-    let device = fixture.device("a")?;
-    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+/// A text box `Klausur` at [`RECT`] on the first page of `Skript.pdf`.
+fn text_box(
+    markups: &LibraryMarkups,
+    fixture: &Fixture,
+    document: &Document,
+) -> Result<ObjectId, Box<dyn Error>> {
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
-    let document = fixture.document("Skript.pdf")?;
-    let box_id = markups
+    Ok(markups
         .create_shape(
             &handle,
-            &document,
+            document,
             0,
             StyleKind::Textbox,
             RECT,
@@ -1694,35 +1721,318 @@ fn an_own_change_that_is_no_step_stops_undo_as_a_change_here() -> TestResult {
             None,
         )?
         .markup
-        .id;
-    let moved = ShapeGeometry::Rect {
-        left: 20.0,
-        top: 30.0,
-        right: 92.0,
-        bottom: 78.0,
-    };
-    let step = markups.set_geometry(box_id, &document, moved)?;
-    // Typing lets the box grow: the same field, written by this device, as no step.
-    let grown = ShapeGeometry::Rect {
-        left: 20.0,
-        top: 30.0,
-        right: 92.0,
-        bottom: 98.0,
-    };
+        .id)
+}
+
+/// The displayed geometry of the markup `id` in `Skript.pdf`.
+fn geometry_of(
+    markups: &LibraryMarkups,
+    fixture: &Fixture,
+    document: &Document,
+    id: ObjectId,
+) -> Result<Option<ShapeGeometry>, Box<dyn Error>> {
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    Ok(markups
+        .markups(&handle, document)?
+        .into_iter()
+        .find(|markup| markup.id == id)
+        .and_then(|markup| markup.geometry))
+}
+
+const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> ShapeGeometry {
+    ShapeGeometry::Rect {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+#[test]
+fn moving_a_text_box_is_undone_after_typing_let_it_grow() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    let step = markups.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Typing lets the box grow by 20 points: the same field, written by this device, as
+    // no step.
+    let grown = rect(20.0, 30.0, 92.0, 98.0);
     assert_eq!(
         markups
             .set_text(box_id, &document, "Klausur\nKapitel 3", Some(grown))?
             .undo,
         None
     );
-    // The geometry no longer holds the value after the move; this device wrote it, so the
-    // shell says so instead of naming another device. Nothing is written.
+    // Undo takes the box back to its old place and keeps the size it grew to ...
+    let redo = undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    // ... its counterpart expects what it wrote and sets what stood before ...
+    let held = markups
+        .store
+        .object(&ObjectType::Annotation, box_id)?
+        .and_then(|state| state.fields())
+        .ok_or("no fields")?;
+    let patches = redo.patches();
+    let (fields, expect) = patches.first().ok_or("no patch")?;
+    assert_eq!(expect.get("aa:geometry"), held.get("aa:geometry"));
+    assert_ne!(fields.get("aa:geometry"), held.get("aa:geometry"));
+    // ... and redo puts it where it was before the undo.
+    undo(&markups, Some(redo))?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(grown)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_move_by_parts_of_a_point_is_undone_after_typing() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // Moved by fractions of a point: on this page of 200 points the edges in PDF space go
+    // from 32 and 80 to 127.99 and 175.99, and 32 - 127.99 and 80 - 175.99 differ in f64.
+    let step = markups.set_geometry(box_id, &document, rect(28.0, 24.01, 100.0, 72.01))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(28.0, 24.01, 100.0, 92.01)),
+    )?;
+    // As shown, through f32 and back.
+    let grown = geometry_of(&markups, &fixture, &document, box_id)?;
+    let redo = undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    undo(&markups, Some(redo))?;
+    assert_eq!(geometry_of(&markups, &fixture, &document, box_id)?, grown);
+    Ok(())
+}
+
+#[test]
+fn resizing_a_text_box_is_undone_after_typing_on_the_dragged_edges() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // The upper left corner dragged by 20 points, then the text grows by 20 at the lower
+    // edge, which the step left alone.
+    let step = markups.set_geometry(box_id, &document, rect(80.0, 100.0, 172.0, 168.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(80.0, 100.0, 172.0, 188.0)),
+    )?;
+    undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_resize_at_the_edge_that_grows_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // The step drags the lower edge, where the box grows too: its value now may be another
+    // device's, so the step does not shift it.
+    let step = markups.set_geometry(box_id, &document, rect(100.0, 120.0, 172.0, 180.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(100.0, 120.0, 172.0, 200.0)),
+    )?;
+    assert_eq!(
+        markups.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edge_dragged_by_the_step_and_another_device_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a drags only the right edge to 300, device b drags the same edge to 250, and
+    // device a writes the text without growing: one edge moved since, but it is the one the
+    // step dragged, and its value is the work of b.
+    let step = first.set_geometry(box_id, &document, rect(100.0, 120.0, 300.0, 168.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(100.0, 120.0, 250.0, 168.0))?;
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur 3",
+        Some(rect(100.0, 120.0, 250.0, 168.0)),
+    )?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    Ok(())
+}
+
+#[test]
+fn an_own_move_since_stops_undo_as_a_change_here() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    let step = markups.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Moved again on this device in another window, whose step this history does not
+    // hold (the windows of a device share its library), then grown: the box is no longer
+    // where the step left it. Nothing is written.
+    markups.set_geometry(box_id, &document, rect(40.0, 50.0, 112.0, 98.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(40.0, 50.0, 112.0, 118.0)),
+    )?;
     let lines = fixture.logs_of(device.device()).lines().count();
     assert_eq!(
         markups.apply(&step.undo.ok_or("no step")?)?,
         Applied::Outdated { here: true }
     );
     assert_eq!(fixture.logs_of(device.device()).lines().count(), lines);
+    Ok(())
+}
+
+#[test]
+fn a_text_box_grown_on_another_device_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    let step = first.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(20.0, 30.0, 92.0, 98.0)),
+    )?;
+    first.refresh()?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: false }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_resize_of_another_device_under_own_typing_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a drags the right edge to 300, device b drags it to 250 ...
+    let step = first.set_geometry(box_id, &document, rect(100.0, 120.0, 300.0, 168.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(100.0, 120.0, 250.0, 168.0))?;
+    // ... and typing on device a writes the box as it shows it, grown by 20 points: it is
+    // the last writer now, but undoing would move the edge of b.
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(100.0, 120.0, 250.0, 188.0)),
+    )?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    assert_eq!(
+        geometry_of(&first, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 250.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edge_of_another_device_moves_back_with_the_box_and_keeps_its_size() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a moves the box, device b drags its upper edge by 10 points, and device a
+    // writes the box as it shows it while typing, without growing.
+    let step = first.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(20.0, 20.0, 92.0, 78.0))?;
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur 3",
+        Some(rect(20.0, 20.0, 92.0, 78.0)),
+    )?;
+    // Undo takes the move back; the box keeps the height that b gave it (docs/store.md,
+    // section „Rückgängig“).
+    undo(&first, step.undo)?;
+    assert_eq!(
+        geometry_of(&first, &fixture, &document, box_id)?,
+        Some(rect(100.0, 110.0, 172.0, 168.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shape_resized_without_a_step_stops_undo_as_a_change_here() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = markups
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+            None,
+        )?
+        .markup
+        .id;
+    let step = markups.set_geometry(id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Only a text box grows by itself; a rectangle keeps the strict check.
+    markups.set_geometry(id, &document, rect(20.0, 30.0, 92.0, 98.0))?;
+    assert_eq!(
+        markups.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
     Ok(())
 }
 
@@ -3831,5 +4141,324 @@ fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
     let backups = device.backups()?;
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(backups[0].library, id);
+    Ok(())
+}
+
+#[test]
+fn a_link_finds_its_library_and_the_path_of_its_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    drop(document);
+
+    let json = fs::read_to_string(fixture.root.join(LIBRARY_FILE))?;
+    let lib = markups.library_uuid().ok_or("no library id")?;
+    assert!(json.contains(&lib.hyphenated().to_string()), "{json}");
+    assert_eq!(markups.document_path(doc)?.as_deref(), Some("Skript.pdf"));
+    assert_eq!(markups.document_path(new_id())?, None);
+
+    // Moved: the path follows the file once it is recognized again.
+    fs::create_dir_all(fixture.root.join("Kapitel"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kapitel/Skript 1.pdf"),
+    )?;
+    let moved = markups.identify(&fixture.session, "Kapitel/Skript 1.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(doc));
+    assert_eq!(
+        markups.document_path(doc)?.as_deref(),
+        Some("Kapitel/Skript 1.pdf")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_export_shows_markups_with_text_and_orphans_at_the_end() -> TestResult {
+    let fixture = Fixture::new()?;
+    let old = text_pdf_with(
+        &["Die Varianz der Differenz zweier Mittelwerte und ein Wort"],
+        Some(&[0xb2, 0x02]),
+        None,
+    );
+    fs::write(fixture.root.join("Statistik.pdf"), &old)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let document = fixture.document("Statistik.pdf")?;
+
+    // No document yet: title from the file name, nothing else.
+    let empty = markups.export_document(&handle, &document, "Statistik.pdf", "2026-12-07")?;
+    assert_eq!(
+        (
+            empty.title.as_str(),
+            empty.authors.as_str(),
+            empty.link.as_str()
+        ),
+        ("Statistik", "", "")
+    );
+    assert!(empty.annotations.is_empty());
+
+    let sentence = Selection {
+        page: 0,
+        start: 4,
+        end: 44,
+    };
+    let varianz = markups.create(
+        &handle,
+        &document,
+        sentence,
+        StyleKind::Highlight,
+        "#ffd60a",
+    )?;
+    markups.add_tag(varianz.markup.id, "klausur")?;
+    let word = Selection {
+        page: 0,
+        start: 53,
+        end: 57,
+    };
+    let wort = markups.create(&handle, &document, word, StyleKind::Underline, "#0A84FF")?;
+    markups.set_note(wort.markup.id, Some("Gilt **nur** hier."), &[])?;
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#BF5AF2",
+        Some("Nachrechnen."),
+        None,
+    )?;
+    // A shape without text and a bookmark stay out.
+    markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        ShapeGeometry::Rect {
+            left: 72.0,
+            top: 140.0,
+            right: 252.0,
+            bottom: 176.0,
+        },
+        "#FF453A",
+        None,
+        None,
+    )?;
+    markups.create_bookmark(&handle, 0, "Anfang")?;
+    let doc = doc_of(&handle)?;
+    let lib = markups.library_id().ok_or("no library id")?;
+
+    let export = markups.export_document(&handle, &document, "Statistik.pdf", "2026-12-07")?;
+    assert_eq!(
+        export.link,
+        annotate_export::link(Some(lib), doc, None, None)
+    );
+    assert_eq!(export.date, "2026-12-07");
+    let ids: Vec<String> = export.annotations.iter().map(|a| a.link.clone()).collect();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    let first = export
+        .annotations
+        .iter()
+        .find(|a| a.quote == "Varianz der Differenz zweier Mittelwerte")
+        .ok_or("no Varianz")?;
+    assert_eq!(
+        (
+            first.page,
+            first.color_meaning.as_str(),
+            first.tags.clone(),
+            first.orphaned
+        ),
+        (Some(1), "Wichtig", vec!["klausur".to_owned()], false)
+    );
+    assert_eq!(
+        first.link,
+        annotate_export::link(Some(lib), doc, Some(1), Some(varianz.markup.id))
+    );
+    assert!(first.date.len() == 10 && first.note.is_empty());
+    let popup = export
+        .annotations
+        .iter()
+        .find(|a| a.note == "Nachrechnen.")
+        .ok_or("no pop-up note")?;
+    assert!(popup.quote.is_empty() && popup.color_meaning.is_empty());
+    assert!(
+        popup
+            .link
+            .ends_with(&note.markup.id.as_uuid().hyphenated().to_string())
+    );
+    drop(document);
+
+    // The word is gone in the new version: it follows the others as orphaned.
+    fs::write(
+        fixture.root.join("Statistik.pdf"),
+        text_pdf_with(
+            &["Die Varianz der Differenz zweier Mittelwerte und kein Satz"],
+            Some(&[0xb2, 0x02]),
+            None,
+        ),
+    )?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let document = fixture.document("Statistik.pdf")?;
+    markups.reanchor(&handle, &document)?;
+    let export = markups.export_document(&handle, &document, "Statistik.pdf", "2026-12-07")?;
+    assert_eq!(export.annotations.len(), 3);
+    let last = export.annotations.last().ok_or("empty")?;
+    assert_eq!(
+        (
+            last.quote.as_str(),
+            last.note.as_str(),
+            last.page,
+            last.orphaned
+        ),
+        ("Wort", "Gilt **nur** hier.", Some(1), true)
+    );
+    assert_eq!(last.color_meaning, "Frage");
+    assert!(export.annotations[..2].iter().all(|a| !a.orphaned));
+    Ok(())
+}
+
+#[test]
+fn the_export_keeps_the_order_of_the_page_and_reads_title_and_authors() -> TestResult {
+    let fixture = Fixture::new()?;
+    let pdf = text_pdf_info(
+        &["Erstes Wort hier", "Zweites Wort dort"],
+        Some(&[0xb2, 0x03]),
+        &[("Title", " Statistik, Kap. 3 "), ("Author", "M. Weber")],
+        0,
+    );
+    fs::write(fixture.root.join("Kapitel.pdf"), &pdf)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Kapitel.pdf")?;
+    let document = fixture.document("Kapitel.pdf")?;
+    let on = |page, start, end| Selection { page, start, end };
+    // Created out of order: the export follows the page, not the time of creation.
+    markups.create(
+        &handle,
+        &document,
+        on(1, 8, 12),
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    markups.create(
+        &handle,
+        &document,
+        on(0, 8, 12),
+        StyleKind::Underline,
+        "#30D158",
+    )?;
+    markups.create(
+        &handle,
+        &document,
+        on(0, 0, 6),
+        StyleKind::Highlight,
+        "#0A84FF",
+    )?;
+
+    let export = markups.export_document(&handle, &document, "Kapitel.pdf", "2026-12-07")?;
+    assert_eq!(
+        (export.title.as_str(), export.authors.as_str()),
+        ("Statistik, Kap. 3", "M. Weber")
+    );
+    let shown: Vec<String> = markups
+        .markups(&handle, &document)?
+        .into_iter()
+        .map(|markup| markup.quote)
+        .collect();
+    let exported: Vec<String> = export.annotations.iter().map(|a| a.quote.clone()).collect();
+    assert_eq!(exported, shown);
+    assert_eq!(exported.last().map(String::as_str), Some("Wort"));
+    assert_eq!(
+        export
+            .annotations
+            .iter()
+            .map(|a| a.page)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(1), Some(2)]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_link_with_a_joined_document_id_finds_the_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = library(fixture.open(&fixture.device("a")?, "a-cache", true)?)?;
+    let b = library(fixture.open(&fixture.device("b")?, "b-cache", true)?)?;
+    // Both devices take up the same new file before they see each other: two ids.
+    let document = fixture.document("Skript.pdf")?;
+    let on_a = a.identify(&fixture.session, "Skript.pdf")?;
+    a.create(&on_a, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let on_b = b.identify(&fixture.session, "Skript.pdf")?;
+    b.create(&on_b, &document, WORD, StyleKind::Underline, "#FFD60A")?;
+    let (first, second) = (doc_of(&on_a)?, doc_of(&on_b)?);
+    assert_ne!(first, second);
+    a.refresh()?;
+    assert_eq!(
+        a.store.canonical(first.max(second))?,
+        first.min(second),
+        "joined"
+    );
+    // The file moves: only the document that counts gets the new path. Whichever id a
+    // link names, it leads to the file where it is now.
+    drop(document);
+    fs::create_dir_all(fixture.root.join("Neu"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Neu/Skript.pdf"),
+    )?;
+    let moved = a.identify(&fixture.session, "Neu/Skript.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(first.min(second)));
+    assert_eq!(a.document_path(first)?.as_deref(), Some("Neu/Skript.pdf"));
+    assert_eq!(a.document_path(second)?.as_deref(), Some("Neu/Skript.pdf"));
+    Ok(())
+}
+
+#[test]
+fn an_orphan_is_exported_on_the_page_the_orphan_list_names() -> TestResult {
+    let fixture = Fixture::new()?;
+    let write = |pages: &[&str]| {
+        fs::write(
+            fixture.root.join("Wandert.pdf"),
+            text_pdf_with(pages, Some(&[0xb2, 0x04]), None),
+        )
+    };
+    write(&["Ein Wort hier", "Nichts weiter"])?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(document);
+
+    // Second version: the word moved to page 2 and is anchored there; the page selector
+    // still names page 1.
+    write(&["Nichts weiter", "Ein Wort hier"])?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let found = markups.reanchor(&handle, &document)?;
+    assert_eq!(found.anchored, 1);
+    drop(document);
+
+    // Third version: the word is gone. The orphan list names page 2, and so does the export.
+    write(&["Nichts weiter", "Kein Satz da"])?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].page, 1);
+    let export = markups.export_document(&handle, &document, "Wandert.pdf", "2026-12-07")?;
+    let orphan = export.annotations.first().ok_or("no orphan")?;
+    assert!(orphan.orphaned);
+    assert_eq!(orphan.page, Some(2));
+    assert!(orphan.link.contains("&page=2&"));
+    assert!(
+        orphan
+            .link
+            .ends_with(&created.markup.id.as_uuid().hyphenated().to_string())
+    );
     Ok(())
 }

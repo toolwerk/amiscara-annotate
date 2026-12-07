@@ -1043,6 +1043,108 @@
     },
     "Eine Kopie „%@“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen." : {
 
+    },
+    "Der Link ist unvollständig oder beschädigt." : {
+
+    },
+    "Der Link führt in eine Bibliothek, die auf diesem Gerät nicht eingerichtet ist. Füge ihren Ordner mit „Bibliothek hinzufügen…“ hinzu, dann öffnet der Link das Dokument." : {
+
+    },
+    "Das Dokument des Links liegt nicht mehr in der Bibliothek „%@“." : {
+
+    },
+    "Die Bibliothek „%@“ ist gerade nicht erreichbar. Versuche es wieder, wenn ihr Ordner da ist." : {
+
+    },
+    "Der Link gehört zu einer Datei außerhalb jeder Bibliothek. Öffne die Datei selbst, dann sind ihre Markierungen da." : {
+
+    },
+    "Link aus dem Export" : {
+
+    },
+    "Die Datei wird gerade aus iCloud in die Bibliothek „%@“ geladen. Öffne den Link gleich noch einmal." : {
+
+    },
+    "Der Link ließ sich nicht öffnen: %@" : {
+
+    },
+    "Der Name ist nicht möglich: leer, zu lang, mit / \\ : oder „Standard“." : {
+
+    },
+    "Eine Vorlage mit diesem Namen gibt es schon." : {
+
+    },
+    "Zeile %lld: Unbekannter Platzhalter {{%@}}" : {
+
+    },
+    "Zeile %lld: Der Abschnitt {{#%@}} ist nicht geschlossen." : {
+
+    },
+    "Zeile %lld: {{/%@}} ohne passenden Abschnitt" : {
+
+    },
+    "Zeile %lld: {{ ohne }} in derselben Zeile" : {
+
+    },
+    "Die Vorlage ließ sich nicht lesen oder sichern: %@" : {
+
+    },
+    "Eigene Vorlage" : {
+
+    },
+    "%@ Kopie" : {
+
+    },
+    "Die Datei ließ sich nicht sichern: %@" : {
+
+    },
+    "Vorschau" : {
+
+    },
+    "Als Markdown exportieren" : {
+
+    },
+    "Exportieren…" : {
+
+    },
+    "Vorlage löschen?" : {
+
+    },
+    "Die Vorlage wird von diesem Gerät gelöscht." : {
+
+    },
+    "Export" : {
+
+    },
+    "Vorlage" : {
+
+    },
+    "Standard (Obsidian)" : {
+
+    },
+    "Neue Vorlage" : {
+
+    },
+    "Bearbeiten" : {
+
+    },
+    "Vorlage bearbeiten" : {
+
+    },
+    "Annotationen als Markdown exportieren" : {
+
+    },
+    "Annotationen als Markdown exportieren (⇧⌘E)" : {
+
+    },
+    "Als Markdown exportieren…" : {
+
+    },
+    "Platzhalter: %@" : {
+
+    },
+    "Die Vorlage ist größer als %lld KB." : {
+
     }
   },
   "version" : "1.0"
