@@ -2809,8 +2809,9 @@ pub struct UndoApplied {
     pub redo: Option<Arc<AnnotateUndoStep>>,
     /// The annotation changed since or is deleted: nothing was written.
     pub outdated: bool,
-    /// Outdated only by fields this device wrote last (another window, a text box growing
-    /// with its text); false if another device changed it.
+    /// Outdated only by fields this device wrote last (another window, or a text box that
+    /// grew with its text where undo cannot keep the growth apart); false if another device
+    /// changed it.
     pub changed_here: bool,
 }
 
