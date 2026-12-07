@@ -9,10 +9,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use annotate_model::ColorMeaning;
+use annotate_model::{ColorMeaning, ObjectId};
 use annotate_store::{
-    BackupEntry, LIBRARY_CHANGED, LibraryFiles, MAX_BACKUP_BYTES, StoreError, list_backups,
-    read_library_id,
+    BackupEntry, FileError, LIBRARY_CHANGED, LIBRARY_FILE, LibraryFiles, MAX_BACKUP_BYTES,
+    StoreError, list_backups, read_library_id,
 };
 
 use super::{Annotator, LibraryMarkups, MarkupError};
@@ -119,13 +119,24 @@ impl LibraryMarkups {
     ///
     /// [`MarkupError::Io`] if the file cannot be read, [`MarkupError::Store`] with the
     /// errors of playing back ([`annotate_store::StoreError::Backup`] for an unusable
-    /// file, for one larger than [`MAX_BACKUP_BYTES`] and for a path that is no backup of
-    /// this library, #255), [`MarkupError::Invalid`] for colors against the rules of the
-    /// format.
+    /// file, for one larger than [`MAX_BACKUP_BYTES`] by its size before it is read and
+    /// for a path that is no backup of this library, #255; [`StoreError::NotDownloaded`]
+    /// while `library.json` is not on the device, whose download is asked for; the error of
+    /// reading `library.json`), [`MarkupError::Invalid`] for colors against the rules of
+    /// the format.
     pub fn restore_backup(&self, path: &Path) -> Result<RestoredBackup, MarkupError> {
         // Another id than at opening: the list follows `library.json` already, the local
-        // state not yet. Said first, so the app can name the next step (#255).
-        if super::library_object(&*self.files) != self.opened_library {
+        // state not yet. Said first, so the app can name the next step (#255). A file that
+        // cannot be read says so instead.
+        let now = match read_library_id(&*self.files) {
+            Ok(id) => id.and_then(|id| format!("urn:uuid:{id}").parse::<ObjectId>().ok()),
+            Err(FileError::NotDownloaded) => {
+                let _ = self.files.start_download(LIBRARY_FILE);
+                return Err(StoreError::NotDownloaded(LIBRARY_FILE.into()).into());
+            }
+            Err(err) => return Err(StoreError::from(err).into()),
+        };
+        if now != self.opened_library {
             return Err(StoreError::Backup(LIBRARY_CHANGED.into()).into());
         }
         if !self
@@ -140,6 +151,15 @@ impl LibraryMarkups {
             .into());
         }
         let io = |err: std::io::Error| MarkupError::Io(format!("backup {}: {err}", path.display()));
+        // By its size first, so a large file is refused before anything of it is read.
+        let size = std::fs::metadata(path).map_err(io)?.len();
+        if size > MAX_BACKUP_BYTES {
+            return Err(StoreError::Backup(format!(
+                "backup of {size} bytes, larger than {MAX_BACKUP_BYTES}"
+            ))
+            .into());
+        }
+        // Read with the limit as well: the file may grow after the look.
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(MAX_BACKUP_BYTES + 1).read_to_end(&mut bytes))

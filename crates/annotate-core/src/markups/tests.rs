@@ -3896,7 +3896,12 @@ fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
         .restore_backup(&large)
         .err()
         .ok_or("a large backup was played back")?;
-    assert!(err.to_string().contains("larger than"), "{err}");
+    // Refused by its size, before it is read: the text names the size.
+    let size = annotate_store::MAX_BACKUP_BYTES + 1;
+    assert!(
+        err.to_string().contains(&format!("backup of {size} bytes")),
+        "{err}"
+    );
     // Another id in library.json since opening: the library has to be opened again.
     let json = fixture.root.join("Amiscara Annotate").join("library.json");
     let before = fs::read(&json)?;
@@ -3909,6 +3914,15 @@ fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
         .err()
         .ok_or("played back into a changed library")?;
     assert!(err.is_library_changed(), "{err}");
+    // A library.json that cannot be read is no changed id.
+    fs::remove_file(&json)?;
+    fs::create_dir(&json)?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("played back without a readable library.json")?;
+    assert!(!err.is_library_changed(), "{err}");
+    fs::remove_dir(&json)?;
     fs::write(&json, before)?;
     // A file that is no backup of this library is not played back.
     let other = fixture.dir.0.join("fremd.jsonl.zst");
