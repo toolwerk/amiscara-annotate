@@ -32,4 +32,3 @@ Verbindung zu Kap. 2.4 prüfen.
 > Es enthält μ entweder oder nicht.
 >
 > [S. 49](amiscara-annotate://open?lib=0190a0b0-0000-7000-8000-000000000001&doc=0190a0b0-0000-7000-8000-000000000002&page=49&annot=0190a0b0-0000-7000-8000-00000000000d) · Widerspruch · verwaist
-

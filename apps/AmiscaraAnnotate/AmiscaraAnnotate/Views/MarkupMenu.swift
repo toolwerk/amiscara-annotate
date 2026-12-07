@@ -22,7 +22,7 @@ struct MarkupOverlay: View {
                         .modifier(Placed(at: note.location, in: proxy.size, above: false))
                 }
                 if let editor = model.textBox {
-                    TextBoxEditorView(model: model, editor: editor)
+                    TextBoxEditorView(model: model, editor: editor, visible: proxy.size)
                 }
             }
         }

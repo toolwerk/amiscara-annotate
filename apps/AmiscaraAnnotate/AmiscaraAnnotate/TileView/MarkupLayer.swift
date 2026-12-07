@@ -383,6 +383,18 @@ enum TextBoxLayout {
     static let padding: CGFloat = 2
     /// Größe eines neuen Textfelds.
     static let defaultSize = CGSize(width: 180, height: 36)
+    /// Abstand des Felds beim Tippen zum unteren und oberen Rand der sichtbaren Ansicht.
+    static let editingMargin: CGFloat = 8
+
+    /// Oberkante des Felds beim Tippen, in Punkten der Ansicht (#258): an seiner Stelle
+    /// `origin`, solange es mit seiner Höhe über den unteren Rand der sichtbaren Fläche passt
+    /// (auf dem iPad über der Bildschirmtastatur); sonst so weit nach oben, dass es knapp
+    /// darüber steht, höchstens bis `editingMargin` unter den oberen Rand. Nach unten rückt
+    /// es nie.
+    static func editingTop(origin: CGFloat, height: CGFloat, visibleHeight: CGFloat) -> CGFloat {
+        if origin + height <= visibleHeight - editingMargin { return origin }
+        return min(origin, max(editingMargin, visibleHeight - editingMargin - height))
+    }
 
     private static func font(size: CGFloat) -> CTFont {
         CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
