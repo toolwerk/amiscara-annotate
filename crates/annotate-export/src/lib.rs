@@ -13,13 +13,11 @@
 mod store;
 mod template;
 
-use annotate_model::ObjectId;
+use annotate_model::{ObjectId, OpenLink};
 
+pub use annotate_model::LINK_SCHEME;
 pub use store::{MAX_NAME_CHARS, TEMPLATES_FOLDER, TemplateStore, TemplateStoreError};
 pub use template::{MAX_TEMPLATE_BYTES, NAMES, Template, TemplateError, TemplateErrorKind};
-
-/// Scheme of the links back into the app (data concept, section 12).
-pub use annotate_model::LINK_SCHEME;
 
 /// Name of the built-in template; no own template may have it, in any case.
 pub const STANDARD_NAME: &str = "Standard";
@@ -78,7 +76,7 @@ pub struct ExportAnnotation {
 
 /// Link back into the app: `amiscara-annotate://open?lib=…&doc=…&page=…&annot=…` with the
 /// ids as UUIDs in lower case with hyphens and the page from 1; missing parts are left out
-/// (data concept, section 12). Built by [`annotate_model::OpenLink`], which also reads it.
+/// (data concept, section 12). Built by [`OpenLink`], which also reads it.
 #[must_use]
 pub fn link(
     lib: Option<ObjectId>,
@@ -86,7 +84,7 @@ pub fn link(
     page: Option<u32>,
     annot: Option<ObjectId>,
 ) -> String {
-    annotate_model::OpenLink {
+    OpenLink {
         lib: lib.map(|id| *id.as_uuid()),
         doc: *doc.as_uuid(),
         page,
@@ -145,6 +143,24 @@ mod tests {
         assert_eq!(
             link(None, doc, None, None),
             "amiscara-annotate://open?doc=0190a0b0-0000-7000-8000-000000000002"
+        );
+        assert_eq!(
+            OpenLink::parse(&link(Some(lib), doc, Some(47), Some(annot))),
+            Ok(OpenLink {
+                lib: Some(*lib.as_uuid()),
+                doc: *doc.as_uuid(),
+                page: Some(47),
+                annot: Some(*annot.as_uuid()),
+            })
+        );
+        assert_eq!(
+            OpenLink::parse(&link(None, doc, None, None)),
+            Ok(OpenLink {
+                lib: None,
+                doc: *doc.as_uuid(),
+                page: None,
+                annot: None,
+            })
         );
     }
 
