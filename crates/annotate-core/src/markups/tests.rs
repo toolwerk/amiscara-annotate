@@ -617,7 +617,34 @@ fn page_and_nm_of_a_new_annotation() {
     let id: ObjectId = "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f"
         .parse()
         .expect("id");
-    assert_eq!(pdf_nm(id), "aa-01937c1e7a2b");
+    assert_eq!(pdf_nm(id), "aa-01937c1e7a2b7c3d9e8f0a1b2c3d4e5f");
+}
+
+#[test]
+fn pdf_nm_is_unique_within_a_millisecond() {
+    use std::collections::HashSet;
+
+    // Two ids of the same millisecond: the old rule gave both `aa-01937c1e7a2b`.
+    let fixed: Vec<ObjectId> = [
+        "urn:uuid:01937c1e-7a2b-7c3d-9e8f-0a1b2c3d4e5f",
+        "urn:uuid:01937c1e-7a2b-7000-8000-000000000001",
+    ]
+    .iter()
+    .map(|id| id.parse().expect("id"))
+    .collect();
+    let ids: Vec<ObjectId> = fixed
+        .into_iter()
+        .chain((0..10_000).map(|_| new_id()))
+        .collect();
+    let names: HashSet<String> = ids.iter().map(|id| pdf_nm(*id)).collect();
+    assert_eq!(names.len(), ids.len());
+    // The generated ids share milliseconds too, so the test meets the case it is about.
+    let times: HashSet<String> = ids
+        .iter()
+        .skip(2)
+        .map(|id| id.as_uuid().simple().to_string()[..12].to_owned())
+        .collect();
+    assert!(times.len() < ids.len() - 2, "no two ids in one millisecond");
 }
 
 #[test]
