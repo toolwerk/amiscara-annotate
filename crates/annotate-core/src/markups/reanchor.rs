@@ -169,18 +169,23 @@ fn text_quote(annotation: &Annotation) -> Option<&TextQuoteSelector> {
         })
 }
 
-fn stamp_of(annotation: &Annotation) -> String {
+pub(super) fn stamp_of(annotation: &Annotation) -> String {
     annotation
         .modified
         .clone()
         .unwrap_or_else(|| annotation.created.clone())
 }
 
-fn has_note(annotation: &Annotation) -> bool {
-    annotation
-        .body
-        .as_ref()
-        .is_some_and(|bodies| bodies.iter().any(|body| body.value.is_some()))
+/// Whether `annotation` has a note with text: a note of white space only counts as none,
+/// here and in the export (#42).
+pub(super) fn has_note(annotation: &Annotation) -> bool {
+    annotation.body.as_ref().is_some_and(|bodies| {
+        bodies.iter().any(|body| {
+            body.value
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+    })
 }
 
 fn orphan_of(

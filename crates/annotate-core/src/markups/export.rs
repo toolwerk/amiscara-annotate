@@ -10,10 +10,9 @@ use annotate_export::{ExportAnnotation, ExportDocument, link};
 use annotate_model::{Annotation, ColorMeaning, Selector, StyleKind};
 use serde_json::Value;
 
-use super::reanchor::Placed;
-use super::{
-    DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError, selector_page,
-};
+use super::reanchor::{Placed, has_note, stamp_of};
+use super::shapes::annotation_page;
+use super::{DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError};
 use crate::session::Document;
 
 /// Day of a time as written (`yyyy-mm-ddThh:mm:ssZ`).
@@ -66,20 +65,6 @@ fn note_text(annotation: &Annotation) -> String {
         .as_ref()
         .and_then(|bodies| bodies.iter().find_map(|body| body.value.clone()))
         .unwrap_or_default()
-}
-
-/// Page index from 0 named by the page selector of an annotation.
-fn stored_page(annotation: &Annotation) -> Option<u32> {
-    annotation
-        .target
-        .selector
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .find_map(|selector| match selector {
-            Selector::Fragment(fragment) => selector_page(&fragment.value),
-            _ => None,
-        })
 }
 
 /// `text` without white space at the edges; `None` if nothing is left.
@@ -192,15 +177,14 @@ impl LibraryMarkups {
         let computed = self.reanchored_in(&handle.facts().sha256);
         let page_of = |annotation: &Annotation| match computed.get(&annotation.id) {
             Some(Placed::Orphan { orphan, .. }) => Some(orphan.page),
-            _ => stored_page(annotation),
+            _ => annotation_page(annotation),
         };
         let mut orphans: Vec<&Annotation> = annotations
             .iter()
             .filter(|annotation| {
                 !placed.contains(&annotation.id)
                     && annotation.style.kind != StyleKind::Bookmark
-                    && (!quote_of(annotation).is_empty()
-                        || !note_text(annotation).trim().is_empty())
+                    && (!quote_of(annotation).is_empty() || has_note(annotation))
             })
             .collect();
         orphans.sort_by(|a, b| {
@@ -210,10 +194,7 @@ impl LibraryMarkups {
                 .then_with(|| a.id.cmp(&b.id))
         });
         for annotation in orphans {
-            let time = annotation
-                .modified
-                .as_deref()
-                .unwrap_or(&annotation.created);
+            let time = stamp_of(annotation);
             export.annotations.push(entry(
                 Some(annotation),
                 quote_of(annotation),
@@ -226,7 +207,7 @@ impl LibraryMarkups {
                     .unwrap_or_else(|| DEFAULT_COLOR.to_owned()),
                 annotation.tags.clone().unwrap_or_default(),
                 annotation.creator.name.clone(),
-                time,
+                &time,
                 annotation.id,
                 true,
             ));
