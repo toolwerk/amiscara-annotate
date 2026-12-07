@@ -1,6 +1,8 @@
 //! Calls into PDFium that `pdfium-render` does not wrap, or wraps in a way that does not
 //! fit: the first part of `/ID` in the trailer and a text of the info dictionary by its key
-//! (data concept, section 4), and the annotations of a page (data concept, 5.4).
+//! (data concept, section 4), the annotations of a page (data concept, 5.4) and the right
+//! to copy text (data concept, section 12; `pdfium-render` checks another bit, see
+//! [`copy_allowed`]).
 //!
 //! Why unsafe code here: the document id (`/ID`) and the embedded id (`/AmiscaraDocID`)
 //! are the two surest ways to find a document again after it was renamed, moved or
