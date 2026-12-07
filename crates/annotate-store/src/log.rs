@@ -29,6 +29,10 @@ const DEVICE_ENTRY_FORMAT: u64 = 1;
 /// (data concept, section 6.2: they would be quarantined anyway).
 pub(crate) const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// At most this many ids of this device count as its own, the current one included
+/// ([`LogStore::own_ids`], #186, #254).
+pub(crate) const MAX_IDS: usize = crate::device::MAX_EARLIER + 1;
+
 /// How often one append takes a new device id before it gives up. A new id never has a
 /// log yet, so a second round only happens with a shell that reports wrong content.
 const MAX_RENEWALS: usize = 3;
@@ -740,14 +744,26 @@ impl LogStore {
         Ok(self.lock()?.device)
     }
 
-    /// The id this device wrote under before the one it writes under now, as far as this
-    /// store knows it (`replaces` in the device entry, #188).
+    /// The ids of this device (#254): the one this store writes under first, then the ids
+    /// of [`DeviceIdentity::ids`], that is the current one (another store may have
+    /// renewed it already) and the ones this device wrote under before, as `device.json`
+    /// names them, each once and at most [`MAX_IDS`]. No device entry of the library
+    /// counts: any member of a shared library can change those.
     ///
     /// # Errors
     ///
     /// [`StoreError::File`] if the lock is poisoned.
-    pub(crate) fn replaces(&self) -> Result<Option<DeviceId>, StoreError> {
-        Ok(self.lock()?.replaces)
+    pub(crate) fn own_ids(&self) -> Result<Vec<DeviceId>, StoreError> {
+        let mut ids = vec![self.lock()?.device];
+        for id in self.identity.ids() {
+            if ids.len() == MAX_IDS {
+                break;
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
     }
 
     /// Appends `change` as the next own line and returns when it is on the disk.
