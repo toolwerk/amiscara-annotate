@@ -180,6 +180,9 @@ final class WindowModel {
     /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
     /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
     /// Annotation; nil ist ein Link, den die App nicht lesen kann.
+    /// So lange wartet ein Link höchstens auf einen Tab, der seine Datei wiederherstellt.
+    static let linkRestoreWait: Duration = .seconds(10)
+
     /// Kommt in dieselbe Reihe wie PDFs von außen, damit ein Link weder eine wartende
     /// Abfrage des Passworts noch ein laufendes Öffnen verdrängt.
     func openLink(_ link: AnnotationLink?) {
@@ -204,6 +207,13 @@ final class WindowModel {
         case .document(let url, let annot, let page):
             await open(url)
             let path = url.standardizedFileURL.path
+            // Ein Tab, der die Datei gerade wiederherstellt (Kaltstart), wird erst noch fertig.
+            let deadline = ContinuousClock.now + Self.linkRestoreWait
+            while !closed, activeModel?.filePath != path, activeModel?.document == nil,
+                ContinuousClock.now < deadline
+            {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
             guard !closed, let model = activeModel, model.filePath == path else { return }
             await model.reveal(annotation: annot, fallbackPage: page.map { $0 - 1 })
         case .unknownLibrary: linkNotice = .unknownLibrary

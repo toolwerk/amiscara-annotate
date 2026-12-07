@@ -509,6 +509,9 @@ final class LinkTests: XCTestCase {
         let model = try XCTUnwrap(window.activeModel)
         XCTAssertEqual(model.filePath, file.standardizedFileURL.path)
         XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 7, top: 300 - 24)))
+        // Entsteht die Kachelansicht erst mit dem Tab, beginnt sie an derselben Stelle.
+        XCTAssertEqual(model.start?.page, 7)
+        XCTAssertEqual(model.currentPage, 7)
         XCTAssertEqual(model.highlight?.page, 7)
         XCTAssertEqual(model.highlight?.rects, [CGRect(x: 72, y: 300, width: 100, height: 12)])
         XCTAssertEqual(window.state.tabs.count, 2)
@@ -532,6 +535,7 @@ final class LinkTests: XCTestCase {
         await eventually { window.activeModel?.navigation != nil }
         let model = try XCTUnwrap(window.activeModel)
         XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 4, top: nil)))
+        XCTAssertEqual(model.start?.page, 4)
         XCTAssertNil(model.highlight)
         XCTAssertFalse(model.markups.showsOrphans)
     }

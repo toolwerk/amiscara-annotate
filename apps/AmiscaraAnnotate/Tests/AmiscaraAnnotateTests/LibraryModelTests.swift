@@ -575,6 +575,11 @@ final class LibraryModelTests: XCTestCase {
         let foreignTarget = await model.resolve(foreign)
         XCTAssertEqual(singleTarget, .single)
         XCTAssertEqual(foreignTarget, .unknownLibrary)
+
+        // Kann die Bibliothek nicht lesen, sagt der Link das statt „nicht eingerichtet“.
+        store.failure = .failed("Cache kaputt")
+        let broken = await model.resolve(foreign)
+        XCTAssertEqual(broken, .failed(MarkupFailure.failed("Cache kaputt").message))
     }
 
     /// Eine nicht erreichbare Bibliothek, deren Kennung schon bekannt war, meldet sich als

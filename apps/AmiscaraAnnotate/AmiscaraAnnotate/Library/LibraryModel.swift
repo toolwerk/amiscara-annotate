@@ -800,11 +800,19 @@ final class LibraryModel: MarkupLibraries {
         await whenLoaded()
         let lib = link.lib?.lowercased()
         var reachable: [(entry: Entry, root: URL, store: any MarkupStore)] = []
+        // Ein Fehler beim Öffnen oder Lesen einer Bibliothek: ohne Treffer gilt er statt
+        // „nicht eingerichtet“, denn der Link kann in genau diese Bibliothek führen.
+        var failure: MarkupFailure?
         for entry in libraries {
             guard let root = entry.url else { continue }
             if case .unreachable = entry.status { continue }
-            guard let store = try? await markupStore(library: entry.id, create: false) else { continue }
-            reachable.append((entry, root, store))
+            do {
+                guard let store = try await markupStore(library: entry.id, create: false) else { continue }
+                reachable.append((entry, root, store))
+            } catch {
+                Self.log.error("Link: Bibliothek nicht lesbar: \(error.message, privacy: .public)")
+                failure = failure ?? error
+            }
         }
         if let lib {
             for candidate in reachable {
@@ -813,9 +821,13 @@ final class LibraryModel: MarkupLibraries {
             }
         }
         for candidate in reachable {
-            if (try? await candidate.store.documentPath(link.doc)) != nil {
-                return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+            do {
+                guard try await candidate.store.documentPath(link.doc) != nil else { continue }
+            } catch {
+                failure = failure ?? error
+                continue
             }
+            return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
         }
         if let lib {
             for entry in libraries {
@@ -828,6 +840,7 @@ final class LibraryModel: MarkupLibraries {
                 return .single
             }
         }
+        if let failure { return .failed(failure.message) }
         return .unknownLibrary
     }
 

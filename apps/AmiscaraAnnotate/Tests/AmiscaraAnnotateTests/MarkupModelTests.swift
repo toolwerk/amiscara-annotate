@@ -438,7 +438,10 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     func libraryUUID() async -> String? { libraryID }
 
-    func documentPath(_ doc: String) async throws(MarkupFailure) -> String? { documentPaths[doc] }
+    func documentPath(_ doc: String) async throws(MarkupFailure) -> String? {
+        try record("documentPath \(doc)")
+        return documentPaths[doc]
+    }
 
     func colors() async -> [MarkupColor] { lock.withLock { stored } }
 

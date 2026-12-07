@@ -516,21 +516,38 @@ final class DocumentModel {
             await markups.whenLoaded()
             let key = Self.linkKey(annotation)
             if let item = markups.markups.first(where: { Self.linkKey($0.id) == key }) {
-                jump(page: item.page, top: max(0, MarkupModel.top(of: item) - MarkupListModel.jumpMargin))
+                go(page: item.page, top: max(0, MarkupModel.top(of: item) - MarkupListModel.jumpMargin))
                 flash(item)
                 return
             }
             if let bookmark = markups.bookmarks.first(where: { Self.linkKey($0.id) == key }) {
-                jump(page: bookmark.page)
+                go(page: bookmark.page, top: nil)
                 return
             }
             if markups.orphans.contains(where: { Self.linkKey($0.id) == key }) {
-                if let fallbackPage { jump(page: fallbackPage) }
+                if let fallbackPage { go(page: fallbackPage, top: nil) }
                 markups.showsOrphans = true
                 return
             }
         }
-        if let fallbackPage { jump(page: fallbackPage) }
+        if let fallbackPage { go(page: fallbackPage, top: nil) }
+    }
+
+    /// Springt für einen Link an `page` und `top`: Die Kachelansicht, die schon steht, folgt
+    /// dem Sprung; eine, die erst mit dem Wechsel des Tabs entsteht, verwirft Sprünge von
+    /// vorher und beginnt an der Stelle, die hier mit gesetzt wird.
+    private func go(page: Int, top: CGFloat?) {
+        guard let document, document.pageSizes.indices.contains(page) else { return }
+        let horizontal = settings.mode.axis == .horizontal
+        let size = document.pageSizes[page]
+        let length = horizontal ? size.width : size.height
+        var offset: CGFloat = 0
+        if let top, !horizontal, length > 0 {
+            offset = min(max(top / length, 0), 1)
+        }
+        position = (page, offset)
+        currentPage = page
+        jump(page: page, top: top)
     }
 
     /// Kennung einer Annotation ohne `urn:uuid:`, klein, wie Links sie nennen.
