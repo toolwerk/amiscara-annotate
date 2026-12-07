@@ -13,9 +13,10 @@
 //! last does not tell whose work it holds; `here` in [`Applied::Outdated`] only tells the
 //! shell how to word the message. One exception: a text box that only grew or shrank on
 //! this device since (typing lets it grow, without a step of its own) still takes back a
-//! move or a resize, edge by edge, and keeps the size it has now (#180).
+//! move, or a resize that left the edge where it grows alone, edge by edge, and keeps the
+//! size it has now (#180, [`grown_back`]).
 
-use annotate_model::annotation::StyleKind;
+use annotate_model::annotation::{Geometry, StyleKind};
 use annotate_model::{Hlc, ObjectId, ObjectState, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
 
@@ -60,12 +61,9 @@ pub struct UndoStep {
 /// Whether a revert still fits the current state of its annotation.
 #[derive(Debug, Clone, PartialEq)]
 enum Fit {
-    /// It fits. For a patch, `write` are the fields to write and `now` their values before
-    /// writing, the counterpart of the step; both `None` for the other actions.
-    Yes {
-        write: Option<Map<String, Value>>,
-        now: Option<Map<String, Value>>,
-    },
+    /// It fits, and this is the action to write: the revert's own, but for a patch the
+    /// fields to write and, as `expect`, their values before writing.
+    Yes(Action),
     /// It no longer fits; `here` as in [`Applied::Outdated`].
     No { here: bool },
 }
@@ -165,6 +163,22 @@ impl UndoStep {
         }
     }
 
+    /// Fields and expected values of each patch of the step, in its order.
+    #[cfg(test)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "a pair of field maps, for tests only"
+    )]
+    pub(super) fn patches(&self) -> Vec<(&Map<String, Value>, &Map<String, Value>)> {
+        self.reverts
+            .iter()
+            .filter_map(|revert| match &revert.action {
+                Action::Patch { fields, expect } => Some((fields, expect)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Ids of the annotations the step changes, in its order.
     #[must_use]
     pub fn ids(&self) -> Vec<ObjectId> {
@@ -175,65 +189,77 @@ impl UndoStep {
 /// Key of the geometry of a note, text box or shape.
 const GEOMETRY: &str = "aa:geometry";
 
-/// The rectangle of `geometry` (`aa:geometry`), if it has one.
-fn rect_of(geometry: &Value) -> Option<[f64; 4]> {
-    let rect = geometry.get("rect")?.as_array()?;
-    let mut edges = [0.0; 4];
-    if rect.len() != 4 {
-        return None;
-    }
+/// Edges at most this far from the origin, in PDF points, count as a rectangle for
+/// [`grown_back`]; a page is far smaller, and the edges stay exact in hundredths.
+const MAX_EDGE: f64 = 1_000_000.0;
+
+/// The rectangle of `geometry` (`aa:geometry`) in hundredths of a point, the precision it
+/// is written in, and the other fields of the geometry; `None` without a valid rectangle.
+fn rect_of(geometry: &Value) -> Option<([i64; 4], Map<String, Value>)> {
+    let geometry: Geometry = serde_json::from_value(geometry.clone()).ok()?;
+    geometry.validate().ok()?;
+    let rect = geometry.rect?;
+    let mut edges = [0; 4];
     for (edge, value) in edges.iter_mut().zip(rect) {
-        *edge = value.as_f64().filter(|value| value.is_finite())?;
+        if value.abs() > MAX_EDGE {
+            return None;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "at most MAX_EDGE, rounded to whole hundredths"
+        )]
+        {
+            *edge = (value * 100.0).round() as i64;
+        }
     }
-    Some(edges)
+    let mut rest = serde_json::to_value(&geometry).ok()?.as_object()?.clone();
+    rest.remove("rect");
+    Some((edges, rest))
 }
 
 /// The geometry that takes back a change of a text box from `before` to `after` while
 /// it is at `now`: the step moved or resized it, and since then only one edge moved on this
 /// device, as when typing lets the box grow (its width stays, only its lower edge on the
-/// displayed page moves). Each edge moves back by what the step moved it, so a move goes
-/// back and the size the box grew to stays; a resize goes back on the edges it dragged.
+/// displayed page moves). The step either left that edge alone or moved it together with
+/// the opposite edge (a move). Each edge moves back by what the step moved it, so a move
+/// goes back and the size the box has now stays; a resize goes back on the edges it
+/// dragged. Edges are compared and computed in whole hundredths of a point.
+///
 /// `None` if one of them has no rectangle, more than one edge moved since (the box moved,
-/// or another device resized it and this device wrote over that), the edge that moved
-/// since is one the step dragged alone (a resize at the edge where the box grows), other
-/// fields of the geometry changed since, or the result would be no finite, ordered
-/// rectangle.
+/// or another device dragged another edge and this device wrote over that), the edge that
+/// moved since is one the step dragged alone (a resize at the edge where the box grows:
+/// its value now may be another device's, and the step's distance must not shift it),
+/// other fields of the geometry changed since, or the result would be no ordered
+/// rectangle. After a move, an edge another device dragged since and this device wrote
+/// over while typing moves back with the box, keeping the size.
 ///
 /// The result is not kept on the page, which `apply` does not know: a box that grew near
 /// the lower edge of its old place can reach a little over the page.
 fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
-    let (b, a, n) = (rect_of(before)?, rect_of(after)?, rect_of(now)?);
-    let rest = |geometry: &Value| {
-        let mut geometry = geometry.as_object()?.clone();
-        geometry.remove("rect");
-        Some(geometry)
-    };
-    if rest(after)? != rest(now)? {
+    let ((b, rest), (a, after_rest), (n, now_rest)) =
+        (rect_of(before)?, rect_of(after)?, rect_of(now)?);
+    if after_rest != now_rest {
         return None;
     }
-    #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
     let mut moved = (0..4).filter(|edge| a[*edge] != n[*edge]);
     let (Some(edge), None) = (moved.next(), moved.next()) else {
         return None;
     };
-    // The step either left that edge alone or moved it together with the opposite edge (a
-    // move): then the size it has now stays. Had the step dragged that edge alone, its
-    // value now may be another device's work, and the step's distance must not shift it.
     let step = |edge: usize| b[edge] - a[edge];
-    #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
-    let kept = step(edge) == 0.0 || step(edge) == step((edge + 2) % 4);
-    if !kept {
+    if step(edge) != 0 && step(edge) != step((edge + 2) % 4) {
         return None;
     }
-    let mut back = [0.0; 4];
-    for (edge, ((b, a), n)) in back.iter_mut().zip(b.iter().zip(a).zip(n)) {
-        *edge = ((n + b - a) * 100.0).round() / 100.0;
-    }
-    if !back.iter().all(|edge| edge.is_finite()) || back[0] > back[2] || back[1] > back[3] {
+    let back: Vec<i64> = (0..4).map(|edge| n[edge] + step(edge)).collect();
+    if back[0] > back[2] || back[1] > back[3] {
         return None;
     }
-    let mut geometry = before.as_object()?.clone();
-    geometry.insert("rect".into(), serde_json::to_value(back).ok()?);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "edges within 3 * MAX_EDGE in hundredths are exact in f64"
+    )]
+    let rect: Vec<f64> = back.iter().map(|edge| *edge as f64 / 100.0).collect();
+    let mut geometry = rest;
+    geometry.insert("rect".into(), serde_json::to_value(rect).ok()?);
     Some(Value::Object(geometry))
 }
 
@@ -255,18 +281,18 @@ impl LibraryMarkups {
     /// [`MarkupError::Store`] if reading or writing fails; reverts written before the
     /// failing one stay written.
     pub fn apply(&self, step: &UndoStep) -> Result<Applied, MarkupError> {
-        let mut fits = Vec::with_capacity(step.reverts.len());
+        let mut actions = Vec::with_capacity(step.reverts.len());
         for revert in &step.reverts {
             match self.fit(revert)? {
                 Fit::No { here } => return Ok(Applied::Outdated { here }),
-                Fit::Yes { write, now } => fits.push((write, now)),
+                Fit::Yes(action) => actions.push(action),
             }
         }
         let before = self.identity.id();
         let mut inverse = Vec::with_capacity(step.reverts.len());
-        for (revert, (write, now)) in step.reverts.iter().zip(fits) {
+        for (revert, action) in step.reverts.iter().zip(actions) {
             let (id, doc) = (revert.id, revert.doc);
-            let action = match &revert.action {
+            let action = match &action {
                 Action::Delete => {
                     self.store.delete(ObjectType::Annotation, id, Some(doc))?;
                     Action::Restore
@@ -276,13 +302,10 @@ impl LibraryMarkups {
                     Action::Delete
                 }
                 Action::Patch { fields, expect } => {
-                    // Without an exception `write` is `fields` and `now` is `expect`.
-                    let write = write.unwrap_or_else(|| fields.clone());
-                    let now = now.unwrap_or_else(|| expect.clone());
-                    self.patch(id, doc, write.clone(), None, None)?;
+                    self.patch(id, doc, fields.clone(), None, None)?;
                     Action::Patch {
-                        fields: now,
-                        expect: write,
+                        fields: expect.clone(),
+                        expect: fields.clone(),
                     }
                 }
                 Action::AddTag { tag } => {
@@ -318,10 +341,7 @@ impl LibraryMarkups {
     /// this device has resized since, without moving it, fits all the same
     /// ([`grown_back`]).
     fn fit(&self, revert: &Revert) -> Result<Fit, MarkupError> {
-        let yes = Fit::Yes {
-            write: None,
-            now: None,
-        };
+        let yes = Fit::Yes(revert.action.clone());
         let Some(state) = self.store.object(&ObjectType::Annotation, revert.id)? else {
             return Ok(Fit::No { here: false });
         };
@@ -362,10 +382,10 @@ impl LibraryMarkups {
                     }
                 }
                 if changed.is_empty() {
-                    Fit::Yes {
-                        write: Some(write),
-                        now: Some(now),
-                    }
+                    Fit::Yes(Action::Patch {
+                        fields: write,
+                        expect: now,
+                    })
                 } else {
                     Fit::No {
                         here: changed.iter().all(|mine| *mine),
@@ -418,5 +438,75 @@ impl LibraryMarkups {
             device_changed: self.identity.id() != before,
             undo: UndoStep::restore(deleted),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn rect(edges: [f64; 4]) -> Value {
+        json!({ "rect": edges })
+    }
+
+    #[test]
+    fn a_move_goes_back_in_whole_hundredths() {
+        // 70 - 28.63 and 80 - 38.63 differ in f64; the edges still count as moved alike.
+        let back = grown_back(
+            &rect([80.0, 70.0, 152.0, 80.0]),
+            &rect([90.0, 28.63, 162.0, 38.63]),
+            &rect([90.0, 8.63, 162.0, 38.63]),
+        );
+        assert_eq!(back, Some(rect([80.0, 50.0, 152.0, 80.0])));
+    }
+
+    #[test]
+    fn a_grown_box_is_not_taken_back_in_these_cases() {
+        let before = rect([100.0, 100.0, 172.0, 148.0]);
+        let after = rect([100.0, 100.0, 300.0, 148.0]);
+        // Two edges moved since.
+        assert_eq!(
+            grown_back(&before, &after, &rect([100.0, 80.0, 250.0, 148.0])),
+            None
+        );
+        // The one edge that moved since is the one the step dragged alone.
+        assert_eq!(
+            grown_back(&before, &after, &rect([100.0, 100.0, 250.0, 148.0])),
+            None
+        );
+        // The result would be no ordered rectangle: the step dragged the upper edge up by
+        // 100, and the lower edge followed far up since.
+        assert_eq!(
+            grown_back(
+                &rect([0.0, 0.0, 50.0, 50.0]),
+                &rect([0.0, 0.0, 50.0, 150.0]),
+                &rect([0.0, 100.0, 50.0, 150.0]),
+            ),
+            None
+        );
+        // Other fields of the geometry changed since.
+        assert_eq!(
+            grown_back(
+                &before,
+                &rect([10.0, 10.0, 82.0, 58.0]),
+                &json!({ "rect": [10.0, 0.0, 82.0, 58.0], "z": 1 }),
+            ),
+            None
+        );
+        // No rectangle, or edges far off any page.
+        assert_eq!(
+            grown_back(&json!({ "point": [1.0, 2.0] }), &after, &after),
+            None
+        );
+        assert_eq!(
+            grown_back(
+                &rect([1e300, 0.0, 2e300, 1.0]),
+                &rect([0.0, 0.0, 10.0, 10.0]),
+                &rect([0.0, 0.0, 10.0, 20.0]),
+            ),
+            None
+        );
     }
 }

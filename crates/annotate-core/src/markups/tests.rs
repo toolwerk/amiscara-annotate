@@ -1744,11 +1744,44 @@ fn moving_a_text_box_is_undone_after_typing_let_it_grow() -> TestResult {
         geometry_of(&markups, &fixture, &document, box_id)?,
         Some(rect(100.0, 120.0, 172.0, 188.0))
     );
+    // ... its counterpart expects what it wrote and sets what stood before ...
+    let held = markups
+        .store
+        .object(&ObjectType::Annotation, box_id)?
+        .and_then(|state| state.fields())
+        .ok_or("no fields")?;
+    let patches = redo.patches();
+    let (fields, expect) = patches.first().ok_or("no patch")?;
+    assert_eq!(expect.get("aa:geometry"), held.get("aa:geometry"));
+    assert_ne!(fields.get("aa:geometry"), held.get("aa:geometry"));
     // ... and redo puts it where it was before the undo.
     undo(&markups, Some(redo))?;
     assert_eq!(
         geometry_of(&markups, &fixture, &document, box_id)?,
         Some(grown)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_move_by_parts_of_a_point_is_undone_after_typing() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // Moved by fractions of a point, whose differences are not exact in f64.
+    let step = markups.set_geometry(box_id, &document, rect(28.63, 38.63, 100.63, 86.63))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(28.63, 38.63, 100.63, 106.63)),
+    )?;
+    undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
     );
     Ok(())
 }
