@@ -11,6 +11,9 @@ use lopdf::{Dictionary, Object, StringFormat, dictionary};
 
 use crate::{EmbedAnnotation, EmbedShape, TextMarkup, ink, reals};
 
+/// Most swings of one wave; a longer line gets wider swings.
+const MAX_WAVE_SWINGS: f64 = 10_000.0;
+
 /// Bézier factor of a quarter circle.
 const KAPPA: f64 = 0.552_284_749_830_793_6;
 
@@ -329,7 +332,8 @@ fn wave(content: &mut Content, corners: &Corners, width: f64) {
     let height = (tl.0 - bl.0).hypot(tl.1 - bl.1);
     let amplitude = width.max(height / 14.0);
     let base = (bl.0 + up.0 * amplitude, bl.1 + up.1 * amplitude);
-    let step = amplitude * 2.0;
+    // At most this many swings, also for a line of absurd length from broken data.
+    let step = (amplitude * 2.0).max(length / MAX_WAVE_SWINGS);
     let mut distance = 0.0;
     let mut sign = 1.0;
     let at = |d: f64, lift: f64| {
@@ -509,16 +513,17 @@ fn wrap(text: &str, size: f64, width: f64) -> Vec<Vec<u8>> {
             started = true;
             // A word wider than the line: as many characters as fit on each line, at
             // least one.
-            let mut rest = word.as_slice();
-            while text_width(rest, size) > width && rest.len() > 1 {
-                let mut cut = 1;
-                while cut < rest.len() && text_width(&rest[..=cut], size) <= width {
-                    cut += 1;
+            line = Vec::new();
+            let mut line_width = 0.0;
+            for code in word {
+                let code_width = text_width(&[code], size);
+                if !line.is_empty() && line_width + code_width > width {
+                    lines.push(std::mem::take(&mut line));
+                    line_width = 0.0;
                 }
-                lines.push(rest[..cut].to_vec());
-                rest = &rest[cut..];
+                line.push(code);
+                line_width += code_width;
             }
-            line = rest.to_vec();
         }
         lines.push(line);
     }

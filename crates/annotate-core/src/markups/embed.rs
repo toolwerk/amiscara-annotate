@@ -7,6 +7,7 @@
 //! change `document.version` follow with #47.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use annotate_anchor::{Resolution, resolve};
@@ -68,8 +69,10 @@ fn io(path: &Path, err: &std::io::Error) -> MarkupError {
 }
 
 /// Writes `bytes` to `target` through a file of its own next to it, so a failure leaves no
-/// half copy at `target`.
-fn write_through_temp(target: &Path, bytes: &[u8]) -> Result<(), MarkupError> {
+/// half copy at `target`. The file is created anew (no link or file of that name is
+/// followed) and gets the permissions of `source`, so a private original gives a private
+/// copy.
+fn write_through_temp(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), MarkupError> {
     let name = target
         .file_name()
         .ok_or_else(|| MarkupError::Invalid(format!("{} names no file", target.display())))?;
@@ -78,7 +81,18 @@ fn write_through_temp(target: &Path, bytes: &[u8]) -> Result<(), MarkupError> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let written = fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, target));
+    // Left behind by an earlier run that broke off, or put there: removed, never followed.
+    let _ = fs::remove_file(&temp);
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::metadata(source).and_then(|meta| file.set_permissions(meta.permissions()))
+        })
+        .and_then(|()| fs::rename(&temp, target));
     if let Err(err) = written {
         let _ = fs::remove_file(&temp);
         return Err(io(target, &err));
@@ -130,7 +144,7 @@ impl LibraryMarkups {
         }
         let copy = append_annotations(&bytes, &items)
             .map_err(|err| MarkupError::Embed(err.to_string()))?;
-        write_through_temp(target, &copy)?;
+        write_through_temp(source, target, &copy)?;
         Ok(Embedded {
             written: items.len(),
             skipped,
