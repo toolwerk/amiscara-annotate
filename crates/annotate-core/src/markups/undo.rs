@@ -250,7 +250,8 @@ fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
     // The shell computes the edges of a move one by one, in f32: two edges moved alike can
     // differ by one hundredth.
     let step = |edge: usize| b[edge] - a[edge];
-    if step(edge) != 0 && (step(edge) - step((edge + 2) % 4)).abs() > 1 {
+    let opposite = step((edge + 2) % 4);
+    if step(edge) != 0 && (opposite == 0 || (step(edge) - opposite).abs() > 1) {
         return None;
     }
     let back: Vec<i64> = (0..4).map(|edge| n[edge] + step(edge)).collect();
@@ -475,6 +476,15 @@ mod tests {
             &rect([28.0, 93.37, 100.0, 161.38]),
         );
         assert_eq!(back, Some(rect([100.0, 12.0, 172.0, 80.0])));
+        // One hundredth with the opposite edge left alone is a resize.
+        assert_eq!(
+            grown_back(
+                &rect([100.0, 32.0, 172.0, 80.0]),
+                &rect([100.0, 32.0, 172.0, 79.99]),
+                &rect([100.0, 32.0, 172.0, 70.0]),
+            ),
+            None
+        );
         // Two hundredths are a resize.
         assert_eq!(
             grown_back(
