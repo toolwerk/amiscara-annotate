@@ -11,8 +11,11 @@
 //! ([`Applied::Outdated`]): overwriting it would undo the work of that device. The check
 //! is strict: an own undo can write back a value of another device, so who wrote a field
 //! last does not tell whose work it holds; `here` in [`Applied::Outdated`] only tells the
-//! shell how to word the message.
+//! shell how to word the message. One exception: a text box that only grew or shrank on
+//! this device since (typing lets it grow, without a step of its own) still takes back a
+//! move or a resize, edge by edge, and keeps the size it has now (#180).
 
+use annotate_model::annotation::StyleKind;
 use annotate_model::{Hlc, ObjectId, ObjectState, ObjectStatus, ObjectType};
 use serde_json::{Map, Value};
 
@@ -54,6 +57,19 @@ pub struct UndoStep {
     reverts: Vec<Revert>,
 }
 
+/// Whether a revert still fits the current state of its annotation.
+#[derive(Debug, Clone, PartialEq)]
+enum Fit {
+    /// It fits. For a patch, `write` are the fields to write and `now` their values before
+    /// writing, the counterpart of the step; both `None` for the other actions.
+    Yes {
+        write: Option<Map<String, Value>>,
+        now: Option<Map<String, Value>>,
+    },
+    /// It no longer fits; `here` as in [`Applied::Outdated`].
+    No { here: bool },
+}
+
 /// What applying an [`UndoStep`] did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
@@ -61,8 +77,8 @@ pub enum Applied {
     Done(Written),
     /// The annotation has changed since, or is deleted: nothing was written.
     Outdated {
-        /// Every field that stops the step was written last by this device (another window,
-        /// a text box growing with its text); else another device changed it.
+        /// Every field that stops the step was written last by this device (another window);
+        /// else another device changed it.
         here: bool,
     },
 }
@@ -156,6 +172,59 @@ impl UndoStep {
     }
 }
 
+/// Key of the geometry of a note, text box or shape.
+const GEOMETRY: &str = "aa:geometry";
+
+/// The rectangle of `geometry` (`aa:geometry`), if it has one.
+fn rect_of(geometry: &Value) -> Option<[f64; 4]> {
+    let rect = geometry.get("rect")?.as_array()?;
+    let mut edges = [0.0; 4];
+    if rect.len() != 4 {
+        return None;
+    }
+    for (edge, value) in edges.iter_mut().zip(rect) {
+        *edge = value.as_f64().filter(|value| value.is_finite())?;
+    }
+    Some(edges)
+}
+
+/// The geometry that takes back a change of a text box from `before` to `after` while
+/// it is at `now`: the step moved or resized it, and since then it only changed its size on
+/// this device, without moving (one left or right edge and one lower or upper edge
+/// still where the step left them). Each edge moves back by what the step moved it, so a
+/// move goes back and the size the box grew to stays; a resize goes back on the edges it
+/// dragged. `None` if one of them has no rectangle, the box has moved since, other fields
+/// of the geometry changed since, or the result would be no rectangle.
+///
+/// The result is not kept on the page, which `apply` does not know: a box that grew near
+/// the lower edge of its old place can reach a little over the page.
+fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
+    let (b, a, n) = (rect_of(before)?, rect_of(after)?, rect_of(now)?);
+    let rest = |geometry: &Value| {
+        let mut geometry = geometry.as_object()?.clone();
+        geometry.remove("rect");
+        Some(geometry)
+    };
+    if rest(after)? != rest(now)? {
+        return None;
+    }
+    #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
+    let resized_only = (a[0] == n[0] || a[2] == n[2]) && (a[1] == n[1] || a[3] == n[3]);
+    if !resized_only {
+        return None;
+    }
+    let mut back = [0.0; 4];
+    for (edge, ((b, a), n)) in back.iter_mut().zip(b.iter().zip(a).zip(n)) {
+        *edge = ((n + b - a) * 100.0).round() / 100.0;
+    }
+    if back[0] > back[2] || back[1] > back[3] {
+        return None;
+    }
+    let mut geometry = before.as_object()?.clone();
+    geometry.insert("rect".into(), serde_json::to_value(back).ok()?);
+    Some(Value::Object(geometry))
+}
+
 /// The value of `key` in `fields`, `Null` if it is missing.
 fn field(fields: &Map<String, Value>, key: &str) -> Value {
     fields.get(key).cloned().unwrap_or(Value::Null)
@@ -174,14 +243,16 @@ impl LibraryMarkups {
     /// [`MarkupError::Store`] if reading or writing fails; reverts written before the
     /// failing one stay written.
     pub fn apply(&self, step: &UndoStep) -> Result<Applied, MarkupError> {
+        let mut fits = Vec::with_capacity(step.reverts.len());
         for revert in &step.reverts {
-            if let Some(here) = self.misfit(revert)? {
-                return Ok(Applied::Outdated { here });
+            match self.fit(revert)? {
+                Fit::No { here } => return Ok(Applied::Outdated { here }),
+                Fit::Yes { write, now } => fits.push((write, now)),
             }
         }
         let before = self.identity.id();
         let mut inverse = Vec::with_capacity(step.reverts.len());
-        for revert in &step.reverts {
+        for (revert, (write, now)) in step.reverts.iter().zip(fits) {
             let (id, doc) = (revert.id, revert.doc);
             let action = match &revert.action {
                 Action::Delete => {
@@ -193,10 +264,13 @@ impl LibraryMarkups {
                     Action::Delete
                 }
                 Action::Patch { fields, expect } => {
-                    self.patch(id, doc, fields.clone(), None, None)?;
+                    // Without an exception `write` is `fields` and `now` is `expect`.
+                    let write = write.unwrap_or_else(|| fields.clone());
+                    let now = now.unwrap_or_else(|| expect.clone());
+                    self.patch(id, doc, write.clone(), None, None)?;
                     Action::Patch {
-                        fields: expect.clone(),
-                        expect: fields.clone(),
+                        fields: now,
+                        expect: write,
                     }
                 }
                 Action::AddTag { tag } => {
@@ -226,35 +300,67 @@ impl LibraryMarkups {
         }))
     }
 
-    /// Why `revert` no longer fits the current state of its annotation: `None` if it fits,
-    /// `Some(true)` if only fields this device wrote last stand in the way, `Some(false)`
-    /// otherwise.
-    fn misfit(&self, revert: &Revert) -> Result<Option<bool>, MarkupError> {
+    /// Whether `revert` still fits the current state of its annotation. A patch does not
+    /// fit if a field of the step holds another value than after the change; `here` tells
+    /// whether this device wrote each such field last. Only the geometry of a text box that
+    /// this device has resized since, without moving it, fits all the same
+    /// ([`grown_back`]).
+    fn fit(&self, revert: &Revert) -> Result<Fit, MarkupError> {
+        let yes = Fit::Yes {
+            write: None,
+            now: None,
+        };
         let Some(state) = self.store.object(&ObjectType::Annotation, revert.id)? else {
-            return Ok(Some(false));
+            return Ok(Fit::No { here: false });
         };
         Ok(match (&revert.action, state.status()) {
             (Action::Delete | Action::AddTag { .. }, ObjectStatus::Live)
-            | (Action::Restore, ObjectStatus::Deleted { .. }) => None,
-            (Action::RemoveTag { tag, adds }, ObjectStatus::Live) => self
-                .tag_targets(&state, tag, adds)
-                .is_empty()
-                .then_some(false),
-            (Action::Patch { expect, .. }, ObjectStatus::Live) => {
+            | (Action::Restore, ObjectStatus::Deleted { .. }) => yes,
+            (Action::RemoveTag { tag, adds }, ObjectStatus::Live) => {
+                if self.tag_targets(&state, tag, adds).is_empty() {
+                    Fit::No { here: false }
+                } else {
+                    yes
+                }
+            }
+            (Action::Patch { fields, expect }, ObjectStatus::Live) => {
                 let current = state.fields().unwrap_or_default();
                 let own = self.identity.id();
-                let changed: Vec<&String> = expect
-                    .iter()
-                    .filter(|(key, value)| field(&current, key) != **value)
-                    .map(|(key, _)| key)
-                    .collect();
-                (!changed.is_empty()).then(|| {
-                    changed
-                        .iter()
-                        .all(|key| state.field_time(key).is_some_and(|time| time.device == own))
-                })
+                let text_box = state
+                    .annotation()
+                    .is_some_and(|annotation| annotation.style.kind == StyleKind::Textbox);
+                let mut write = fields.clone();
+                let mut now = Map::new();
+                let mut changed = Vec::new();
+                for (key, value) in expect {
+                    let held = field(&current, key);
+                    now.insert(key.clone(), held.clone());
+                    if held == *value {
+                        continue;
+                    }
+                    let mine = state.field_time(key).is_some_and(|time| time.device == own);
+                    let back = (mine && text_box && key == GEOMETRY)
+                        .then(|| grown_back(&field(fields, key), value, &held))
+                        .flatten();
+                    match back {
+                        Some(back) => {
+                            write.insert(key.clone(), back);
+                        }
+                        None => changed.push(mine),
+                    }
+                }
+                if changed.is_empty() {
+                    Fit::Yes {
+                        write: Some(write),
+                        now: Some(now),
+                    }
+                } else {
+                    Fit::No {
+                        here: changed.iter().all(|mine| *mine),
+                    }
+                }
             }
-            _ => Some(false),
+            _ => Fit::No { here: false },
         })
     }
 

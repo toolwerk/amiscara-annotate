@@ -1675,17 +1675,17 @@ fn line_widths_of_shapes_are_checked() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn an_own_change_that_is_no_step_stops_undo_as_a_change_here() -> TestResult {
-    let fixture = Fixture::new()?;
-    let device = fixture.device("a")?;
-    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+/// A text box `Klausur` at [`RECT`] on the first page of `Skript.pdf`.
+fn text_box(
+    markups: &LibraryMarkups,
+    fixture: &Fixture,
+    document: &Document,
+) -> Result<ObjectId, Box<dyn Error>> {
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
-    let document = fixture.document("Skript.pdf")?;
-    let box_id = markups
+    Ok(markups
         .create_shape(
             &handle,
-            &document,
+            document,
             0,
             StyleKind::Textbox,
             RECT,
@@ -1694,35 +1694,165 @@ fn an_own_change_that_is_no_step_stops_undo_as_a_change_here() -> TestResult {
             None,
         )?
         .markup
-        .id;
-    let moved = ShapeGeometry::Rect {
-        left: 20.0,
-        top: 30.0,
-        right: 92.0,
-        bottom: 78.0,
-    };
-    let step = markups.set_geometry(box_id, &document, moved)?;
-    // Typing lets the box grow: the same field, written by this device, as no step.
-    let grown = ShapeGeometry::Rect {
-        left: 20.0,
-        top: 30.0,
-        right: 92.0,
-        bottom: 98.0,
-    };
+        .id)
+}
+
+/// The displayed geometry of the markup `id` in `Skript.pdf`.
+fn geometry_of(
+    markups: &LibraryMarkups,
+    fixture: &Fixture,
+    document: &Document,
+    id: ObjectId,
+) -> Result<Option<ShapeGeometry>, Box<dyn Error>> {
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    Ok(markups
+        .markups(&handle, document)?
+        .into_iter()
+        .find(|markup| markup.id == id)
+        .and_then(|markup| markup.geometry))
+}
+
+const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> ShapeGeometry {
+    ShapeGeometry::Rect {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+#[test]
+fn moving_a_text_box_is_undone_after_typing_let_it_grow() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    let step = markups.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Typing lets the box grow by 20 points: the same field, written by this device, as
+    // no step.
+    let grown = rect(20.0, 30.0, 92.0, 98.0);
     assert_eq!(
         markups
             .set_text(box_id, &document, "Klausur\nKapitel 3", Some(grown))?
             .undo,
         None
     );
-    // The geometry no longer holds the value after the move; this device wrote it, so the
-    // shell says so instead of naming another device. Nothing is written.
+    // Undo takes the box back to its old place and keeps the size it grew to ...
+    let redo = undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    // ... and redo puts it where it was before the undo.
+    undo(&markups, Some(redo))?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(grown)
+    );
+    Ok(())
+}
+
+#[test]
+fn resizing_a_text_box_is_undone_after_typing_on_the_dragged_edges() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // The lower right corner dragged by 28 and 12 points, then the text grows by 20.
+    let step = markups.set_geometry(box_id, &document, rect(100.0, 120.0, 200.0, 180.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(100.0, 120.0, 200.0, 200.0)),
+    )?;
+    undo(&markups, step.undo)?;
+    assert_eq!(
+        geometry_of(&markups, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_own_move_since_stops_undo_as_a_change_here() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    let step = markups.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Moved again on this device (another window, whose step this history does not hold),
+    // then grown: the box is no longer where the step left it. Nothing is written.
+    markups.set_geometry(box_id, &document, rect(40.0, 50.0, 112.0, 98.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(40.0, 50.0, 112.0, 118.0)),
+    )?;
     let lines = fixture.logs_of(device.device()).lines().count();
     assert_eq!(
         markups.apply(&step.undo.ok_or("no step")?)?,
         Applied::Outdated { here: true }
     );
     assert_eq!(fixture.logs_of(device.device()).lines().count(), lines);
+    Ok(())
+}
+
+#[test]
+fn a_text_box_grown_on_another_device_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    let step = first.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(20.0, 30.0, 92.0, 98.0)),
+    )?;
+    first.refresh()?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: false }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shape_resized_without_a_step_stops_undo_as_a_change_here() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let id = markups
+        .create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Rect,
+            RECT,
+            "#FF453A",
+            None,
+            None,
+        )?
+        .markup
+        .id;
+    let step = markups.set_geometry(id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    // Only a text box grows by itself; a rectangle keeps the strict check.
+    markups.set_geometry(id, &document, rect(20.0, 30.0, 92.0, 98.0))?;
+    assert_eq!(
+        markups.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
     Ok(())
 }
 
