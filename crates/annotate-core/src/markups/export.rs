@@ -22,7 +22,7 @@ fn day(time: &str) -> String {
 
 /// Name of the provider or agent of an accepted suggestion: the generator as text, else
 /// its field `name`; empty without.
-fn generator_name(generator: Option<&Value>) -> String {
+pub(super) fn generator_name(generator: Option<&Value>) -> String {
     match generator {
         Some(Value::String(name)) => name.trim().to_owned(),
         Some(Value::Object(fields)) => fields
