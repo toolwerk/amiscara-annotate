@@ -90,3 +90,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 - Bibliothek auf dem iPad: Ein Tippen auf „Zuletzt“, „Favoriten“, eine Bibliothek oder einen Ordner in der Seitenleiste wechselt wieder die Auswahl. Die Geste, die die Hälfte beim Tippen zur aktiven macht, lag um die ganze Bibliothek und nahm der Liste das Tippen; jetzt liegt sie auf dem iPad nur um den Inhaltsbereich, die Seitenleiste macht die Hälfte über ihre Auswahl zur aktiven, ebenso „Bibliothek hinzufügen…“ und „Ordner neu wählen…“ (#243)
 - Ansicht „Sync“ auf dem iPad: Das Popover hängt unter dem Wolken-Knopf statt darüber und ist ganz zu sehen, mit Kopf, Zustand, Hinweisen und Fußzeile. Über dem Knopf in der Kopfzeile blieb nur ein Streifen Platz (#240)
 - Notiz auf dem iPad: Das Fenster der Notiz weicht der Bildschirmtastatur aus und bleibt samt „Fertig“ zu sehen, auch beim Tippen im unteren Bereich der Seite. Die Überlagerung mit Menü und Notiz reichte wie die Kachelansicht bis an den unteren Rand und lag so hinter der Tastatur; jetzt reicht nur die Kachelansicht dorthin (#241)
+
+### Security
+
+- serde_json auf 1.0.157 wegen RUSTSEC-2026-0649 und RUSTSEC-2026-0650, damit `cargo deny` wieder besteht (#42)
