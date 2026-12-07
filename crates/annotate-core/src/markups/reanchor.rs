@@ -119,8 +119,13 @@ pub struct Reanchoring {
 pub(super) enum Placed {
     /// An anchor that could not be stored (a library open read-only).
     Anchor { anchor: Anchor, stamp: String },
-    /// Orphaned.
-    Orphan { orphan: Orphan, stamp: String },
+    /// Orphaned; `version` is the version the document pointed to then, whose anchor
+    /// gave its page (#221).
+    Orphan {
+        orphan: Orphan,
+        stamp: String,
+        version: Option<String>,
+    },
 }
 
 impl Placed {
@@ -422,6 +427,7 @@ impl LibraryMarkups {
             let orphan = |suggestion| Placed::Orphan {
                 orphan: orphan_of(&annotation, start, OrphanReason::NotFound, suggestion),
                 stamp: stamp.clone(),
+                version: current.clone(),
             };
             let placed = match locate(&pages, quote, start, &previous) {
                 Located::Found { page, chars, .. } => pages
@@ -483,9 +489,20 @@ impl LibraryMarkups {
                     }
                     kept.insert(id, Placed::Anchor { anchor, stamp });
                 }
-                Placed::Orphan { orphan, stamp } => {
+                Placed::Orphan {
+                    orphan,
+                    stamp,
+                    version,
+                } => {
                     result.orphans.push(orphan.clone());
-                    kept.insert(id, Placed::Orphan { orphan, stamp });
+                    kept.insert(
+                        id,
+                        Placed::Orphan {
+                            orphan,
+                            stamp,
+                            version,
+                        },
+                    );
                 }
             }
         }
@@ -699,19 +716,25 @@ impl LibraryMarkups {
         if self.store.canonical(doc)? != here {
             return Err(MarkupError::UnknownMarkup);
         }
-        let current = current_version(handle, self.store.document(here)?.map(|row| row.sha256));
+        // The page and version the list of orphans names: found before `reanchor` let the
+        // document take this version, so the version it pointed to then counts, and its
+        // anchor gives the place.
+        let (listed, version) = match self.reanchored_in(&handle.facts.sha256).remove(&id) {
+            Some(Placed::Orphan {
+                orphan, version, ..
+            }) => (Some(orphan.page), version),
+            _ => (None, None),
+        };
+        let current = match version {
+            Some(version) => Some(version),
+            None => current_version(handle, self.store.document(here)?.map(|row| row.sha256)),
+        };
         let mut previous: Vec<Anchor> = self
             .anchors_of(here)?
             .into_iter()
             .filter(|anchor| anchor.annotation == id)
             .collect();
         let before = page_before(&annotation, &mut previous, current.as_ref());
-        // The page the list of orphans names: found before `reanchor` let the document take
-        // this version, so the version it pointed to then counts.
-        let listed = match self.reanchored_in(&handle.facts.sha256).get(&id) {
-            Some(Placed::Orphan { orphan, .. }) => Some(orphan.page),
-            _ => None,
-        };
         let page = listed
             .unwrap_or(before)
             .min(document.page_count().saturating_sub(1));

@@ -3446,13 +3446,17 @@ fn an_orphan_is_kept_as_a_note_and_taken_back() -> TestResult {
 fn an_orphan_is_kept_on_the_page_the_list_names() -> TestResult {
     let fixture = Fixture::new()?;
     let pdf = |pages: &[&str]| text_pdf_with(pages, Some(&[0xb5, 0x01]), None);
-    fs::write(fixture.root.join("Skript.pdf"), pdf(&["Alpha Wort hier"]))?;
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        pdf(&["Erste", "Alpha Wort hier"]),
+    )?;
     let device = fixture.device("a")?;
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let first = handle.facts().sha256.clone();
     let document = fixture.document("Skript.pdf")?;
     let selection = |start, end| Selection {
-        page: 0,
+        page: 1,
         start,
         end,
     };
@@ -3470,22 +3474,34 @@ fn an_orphan_is_kept_on_the_page_the_list_names() -> TestResult {
         StyleKind::Highlight,
         "#0A84FF",
     )?;
+    let doc = doc_of(&handle)?;
     drop(document);
 
-    // A page in front: both are found on page 2, the page selector still names page 1.
+    // The word further right on the same page: both are found again there.
     fs::write(
         fixture.root.join("Skript.pdf"),
-        pdf(&["Vorne", "Alpha Wort hier"]),
+        pdf(&["Erste", "Ganz vorn Alpha Wort hier"]),
     )?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let second = handle.facts().sha256.clone();
     let document = fixture.document("Skript.pdf")?;
     assert_eq!(markups.reanchor(&handle, &document)?.anchored, 2);
+    let corner = |sha256: &str| -> Result<(f64, f64), Box<dyn Error>> {
+        let anchor = anchors_in(&markups, doc, sha256)
+            .into_iter()
+            .find(|anchor| anchor.annotation == wort.markup.id)
+            .ok_or("no anchor")?;
+        let quad = anchor.quads.last().ok_or("no quad")?;
+        Ok((quad[2], quad[3]))
+    };
+    let (x, y) = corner(&second)?;
+    assert_ne!(corner(&first)?.0, x, "the word moved");
     drop(document);
 
     // The word is gone; the other is found, so the document takes this version at once.
     fs::write(
         fixture.root.join("Skript.pdf"),
-        pdf(&["Vorne", "Alpha kein hier"]),
+        pdf(&["Erste", "Ganz vorn Alpha kein hier"]),
     )?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
     let document = fixture.document("Skript.pdf")?;
@@ -3498,11 +3514,12 @@ fn an_orphan_is_kept_on_the_page_the_list_names() -> TestResult {
         .iter()
         .find(|markup| markup.id == wort.markup.id)
         .ok_or("no note")?;
-    assert_eq!(note.page, 1, "the page the list named");
-    let Some(ShapeGeometry::Point { x, .. }) = note.geometry else {
-        return Err("no point".into());
-    };
-    assert!(x > 32.0, "beside its old place: {x}");
+    // Beside the place the version before showed, not the one of the first version.
+    assert_eq!(note.page, 1);
+    let frame = document.page_text(1)?.frame;
+    let (dx, dy) = frame.to_display(x as f32, y as f32);
+    let expected = ShapeGeometry::Point { x: dx + 9.0, y: dy }.to_pdf(&frame);
+    assert_eq!(note.geometry, ShapeGeometry::from_pdf(&expected, &frame));
     Ok(())
 }
 
