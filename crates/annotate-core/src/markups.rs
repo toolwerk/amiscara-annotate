@@ -59,7 +59,7 @@ mod sync;
 mod tags;
 mod undo;
 
-pub use backup::RestoredBackup;
+pub use backup::{LibraryBackup, RestoredBackup, library_key};
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
@@ -158,6 +158,13 @@ impl MarkupError {
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         matches!(self, Self::Store(StoreError::Unreachable))
+    }
+
+    /// Whether playing back a backup found `library.json` missing or changed since the
+    /// library was opened (#255): open it again and try once more.
+    #[must_use]
+    pub fn is_library_changed(&self) -> bool {
+        matches!(self, Self::Store(StoreError::Backup(detail)) if detail == annotate_store::LIBRARY_CHANGED)
     }
 }
 
@@ -355,6 +362,7 @@ impl Annotator {
             error_log: Arc::clone(&self.error_log),
             removed: Arc::clone(&self.removed),
             reported: Mutex::new(sync::Reported::default()),
+            backups: self.backups.clone(),
         };
         // What the pass at opening put into quarantine is new only there.
         if let Some(pass) = markups.store.take_opening_pass() {
@@ -587,6 +595,8 @@ pub struct LibraryMarkups {
     removed: Arc<RemovedDevices>,
     /// What the error log already holds from the passes before (#36).
     reported: Mutex<sync::Reported>,
+    /// Folder of the daily backups in the data folder of the app (#39, #255).
+    backups: PathBuf,
 }
 
 /// Id of the settings object of the library: the id in `library.json` as a URN. `None` if

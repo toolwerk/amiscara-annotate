@@ -37,7 +37,6 @@ pub use library::{
     AppendResult, DATA_FOLDER, FileEntry, FileError, FileState, LOG_FOLDER, Library, LibraryFiles,
     LibrarySnapshot, LogTail,
 };
-pub use markups::RestoredBackup;
 pub use markups::{
     Annotator, Candidate, Created, DocumentHandle, DocumentStatus, InkPoint, InkStroke,
     LibraryMarkups, MARKER_OPACITY, Markup, MarkupError, MarkupsRefreshed, Orphan, OrphanReason,
@@ -49,6 +48,7 @@ pub use markups::{
     AuthorKey, Bookmark, CreatedBookmark, Facet, Facets, KindGroup, ListFilter, ListItem,
     ListResult, filter_list, normalize_tag,
 };
+pub use markups::{LibraryBackup, RestoredBackup, library_key};
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,

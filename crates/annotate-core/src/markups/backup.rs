@@ -3,14 +3,35 @@
 //!
 //! The store writes the backup of every library it opens through [`Annotator`] once a day
 //! after a whole pass, the store of single files (`single/`) included. Playing back is a
-//! wish of the user: a button follows in the app.
+//! wish of the user: the view "Sync" of a library offers the backups of that library
+//! ([`LibraryMarkups::backups`], #255).
 
 use std::path::Path;
 
 use annotate_model::ColorMeaning;
-use annotate_store::{BackupEntry, list_backups};
+use annotate_store::{
+    BackupEntry, LibraryFiles, MAX_BACKUP_BYTES, StoreError, list_backups, read_library_id,
+};
 
 use super::{Annotator, LibraryMarkups, MarkupError};
+
+/// A backup of one library, for the view "Sync" (#255).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryBackup {
+    /// The file with its day and size.
+    pub entry: BackupEntry,
+    /// The backup is of the id the library had before its local state was built again
+    /// for another one, as after a lost companion folder, not of the id it has now.
+    pub earlier: bool,
+}
+
+/// The id in `library.json` of the library behind `files` (#255), as the backups name it;
+/// `None` if the file is missing, evicted, cannot be read or holds no id. Reads only that
+/// file, so the app can compare libraries it has not opened.
+#[must_use]
+pub fn library_key(files: &dyn LibraryFiles) -> Option<String> {
+    read_library_id(files).ok().flatten()
+}
 
 /// What playing back a backup did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +60,47 @@ impl Annotator {
 }
 
 impl LibraryMarkups {
+    /// The backups of this library (#255), latest day first, on one day that of the
+    /// current id first: those of the id in
+    /// `library.json` (as at opening while it cannot be read) and those of the id before
+    /// a lost companion folder ([`annotate_store::LibraryStore::previous_library`],
+    /// [`LibraryBackup::earlier`]). Backups of other libraries are left out; without an id
+    /// the list holds only those of the earlier one.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Io`] if the folder of the backups cannot be read,
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn backups(&self) -> Result<Vec<LibraryBackup>, MarkupError> {
+        let current = Some(self.library_key()).filter(|key| !key.is_empty());
+        let previous = self
+            .store
+            .previous_library()?
+            .filter(|previous| Some(previous) != current.as_ref());
+        let mut list: Vec<LibraryBackup> = list_backups(&self.backups)
+            .map_err(|err| MarkupError::Io(format!("backups: {err}")))?
+            .into_iter()
+            .filter_map(|entry| {
+                let earlier = if current.as_ref() == Some(&entry.library) {
+                    false
+                } else if previous.as_ref() == Some(&entry.library) {
+                    true
+                } else {
+                    return None;
+                };
+                Some(LibraryBackup { entry, earlier })
+            })
+            .collect();
+        // On the same day the backup of the current id first.
+        list.sort_by(|a, b| {
+            b.entry
+                .date
+                .cmp(&a.entry.date)
+                .then(a.earlier.cmp(&b.earlier))
+        });
+        Ok(list)
+    }
+
     /// Plays the backup at `path` back into this library (#39,
     /// [`annotate_store::LibraryStore::restore_backup`]): every document, annotation and
     /// anchor the library does not know any more comes back as a change of this device.
@@ -52,8 +114,18 @@ impl LibraryMarkups {
     ///
     /// [`MarkupError::Io`] if the file cannot be read, [`MarkupError::Store`] with the
     /// errors of playing back ([`annotate_store::StoreError::Backup`] for an unusable
-    /// file), [`MarkupError::Invalid`] for colors against the rules of the format.
+    /// file, and for one larger than [`MAX_BACKUP_BYTES`] before it is read, #255),
+    /// [`MarkupError::Invalid`] for colors against the rules of the format.
     pub fn restore_backup(&self, path: &Path) -> Result<RestoredBackup, MarkupError> {
+        let size = std::fs::metadata(path)
+            .map_err(|err| MarkupError::Io(format!("backup {}: {err}", path.display())))?
+            .len();
+        if size > MAX_BACKUP_BYTES {
+            return Err(StoreError::Backup(format!(
+                "backup of {size} bytes, larger than {MAX_BACKUP_BYTES}"
+            ))
+            .into());
+        }
         let bytes = std::fs::read(path)
             .map_err(|err| MarkupError::Io(format!("backup {}: {err}", path.display())))?;
         let restored = self.store.restore_backup(&bytes)?;

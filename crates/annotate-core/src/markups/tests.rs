@@ -3813,6 +3813,86 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     Ok(())
 }
 
+/// The view "Sync" offers the backups of the library: of its id, and after a lost
+/// companion folder those of the id before, marked; never those of another library (#255).
+#[test]
+fn the_backups_of_a_library_include_those_of_its_id_before() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    let backups = device.backups()?;
+    assert_eq!(backups.len(), 1);
+    let old = backups[0].clone();
+    // A backup of another library beside it.
+    let foreign = old
+        .path
+        .with_file_name("01937b00-0000-7000-8000-0000000000ff.jsonl.zst");
+    fs::copy(&old.path, &foreign)?;
+    let listed = markups.backups()?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].entry.path.clone(), listed[0].earlier),
+        (old.path.clone(), false)
+    );
+    drop(markups);
+
+    // The companion folder is gone; the library opens again with the same cache.
+    fs::remove_dir_all(fixture.root.join("Amiscara Annotate"))?;
+    let again = library(fixture.open(&device, "a-cache", true)?)?;
+    let listed = again.backups()?;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        (listed[0].entry.library.clone(), listed[0].earlier),
+        (old.library.clone(), true)
+    );
+    let restored = again.restore_backup(&listed[0].entry.path)?;
+    assert_eq!(restored.written, 3, "{restored:?}");
+    // After a pass the backup of the new id comes first, the earlier one stays.
+    again.refresh()?;
+    let listed = again.backups()?;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(!listed[0].earlier && listed[0].entry.library != old.library);
+    assert!(listed[1].earlier && listed[1].entry.library == old.library);
+    Ok(())
+}
+
+/// A backup that fails stands once in the error log and in the view "Sync" (#255); a
+/// file larger than the limit is refused before it is read.
+#[test]
+fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    // A file where the folder of the backups belongs: no backup can be written.
+    let folder = fixture.dir.0.join("a").join(BACKUP_FOLDER);
+    fs::write(&folder, b"kein Ordner")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    markups.refresh()?;
+    assert!(markups.sync_status()?.backup_error.is_some());
+    let log = fs::read_to_string(device.error_log())?;
+    assert_eq!(log.matches("\"kind\":\"backup\"").count(), 1, "{log}");
+    // Once it works again, the hint goes.
+    fs::remove_file(&folder)?;
+    markups.refresh()?;
+    assert_eq!(markups.sync_status()?.backup_error, None);
+
+    let large = fixture.dir.0.join("gross.jsonl.zst");
+    fs::File::create(&large)?.set_len(annotate_store::MAX_BACKUP_BYTES + 1)?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("a large backup was played back")?;
+    assert!(err.to_string().contains("larger than"), "{err}");
+    Ok(())
+}
+
 #[test]
 fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
     let fixture = Fixture::new()?;
