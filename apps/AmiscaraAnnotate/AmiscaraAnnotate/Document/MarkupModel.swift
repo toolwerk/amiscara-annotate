@@ -869,6 +869,9 @@ final class MarkupModel {
         do throws(MarkupFailure) {
             let step = try await store.keepOrphanAsNote(orphan.id, of: ref, in: document)
             localChanges += 1
+            // Geschrieben ist geschrieben: widerrufbar, auch wenn die Hälfte inzwischen ein
+            // anderes Dokument zeigt (wie beim Löschen).
+            register(step, String(localized: "Als freie Notiz behalten"), store: store)
             guard generation == self.generation else { return }
             if placing?.id == orphan.id { placing = nil }
             // Keine Markierung am Text mehr: Sie zählt im Hinweis nicht mehr mit.
@@ -878,7 +881,6 @@ final class MarkupModel {
             orphans.removeAll { $0.id == orphan.id }
             reanchorNotice?.orphans.removeAll { $0.id == orphan.id }
             if orphans.isEmpty { showsOrphans = false }
-            register(step, String(localized: "Als freie Notiz behalten"), store: store)
             reload()
         } catch {
             guard generation == self.generation else { return }
