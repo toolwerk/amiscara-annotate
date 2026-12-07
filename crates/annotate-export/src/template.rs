@@ -746,12 +746,55 @@ mod tests {
     }
 
     #[test]
-    fn every_name_is_known() {
+    fn every_name_is_known_and_every_known_name_is_listed() {
+        let mut seen = Vec::new();
         for name in NAMES {
-            assert!(
-                Template::parse(&format!("{{{{{name}}}}}")).is_ok(),
-                "{name}"
-            );
+            let parsed = Name::parse(name).unwrap_or_else(|| panic!("{name} not known"));
+            assert!(!seen.contains(&parsed), "{name} twice");
+            seen.push(parsed);
+        }
+        let all = [
+            Name::Title,
+            Name::Authors,
+            Name::File,
+            Name::Link,
+            Name::Date,
+            Name::Tags,
+            Name::Hashtags,
+            Name::Annotations,
+            Name::Quote,
+            Name::Note,
+            Name::Page,
+            Name::Color,
+            Name::ColorMeaning,
+            Name::Author,
+            Name::Generator,
+            Name::Orphaned,
+            Name::Tag,
+            Name::Dot,
+        ];
+        for name in all {
+            // A match without a wildcard: a new variant does not compile until it is here.
+            match name {
+                Name::Title
+                | Name::Authors
+                | Name::File
+                | Name::Link
+                | Name::Date
+                | Name::Tags
+                | Name::Hashtags
+                | Name::Annotations
+                | Name::Quote
+                | Name::Note
+                | Name::Page
+                | Name::Color
+                | Name::ColorMeaning
+                | Name::Author
+                | Name::Generator
+                | Name::Orphaned
+                | Name::Tag
+                | Name::Dot => assert!(seen.contains(&name), "{name:?} missing in NAMES"),
+            }
         }
     }
 

@@ -3695,6 +3695,21 @@ pub fn standard_template() -> String {
     annotate_core::STANDARD_TEMPLATE.to_owned()
 }
 
+/// Every name a template may use, for the hint in the editor (#42).
+#[uniffi::export]
+pub fn template_names() -> Vec<String> {
+    annotate_core::TEMPLATE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// Largest template in bytes.
+#[uniffi::export]
+pub fn max_template_bytes() -> u32 {
+    u32::try_from(annotate_core::MAX_TEMPLATE_BYTES).unwrap_or(u32::MAX)
+}
+
 /// The own templates of this device, wraps `annotate_core::TemplateStore`.
 #[derive(uniffi::Object)]
 pub struct AnnotateExportTemplates {

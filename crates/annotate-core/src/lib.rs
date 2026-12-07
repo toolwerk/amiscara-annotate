@@ -22,8 +22,9 @@ pub use annotate_engine::{
     TileRequest,
 };
 pub use annotate_export::{
-    ExportAnnotation, ExportDocument, MAX_TEMPLATE_BYTES, STANDARD_NAME, STANDARD_TEMPLATE,
-    Template, TemplateError, TemplateErrorKind, TemplateStore, TemplateStoreError, file_name,
+    ExportAnnotation, ExportDocument, MAX_TEMPLATE_BYTES, NAMES as TEMPLATE_NAMES, STANDARD_NAME,
+    STANDARD_TEMPLATE, Template, TemplateError, TemplateErrorKind, TemplateStore,
+    TemplateStoreError, file_name,
 };
 pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
 pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};

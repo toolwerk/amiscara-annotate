@@ -9,7 +9,8 @@ enum TemplateIssue: Error, Equatable, Sendable {
         case unclosed
         case unexpectedClose
         case unterminated
-        case tooLarge
+        /// Größer als `maxBytes` Bytes.
+        case tooLarge(maxBytes: Int)
     }
 
     /// Der Name taugt nicht für eine Vorlage.
@@ -33,7 +34,7 @@ enum TemplateIssue: Error, Equatable, Sendable {
             case .unclosed: String(localized: "Zeile \(line): Der Abschnitt {{#\(name)}} ist nicht geschlossen.")
             case .unexpectedClose: String(localized: "Zeile \(line): {{/\(name)}} ohne passenden Abschnitt")
             case .unterminated: String(localized: "Zeile \(line): {{ ohne }} in derselben Zeile")
-            case .tooLarge: String(localized: "Die Vorlage ist größer als 64 KB.")
+            case .tooLarge(let maxBytes): String(localized: "Die Vorlage ist größer als \(maxBytes / 1024) KB.")
             }
         case .failed(let detail): String(localized: "Die Vorlage ließ sich nicht lesen oder sichern: \(detail)")
         }
@@ -60,6 +61,8 @@ protocol MarkdownExporter: AnyObject, Sendable {
 protocol ExportTemplateStore: AnyObject {
     /// Die eingebaute Vorlage für einen Notiz-Vault.
     var standardText: String { get }
+    /// Alle Platzhalter, die eine Vorlage kennt, für den Hinweis im Editor.
+    var placeholders: [String] { get }
     /// Fehler im Text, nil für eine gültige Vorlage.
     func check(_ text: String) -> TemplateIssue?
     func list() throws(TemplateIssue) -> [String]
@@ -118,6 +121,11 @@ final class MarkdownExportModel {
             choice = .own(stored)
         }
         refresh()
+    }
+
+    /// Hinweis unter dem Editor: alle Platzhalter, wie der Kern sie kennt.
+    var placeholderHint: String {
+        String(localized: "Platzhalter: \(templates.placeholders.joined(separator: ", "))")
     }
 
     /// Der Text, den „Exportieren…“ schreibt; nil bei einem Fehler der Vorlage.

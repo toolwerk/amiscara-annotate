@@ -1872,6 +1872,7 @@ final class CoreExportTemplates: ExportTemplateStore, Sendable {
     }
 
     var standardText: String { standardTemplate() }
+    var placeholders: [String] { templateNames() }
 
     func check(_ text: String) -> TemplateIssue? {
         do {
@@ -1915,7 +1916,7 @@ extension TemplateIssue {
                 case .unclosed: .unclosed
                 case .unexpectedClose: .unexpectedClose
                 case .unterminated: .unterminated
-                case .tooLarge: .tooLarge
+                case .tooLarge: .tooLarge(maxBytes: Int(maxTemplateBytes()))
                 }
             self = .template(line: Int(line), problem: mapped, name: name)
         case .Io(let detail): self = .failed(detail)

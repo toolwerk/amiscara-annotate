@@ -1062,9 +1062,6 @@
     "Zeile %lld: {{ ohne }} in derselben Zeile" : {
 
     },
-    "Die Vorlage ist größer als 64 KB." : {
-
-    },
     "Die Vorlage ließ sich nicht lesen oder sichern: %@" : {
 
     },
@@ -1107,9 +1104,6 @@
     "Bearbeiten" : {
 
     },
-    "Platzhalter: title, authors, file, link, date, tags, hashtags, annotations, quote, note, page, color, color_meaning, author, generator, orphaned, tag" : {
-
-    },
     "Vorlage bearbeiten" : {
 
     },
@@ -1120,6 +1114,12 @@
 
     },
     "Als Markdown exportieren…" : {
+
+    },
+    "Platzhalter: %@" : {
+
+    },
+    "Die Vorlage ist größer als %lld KB." : {
 
     }
   },

@@ -22,6 +22,7 @@ final class MarkdownExportModelTests: XCTestCase {
         var failDelete = false
         var failSave = false
         let standardText = "STANDARD"
+        let placeholders = ["title", "quote"]
 
         static func issue(_ text: String) -> TemplateIssue? {
             text.contains("{{titel}}") ? .template(line: 1, problem: .unknownName, name: "titel") : nil
@@ -84,6 +85,10 @@ final class MarkdownExportModelTests: XCTestCase {
         XCTAssertEqual(model.exportText, "STANDARD|Skript")
         XCTAssertNil(model.issue)
         XCTAssertEqual(model.fileStem, "Skript")
+        XCTAssertEqual(model.placeholderHint, "Platzhalter: title, quote")
+        XCTAssertEqual(
+            TemplateIssue.template(line: 1, problem: .tooLarge(maxBytes: 65536), name: "").message,
+            "Die Vorlage ist größer als 64 KB.")
     }
 
     func testANewTemplateIsSavedChosenAndRemembered() {

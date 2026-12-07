@@ -155,7 +155,7 @@ private struct TemplateEditorSheet: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .border(.separator)
-            Text("Platzhalter: title, authors, file, link, date, tags, hashtags, annotations, quote, note, page, color, color_meaning, author, generator, orphaned, tag")
+            Text(verbatim: model.placeholderHint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let issue = editor.saveIssue ?? model.issue(of: editor) {
