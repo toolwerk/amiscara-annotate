@@ -64,7 +64,7 @@ struct NotePopover: View {
         }
         .padding(12)
         .frame(width: 300)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlaySurface(RoundedRectangle(cornerRadius: 10))
         .shadow(radius: 8, y: 3)
     }
 
