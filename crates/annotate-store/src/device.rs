@@ -111,7 +111,7 @@ impl DeviceIdentity {
     }
 
     /// The ids of this device: the current one first, then the ones it wrote under
-    /// before, newest first, at most [`MAX_EARLIER`] of them (#254). Only ids this device
+    /// before, newest first, at most 15 of them (#254). Only ids this device
     /// has taken itself ([`Self::renew`]) are in it.
     #[must_use]
     pub fn ids(&self) -> Vec<DeviceId> {
@@ -131,7 +131,7 @@ impl DeviceIdentity {
     /// log it did not write (data concept, section 6.1).
     ///
     /// The new id is written together with `replaced` in front of the earlier ids, at
-    /// most [`MAX_EARLIER`] of them ([`Self::ids`]).
+    /// most 15 of them ([`Self::ids`]).
     ///
     /// If the id is no longer `replaced`, another store has renewed it already: the current
     /// id is returned and nothing is written. On error the old id and the earlier ids stay.
@@ -398,6 +398,28 @@ mod tests {
             DeviceIdentity::open(folder.path()).expect("reopen").ids(),
             ids
         );
+    }
+
+    #[test]
+    fn a_file_with_too_many_earlier_ids_is_read_up_to_the_limit() {
+        let folder = Folder::new("device-earlier-too-many");
+        fs::create_dir_all(folder.path()).expect("folder");
+        let id = |n: u8| format!("01937b00-0000-7000-8000-0000000000{n:02x}");
+        let earlier: Vec<String> = (1..=20).map(|n| format!("\"{}\"", id(n))).collect();
+        let content = format!(
+            r#"{{"v":1,"id":"{}","earlier":[{}]}}"#,
+            id(0),
+            earlier.join(",")
+        );
+        fs::write(folder.path().join(DEVICE_FILE), content).expect("file");
+        let ids: Vec<String> = DeviceIdentity::open(folder.path())
+            .expect("open")
+            .ids()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let expected: Vec<String> = (0..=15).map(id).collect();
+        assert_eq!(ids, expected);
     }
 
     #[test]

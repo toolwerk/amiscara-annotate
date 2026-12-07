@@ -511,9 +511,16 @@ fn at_most_sixteen_ids_count_as_own() {
         setup.identity.renew(setup.identity.id()).expect("renew");
     }
     let store = setup.open();
+    let writes_under = store.device().expect("device");
+    // Other stores renew until device.json no longer names the id of this one, so it
+    // comes on top of the ids of device.json.
+    for _ in 0..16 {
+        setup.identity.renew(setup.identity.id()).expect("renew");
+    }
+    assert!(!setup.identity.ids().contains(&writes_under));
     let ids = store.own_ids().expect("ids");
     assert_eq!(ids.len(), MAX_IDS);
-    assert_eq!(ids[0], setup.identity.id());
+    assert_eq!(ids[..2], [writes_under, setup.identity.id()]);
     assert!(!ids.contains(&first));
 }
 
