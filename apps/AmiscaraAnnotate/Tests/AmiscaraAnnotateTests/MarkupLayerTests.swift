@@ -152,6 +152,8 @@ final class MarkupLayerTests: XCTestCase {
         XCTAssertEqual(TextBoxLayout.editingTop(origin: 300, height: 600, visibleHeight: 500), 8, "höher als der Platz")
         XCTAssertEqual(TextBoxLayout.editingTop(origin: 4, height: 36, visibleHeight: 500), 4, "nahe oben")
         XCTAssertEqual(TextBoxLayout.editingTop(origin: 400, height: 120, visibleHeight: 500), 372, "gewachsen")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 4, height: 600, visibleHeight: 500), 4, "nie nach unten")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 460, height: 36, visibleHeight: 500), 456, "im Rand unten")
     }
 
     /// Die ausgewählte Form bekommt Rahmen und Anfasser in der Kante der Auswahl.
