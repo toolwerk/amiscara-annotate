@@ -8,7 +8,9 @@
 //! folder holds: it writes them unchanged into a new file `adopted-<checksum>.jsonl` in the
 //! same folder, which every device reads like a copy, and deletes the copy only once each
 //! of its readable lines stands in another file of the folder. Its own folders are the one
-//! of the id it writes under and those of its earlier ids (`replaces`, #188).
+//! of the id it writes under and those of the ids it wrote under before, as its own
+//! `device.json` names them (#188, #254); the device entries of the library, which any
+//! member of a shared library can change, do not count.
 //!
 //! Once the own compacted state lies on the device, the compacted states of the earlier
 //! ids are deleted as well: a new device would otherwise try an outdated one.
@@ -21,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 use super::LibraryStore;
 use crate::files::{FileError, FileState, LOG_FOLDER};
-use crate::log::{DeviceEntry, LogKind, StoreError, device_entry_path, log_file};
+use crate::log::{LogKind, StoreError, log_file};
 use crate::snapshot::{STATE_FOLDER, state_path};
 use crate::state::{checked, decode};
 
@@ -30,9 +32,6 @@ const ADOPTED_PREFIX: &str = "adopted-";
 
 /// Hex digits of the checksum in the name of a file of taken over lines.
 const ADOPTED_DIGITS: usize = 16;
-
-/// At most this many ids of this device count as its own, the current one included.
-const MAX_IDS: usize = 16;
 
 /// Whether `name` is the name of a file of taken over lines,
 /// `adopted-<16 lowercase hex digits>.jsonl`.
@@ -100,40 +99,10 @@ impl Held {
 }
 
 impl LibraryStore {
-    /// The ids of this device, the one it writes under first, then the earlier ones as
-    /// the device entries name them (`replaces`), at most [`MAX_IDS`]. The first link
-    /// falls back to what the own logs know, while the entry of the current id cannot be
-    /// read; the chain ends at an entry that cannot be read and at an id named before.
+    /// The ids of this device, the one it writes under first, then the ones it wrote
+    /// under before ([`crate::log::LogStore::own_ids`], #254).
     pub(crate) fn own_ids(&self) -> Result<Vec<DeviceId>, StoreError> {
-        let current = self.log.device()?;
-        let known = self.log.replaces()?;
-        let mut ids = vec![current];
-        let mut at = current;
-        while ids.len() < MAX_IDS {
-            let named = match self.files.read_from(&device_entry_path(at), 0) {
-                Ok(bytes) => DeviceEntry::parse(&bytes).and_then(|entry| entry.replaces),
-                Err(_) => None,
-            };
-            let next = if at == current {
-                named.or(known)
-            } else {
-                named
-            };
-            match next {
-                Some(id) if !ids.contains(&id) => {
-                    ids.push(id);
-                    at = id;
-                }
-                _ => break,
-            }
-        }
-        if let Some(known) = known
-            && !ids.contains(&known)
-            && ids.len() < MAX_IDS
-        {
-            ids.push(known);
-        }
-        Ok(ids)
+        self.log.own_ids()
     }
 
     /// Takes over the conflict copies in the log folders of `ids` (#186): the copies

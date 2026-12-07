@@ -7,12 +7,10 @@ use super::*;
 use crate::clock::{WallClock, month_of};
 use crate::device::DeviceIdentity;
 use crate::files::LibraryFiles;
-use crate::log::{Change, log_path};
+use crate::log::{Change, MAX_IDS, device_entry_path, log_path};
 use crate::state::LocalState;
 use crate::state::tests::{Row, rows};
-use crate::testing::lines::{
-    Writer, annotation, annotation_data, body, change, device, doc, object,
-};
+use crate::testing::lines::{Writer, annotation, annotation_data, body, change, doc, object};
 use crate::testing::{FakeFiles, Folder, ManualClock};
 
 /// 2026-11-20T14:07:05Z
@@ -40,9 +38,20 @@ impl Setup {
     }
 
     fn open(&self) -> LibraryStore {
+        self.open_with(Arc::clone(&self.identity))
+    }
+
+    /// Opens the library after a restart of the app: the device id read anew from
+    /// `device.json`.
+    fn restart(&self) -> LibraryStore {
+        let identity = DeviceIdentity::open(&self.folder.path().join("data")).expect("identity");
+        self.open_with(Arc::new(identity))
+    }
+
+    fn open_with(&self, identity: Arc<DeviceIdentity>) -> LibraryStore {
         LibraryStore::open(
             Arc::clone(&self.files) as Arc<dyn LibraryFiles>,
-            Arc::clone(&self.identity),
+            identity,
             Arc::clone(&self.clock) as Arc<dyn WallClock>,
             &self.folder.path().join("cache"),
         )
@@ -410,45 +419,83 @@ fn entry(setup: &Setup, id: DeviceId, replaces: DeviceId) {
 }
 
 #[test]
-fn the_ids_of_this_device_follow_the_entries() {
-    let setup = Setup::new("adopt-ids");
+fn an_entry_of_the_library_does_not_widen_the_own_ids() {
+    let setup = Setup::new("adopt-foreign-entry");
     let store = setup.open();
     let current = store.device().expect("device");
-    assert_eq!(store.own_ids().expect("ids"), [current]);
-    // Two changes of the id before, the last entry pointing back: the ring ends.
-    entry(&setup, current, device(1));
-    entry(&setup, device(1), device(2));
-    entry(&setup, device(2), current);
-    assert_eq!(
-        store.own_ids().expect("ids"),
-        [current, device(1), device(2)]
+    // Another device with a log, a conflict copy that holds a line more and a compacted
+    // state; the entry of this device names it as its predecessor (#254).
+    let mut other = Writer::new(9);
+    other.write(&*setup.files, put(annotation(2), "fremd"), NOV - DAY);
+    let foreign = log_path(other.device, &month_of(NOV - DAY));
+    let first = setup.files.content(&foreign);
+    other.write(
+        &*setup.files,
+        note(annotation(2), "fremd zwei"),
+        NOV - DAY + 1000,
     );
-    // A chain longer than the limit stops there.
-    for n in 2..40 {
-        entry(&setup, device(n), device(n + 1));
-    }
-    let ids = store.own_ids().expect("ids");
-    assert_eq!(ids.len(), MAX_IDS);
-    assert_eq!(ids[..3], [current, device(1), device(2)]);
-    // An entry that cannot be read ends the chain.
-    setup.files.put(&device_entry_path(device(1)), b"kaputt");
-    assert_eq!(store.own_ids().expect("ids"), [current, device(1)]);
+    let foreign_copy = foreign.replace(".jsonl", " (Konflikt).jsonl");
+    setup
+        .files
+        .put(&foreign_copy, setup.files.content(&foreign).as_bytes());
+    setup.files.put(&foreign, first.as_bytes());
+    let foreign_state = state_path(other.device);
+    setup.files.put(&foreign_state, b"fremder Stand");
+    entry(&setup, current, other.device);
+    assert_eq!(store.own_ids().expect("ids"), [current]);
+    // A whole pass that writes the own compacted state leaves the other folder alone.
+    let (creates, removes) = (setup.creates(), setup.files.with(|fake| fake.removes));
+    store.write(note(annotation(1), "Eins")).expect("note");
+    let pass = store.refresh().expect("refresh");
+    assert!(pass.snapshot_written, "{pass:?}");
+    assert!(
+        pass.adopted.is_empty() && pass.adopt_error.is_none(),
+        "{pass:?}"
+    );
+    assert!(adopted(&setup, other.device).is_empty());
+    assert!(setup.files.exists(&foreign_copy) && setup.files.exists(&foreign_state));
+    assert_eq!(setup.files.with(|fake| fake.removes), removes);
+    assert_eq!(setup.creates(), creates);
+    assert_eq!(store.own_ids().expect("ids"), [current]);
 }
 
 #[test]
-fn without_a_readable_entry_the_ids_come_from_the_own_logs() {
-    let setup = Setup::new("adopt-ids-known");
-    let (old, _, _) = bring_back(&setup);
+fn the_ids_of_a_change_count_after_a_restart() {
+    let setup = Setup::new("adopt-restart");
+    let (old, copy, _) = bring_back(&setup);
+    let content = setup.files.content(&copy);
+    // Opening takes a new id and takes the copy over.
     let store = setup.open();
     let current = store.device().expect("device");
     assert_ne!(current, old);
-    entry(&setup, old, device(3));
-    // The entry of the current id is not on the device: what the store knows counts,
-    // and the chain goes on from there.
-    setup
-        .files
-        .set_state(&device_entry_path(current), FileState::NotDownloaded);
-    assert_eq!(store.own_ids().expect("ids"), [current, old, device(3)]);
+    assert!(!setup.files.exists(&copy));
+    drop(store);
+    // The copy comes again, and the entry of the current id no longer names the old one.
+    setup.files.put(&copy, content.as_bytes());
+    setup.files.put(
+        &device_entry_path(current),
+        b"{\"v\":1,\"platform\":\"macos\",\"format\":1,\"active\":\"2026-11-20\"}\n",
+    );
+    // A restart of the app reads the ids from device.json.
+    let restarted = setup.restart();
+    assert_eq!(restarted.own_ids().expect("ids"), [current, old]);
+    let pass = restarted.take_opening_pass().expect("opening pass");
+    assert_eq!(pass.adopted, std::slice::from_ref(&copy), "{pass:?}");
+    assert!(!setup.files.exists(&copy));
+}
+
+#[test]
+fn at_most_sixteen_ids_count_as_own() {
+    let setup = Setup::new("adopt-ids-limit");
+    let first = setup.identity.id();
+    for _ in 0..20 {
+        setup.identity.renew(setup.identity.id()).expect("renew");
+    }
+    let store = setup.open();
+    let ids = store.own_ids().expect("ids");
+    assert_eq!(ids.len(), MAX_IDS);
+    assert_eq!(ids[0], setup.identity.id());
+    assert!(!ids.contains(&first));
 }
 
 #[test]
