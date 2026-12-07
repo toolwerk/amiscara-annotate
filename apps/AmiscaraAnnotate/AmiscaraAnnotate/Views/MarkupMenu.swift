@@ -288,7 +288,7 @@ struct MarkupMenu: View {
             // Ein Strich, den der Kern noch schreibt, bekommt Tags erst mit seiner Kennung.
             if let markup = model.menuMarkup, model.canMark, !markup.id.hasPrefix(MarkupItem.inkDraftPrefix) {
                 Button("Tags…") { tagging = true }
-                    .popover(isPresented: $tagging, arrowEdge: .bottom) {
+                    .popover(isPresented: $tagging, arrowEdge: PopoverEdge.freeOnPad) {
                         TagEditor(markups: model, id: markup.id)
                     }
             }

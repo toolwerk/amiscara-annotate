@@ -510,20 +510,10 @@ struct LibraryView: View {
         }
         .buttonStyle(.borderless)
         .help("Sync: \(state.label)")
-        .popover(isPresented: $syncShown, arrowEdge: syncArrowEdge) {
+        // Auf dem iPad unter dem Knopf, über ihm in der Kopfzeile war nur ein Streifen Platz (#240).
+        .popover(isPresented: $syncShown, arrowEdge: PopoverEdge.belowOnPad) {
             SyncPopover(library: library, id: id)
         }
-    }
-
-    /// Kante des Pfeils der Ansicht „Sync“. Auf dem Mac die Kante des Knopfs, auf dem iPad die
-    /// des Popovers: `.top` hängt es unter den Knopf, über ihm in der Kopfzeile war nur ein
-    /// Streifen Platz (#240).
-    private var syncArrowEdge: Edge {
-        #if os(macOS)
-        .bottom
-        #else
-        .top
-        #endif
     }
 
     /// Die Bibliothek eines Ordners, für den Namen im Schalter des Umfangs.
