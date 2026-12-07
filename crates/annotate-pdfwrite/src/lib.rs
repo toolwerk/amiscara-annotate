@@ -1,0 +1,354 @@
+//! Embedding (data concept 5.4, `docs/einbetten.md`): annotations of the app as PDF
+//! annotations with an appearance of their own, appended to a PDF as an incremental update,
+//! so other programs show them as the app does.
+//!
+//! [`append_annotations`] keeps the bytes of the PDF as they are and appends the new
+//! objects, the changed pages, a cross-reference section and a trailer. The crate knows no
+//! engine, model or store: the caller passes every annotation in PDF page space (points of
+//! the unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
+
+use std::fmt;
+
+use lopdf::{Dictionary, IncrementalDocument, Object, ObjectId, Stream, dictionary};
+
+mod appearance;
+mod ink;
+mod text;
+
+pub use text::{markdown_plain, markdown_rich};
+
+/// One annotation to embed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedAnnotation {
+    /// Page index from 0.
+    pub page: u32,
+    /// `/NM`, the name of the annotation.
+    pub nm: String,
+    /// `/T`, the name of the author.
+    pub author: Option<String>,
+    /// Time of the last change as written in the data (`yyyy-mm-ddThh:mm:ssZ`), `/M`; a
+    /// time in another form is left out.
+    pub modified: Option<String>,
+    /// Color `/C`, red, green and blue from 0 to 1.
+    pub color: [f64; 3],
+    /// Opacity from 0 to 1, `/CA`.
+    pub opacity: f64,
+    /// The note in Markdown, `/Contents` as plain text and `/RC` as rich text; for a text
+    /// box its text as plain text, `/Contents` only.
+    pub contents: Option<String>,
+    /// `/Subj`, such as the mark of an annotation from an accepted suggestion.
+    pub subject: Option<String>,
+    /// Kind and place.
+    pub shape: EmbedShape,
+}
+
+/// Markup on text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextMarkup {
+    Highlight,
+    Underline,
+    StrikeOut,
+    Squiggly,
+}
+
+/// Kind of pencil of ink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InkPen {
+    /// Round tip.
+    Pen,
+    /// Flat tip, turned with the pencil.
+    Marker,
+    /// Tip turned with the pencil.
+    Fountain,
+}
+
+/// One point of a stroke.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EmbedPoint {
+    pub x: f64,
+    pub y: f64,
+    /// Share of the width of the stroke at this point, from 0 to 1.
+    pub pressure: f64,
+    /// Direction of the pencil in radians, counter-clockwise from the x axis of the page;
+    /// 0 without a tilt.
+    pub azimuth: f64,
+}
+
+/// One stroke of ink.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedStroke {
+    pub points: Vec<EmbedPoint>,
+    /// Largest visible width of the line in points (data concept 5.3).
+    pub width: f64,
+    /// Largest height of a flat tip in points; the width for a round tip.
+    pub height: f64,
+}
+
+/// Kind and place of an annotation in PDF page space.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmbedShape {
+    /// Markup on text: quadrilaterals `[x1, y1, ..., x4, y4]`, corners top left, top right,
+    /// bottom left and bottom right as the text runs (as `/QuadPoints`).
+    Markup {
+        kind: TextMarkup,
+        quads: Vec<[f64; 8]>,
+    },
+    /// Pop-up note: the middle of its symbol.
+    Note { x: f64, y: f64 },
+    /// Text box `[x1, y1, x2, y2]` with its font size; the text is
+    /// [`EmbedAnnotation::contents`].
+    TextBox { rect: [f64; 4], font_size: f64 },
+    /// Rectangle or ellipse in `rect` `[x1, y1, x2, y2]`, line width `width`.
+    Rect {
+        rect: [f64; 4],
+        width: f64,
+        ellipse: bool,
+    },
+    /// Line or arrow from `[x1, y1]` to `[x2, y2]` (the head of an arrow).
+    Line {
+        line: [f64; 4],
+        width: f64,
+        arrow: bool,
+    },
+    /// Ink.
+    Ink {
+        strokes: Vec<EmbedStroke>,
+        pen: InkPen,
+    },
+}
+
+/// Why the PDF could not get the annotations. Nothing is returned in part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// The PDF cannot be read.
+    Parse(String),
+    /// The PDF is encrypted, also with an empty password (only restrictions of use).
+    Encrypted,
+    /// The PDF has no page with this index from 0.
+    PageMissing(u32),
+    /// The update could not be written.
+    Save(String),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(detail) => write!(f, "the PDF cannot be read: {detail}"),
+            Self::Encrypted => f.write_str("the PDF is encrypted"),
+            Self::PageMissing(page) => write!(f, "the PDF has no page {page}"),
+            Self::Save(detail) => write!(f, "the update cannot be written: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+/// `pdf` with `items` appended as an incremental update: the bytes of `pdf` unchanged,
+/// then the annotations with their appearance and the pages that list them. An empty list
+/// returns `pdf` as it is.
+///
+/// # Errors
+///
+/// [`WriteError::Parse`] for a PDF lopdf cannot read, [`WriteError::Encrypted`] for an
+/// encrypted one, [`WriteError::PageMissing`] for an annotation on a page the PDF does not
+/// have (checked before anything is built), [`WriteError::Save`] if writing fails.
+pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u8>, WriteError> {
+    if items.is_empty() {
+        return Ok(pdf.to_vec());
+    }
+    let mut doc: IncrementalDocument = pdf.try_into().map_err(|err| match err {
+        lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => WriteError::Encrypted,
+        err => WriteError::Parse(err.to_string()),
+    })?;
+    let prev = doc.get_prev_documents();
+    if prev.is_encrypted() || prev.was_encrypted() {
+        return Err(WriteError::Encrypted);
+    }
+    let pages = prev.get_pages();
+    let mut placed = Vec::with_capacity(items.len());
+    for item in items {
+        let page_id = item
+            .page
+            .checked_add(1)
+            .and_then(|number| pages.get(&number))
+            .copied()
+            .ok_or(WriteError::PageMissing(item.page))?;
+        placed.push((item, page_id, page_rotation(prev, page_id)));
+    }
+    doc.new_document.version = prev.version.clone();
+    // A hybrid file names its cross-reference stream in the trailer; the trailer of the
+    // previous section still does, so the update names only its own table.
+    doc.new_document.trailer.remove(b"XRefStm");
+    for (item, page_id, rotation) in placed {
+        let annotation = annotation_object(&mut doc, item, page_id, rotation)?;
+        let id = doc.new_document.add_object(annotation);
+        push_annotation(&mut doc, page_id, id).map_err(|err| WriteError::Save(err.to_string()))?;
+    }
+    let mut out = Vec::with_capacity(pdf.len() + 4096);
+    doc.save_to(&mut out)
+        .map_err(|err| WriteError::Save(err.to_string()))?;
+    Ok(out)
+}
+
+/// Rotation of the page in degrees, 0, 90, 180 or 270: `/Rotate`, also inherited from the
+/// page tree; any other value counts as 0.
+fn page_rotation(doc: &lopdf::Document, page: ObjectId) -> u16 {
+    let mut node = doc.get_dictionary(page).ok();
+    // A page tree deeper than this is broken; its pages count as upright.
+    for _ in 0..64 {
+        let Some(dict) = node else { break };
+        if let Ok(value) = dict.get(b"Rotate") {
+            let degrees = match doc.dereference(value) {
+                Ok((_, Object::Integer(value))) => *value,
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "rounded, and checked against the four values below"
+                )]
+                Ok((_, Object::Real(value))) if value.is_finite() => value.round() as i64,
+                _ => 0,
+            };
+            return match degrees.rem_euclid(360) {
+                90 => 90,
+                180 => 180,
+                270 => 270,
+                _ => 0,
+            };
+        }
+        node = dict
+            .get(b"Parent")
+            .and_then(Object::as_reference)
+            .and_then(|parent| doc.get_dictionary(parent))
+            .ok();
+    }
+    0
+}
+
+fn reals(values: &[f64]) -> Object {
+    Object::Array(
+        values
+            .iter()
+            .map(|value| Object::Real(round(*value)))
+            .collect(),
+    )
+}
+
+/// Rounded to 1/1000, as PDF numbers need no more.
+fn round(value: f64) -> f64 {
+    if value.is_finite() {
+        (value * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    }
+}
+
+/// The annotation dictionary of `item` on the page `page_id` turned by `rotation`, with
+/// its appearance stream added to `doc`.
+fn annotation_object(
+    doc: &mut IncrementalDocument,
+    item: &EmbedAnnotation,
+    page_id: ObjectId,
+    rotation: u16,
+) -> Result<Dictionary, WriteError> {
+    let built = appearance::build(item, rotation);
+    let mut form = dictionary! {
+        "Type" => "XObject",
+        "Subtype" => "Form",
+        "BBox" => reals(&built.bbox),
+        "Resources" => built.resources,
+    };
+    if let Some(matrix) = built.matrix {
+        form.set("Matrix", reals(&matrix));
+    }
+    let mut stream = Stream::new(form, built.content.into_bytes());
+    stream
+        .compress()
+        .map_err(|err| WriteError::Save(err.to_string()))?;
+    let ap = doc.new_document.add_object(stream);
+    let opacity = item.opacity.clamp(0.0, 1.0);
+    let mut annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => built.subtype,
+        "Rect" => reals(&built.rect),
+        "NM" => text::text_string(&item.nm),
+        // Print; a note also no zoom and no rotation, as a viewer treats it anyway.
+        "F" => if built.subtype == "Text" { 28 } else { 4 },
+        "P" => page_id,
+        "C" => reals(&item.color.map(|c| c.clamp(0.0, 1.0))),
+        "CA" => Object::Real(round(opacity)),
+        "AP" => dictionary! { "N" => ap },
+    };
+    if let Some(author) = item
+        .author
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        annotation.set("T", text::text_string(author));
+    }
+    if let Some(time) = item.modified.as_deref().and_then(text::pdf_date) {
+        annotation.set("M", Object::string_literal(time));
+    }
+    if let Some(subject) = item.subject.as_deref().filter(|s| !s.is_empty()) {
+        annotation.set("Subj", text::text_string(subject));
+    }
+    match (&item.shape, item.contents.as_deref()) {
+        (EmbedShape::TextBox { .. }, Some(contents)) if !contents.trim().is_empty() => {
+            annotation.set("Contents", text::text_string(contents));
+        }
+        (EmbedShape::TextBox { .. }, _) | (_, None) => {}
+        (_, Some(markdown)) => {
+            let plain = markdown_plain(markdown);
+            if !plain.is_empty() {
+                annotation.set("Contents", text::text_string(&plain));
+                annotation.set("RC", text::text_string(&markdown_rich(markdown)));
+            }
+        }
+    }
+    for (key, value) in built.fields {
+        annotation.set(key, value);
+    }
+    Ok(annotation)
+}
+
+/// Appends `annotation` to `/Annots` of the page: an array in the page, one it refers to,
+/// or a new one.
+fn push_annotation(
+    doc: &mut IncrementalDocument,
+    page_id: ObjectId,
+    annotation: ObjectId,
+) -> lopdf::Result<()> {
+    doc.opt_clone_object_to_new_document(page_id)?;
+    let annots = doc
+        .new_document
+        .get_object(page_id)?
+        .as_dict()?
+        .get(b"Annots")
+        .ok()
+        .cloned();
+    match annots {
+        Some(Object::Reference(array))
+            if doc.opt_clone_object_to_new_document(array).is_ok()
+                && matches!(doc.new_document.get_object(array), Ok(Object::Array(_))) =>
+        {
+            doc.new_document
+                .get_object_mut(array)?
+                .as_array_mut()?
+                .push(annotation.into());
+        }
+        Some(Object::Array(_)) => {
+            doc.new_document
+                .get_object_mut(page_id)?
+                .as_dict_mut()?
+                .get_mut(b"Annots")?
+                .as_array_mut()?
+                .push(annotation.into());
+        }
+        // None, or a reference to nothing or to no array: the page gets an array of its own.
+        _ => {
+            doc.new_document
+                .get_object_mut(page_id)?
+                .as_dict_mut()?
+                .set("Annots", vec![Object::from(annotation)]);
+        }
+    }
+    Ok(())
+}
