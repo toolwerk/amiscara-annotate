@@ -676,7 +676,8 @@ final class LibraryModelTests: XCTestCase {
     /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
     private func liveModel(
         tick: Duration? = nil, followUp: Duration = .milliseconds(50),
-        libraryKey: @escaping @Sendable (URL) -> LibraryKeyRead = { _ in .none }
+        libraryKey: @escaping @Sendable (URL) -> LibraryKeyRead = { _ in .none },
+        companion: Bool = true
     ) async throws -> (LibraryModel, String, CountingCatalog, FakeMarkupStore) {
         try put("a.pdf")
         let catalog = CountingCatalog()
@@ -688,7 +689,8 @@ final class LibraryModelTests: XCTestCase {
                 self?.watchers.append(watcher)
                 return watcher
             },
-            downloads: downloads, openMarkups: { _, _, _ in store }, tick: tick, followUp: followUp,
+            downloads: downloads, openMarkups: { _, _, create in companion || create ? store : nil },
+            tick: tick, followUp: followUp,
             libraryKey: libraryKey)
         let id = try await addedLibrary(model)
         _ = try await model.markupStore(library: id, create: false)
@@ -873,23 +875,49 @@ final class LibraryModelTests: XCTestCase {
     /// Andere Bibliotheken mit derselben Kennung nennt die Rückfrage (#255).
     func testLibrariesSharingTheIDAreNamed() async throws {
         let parent = root.deletingLastPathComponent()
+        // Die eigene Bibliothek („Studium“) trägt die Kennung auch, zählt aber nicht.
         let (model, id, _, _) = try await liveModel(libraryKey: { url in
             switch url.lastPathComponent {
-            case "Kopie": .key("lib")
+            case "Kopie", "Studium", "Weg": .key("lib")
             case "Geladen": .unknown
             default: .none
             }
         })
-        for name in ["Kopie", "Geladen", "Leer"] {
+        for name in ["Kopie", "Geladen", "Leer", "Weg"] {
             let other = parent.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
             let otherID = try XCTUnwrap(model.addLibrary(other))
             await wait(model, otherID, for: .ready)
         }
+        // „Weg“ liegt im Papierkorb: nicht erreichbar, also ungeprüft, auch wenn ihre Kennung passte.
+        let weg = try XCTUnwrap(model.libraries.first { $0.name == "Weg" }?.id)
+        let trash = parent.appendingPathComponent(".Trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: parent.appendingPathComponent("Weg"), to: trash.appendingPathComponent("Weg"))
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "Weg nicht erreichbar") {
+            if case .unreachable = model.entry(weg)?.status { return true }
+            return false
+        }
         let shared = await model.sharing(library: id, key: "lib")
-        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: ["Geladen"]))
+        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: ["Geladen", "Weg"]))
         let none = await model.sharing(library: id, key: "fremd")
-        XCTAssertEqual(none, BackupSharing(shared: [], unchecked: ["Geladen"]))
+        XCTAssertEqual(none, BackupSharing(shared: [], unchecked: ["Geladen", "Weg"]))
+    }
+
+    /// Ohne Begleitordner legt „Aus Sicherung wiederherstellen …“ ihn an und liest danach
+    /// Stand und Sicherungen (#255).
+    func testRestoringTheCompanionOpensWithCreateAndListsTheBackups() async throws {
+        let (model, id, _, store) = try await liveModel(companion: false)
+        await model.loadSync(id)
+        XCTAssertTrue(model.withoutCompanion.contains(id))
+        XCTAssertNil(model.backups[id])
+        let earlier = LibraryBackup(date: "2026-12-01", library: "alt", path: "/b/2", size: 900, earlier: true)
+        store.backupEntries = [earlier]
+        let failure = await model.restoreCompanion(library: id)
+        XCTAssertNil(failure)
+        XCTAssertFalse(model.withoutCompanion.contains(id))
+        XCTAssertEqual(model.backups[id], [earlier])
     }
 
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn
