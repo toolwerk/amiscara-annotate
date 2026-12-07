@@ -144,6 +144,16 @@ final class MarkupLayerTests: XCTestCase {
         XCTAssertTrue(TextBoxLayout.path(text: "", in: rect, fontSize: 12).isEmpty)
     }
 
+    /// Beim Tippen rückt das Textfeld über den unteren Rand der sichtbaren Fläche (auf dem
+    /// iPad über die Tastatur), nie nach unten und höchstens bis knapp unter den oberen Rand.
+    func testTextBoxRisesAboveTheKeyboard() {
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 100, height: 36, visibleHeight: 500), 100, "passt")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 480, height: 36, visibleHeight: 500), 456, "verdeckt")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 300, height: 600, visibleHeight: 500), 8, "höher als der Platz")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 4, height: 36, visibleHeight: 500), 4, "nahe oben")
+        XCTAssertEqual(TextBoxLayout.editingTop(origin: 400, height: 120, visibleHeight: 500), 372, "gewachsen")
+    }
+
     /// Die ausgewählte Form bekommt Rahmen und Anfasser in der Kante der Auswahl.
     func testSelectedShapeHasFrameAndHandles() throws {
         let rect = shape(.rect, .rect(CGRect(x: 100, y: 100, width: 72, height: 48)))
