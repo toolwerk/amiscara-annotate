@@ -374,7 +374,8 @@ Löschen in allen Fassungen: Ein Gerät mit der alten Fassung zeigt danach ebenf
 die Notiz. Färbt ein Gerät, das die Umwandlung noch nicht kennt, die Markierung um,
 setzt der Abgleich ihre Art zurück, weil Art und Farbe in `aa:style` ein Feld sind;
 eine Annotation mit `motivation: commenting`, einem Punkt und einer Art an Text
-zeigt die App deshalb weiter als Notiz.
+zeigt die App deshalb weiter als Notiz, färbt sie als Notiz um (die Art wird
+wieder `note`) und verschiebt sie wie eine Notiz.
 
 ### 5.3 Arten
 
