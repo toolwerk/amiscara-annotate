@@ -1760,18 +1760,70 @@ fn resizing_a_text_box_is_undone_after_typing_on_the_dragged_edges() -> TestResu
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
     let document = fixture.document("Skript.pdf")?;
     let box_id = text_box(&markups, &fixture, &document)?;
-    // The lower right corner dragged by 28 and 12 points, then the text grows by 20.
-    let step = markups.set_geometry(box_id, &document, rect(100.0, 120.0, 200.0, 180.0))?;
+    // The upper left corner dragged by 20 points, then the text grows by 20 at the lower
+    // edge, which the step left alone.
+    let step = markups.set_geometry(box_id, &document, rect(80.0, 100.0, 172.0, 168.0))?;
     markups.set_text(
         box_id,
         &document,
         "Klausur\nKapitel 3",
-        Some(rect(100.0, 120.0, 200.0, 200.0)),
+        Some(rect(80.0, 100.0, 172.0, 188.0)),
     )?;
     undo(&markups, step.undo)?;
     assert_eq!(
         geometry_of(&markups, &fixture, &document, box_id)?,
         Some(rect(100.0, 120.0, 172.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_resize_at_the_edge_that_grows_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&markups, &fixture, &document)?;
+    // The step drags the lower edge, where the box grows too: its value now may be another
+    // device's, so the step does not shift it.
+    let step = markups.set_geometry(box_id, &document, rect(100.0, 120.0, 172.0, 180.0))?;
+    markups.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(100.0, 120.0, 172.0, 200.0)),
+    )?;
+    assert_eq!(
+        markups.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edge_dragged_by_the_step_and_another_device_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a drags only the right edge to 300, device b drags the same edge to 250, and
+    // device a writes the text without growing: one edge moved since, but it is the one the
+    // step dragged, and its value is the work of b.
+    let step = first.set_geometry(box_id, &document, rect(100.0, 120.0, 300.0, 168.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(100.0, 120.0, 250.0, 168.0))?;
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur 3",
+        Some(rect(100.0, 120.0, 250.0, 168.0)),
+    )?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
     );
     Ok(())
 }

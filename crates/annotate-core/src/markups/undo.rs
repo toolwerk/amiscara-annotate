@@ -194,8 +194,10 @@ fn rect_of(geometry: &Value) -> Option<[f64; 4]> {
 /// displayed page moves). Each edge moves back by what the step moved it, so a move goes
 /// back and the size the box grew to stays; a resize goes back on the edges it dragged.
 /// `None` if one of them has no rectangle, more than one edge moved since (the box moved,
-/// or another device resized it and this device wrote over that), other fields of the
-/// geometry changed since, or the result would be no finite rectangle.
+/// or another device resized it and this device wrote over that), the edge that moved
+/// since is one the step dragged alone (a resize at the edge where the box grows), other
+/// fields of the geometry changed since, or the result would be no finite, ordered
+/// rectangle.
 ///
 /// The result is not kept on the page, which `apply` does not know: a box that grew near
 /// the lower edge of its old place can reach a little over the page.
@@ -210,8 +212,17 @@ fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
         return None;
     }
     #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
-    let moved = a.iter().zip(n).filter(|(a, n)| **a != *n).count();
-    if moved != 1 {
+    let mut moved = (0..4).filter(|edge| a[*edge] != n[*edge]);
+    let (Some(edge), None) = (moved.next(), moved.next()) else {
+        return None;
+    };
+    // The step either left that edge alone or moved it together with the opposite edge (a
+    // move): then the size it has now stays. Had the step dragged that edge alone, its
+    // value now may be another device's work, and the step's distance must not shift it.
+    let step = |edge: usize| b[edge] - a[edge];
+    #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
+    let kept = step(edge) == 0.0 || step(edge) == step((edge + 2) % 4);
+    if !kept {
         return None;
     }
     let mut back = [0.0; 4];
