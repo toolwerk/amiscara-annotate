@@ -705,7 +705,15 @@ impl LibraryMarkups {
             .into_iter()
             .filter(|anchor| anchor.annotation == id)
             .collect();
-        let page = page_before(&annotation, &mut previous, current.as_ref())
+        let before = page_before(&annotation, &mut previous, current.as_ref());
+        // The page the list of orphans names: found before `reanchor` let the document take
+        // this version, so the version it pointed to then counts.
+        let listed = match self.reanchored_in(&handle.facts.sha256).get(&id) {
+            Some(Placed::Orphan { orphan, .. }) => Some(orphan.page),
+            _ => None,
+        };
+        let page = listed
+            .unwrap_or(before)
             .min(document.page_count().saturating_sub(1));
         let frame = document.page_text(page)?.frame;
         let point = previous
