@@ -22,7 +22,7 @@ struct MarkupOverlay: View {
                         .modifier(Placed(at: note.location, in: proxy.size, above: false))
                 }
                 if let editor = model.textBox {
-                    TextBoxEditorView(model: model, editor: editor)
+                    TextBoxEditorView(model: model, editor: editor, visible: proxy.size)
                 }
             }
         }
@@ -219,9 +219,30 @@ private struct NoticeStyle: ViewModifier {
             .font(.callout)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .overlaySurface(Capsule())
             .shadow(radius: 3, y: 1)
             .padding(.top, 10)
+    }
+}
+
+/// Deckender Hintergrund in der Farbe des Erscheinungsbilds mit feinem Rand, für Menü, Notiz
+/// und Hinweise über der Seite (#260). Ein halb durchsichtiges Material wurde über einer weißen
+/// Seite hell, im dunklen Modus aber blieb die Schrift hell: Menü und Hinweis waren kaum zu
+/// lesen. Deckend hängt die Lesbarkeit nicht mehr von der Seite darunter ab.
+struct OverlaySurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .background(.background, in: shape)
+            .overlay(shape.strokeBorder(.separator, lineWidth: 1))
+    }
+}
+
+extension View {
+    /// Deckender Hintergrund für Überlagerungen der Seite (`OverlaySurface`).
+    func overlaySurface<S: InsettableShape>(_ shape: S) -> some View {
+        modifier(OverlaySurface(shape: shape))
     }
 }
 
@@ -288,7 +309,7 @@ struct MarkupMenu: View {
             // Ein Strich, den der Kern noch schreibt, bekommt Tags erst mit seiner Kennung.
             if let markup = model.menuMarkup, model.canMark, !markup.id.hasPrefix(MarkupItem.inkDraftPrefix) {
                 Button("Tags…") { tagging = true }
-                    .popover(isPresented: $tagging, arrowEdge: .bottom) {
+                    .popover(isPresented: $tagging, arrowEdge: PopoverEdge.freeOnPad) {
                         TagEditor(markups: model, id: markup.id)
                     }
             }
@@ -299,7 +320,7 @@ struct MarkupMenu: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlaySurface(RoundedRectangle(cornerRadius: 10))
         .shadow(radius: 6, y: 2)
         .alert(
             editing.map { String(localized: "Bedeutung von \($0.name)") } ?? "",

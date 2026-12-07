@@ -436,3 +436,254 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(window.activeModel?.settings.mode, .twoPages)
     }
 }
+
+/// Bibliotheken für Links (#45): jede Datei liegt in der Bibliothek `lib`, ihr Store hat die
+/// Markierungen von `store`; `target` ist, wohin jeder Link führt.
+@MainActor
+final class LinkLibraries: MarkupLibraries {
+    let store = FakeMarkupStore()
+    var target: AnnotationLinkTarget = .unknownLibrary
+    private(set) var resolved: [AnnotationLink] = []
+
+    func markupPlace(of url: URL) -> MarkupPlace { .library(id: "lib", path: url.lastPathComponent) }
+
+    func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        store
+    }
+
+    func markupsChanged() {}
+
+    func resolve(_ link: AnnotationLink) async -> AnnotationLinkTarget {
+        resolved.append(link)
+        return target
+    }
+}
+
+@MainActor
+final class LinkTests: XCTestCase {
+    private var folder: URL!
+    private var opener: FakeOpener!
+    private var libraries: LinkLibraries!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["a.pdf", "b.pdf"] { try Data("%PDF".utf8).write(to: folder.appendingPathComponent(name)) }
+        opener = FakeOpener()
+        libraries = LinkLibraries()
+        libraries.store.state = .document
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func window() -> WindowModel {
+        WindowModel(
+            stored: nil, initialTab: nil, session: .success(opener), passwordStore: MemoryPasswordStore(),
+            markupLibraries: libraries)
+    }
+
+    private func link(annot: String? = nil, page: Int? = nil) -> AnnotationLink {
+        AnnotationLink(lib: "0190a0b0-0000-7000-8000-000000000001", doc: "doc", page: page, annot: annot)
+    }
+
+    /// Ein Link öffnet das Dokument, springt an die heutige Stelle der Annotation und lässt
+    /// sie aufleuchten, auch wenn die Seite im Link eine andere ist.
+    func testALinkOpensTheDocumentAtTheAnnotation() async throws {
+        let item = MarkupItem(
+            id: "urn:uuid:0190A0B0-0000-7000-8000-00000000000A", type: .highlight, color: "#FFD60A", opacity: 0.4,
+            page: 7,
+            corners: [
+                MarkupCorners(
+                    topLeft: CGPoint(x: 72, y: 300), topRight: CGPoint(x: 172, y: 300),
+                    bottomLeft: CGPoint(x: 72, y: 312), bottomRight: CGPoint(x: 172, y: 312))
+            ], chars: 0..<4, quote: "Wort", note: nil, time: Date(), author: nil, own: true)
+        libraries.store.add(item)
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "0190a0b0-0000-7000-8000-00000000000a", page: 2)
+        let window = window()
+        await window.open(folder.appendingPathComponent("a.pdf"))
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a", page: 2))
+        await eventually { window.activeModel?.highlight != nil }
+        let model = try XCTUnwrap(window.activeModel)
+        XCTAssertEqual(model.filePath, file.standardizedFileURL.path)
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 7, top: 300 - 24)))
+        // Entsteht die Kachelansicht erst mit dem Tab, beginnt sie an derselben Stelle.
+        XCTAssertEqual(model.start?.page, 7)
+        XCTAssertEqual(model.currentPage, 7)
+        XCTAssertEqual(model.highlight?.page, 7)
+        XCTAssertEqual(model.highlight?.rects, [CGRect(x: 72, y: 300, width: 100, height: 12)])
+        XCTAssertEqual(window.state.tabs.count, 2)
+        XCTAssertNil(window.linkNotice)
+
+        // Noch einmal: der offene Tab kommt nach vorn, kein dritter.
+        await window.open(folder.appendingPathComponent("a.pdf"))
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a"))
+        await eventually { window.activeModel?.filePath == file.standardizedFileURL.path }
+        XCTAssertEqual(window.state.tabs.count, 2)
+        XCTAssertEqual(window.activeModel?.filePath, file.standardizedFileURL.path)
+    }
+
+    /// Fehlt die Annotation, gilt die Seite aus dem Link; ist sie verwaist, geht dazu die
+    /// Liste der Verwaisten auf.
+    func testWithoutTheAnnotationThePageOfTheLinkCounts() async throws {
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "fehlt", page: 5)
+        let window = window()
+        window.openLink(link(annot: "fehlt", page: 5))
+        await eventually { window.activeModel?.navigation != nil }
+        let model = try XCTUnwrap(window.activeModel)
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 4, top: nil)))
+        XCTAssertEqual(model.start?.page, 4)
+        XCTAssertNil(model.highlight)
+        XCTAssertFalse(model.markups.showsOrphans)
+    }
+
+    /// Was nichts öffnet, erklärt die App, statt einen Fehler zu zeigen.
+    func testLinksThatOpenNothingExplainWhy() async {
+        let window = window()
+        window.openLink(nil)
+        await eventually { window.linkNotice != nil }
+        XCTAssertEqual(window.linkNotice, .invalid)
+        for (target, notice) in [
+            (AnnotationLinkTarget.unknownLibrary, LinkNotice.unknownLibrary), (.missingDocument("Studium"), .missingDocument("Studium")),
+            (.unreachable("Studium"), .unreachable("Studium")), (.single, .single),
+            (.downloading("Studium"), .downloading("Studium")), (.failed("x"), .failed("x")),
+        ] {
+            window.linkNotice = nil
+            libraries.target = target
+            window.openLink(link())
+            await eventually { window.linkNotice != nil }
+            XCTAssertEqual(window.linkNotice, notice)
+            XCTAssertNil(window.openError)
+        }
+        XCTAssertTrue(LinkNotice.unknownLibrary.message.contains("Bibliothek hinzufügen"))
+        XCTAssertEqual(window.state.tabs.first?.panes.first?.file, nil)
+    }
+
+    /// Eine verwaiste Annotation: die Seite aus dem Link und die Liste der Verwaisten.
+    func testAnOrphanOpensItsListAtThePageOfTheLink() async throws {
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 1, found: 0, anchored: 0,
+            orphans: [
+                OrphanItem(
+                    id: "urn:uuid:0190a0b0-0000-7000-8000-00000000000b", type: .highlight, color: "#FFD60A",
+                    quote: "weg", page: 2, note: false, reason: .notFound, suggestion: nil)
+            ], newVersion: true, pagesNow: 20)
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "0190a0b0-0000-7000-8000-00000000000b", page: 6)
+        let window = window()
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000b", page: 6))
+        await eventually { window.activeModel?.markups.showsOrphans == true }
+        let model = try XCTUnwrap(window.activeModel)
+        XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 5, top: nil)))
+        XCTAssertNil(model.highlight)
+    }
+
+    /// Lädt die Hälfte ihre Markierungen noch, wartet der Link darauf, statt gleich auf die
+    /// Seite aus dem Link zu springen.
+    func testALinkWaitsForTheMarkupsToLoad() async throws {
+        let item = MarkupItem(
+            id: "a1", type: .underline, color: "#FFD60A", opacity: 1, page: 9,
+            corners: [
+                MarkupCorners(
+                    topLeft: CGPoint(x: 72, y: 100), topRight: CGPoint(x: 172, y: 100),
+                    bottomLeft: CGPoint(x: 72, y: 112), bottomRight: CGPoint(x: 172, y: 112))
+            ], chars: 0..<4, quote: "Wort", note: nil, time: Date(), author: nil, own: true)
+        libraries.store.add(item)
+        libraries.store.holdMarkups()
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: "a1", page: 1)
+        let window = window()
+        window.openLink(link(annot: "a1", page: 1))
+        await eventually { libraries.store.markupsWaitingCount == 1 }
+        XCTAssertNil(window.activeModel?.navigation, "noch kein Sprung")
+        libraries.store.releaseMarkups()
+        await eventually { window.activeModel?.highlight != nil }
+        XCTAssertEqual(window.activeModel?.navigation?.action, .follow(CanvasLocation(page: 9, top: 100 - 24)))
+    }
+
+    /// Kaltstart: Der wiederhergestellte Tab zeigt die Datei des Links noch nicht; der Link
+    /// wartet auf ihn und springt dann.
+    func testALinkWaitsForTheTabThatRestoresItsFile() async throws {
+        let file = folder.appendingPathComponent("b.pdf")
+        let first = window()
+        await first.open(file)
+        let snapshot = first.snapshot
+        first.close()
+        await opener.hold()
+        libraries.target = .document(file, annot: nil, page: 8)
+        let restored = WindowModel(
+            stored: snapshot, initialTab: nil, session: .success(opener), passwordStore: MemoryPasswordStore(),
+            markupLibraries: libraries)
+        restored.openLink(link(page: 8))
+        await opener.waitForHeld()
+        // Der Link ist gefolgt, aber die Datei ist noch nicht offen: kein Sprung, kein Abbruch.
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(libraries.resolved.isEmpty)
+        XCTAssertNil(restored.activeModel?.navigation)
+        await opener.release()
+        await eventually { restored.activeModel?.navigation != nil }
+        XCTAssertEqual(restored.activeModel?.navigation?.action, .follow(CanvasLocation(page: 7, top: nil)))
+        XCTAssertEqual(restored.state.tabs.count, 1)
+    }
+
+    /// Solange die Erklärung zu einem Link steht, wartet die Reihe; erst nach „OK“ öffnet
+    /// das nächste PDF von außen.
+    func testANoticeHoldsTheQueueUntilItIsDismissed() async {
+        libraries.target = .unknownLibrary
+        let window = window()
+        window.openLink(link())
+        window.openExternal(folder.appendingPathComponent("a.pdf"))
+        await eventually { window.linkNotice != nil }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(window.activeModel?.document, "das PDF wartet")
+        window.linkNotice = nil
+        await eventually { window.activeModel?.document != nil }
+        XCTAssertEqual(window.activeModel?.filePath, folder.appendingPathComponent("a.pdf").standardizedFileURL.path)
+    }
+
+    /// Fragt das PDF des Links nach seinem Passwort, endet das Warten sofort und ohne Sprung,
+    /// auch wenn das Passwort gleich danach kommt.
+    func testAPasswordPromptEndsTheLinkWithoutAJump() async throws {
+        await opener.protect("b.pdf")
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: nil, page: 9)
+        let window = window()
+        window.openLink(link(page: 9))
+        await eventually { window.passwordModel != nil }
+        let started = ContinuousClock.now
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.activeModel?.document != nil }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(window.activeModel?.navigation, "kein Sprung nach dem Passwort")
+        XCTAssertLessThan(ContinuousClock.now - started, WindowModel.linkRestoreWait)
+    }
+
+    /// Ein Link wartet in der Reihe, solange ein geschütztes PDF von außen auf sein Passwort
+    /// wartet, statt dessen Abfrage zu verdrängen.
+    func testALinkWaitsBehindAPasswordPrompt() async {
+        await opener.protect("a.pdf")
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: nil, page: 3)
+        let window = window()
+        window.openExternal(folder.appendingPathComponent("a.pdf"))
+        await eventually { window.passwordModel != nil }
+        window.openLink(link(page: 3))
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(window.passwordModel, "die Abfrage bleibt")
+        XCTAssertTrue(libraries.resolved.isEmpty)
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.activeModel?.filePath == file.standardizedFileURL.path }
+        XCTAssertEqual(window.state.tabs.count, 2)
+    }
+
+    private func eventually(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<400 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("Bedingung nicht erfüllt", file: file, line: line)
+    }
+}

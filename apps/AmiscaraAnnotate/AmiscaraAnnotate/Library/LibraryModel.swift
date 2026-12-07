@@ -784,6 +784,119 @@ final class LibraryModel: MarkupLibraries {
         notDownloaded(in: libraries).reduce(0) { count, item in download(item) ? count + 1 : count }
     }
 
+    // MARK: Links aus dem Export (#45)
+
+    /// So lange wartet ein Link höchstens darauf, dass die Bibliotheken eingelesen sind.
+    static let linkWait: Duration = .seconds(10)
+
+    /// Wartet, bis keine Bibliothek mehr eingelesen wird (beim Kaltstart über einen Link),
+    /// höchstens `linkWait`.
+    func whenLoaded() async {
+        let deadline = ContinuousClock.now + Self.linkWait
+        while libraries.contains(where: { $0.status == .loading }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Wohin `link` führt (docs/app.md, Abschnitt „Links aus dem Export“): zuerst die
+    /// erreichbare Bibliothek mit der Kennung aus dem Link, sonst jede erreichbare, die das
+    /// Dokument kennt; eine nicht erreichbare, deren Store die Kennung schon kannte, meldet
+    /// sich als solche; die Kennung der Ablage für Einzeldateien führt zu `.single`. Öffnet
+    /// keinen Begleitordner neu.
+    func resolve(_ link: AnnotationLink) async -> AnnotationLinkTarget {
+        await whenLoaded()
+        let lib = link.lib?.lowercased()
+        var reachable: [(entry: Entry, root: URL, store: any MarkupStore)] = []
+        // Ein Fehler beim Öffnen oder Lesen einer Bibliothek: ohne Treffer gilt er statt
+        // „nicht eingerichtet“, denn der Link kann in genau diese Bibliothek führen.
+        var failure: MarkupFailure?
+        for entry in libraries {
+            guard let root = entry.url else { continue }
+            if case .unreachable = entry.status { continue }
+            do {
+                guard let store = try await markupStore(library: entry.id, create: false) else { continue }
+                reachable.append((entry, root, store))
+            } catch {
+                Self.log.error("Link: Bibliothek nicht lesbar: \(error.message, privacy: .public)")
+                failure = failure ?? error
+            }
+        }
+        if let lib {
+            for candidate in reachable {
+                guard await candidate.store.libraryUUID()?.lowercased() == lib else { continue }
+                return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+            }
+        }
+        for candidate in reachable {
+            do {
+                guard try await candidate.store.documentPath(link.doc) != nil else { continue }
+            } catch {
+                failure = failure ?? error
+                continue
+            }
+            return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+        }
+        if let lib {
+            for entry in libraries {
+                guard case .unreachable = entry.status, let store = markupStores[entry.id] else { continue }
+                if await store.libraryUUID()?.lowercased() == lib { return .unreachable(entry.name) }
+            }
+            if let single = try? await singleMarkupStore(create: false),
+                await single.libraryUUID()?.lowercased() == lib
+            {
+                return .single
+            }
+        }
+        if let failure { return .failed(failure.message) }
+        return .unknownLibrary
+    }
+
+    /// So lange wartet ein Link höchstens darauf, dass seine Datei aus iCloud geladen ist.
+    static let linkDownloadWait: Duration = .seconds(30)
+
+    /// Das Dokument des Links in der Bibliothek `entry`: seine Datei, wenn sie da ist. Liegt
+    /// nur ihr Platzhalter aus iCloud da, wird sie erst geladen (wie beim Öffnen aus der
+    /// Bibliothek), höchstens `linkDownloadWait` lang. Ein Fehler des Stores ist kein
+    /// fehlendes Dokument, sondern wird gemeldet.
+    private func target(
+        of link: AnnotationLink, in entry: Entry, root: URL, store: any MarkupStore
+    ) async -> AnnotationLinkTarget {
+        let found: String?
+        do {
+            found = try await store.documentPath(link.doc)
+        } catch .unreachable {
+            return .unreachable(entry.name)
+        } catch {
+            Self.log.error("Link: Pfad des Dokuments nicht lesbar: \(error.message, privacy: .public)")
+            return .failed(error.message)
+        }
+        guard let path = found else { return .missingDocument(entry.name) }
+        let url = root.appending(path: path, directoryHint: .notDirectory)
+        let placeholder = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
+        let manager = FileManager.default
+        if manager.fileExists(atPath: url.path) {
+            return .document(url, annot: link.annot, page: link.page)
+        }
+        guard manager.fileExists(atPath: placeholder.path) else { return .missingDocument(entry.name) }
+        do {
+            try downloads.start(url)
+        } catch {
+            return .failed(Self.downloadFailed(error.localizedDescription))
+        }
+        let downloads = downloads
+        let deadline = ContinuousClock.now + Self.linkDownloadWait
+        while ContinuousClock.now < deadline {
+            let state = await Task.detached(priority: .userInitiated) { downloads.state(url) }.value
+            switch state {
+            case .local: return .document(url, annot: link.annot, page: link.page)
+            case .failed(let reason): return .failed(Self.downloadFailed(reason))
+            case .gone: return .missingDocument(entry.name)
+            case .pending: try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return .downloading(entry.name)
+    }
+
     // MARK: Markierungen
 
     /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die

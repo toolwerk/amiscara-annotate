@@ -21,7 +21,14 @@ pub use annotate_engine::{
     EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
     TileRequest,
 };
-pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
+pub use annotate_export::{
+    ExportAnnotation, ExportDocument, MAX_TEMPLATE_BYTES, NAMES as TEMPLATE_NAMES, STANDARD_NAME,
+    STANDARD_TEMPLATE, Template, TemplateError, TemplateErrorKind, TemplateStore,
+    TemplateStoreError, file_name,
+};
+pub use annotate_model::{
+    ColorMeaning, DeviceId, InkTool, LinkError, ObjectId, OpenLink, StyleKind, parse_id,
+};
 pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};
 pub use annotate_store::{
     DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,

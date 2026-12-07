@@ -49,6 +49,7 @@ use crate::session::{Document, Session};
 mod backup;
 mod bookmarks;
 mod choose;
+mod export;
 mod import;
 mod ink;
 mod list;
@@ -612,10 +613,11 @@ fn new_id() -> ObjectId {
     ObjectId::from_uuid(Uuid::now_v7())
 }
 
-/// `aa:pdf.nm` of a new annotation: `aa-` and the first 12 hex digits of its id.
+/// `aa:pdf.nm` of a new annotation: `aa-` and all 32 hex digits of its id, so it is as
+/// unique as the id (data concept 5.1). Values written before #167 hold only the first
+/// 12 digits, the time of the UUIDv7; they stay as they are.
 fn pdf_nm(id: ObjectId) -> String {
-    let simple = id.as_uuid().simple().to_string();
-    format!("aa-{}", &simple[..12])
+    format!("aa-{}", id.as_uuid().simple())
 }
 
 /// Whether `annotation` was taken over from the PDF.
@@ -1210,6 +1212,25 @@ impl LibraryMarkups {
     /// the file cannot be read now (evicted, half, gone).
     fn library_id(&self) -> Option<ObjectId> {
         library_object(&*self.files).or(self.opened_library)
+    }
+
+    /// The id of the library from `library.json` as a UUID, as links name it (#45); `None`
+    /// while the library has none.
+    #[must_use]
+    pub fn library_uuid(&self) -> Option<Uuid> {
+        self.library_id().map(|id| *id.as_uuid())
+    }
+
+    /// Path (relative to the library) of the live document `doc` or of the document that
+    /// counts for it after two ids were joined (#45, a link from the export); `None` for an
+    /// unknown document or one in the trash.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn document_path(&self, doc: ObjectId) -> Result<Option<String>, MarkupError> {
+        let canonical = self.store.canonical(doc)?;
+        Ok(self.store.document(canonical)?.map(|row| row.path))
     }
 
     /// The colors of the library with their meanings; the colors passed at opening if the

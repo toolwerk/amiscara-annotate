@@ -2881,8 +2881,9 @@ pub struct UndoApplied {
     pub redo: Option<Arc<AnnotateUndoStep>>,
     /// The annotation changed since or is deleted: nothing was written.
     pub outdated: bool,
-    /// Outdated only by fields this device wrote last (another window, a text box growing
-    /// with its text); false if another device changed it.
+    /// Outdated only by fields this device wrote last (another window, or a text box that
+    /// grew with its text where undo cannot keep the growth apart); false if another device
+    /// changed it.
     pub changed_here: bool,
 }
 
@@ -3542,6 +3543,44 @@ impl AnnotateLibraryMarkups {
         })
     }
 
+    /// The id of the library from `library.json` (UUID), as links name it; `None` while
+    /// the library has none (#45).
+    pub fn library_uuid(&self) -> Option<String> {
+        self.inner
+            .library_uuid()
+            .map(|id| id.hyphenated().to_string())
+    }
+
+    /// Path in the library of the document `doc` (UUID, with or without `urn:uuid:`, read by
+    /// `annotate_core::parse_id`), or of the document that counts for it; `None` for an
+    /// unknown or deleted one, an error for text that is no id (#45).
+    pub fn document_path(&self, doc: String) -> Result<Option<String>, MarkupError> {
+        let Some(id) = annotate_core::parse_id(&doc) else {
+            return Err(MarkupError::Failed {
+                detail: format!("{doc:?} is no document id"),
+            });
+        };
+        Ok(self
+            .inner
+            .document_path(annotate_core::ObjectId::from_uuid(id))?)
+    }
+
+    /// What the Markdown export shows of the file of `handle`, open as `document` and
+    /// named `file`, exported on `today` (`yyyy-mm-dd`); never writes (#42).
+    pub fn markdown_source(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        file: String,
+        today: String,
+    ) -> Result<Arc<AnnotateMarkdownSource>, MarkupError> {
+        Ok(Arc::new(AnnotateMarkdownSource {
+            inner: self
+                .inner
+                .export_document(&handle.inner, &document.inner, &file, &today)?,
+        }))
+    }
+
     /// The colors of the library with their meanings.
     pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
         Ok(self.inner.colors()?.into_iter().map(Into::into).collect())
@@ -3641,5 +3680,231 @@ impl AnnotateLibraryMarkups {
             detail: format!("{device:?} is no device id"),
         })?;
         Ok(self.inner.remove_device(id)?)
+    }
+}
+
+/// A link back into the app, mirrors `annotate_core::OpenLink` (#45); ids as UUIDs in lower
+/// case.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenLink {
+    pub lib: Option<String>,
+    pub doc: String,
+    /// Page from 1.
+    pub page: Option<u32>,
+    pub annot: Option<String>,
+}
+
+/// Why a text is no link the app opens, mirrors `annotate_core::LinkError`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum LinkFailure {
+    /// Another scheme or another action than `open`.
+    NotALink,
+    /// No `doc`.
+    MissingDocument,
+    /// The parameter `name` has no valid value.
+    Invalid { name: String },
+}
+
+impl std::fmt::Display for LinkFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotALink => write!(f, "no link"),
+            Self::MissingDocument => write!(f, "link without doc"),
+            Self::Invalid { name } => write!(f, "link with invalid {name}"),
+        }
+    }
+}
+
+/// What is wrong with a template, mirrors `annotate_core::TemplateErrorKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TemplateProblem {
+    /// A name the export does not know; the name is in the error.
+    UnknownName,
+    /// A section that is not closed; its name is in the error.
+    Unclosed,
+    /// A closing tag without its section; its name is in the error.
+    UnexpectedClose,
+    /// `{{` without `}}` on the same line.
+    Unterminated,
+    /// Larger than 64 KiB.
+    TooLarge,
+}
+
+/// Error of a template or of the template store, mirrors `annotate_core::TemplateError`
+/// and `annotate_core::TemplateStoreError`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum TemplateFailure {
+    /// The name cannot name a template.
+    InvalidName,
+    /// Another template has the name.
+    Exists,
+    /// An error in the text, on `line` (from 1), with the `name` it concerns, if any.
+    Template {
+        line: u32,
+        problem: TemplateProblem,
+        name: String,
+    },
+    /// Reading or writing failed.
+    Io { detail: String },
+}
+
+impl From<annotate_core::TemplateError> for TemplateFailure {
+    fn from(err: annotate_core::TemplateError) -> Self {
+        use annotate_core::TemplateErrorKind as K;
+        let (problem, name) = match err.kind {
+            K::UnknownName(name) => (TemplateProblem::UnknownName, name),
+            K::Unclosed(name) => (TemplateProblem::Unclosed, name),
+            K::UnexpectedClose(name) => (TemplateProblem::UnexpectedClose, name),
+            K::Unterminated => (TemplateProblem::Unterminated, String::new()),
+            K::TooLarge => (TemplateProblem::TooLarge, String::new()),
+        };
+        Self::Template {
+            line: err.line,
+            problem,
+            name,
+        }
+    }
+}
+
+impl std::error::Error for LinkFailure {}
+
+/// Reads a link `amiscara-annotate://open?...` (#45).
+#[uniffi::export]
+pub fn parse_open_link(text: String) -> Result<OpenLink, LinkFailure> {
+    use annotate_core::LinkError as E;
+    let link = annotate_core::OpenLink::parse(&text).map_err(|err| match err {
+        E::NotALink => LinkFailure::NotALink,
+        E::MissingDocument => LinkFailure::MissingDocument,
+        E::Invalid(name) => LinkFailure::Invalid { name },
+    })?;
+    Ok(OpenLink {
+        lib: link.lib.map(|id| id.hyphenated().to_string()),
+        doc: link.doc.hyphenated().to_string(),
+        page: link.page,
+        annot: link.annot.map(|id| id.hyphenated().to_string()),
+    })
+}
+
+impl From<annotate_core::TemplateStoreError> for TemplateFailure {
+    fn from(err: annotate_core::TemplateStoreError) -> Self {
+        use annotate_core::TemplateStoreError as E;
+        match err {
+            E::InvalidName => Self::InvalidName,
+            E::Exists => Self::Exists,
+            E::Template(err) => err.into(),
+            E::Io(detail) => Self::Io { detail },
+        }
+    }
+}
+
+impl std::fmt::Display for TemplateFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidName => write!(f, "invalid template name"),
+            Self::Exists => write!(f, "a template of this name exists"),
+            Self::Template {
+                line,
+                problem,
+                name,
+            } => write!(f, "line {line}: {problem:?} {name}"),
+            Self::Io { detail } => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for TemplateFailure {}
+
+/// What the Markdown export shows of one document (#42), wraps
+/// `annotate_core::ExportDocument`.
+#[derive(uniffi::Object)]
+pub struct AnnotateMarkdownSource {
+    inner: annotate_core::ExportDocument,
+}
+
+#[uniffi::export]
+impl AnnotateMarkdownSource {
+    /// The document written through the template `template`.
+    pub fn render(&self, template: String) -> Result<String, TemplateFailure> {
+        Ok(annotate_core::Template::parse(&template)?.render(&self.inner))
+    }
+
+    /// File name of the export, from the title.
+    pub fn file_name(&self) -> String {
+        annotate_core::file_name(&self.inner.title)
+    }
+
+    /// Number of annotations the export holds.
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.inner.annotations.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// Checks `template` without writing anything.
+#[uniffi::export]
+pub fn check_template(template: String) -> Result<(), TemplateFailure> {
+    annotate_core::Template::parse(&template)?;
+    Ok(())
+}
+
+/// The built-in template of the export.
+#[uniffi::export]
+pub fn standard_template() -> String {
+    annotate_core::STANDARD_TEMPLATE.to_owned()
+}
+
+/// Every name a template may use, for the hint in the editor (#42).
+#[uniffi::export]
+pub fn template_names() -> Vec<String> {
+    annotate_core::TEMPLATE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// Largest template in bytes.
+#[uniffi::export]
+pub fn max_template_bytes() -> u32 {
+    u32::try_from(annotate_core::MAX_TEMPLATE_BYTES).unwrap_or(u32::MAX)
+}
+
+/// The own templates of this device, wraps `annotate_core::TemplateStore`.
+#[derive(uniffi::Object)]
+pub struct AnnotateExportTemplates {
+    inner: annotate_core::TemplateStore,
+}
+
+#[uniffi::export]
+impl AnnotateExportTemplates {
+    /// The templates in `templates/` of `data_folder`, the data folder of the app.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Arc<Self> {
+        Arc::new(Self {
+            inner: annotate_core::TemplateStore::new(Path::new(&data_folder)),
+        })
+    }
+
+    /// The names of the own templates, ordered regardless of case.
+    pub fn list(&self) -> Result<Vec<String>, TemplateFailure> {
+        Ok(self.inner.list()?)
+    }
+
+    /// The text of the template `name`.
+    pub fn text(&self, name: String) -> Result<String, TemplateFailure> {
+        Ok(self.inner.text(&name)?)
+    }
+
+    /// Stores `text` as the template `name`, replacing one of the same name.
+    pub fn save(&self, name: String, text: String) -> Result<(), TemplateFailure> {
+        Ok(self.inner.save(&name, &text)?)
+    }
+
+    /// Gives the template `old` the name `new`.
+    pub fn rename(&self, old: String, new: String) -> Result<(), TemplateFailure> {
+        Ok(self.inner.rename(&old, &new)?)
+    }
+
+    /// Removes the template `name`; a missing one is no error.
+    pub fn delete(&self, name: String) -> Result<(), TemplateFailure> {
+        Ok(self.inner.delete(&name)?)
     }
 }

@@ -15,6 +15,7 @@ pub mod id;
 pub mod ink;
 pub mod library;
 pub mod line;
+pub mod link;
 pub mod merge;
 pub mod readpos;
 mod serde_util;
@@ -34,6 +35,7 @@ pub use ink::{
 };
 pub use library::{ColorMeaning, InvalidLibrary, LibrarySettings, MAX_COLORS, MAX_MEANING_CHARS};
 pub use line::{LineError, LogLine, ObjectType, Op};
+pub use link::{LINK_SCHEME, LinkError, OpenLink, parse_id};
 pub use merge::{MergeError, ObjectState, ObjectStatus};
 pub use readpos::{InvalidReadPos, READPOS_NAMESPACE, ReadPos, ReadView};
 

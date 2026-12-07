@@ -25,7 +25,7 @@ struct ReanchorNotice: View {
                     Button("Verwaiste zeigen") { model.showsOrphans = true }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .popover(isPresented: $model.showsOrphans, arrowEdge: .bottom) {
+                        .popover(isPresented: $model.showsOrphans, arrowEdge: PopoverEdge.belowOnPad) {
                             OrphanList(model: model)
                                 .frame(width: 380)
                                 .frame(maxHeight: 460)
@@ -37,7 +37,7 @@ struct ReanchorNotice: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: 460, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlaySurface(RoundedRectangle(cornerRadius: 10))
         .shadow(radius: 3, y: 1)
         .padding(.top, 10)
     }

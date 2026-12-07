@@ -707,6 +707,20 @@ fn example_of_data_concept_5_1() {
     assert_eq!(line.data.map(Value::Object), Some(value));
 }
 
+#[test]
+fn short_pdf_nm_of_older_versions_stays_readable() {
+    // Before #167 the app wrote only the first 12 hex digits of the id (data concept 5.1).
+    let schemas = schemas();
+    let mut value = read_json(&fixtures().join("annotation-5-1.json"));
+    for nm in ["aa-01937c1e7a2b", "aa-01937c1e7a2b7c3d9e8f0a1b2c3d4e5f"] {
+        value["aa:pdf"]["nm"] = Value::from(nm);
+        assert!(schemas.annotation.is_valid(&value), "schema rejects {nm}");
+        let annotation: Annotation = serde_json::from_value(value.clone()).expect("annotation");
+        annotation.validate().expect("valid");
+        assert_eq!(annotation.pdf.map(|pdf| pdf.nm).as_deref(), Some(nm));
+    }
+}
+
 /// Puts the checksum on a line text whose checksum no longer fits after a change.
 fn with_crc(text: &str) -> String {
     let open = &text[..text.len() - r#","crc":"00000000"}"#.len()];

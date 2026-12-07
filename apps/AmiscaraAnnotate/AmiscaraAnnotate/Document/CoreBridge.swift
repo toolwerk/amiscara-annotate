@@ -1429,6 +1429,15 @@ final class CoreMarkupStore: MarkupStore {
         return CoreUndoStep.wrap(try await run { try $0.setInkTool(id: id, tool: core) }.undo)
     }
 
+    func libraryUUID() async -> String? {
+        let markups = markups
+        return await Task.detached(priority: .userInitiated) { markups.libraryUuid() }.value
+    }
+
+    func documentPath(_ doc: String) async throws(MarkupFailure) -> String? {
+        try await run { try $0.documentPath(doc: doc) }
+    }
+
     func colors() async -> [MarkupColor] {
         do throws(MarkupFailure) {
             return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
@@ -1846,6 +1855,119 @@ final class CoreMarkupStore: MarkupStore {
         case .own: .own
         case .named(let name): .named(name)
         case .unnamed: .unnamed
+        }
+    }
+}
+
+// MARK: Links aus dem Export (#45)
+
+/// Liest Links `amiscara-annotate://open?...` über den Kern.
+enum CoreLinks {
+    /// Der Link in `url`; nil, wenn er keiner ist, den die App öffnet.
+    static func parse(_ url: URL) -> AnnotationLink? {
+        guard let link = try? parseOpenLink(text: url.absoluteString) else { return nil }
+        return AnnotationLink(lib: link.lib, doc: link.doc, page: link.page.map(Int.init), annot: link.annot)
+    }
+}
+
+// MARK: Markdown-Export (#42)
+
+extension CoreMarkupStore: MarkdownExporter {
+    func markdownSource(of ref: any MarkupDocumentRef, in document: any OpenedDocument, file: String, today: String)
+        async throws(MarkupFailure) -> any MarkdownSource
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let source = try await run {
+            try $0.markdownSource(handle: handle, document: opened, file: file, today: today)
+        }
+        return CoreMarkdownSource(source)
+    }
+}
+
+/// Was der Export eines Dokuments zeigt, aus dem Kern (`AnnotateMarkdownSource`).
+final class CoreMarkdownSource: MarkdownSource {
+    private let source: AnnotateMarkdownSource
+    let fileName: String
+    let count: Int
+
+    init(_ source: AnnotateMarkdownSource) {
+        self.source = source
+        fileName = source.fileName()
+        count = Int(source.count())
+    }
+
+    func render(template: String) -> Result<String, TemplateIssue> {
+        do {
+            return .success(try source.render(template: template))
+        } catch {
+            return .failure(TemplateIssue(error))
+        }
+    }
+}
+
+/// Die eigenen Vorlagen im Datenordner der App, aus dem Kern (`AnnotateExportTemplates`).
+final class CoreExportTemplates: ExportTemplateStore, Sendable {
+    static let shared = CoreExportTemplates()
+
+    private let store: AnnotateExportTemplates?
+
+    private init() {
+        store = AppFolders.data.map { AnnotateExportTemplates(dataFolder: $0.path) }
+    }
+
+    var standardText: String { standardTemplate() }
+    var placeholders: [String] { templateNames() }
+
+    func check(_ text: String) -> TemplateIssue? {
+        do {
+            try checkTemplate(template: text)
+            return nil
+        } catch {
+            return TemplateIssue(error)
+        }
+    }
+
+    private func call<T>(_ body: (AnnotateExportTemplates) throws -> T) throws(TemplateIssue) -> T {
+        guard let store else { throw .failed(String(localized: "Datenordner der App fehlt")) }
+        do {
+            return try body(store)
+        } catch {
+            throw TemplateIssue(error)
+        }
+    }
+
+    func list() throws(TemplateIssue) -> [String] { try call { try $0.list() } }
+    func text(_ name: String) throws(TemplateIssue) -> String { try call { try $0.text(name: name) } }
+    func save(_ name: String, text: String) throws(TemplateIssue) { try call { try $0.save(name: name, text: text) } }
+    func rename(_ old: String, to new: String) throws(TemplateIssue) { try call { try $0.rename(old: old, new: new) } }
+    func delete(_ name: String) throws(TemplateIssue) { try call { try $0.delete(name: name) } }
+}
+
+extension TemplateIssue {
+    /// Aus einem Fehler des Kerns.
+    init(_ error: any Error) {
+        guard let failure = error as? TemplateFailure else {
+            self = .failed(String(describing: error))
+            return
+        }
+        switch failure {
+        case .InvalidName: self = .invalidName
+        case .Exists: self = .exists
+        case .Template(let line, let problem, let name):
+            let mapped: Problem =
+                switch problem {
+                case .unknownName: .unknownName
+                case .unclosed: .unclosed
+                case .unexpectedClose: .unexpectedClose
+                case .unterminated: .unterminated
+                case .tooLarge: .tooLarge(maxBytes: Int(maxTemplateBytes()))
+                }
+            self = .template(line: Int(line), problem: mapped, name: name)
+        case .Io(let detail): self = .failed(detail)
         }
     }
 }
