@@ -5,7 +5,7 @@ source: "amiscara-annotate://open?lib=0190a0b0-0000-7000-8000-000000000001&doc=0
 file: "Statistik Kap 3.pdf"
 tags:
   - "klausur"
-  - "kapitel drei"
+  - "kapitel-drei"
 exported: 2026-12-07
 ---
 

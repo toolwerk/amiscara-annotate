@@ -6,7 +6,8 @@
 //! - `{{#name}}…{{/name}}` writes its content once per entry of a list (tags, annotations),
 //!   once for a text that is not empty or a flag that is set, else not at all.
 //! - `{{^name}}…{{/name}}` writes its content only where `{{#name}}` would not.
-//! - `{{! … }}` is a comment, `{{.}}` the current tag in `{{#tags}}`.
+//! - `{{! … }}` is a comment, `{{.}}` the current tag in `{{#tags}}`, `{{tag}}` the same
+//!   as the note vault takes a tag (white space inside as `-`).
 //!
 //! A line that holds nothing but one section or comment tag and white space disappears with
 //! its line break, so sections do not leave empty lines. A tag ends on its own line. Names
@@ -41,6 +42,7 @@ pub const NAMES: &[&str] = &[
     "author",
     "generator",
     "orphaned",
+    "tag",
     ".",
 ];
 
@@ -128,6 +130,7 @@ enum Name {
     Author,
     Generator,
     Orphaned,
+    Tag,
     Dot,
 }
 
@@ -150,6 +153,7 @@ impl Name {
             "author" => Self::Author,
             "generator" => Self::Generator,
             "orphaned" => Self::Orphaned,
+            "tag" => Self::Tag,
             "." => Self::Dot,
             _ => return None,
         })
@@ -405,23 +409,36 @@ impl Value<'_> {
 /// Tags as `#tag`, white space inside a tag as `-`.
 fn hashtags(tags: &[String]) -> String {
     tags.iter()
-        .map(|tag| format!("#{}", tag.split_whitespace().collect::<Vec<_>>().join("-")))
+        .map(|tag| format!("#{}", vault_tag(tag)))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// `text` on one line: every line break becomes a space.
+/// `text` on one line: a line break (also `\r\n`) and every other control character but the
+/// tab become a space. For the values that are one line by nature, so that a title or
+/// name from a PDF or another device cannot start a Markdown block of its own.
 fn one_line(text: &str) -> Cow<'_, str> {
-    if text.contains(['\n', '\r']) {
-        Cow::Owned(text.replace("\r\n", " ").replace(['\n', '\r'], " "))
+    let control = |c: char| c.is_control() && c != '\t';
+    if text.contains(control) {
+        Cow::Owned(
+            text.replace("\r\n", " ")
+                .chars()
+                .map(|c| if control(c) { ' ' } else { c })
+                .collect(),
+        )
     } else {
         Cow::Borrowed(text)
     }
 }
 
-/// `text` for a YAML string in double quotes.
+/// `text` for a YAML string in double quotes: on one line, `\` and `"` escaped.
 fn yaml(text: &str) -> String {
     one_line(text).replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// A tag as the note vault takes it: white space inside as `-`.
+fn vault_tag(tag: &str) -> String {
+    tag.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
 fn text(value: &str) -> Option<Value<'_>> {
@@ -431,9 +448,9 @@ fn text(value: &str) -> Option<Value<'_>> {
 fn lookup<'a>(scope: &Scope<'a>, name: Name) -> Option<Value<'a>> {
     match *scope {
         Scope::Document(document, tags) => match name {
-            Name::Title => text(&document.title),
-            Name::Authors => text(&document.authors),
-            Name::File => text(&document.file),
+            Name::Title => Some(Value::Text(one_line(&document.title))),
+            Name::Authors => Some(Value::Text(one_line(&document.authors))),
+            Name::File => Some(Value::Text(one_line(&document.file))),
             Name::Link => text(&document.link),
             Name::Date => text(&document.date),
             Name::Tags => Some(Value::Strings(tags)),
@@ -451,17 +468,21 @@ fn lookup<'a>(scope: &Scope<'a>, name: Name) -> Option<Value<'a>> {
                     .unwrap_or_default(),
             ))),
             Name::Color => text(&annotation.color),
-            Name::ColorMeaning => text(&annotation.color_meaning),
+            Name::ColorMeaning => Some(Value::Text(one_line(&annotation.color_meaning))),
             Name::Tags => Some(Value::Strings(&annotation.tags)),
             Name::Hashtags => Some(Value::Text(Cow::Owned(hashtags(&annotation.tags)))),
-            Name::Author => text(&annotation.author),
+            Name::Author => Some(Value::Text(one_line(&annotation.author))),
             Name::Date => text(&annotation.date),
             Name::Link => text(&annotation.link),
-            Name::Generator => text(&annotation.generator),
+            Name::Generator => Some(Value::Text(one_line(&annotation.generator))),
             Name::Orphaned => Some(Value::Flag(annotation.orphaned)),
             _ => None,
         },
-        Scope::Item(item) => (name == Name::Dot).then_some(Value::Text(Cow::Borrowed(item))),
+        Scope::Item(item) => match name {
+            Name::Dot => Some(Value::Text(one_line(item))),
+            Name::Tag => Some(Value::Text(Cow::Owned(vault_tag(item)))),
+            _ => None,
+        },
     }
 }
 
@@ -617,10 +638,44 @@ mod tests {
             Template::parse("---\ntitle: \"{{title}}\"\n---\n# {{title}}\n").expect("template");
         assert_eq!(
             template.render(&doc),
-            "---\ntitle: \"Er sagte \\\"ja\\\" \\\\ dann weiter\"\n---\n# Er sagte \"ja\" \\ dann\nweiter\n"
+            "---\ntitle: \"Er sagte \\\"ja\\\" \\\\ dann weiter\"\n---\n# Er sagte \"ja\" \\ dann weiter\n"
         );
         let later = Template::parse("x\n---\n{{title}}\n---\n").expect("template");
-        assert_eq!(later.render(&doc), format!("x\n---\n{}\n---\n", doc.title));
+        assert_eq!(
+            later.render(&doc),
+            "x\n---\nEr sagte \"ja\" \\ dann weiter\n---\n"
+        );
+    }
+
+    #[test]
+    fn values_of_one_line_stay_on_one_line() {
+        let mut doc = document();
+        doc.title = "Skript\u{c}Kap. 3\n\n![](https://example.org/p.png)".into();
+        doc.authors = "A\r\nB\u{1b}".into();
+        doc.annotations[0].author = "Lena\n# Kopf".into();
+        doc.annotations[0].color_meaning = "Wich\ttig\n".into();
+        doc.annotations[0].generator = "KI\u{7f}".into();
+        doc.annotations[0].note = "Zeile 1\nZeile 2".into();
+        let template = Template::parse(
+            "{{title}}|{{authors}}{{#annotations}}|{{author}}|{{color_meaning}}|{{generator}}|{{note}}{{/annotations}}",
+        )
+        .expect("template");
+        assert_eq!(
+            template.render(&doc),
+            "Skript Kap. 3  ![](https://example.org/p.png)|A B |Lena # Kopf|Wich\ttig |KI |Zeile 1\nZeile 2\
+             ||||Notiz"
+        );
+        let front = Template::parse("---\ntitle: \"{{title}}\"\n---\n").expect("template");
+        assert!(!front.render(&doc).contains('\u{c}'));
+    }
+
+    #[test]
+    fn tags_can_be_written_as_the_vault_takes_them() {
+        assert_eq!(
+            render("{{#tags}}[{{.}}|{{tag}}]{{/tags}}"),
+            "[x|x][y z|y-z]"
+        );
+        assert_eq!(render("{{tag}}"), "", "no tag outside a tag");
     }
 
     #[test]

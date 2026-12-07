@@ -7,7 +7,7 @@ source: "{{link}}"
 file: "{{file}}"
 tags:
 {{#tags}}
-  - "{{.}}"
+  - "{{tag}}"
 {{/tags}}
 exported: {{date}}
 ---

@@ -23,16 +23,17 @@ Eine kleine Vorlagensprache ohne Logik (`crates/annotate-export/src/template.rs`
 | `{{#name}}…{{/name}}` | je Eintrag einer Liste (`annotations`, `tags`), sonst einmal, wenn der Wert nicht leer ist |
 | `{{^name}}…{{/name}}` | nur, wo `{{#name}}` nichts schriebe |
 | `{{.}}` | der aktuelle Tag in `{{#tags}}` |
+| `{{tag}}` | derselbe Tag, wie der Notiz-Vault ihn nimmt (Leerraum innen als `-`) |
 | `{{! … }}` | Kommentar |
 
-- Platzhalter: `title`, `authors`, `file`, `link`, `date`, `tags`, `hashtags`, `annotations`; je Annotation `quote`, `note`, `page`, `color`, `color_meaning`, `tags`, `hashtags`, `author`, `date`, `link`, `generator`, `orphaned`. In einem Abschnitt `{{#annotations}}` gelten zuerst die Werte der Annotation, dann die des Dokuments; `tags` und `hashtags` des Dokuments sind alle Tags in der Reihenfolge ihres ersten Auftretens. `hashtags` schreibt `#tag`, Leerraum in einem Tag wird `-`. `quote` steht auf einer Zeile.
+- Platzhalter: `title`, `authors`, `file`, `link`, `date`, `tags`, `hashtags`, `annotations`; je Annotation `quote`, `note`, `page`, `color`, `color_meaning`, `tags`, `hashtags`, `author`, `date`, `link`, `generator`, `orphaned`. In einem Abschnitt `{{#annotations}}` gelten zuerst die Werte der Annotation, dann die des Dokuments; `tags` und `hashtags` des Dokuments sind alle Tags in der Reihenfolge ihres ersten Auftretens. `hashtags` schreibt `#tag`, Leerraum in einem Tag wird `-`. Werte, die von Natur aus eine Zeile sind (`title`, `authors`, `file`, `quote`, `color_meaning`, `author`, `generator`, ein Tag), stehen auf einer Zeile: Zeilenumbrüche und andere Steuerzeichen außer dem Tab werden Leerzeichen, damit ein Titel aus dem PDF oder ein Name von einem anderen Gerät keinen eigenen Markdown-Block beginnt. Nur `note` bleibt, wie sie ist.
 - Ein unbekannter Name ist ein Fehler mit Zeilennummer, ebenso ein offener Abschnitt, ein schließender ohne Abschnitt und `{{` ohne `}}` in derselben Zeile. Eine Vorlage hat höchstens 64 KiB.
 - Eine Zeile, auf der nur ein Abschnitts- oder Kommentar-Tag steht, fällt samt Zeilenumbruch weg.
-- Nichts wird maskiert, außer im Front Matter (von einer ersten Zeile `---` bis zur nächsten Zeile `---`): Dort stehen Werte für einen YAML-Text in doppelten Anführungszeichen (`\` und `"` mit `\`, Zeilenumbrüche als Leerzeichen).
+- Nichts wird maskiert, außer im Front Matter (von einer ersten Zeile `---` bis zur nächsten Zeile `---`): Dort stehen Werte für einen YAML-Text in doppelten Anführungszeichen (`\` und `"` mit `\`, Zeilenumbrüche und andere Steuerzeichen außer dem Tab als Leerzeichen).
 
 ## Standardvorlage
 
-`crates/annotate-export/src/standard.md`, in der App „Standard (Obsidian)“: Front Matter mit `title`, `author` (nur mit Autoren), `source` (Link auf das Dokument), `file`, `tags` als Liste und `exported`; darunter Titel, Quellenangabe und je Annotation das Zitat als Zitatblock, darunter `S. n` als Link mit Bedeutung der Farbe, Tags, Autor, `verwaist` und `KI: <Anbieter>`, dann die Notiz. Die erwartete Ausgabe steht in `crates/annotate-export/tests/standard.md`; nach einer gewollten Änderung schreibt `UPDATE_EXPECTED=1 cargo test -p annotate-export --test standard` sie neu.
+`crates/annotate-export/src/standard.md`, in der App „Standard (Obsidian)“: Front Matter mit `title`, `author` (nur mit Autoren), `source` (Link auf das Dokument), `file`, `tags` als Liste (mit `{{tag}}`, also ohne Leerraum im Tag) und `exported`; darunter Titel, Quellenangabe und je Annotation das Zitat als Zitatblock, darunter `S. n` als Link mit Bedeutung der Farbe, Tags, Autor, `verwaist` und `KI: <Anbieter>`, dann die Notiz. Die erwartete Ausgabe steht in `crates/annotate-export/tests/standard.md`; nach einer gewollten Änderung schreibt `UPDATE_EXPECTED=1 cargo test -p annotate-export --test standard` sie neu.
 
 ## Eigene Vorlagen
 
