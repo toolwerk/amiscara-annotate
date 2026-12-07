@@ -234,6 +234,17 @@ impl LibraryStore {
         self.lock()?.previous_library()
     }
 
+    /// The id of the library the local state belongs to, as `library.json` named it when
+    /// the state was opened or built (#255); `None` while it had none. Playing back a
+    /// backup checks `library.json` against it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`] if the local state fails.
+    pub fn library(&self) -> Result<Option<String>, StoreError> {
+        self.lock()?.library()
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, LocalState>, StoreError> {
         self.state
             .lock()

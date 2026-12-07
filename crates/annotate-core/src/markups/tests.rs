@@ -4252,6 +4252,109 @@ fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
     Ok(())
 }
 
+/// `FsFiles` whose `library.json` can be evicted, recording the downloads asked for.
+struct EvictableLibrary {
+    files: FsFiles,
+    evicted: AtomicBool,
+    downloads: Mutex<Vec<String>>,
+}
+
+impl LibraryFiles for EvictableLibrary {
+    fn list(&self) -> Result<Vec<crate::library::FileEntry>, FileError> {
+        self.files.list()
+    }
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        if path == LIBRARY_FILE && self.evicted.load(Ordering::SeqCst) {
+            return Err(FileError::NotDownloaded);
+        }
+        self.files.read_from(path, offset)
+    }
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.files.append(path, data)
+    }
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.files.create_new(path, data)
+    }
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.files.replace(path, data)
+    }
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.files.remove(path)
+    }
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        if let Ok(mut downloads) = self.downloads.lock() {
+            downloads.push(path.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A `library.json` evicted while playing back is asked for and named, no changed id; one
+/// that could not be read at opening and came since is no changed id either: the id of
+/// the local state counts then (#255).
+#[test]
+fn an_evicted_library_json_is_no_changed_library() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let evictable = Arc::new(EvictableLibrary {
+        files: FsFiles::new(&fixture.root),
+        evicted: AtomicBool::new(false),
+        downloads: Mutex::new(Vec::new()),
+    });
+    let files: Arc<dyn LibraryFiles> = Arc::clone(&evictable) as Arc<dyn LibraryFiles>;
+    let mut markups =
+        library(device.open_library(files, &fixture.dir.0.join("a-cache"), true, &defaults())?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    let backup = markups
+        .backups()?
+        .first()
+        .ok_or("no backup")?
+        .entry
+        .path
+        .clone();
+
+    // Evicted now: nothing is played back, the file is asked for.
+    evictable.evicted.store(true, Ordering::SeqCst);
+    let err = markups
+        .restore_backup(&backup)
+        .err()
+        .ok_or("played back without library.json")?;
+    assert!(
+        matches!(&err, MarkupError::Store(StoreError::NotDownloaded(path)) if path == LIBRARY_FILE),
+        "{err}"
+    );
+    assert!(!err.is_library_changed(), "{err}");
+    assert_eq!(
+        evictable
+            .downloads
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default(),
+        vec![LIBRARY_FILE.to_owned()]
+    );
+
+    // As if `library.json` could not be read at opening: once it has come, the id of the
+    // local state counts, which is the same.
+    evictable.evicted.store(false, Ordering::SeqCst);
+    markups.opened_library = None;
+    let restored = markups.restore_backup(&backup)?;
+    assert!(restored.waiting.is_empty(), "{restored:?}");
+    // Another id is still a change.
+    fs::write(
+        fixture.root.join("Amiscara Annotate").join("library.json"),
+        b"{\"v\":1,\"id\":\"01937b00-0000-7000-8000-0000000000ee\"}\n",
+    )?;
+    let err = markups
+        .restore_backup(&backup)
+        .err()
+        .ok_or("played back into a changed library")?;
+    assert!(err.is_library_changed(), "{err}");
+    Ok(())
+}
+
 #[test]
 fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
     let fixture = Fixture::new()?;

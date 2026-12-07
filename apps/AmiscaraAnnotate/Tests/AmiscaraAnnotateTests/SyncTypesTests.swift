@@ -157,4 +157,19 @@ final class SyncTypesTests: XCTestCase {
             XCTAssertFalse(text.contains("\u{2014}"))
         }
     }
+
+    /// Kennung einer Bibliothek ohne Öffnen (#255): mit Kennung die Kennung, ohne nur mit
+    /// Begleitordner ungeprüft, ohne Begleitordner keine.
+    func testLibraryKeyReadOfAFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SyncTypesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = "Amiscara Annotate/"
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: nil, dataFolder: folder), .none)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: nil, dataFolder: folder), .unknown)
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: "lib", dataFolder: folder), .key("lib"))
+    }
 }

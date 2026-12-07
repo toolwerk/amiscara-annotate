@@ -849,6 +849,16 @@ enum LibraryKeyRead: Equatable, Sendable {
     case none
     /// Begleitordner da, aber `library.json` fehlt, ist nicht geladen oder nicht lesbar.
     case unknown
+
+    /// Ergebnis für die Bibliothek unter `root`: `key` ist die vom Kern gelesene Kennung
+    /// (`nil`, wenn `library.json` fehlt oder nicht lesbar ist), `dataFolder` der
+    /// Begleitordner relativ zur Wurzel. Ohne Kennung zählt nur eine Bibliothek mit
+    /// Begleitordner als ungeprüft.
+    static func of(root: URL, key: String?, dataFolder: String) -> LibraryKeyRead {
+        if let key { return .key(key) }
+        let companion = root.appendingPathComponent(dataFolder, isDirectory: true)
+        return FileManager.default.fileExists(atPath: companion.path) ? .unknown : .none
+    }
 }
 
 /// Andere Bibliotheken der Liste, die eine Sicherung betreffen könnten (#255).

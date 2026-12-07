@@ -109,8 +109,9 @@ impl LibraryMarkups {
     /// The colors of the backup come back only if the library has none of its own, that is
     /// only the colors passed at opening, as a library created again after its companion
     /// folder was lost ([`RestoredBackup::colors`]). Without `library.json`, or with another
-    /// one than at opening, nothing is played back: open the library again, with `create`
-    /// after a lost companion folder.
+    /// one than at opening (than the local state was built for, if it could not be read
+    /// then), nothing is played back: open the library again, with `create` after a lost
+    /// companion folder.
     ///
     /// Only a backup that [`Self::backups`] names is played back (#255), and no more than
     /// [`MAX_BACKUP_BYTES`] of it are read.
@@ -136,7 +137,16 @@ impl LibraryMarkups {
             }
             Err(err) => return Err(StoreError::from(err).into()),
         };
-        if now != self.opened_library {
+        // Without an id from opening (`library.json` evicted or half then) the id the local
+        // state was built for counts, so a file that has come since is no change.
+        let opened = match self.opened_library {
+            Some(id) => Some(id),
+            None => self
+                .store
+                .library()?
+                .and_then(|id| format!("urn:uuid:{id}").parse::<ObjectId>().ok()),
+        };
+        if now != opened {
             return Err(StoreError::Backup(LIBRARY_CHANGED.into()).into());
         }
         if !self

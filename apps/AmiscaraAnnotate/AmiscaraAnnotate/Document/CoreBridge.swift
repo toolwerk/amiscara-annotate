@@ -875,9 +875,9 @@ enum CoreLibraryKey {
     /// Ohne lesbare `library.json` zählt nur eine Bibliothek mit Begleitordner als
     /// ungeprüft; eine ohne hat noch keine Kennung.
     static func read(root: URL) -> LibraryKeyRead {
-        if let key = libraryKey(files: CoreLibraryFiles(root: root)) { return .key(key) }
-        let companion = root.appendingPathComponent(CoreLibraryLayout.dataFolder, isDirectory: true)
-        return FileManager.default.fileExists(atPath: companion.path) ? .unknown : .none
+        LibraryKeyRead.of(
+            root: root, key: libraryKey(files: CoreLibraryFiles(root: root)),
+            dataFolder: CoreLibraryLayout.dataFolder)
     }
 }
 
