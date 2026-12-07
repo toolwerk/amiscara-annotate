@@ -194,8 +194,9 @@ const GEOMETRY: &str = "aa:geometry";
 /// [`grown_back`]; a page is far smaller, and the edges stay exact in hundredths.
 const MAX_EDGE: f64 = 1_000_000.0;
 
-/// The rectangle of `geometry` (`aa:geometry`) in hundredths of a point, the precision it
-/// is written in, and the other fields of the geometry; `None` without a valid rectangle.
+/// The rectangle of `geometry` (`aa:geometry`) in hundredths of a point, the precision
+/// every geometry is written in (`shapes::round`), and the other fields of the geometry;
+/// `None` without a valid rectangle.
 fn rect_of(geometry: &Value) -> Option<([i64; 4], Map<String, Value>)> {
     let geometry: Geometry = serde_json::from_value(geometry.clone()).ok()?;
     geometry.validate().ok()?;
@@ -222,7 +223,8 @@ fn rect_of(geometry: &Value) -> Option<([i64; 4], Map<String, Value>)> {
 /// it is at `now`: the step moved or resized it, and since then only one edge moved on this
 /// device, as when typing lets the box grow (its width stays, only its lower edge on the
 /// displayed page moves). The step either left that edge alone or moved it together with
-/// the opposite edge (a move). Each edge moves back by what the step moved it, so a move
+/// the opposite edge (a move; the opposite edge must have moved too, by the same distance
+/// give or take one hundredth). Each edge moves back by what the step moved it, so a move
 /// goes back and the size the box has now stays; a resize goes back on the edges it
 /// dragged. Edges are compared and computed in whole hundredths of a point; two edges
 /// count as moved alike if their distances differ by one hundredth at most.
@@ -482,6 +484,16 @@ mod tests {
                 &rect([100.0, 32.0, 172.0, 80.0]),
                 &rect([100.0, 32.0, 172.0, 79.99]),
                 &rect([100.0, 32.0, 172.0, 70.0]),
+            ),
+            None
+        );
+        // The result would be no ordered rectangle across: the step dragged the right edge
+        // by 100, and the left edge followed far right since.
+        assert_eq!(
+            grown_back(
+                &rect([0.0, 0.0, 50.0, 50.0]),
+                &rect([0.0, 0.0, 150.0, 50.0]),
+                &rect([100.0, 0.0, 150.0, 50.0]),
             ),
             None
         );
