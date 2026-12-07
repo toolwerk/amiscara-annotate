@@ -3565,19 +3565,24 @@ impl AnnotateLibraryMarkups {
             .document_path(annotate_core::ObjectId::from_uuid(id))?)
     }
 
-    /// What the Markdown export shows of the file of `handle`, open as `document` and
-    /// named `file`, exported on `today` (`yyyy-mm-dd`); never writes (#42).
+    /// What the export shows of the file of `handle`, open as `document` and named `file`,
+    /// exported on `today` (`yyyy-mm-dd`) at `now` (`yyyy-mm-ddThh:mm:ssZ`): the Markdown
+    /// source (#42) and the JSON collection (#44); never writes.
     pub fn markdown_source(
         &self,
         handle: Arc<AnnotateDocumentHandle>,
         document: Arc<AnnotateDocument>,
         file: String,
         today: String,
+        now: String,
     ) -> Result<Arc<AnnotateMarkdownSource>, MarkupError> {
         Ok(Arc::new(AnnotateMarkdownSource {
             inner: self
                 .inner
                 .export_document(&handle.inner, &document.inner, &file, &today)?,
+            json: self
+                .inner
+                .export_collection(&handle.inner, &document.inner, &file, &now)?,
         }))
     }
 
@@ -3814,11 +3819,12 @@ impl std::fmt::Display for TemplateFailure {
 
 impl std::error::Error for TemplateFailure {}
 
-/// What the Markdown export shows of one document (#42), wraps
-/// `annotate_core::ExportDocument`.
+/// What the export shows of one document: the Markdown source (#42), wraps
+/// `annotate_core::ExportDocument`, and the JSON collection (#44).
 #[derive(uniffi::Object)]
 pub struct AnnotateMarkdownSource {
     inner: annotate_core::ExportDocument,
+    json: Option<String>,
 }
 
 #[uniffi::export]
@@ -3836,6 +3842,17 @@ impl AnnotateMarkdownSource {
     /// Number of annotations the export holds.
     pub fn count(&self) -> u32 {
         u32::try_from(self.inner.annotations.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Every annotation of the document as a W3C Annotation Collection in JSON; `None` if
+    /// the file is no document yet.
+    pub fn json(&self) -> Option<String> {
+        self.json.clone()
+    }
+
+    /// Whether the PDF denies copying its text, so no export holds a quote.
+    pub fn quotes_withheld(&self) -> bool {
+        self.inner.quotes_withheld
     }
 }
 
