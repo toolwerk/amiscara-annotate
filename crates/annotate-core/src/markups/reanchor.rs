@@ -255,10 +255,13 @@ fn page_before(annotation: &Annotation, previous: &mut [Anchor], current: Option
 }
 
 /// The text of a note kept from a markup with the quote `exact` and the note `note`: the
-/// quote as a Markdown block quote, then, after an empty line, the note (#221).
+/// quote as a Markdown block quote, then, after an empty line, the note (#221). Every line
+/// break of the quote, also a lone `\r`, starts a line of the block quote.
 fn quoted(exact: &str, note: Option<&str>) -> String {
     let quote = exact
-        .lines()
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
         .map(|line| {
             if line.trim().is_empty() {
                 ">".to_owned()
@@ -809,5 +812,20 @@ impl LibraryMarkups {
         let written = self.patch(id, doc, data, None, Some(&fields))?;
         self.forget_orphan(&handle.facts.sha256, id);
         Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn every_line_break_of_a_quote_stays_in_the_block_quote() {
+        assert_eq!(quoted("Ein Satz", None), "> Ein Satz");
+        assert_eq!(quoted("Ein Satz", Some("  ")), "> Ein Satz");
+        assert_eq!(
+            quoted("eins\r\nzwei\rdrei\n\nvier", Some("Notiz")),
+            "> eins\n> zwei\n> drei\n>\n> vier\n\nNotiz"
+        );
     }
 }
