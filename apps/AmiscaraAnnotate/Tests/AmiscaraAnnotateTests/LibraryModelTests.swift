@@ -582,6 +582,23 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(broken, .failed(MarkupFailure.failed("Cache kaputt").message))
     }
 
+    /// Ein Link gleich beim Start wartet, bis die Bibliothek eingelesen ist (#45).
+    func testALinkWaitsWhileTheLibraryIsLoading() async throws {
+        try put("a.pdf")
+        let store = FakeMarkupStore()
+        store.libraryID = "0190a0b0-0000-7000-8000-000000000001"
+        store.documentPaths = ["doc-1": "a.pdf"]
+        let model = LibraryModel(
+            shelf: .success(shelf), catalog: SimpleCatalog(), defaults: defaults,
+            watch: { url, onChange in FakeWatcher(url: url, onChange: onChange) },
+            downloads: downloads, openMarkups: { _, _, _ in store })
+        let id = try XCTUnwrap(model.addLibrary(root))
+        XCTAssertEqual(model.entry(id)?.status, .loading)
+        let target = await model.resolve(AnnotationLink(lib: store.libraryID, doc: "doc-1", page: nil, annot: nil))
+        guard case .document = target else { return XCTFail("nicht gefunden: \(target)") }
+        XCTAssertEqual(model.entry(id)?.status, .ready)
+    }
+
     /// Eine nicht erreichbare Bibliothek, deren Kennung schon bekannt war, meldet sich als
     /// solche statt als unbekannt (#45).
     func testALinkIntoAnUnreachableLibraryNamesIt() async throws {

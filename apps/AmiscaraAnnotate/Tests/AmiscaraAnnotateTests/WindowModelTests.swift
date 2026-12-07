@@ -619,10 +619,46 @@ final class LinkTests: XCTestCase {
             markupLibraries: libraries)
         restored.openLink(link(page: 8))
         await opener.waitForHeld()
+        // Der Link ist gefolgt, aber die Datei ist noch nicht offen: kein Sprung, kein Abbruch.
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(libraries.resolved.isEmpty)
+        XCTAssertNil(restored.activeModel?.navigation)
         await opener.release()
         await eventually { restored.activeModel?.navigation != nil }
         XCTAssertEqual(restored.activeModel?.navigation?.action, .follow(CanvasLocation(page: 7, top: nil)))
         XCTAssertEqual(restored.state.tabs.count, 1)
+    }
+
+    /// Solange die Erklärung zu einem Link steht, wartet die Reihe; erst nach „OK“ öffnet
+    /// das nächste PDF von außen.
+    func testANoticeHoldsTheQueueUntilItIsDismissed() async {
+        libraries.target = .unknownLibrary
+        let window = window()
+        window.openLink(link())
+        window.openExternal(folder.appendingPathComponent("a.pdf"))
+        await eventually { window.linkNotice != nil }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(window.activeModel?.document, "das PDF wartet")
+        window.linkNotice = nil
+        await eventually { window.activeModel?.document != nil }
+        XCTAssertEqual(window.activeModel?.filePath, folder.appendingPathComponent("a.pdf").standardizedFileURL.path)
+    }
+
+    /// Fragt das PDF des Links nach seinem Passwort, endet das Warten sofort und ohne Sprung,
+    /// auch wenn das Passwort gleich danach kommt.
+    func testAPasswordPromptEndsTheLinkWithoutAJump() async throws {
+        await opener.protect("b.pdf")
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: nil, page: 9)
+        let window = window()
+        window.openLink(link(page: 9))
+        await eventually { window.passwordModel != nil }
+        let started = ContinuousClock.now
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.activeModel?.document != nil }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(window.activeModel?.navigation, "kein Sprung nach dem Passwort")
+        XCTAssertLessThan(ContinuousClock.now - started, WindowModel.linkRestoreWait)
     }
 
     /// Ein Link wartet in der Reihe, solange ein geschütztes PDF von außen auf sein Passwort
