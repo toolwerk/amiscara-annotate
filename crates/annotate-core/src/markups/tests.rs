@@ -3865,3 +3865,28 @@ fn a_link_finds_its_library_and_the_path_of_its_document() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_link_with_a_joined_document_id_finds_the_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = library(fixture.open(&fixture.device("a")?, "a-cache", true)?)?;
+    let b = library(fixture.open(&fixture.device("b")?, "b-cache", true)?)?;
+    // Both devices take up the same new file before they see each other: two ids.
+    let document = fixture.document("Skript.pdf")?;
+    let on_a = a.identify(&fixture.session, "Skript.pdf")?;
+    a.create(&on_a, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let on_b = b.identify(&fixture.session, "Skript.pdf")?;
+    b.create(&on_b, &document, WORD, StyleKind::Underline, "#FFD60A")?;
+    let (first, second) = (doc_of(&on_a)?, doc_of(&on_b)?);
+    assert_ne!(first, second);
+    a.refresh()?;
+    assert_eq!(
+        a.store.canonical(first.max(second))?,
+        first.min(second),
+        "joined"
+    );
+    // Whichever id a link names, it leads to the file.
+    assert_eq!(a.document_path(first)?.as_deref(), Some("Skript.pdf"));
+    assert_eq!(a.document_path(second)?.as_deref(), Some("Skript.pdf"));
+    Ok(())
+}
