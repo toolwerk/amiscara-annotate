@@ -1784,8 +1784,9 @@ fn an_own_move_since_stops_undo_as_a_change_here() -> TestResult {
     let document = fixture.document("Skript.pdf")?;
     let box_id = text_box(&markups, &fixture, &document)?;
     let step = markups.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
-    // Moved again on this device (another window, whose step this history does not hold),
-    // then grown: the box is no longer where the step left it. Nothing is written.
+    // Moved again on this device in another window, whose step this history does not
+    // hold (the windows of a device share its library), then grown: the box is no longer
+    // where the step left it. Nothing is written.
     markups.set_geometry(box_id, &document, rect(40.0, 50.0, 112.0, 98.0))?;
     markups.set_text(
         box_id,
