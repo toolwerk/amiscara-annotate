@@ -552,9 +552,14 @@ final class LibraryModelTests: XCTestCase {
         // Andere Kennung (etwa ohne library.json): das Dokument in irgendeiner Bibliothek.
         let elsewhere = AnnotationLink(lib: "0190a0b0-0000-7000-8000-0000000000aa", doc: "doc-1", page: nil, annot: nil)
         guard case .document = await model.resolve(elsewhere) else { return XCTFail("nicht über das Dokument gefunden") }
-        // Ein ausgelagertes Dokument zählt als da.
+        // Ein ausgelagertes Dokument wird erst geladen; scheitert das, steht der Grund da.
         let evicted = AnnotationLink(lib: store.libraryID, doc: "doc-2", page: nil, annot: nil)
-        guard case .document = await model.resolve(evicted) else { return XCTFail("Platzhalter nicht erkannt") }
+        downloads.set("Weg.pdf", .failed("kein Netz"))
+        let failedTarget = await model.resolve(evicted)
+        XCTAssertEqual(failedTarget, .failed(String(localized: "Die Datei lässt sich nicht laden: kein Netz")))
+        downloads.set("Weg.pdf", .local)
+        guard case .document = await model.resolve(evicted) else { return XCTFail("Platzhalter nicht geladen") }
+        XCTAssertTrue(downloads.started.contains("Weg.pdf"))
         // Bekannt, aber die Datei fehlt; unbekannt in der richtigen Bibliothek.
         let gone = AnnotationLink(lib: store.libraryID, doc: "doc-3", page: nil, annot: nil)
         let unknownDoc = AnnotationLink(lib: store.libraryID, doc: "doc-9", page: nil, annot: nil)

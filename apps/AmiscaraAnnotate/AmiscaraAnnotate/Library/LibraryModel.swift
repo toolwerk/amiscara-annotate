@@ -809,12 +809,12 @@ final class LibraryModel: MarkupLibraries {
         if let lib {
             for candidate in reachable {
                 guard await candidate.store.libraryUUID()?.lowercased() == lib else { continue }
-                return await Self.target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+                return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
             }
         }
         for candidate in reachable {
             if (try? await candidate.store.documentPath(link.doc)) != nil {
-                return await Self.target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+                return await target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
             }
         }
         if let lib {
@@ -831,19 +831,50 @@ final class LibraryModel: MarkupLibraries {
         return .unknownLibrary
     }
 
-    /// Das Dokument des Links in der Bibliothek `entry`: seine Datei, wenn sie (auch als
-    /// Platzhalter aus iCloud) da ist, sonst `.missingDocument`.
-    private static func target(
+    /// So lange wartet ein Link höchstens darauf, dass seine Datei aus iCloud geladen ist.
+    static let linkDownloadWait: Duration = .seconds(30)
+
+    /// Das Dokument des Links in der Bibliothek `entry`: seine Datei, wenn sie da ist. Liegt
+    /// nur ihr Platzhalter aus iCloud da, wird sie erst geladen (wie beim Öffnen aus der
+    /// Bibliothek), höchstens `linkDownloadWait` lang. Ein Fehler des Stores ist kein
+    /// fehlendes Dokument, sondern wird gemeldet.
+    private func target(
         of link: AnnotationLink, in entry: Entry, root: URL, store: any MarkupStore
     ) async -> AnnotationLinkTarget {
-        guard let path = try? await store.documentPath(link.doc) else { return .missingDocument(entry.name) }
+        let found: String?
+        do {
+            found = try await store.documentPath(link.doc)
+        } catch .unreachable {
+            return .unreachable(entry.name)
+        } catch {
+            Self.log.error("Link: Pfad des Dokuments nicht lesbar: \(error.message, privacy: .public)")
+            return .failed(error.message)
+        }
+        guard let path = found else { return .missingDocument(entry.name) }
         let url = root.appending(path: path, directoryHint: .notDirectory)
         let placeholder = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
         let manager = FileManager.default
-        guard manager.fileExists(atPath: url.path) || manager.fileExists(atPath: placeholder.path) else {
-            return .missingDocument(entry.name)
+        if manager.fileExists(atPath: url.path) {
+            return .document(url, annot: link.annot, page: link.page)
         }
-        return .document(url, annot: link.annot, page: link.page)
+        guard manager.fileExists(atPath: placeholder.path) else { return .missingDocument(entry.name) }
+        do {
+            try downloads.start(url)
+        } catch {
+            return .failed(Self.downloadFailed(error.localizedDescription))
+        }
+        let downloads = downloads
+        let deadline = ContinuousClock.now + Self.linkDownloadWait
+        while ContinuousClock.now < deadline {
+            let state = await Task.detached(priority: .userInitiated) { downloads.state(url) }.value
+            switch state {
+            case .local: return .document(url, annot: link.annot, page: link.page)
+            case .failed(let reason): return .failed(Self.downloadFailed(reason))
+            case .gone: return .missingDocument(entry.name)
+            case .pending: try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return .downloading(entry.name)
     }
 
     /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die

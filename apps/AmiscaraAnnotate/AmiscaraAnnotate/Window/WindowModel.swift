@@ -39,8 +39,9 @@ final class WindowModel {
     private(set) var pendingOpen: DocumentModel?
     /// Ansicht der aktiven Hälfte beim letzten „Neuer Tab“, für das Öffnen im leeren Tab.
     @ObservationIgnored private var newTabSettings: ViewSettings?
-    /// PDFs von außen (Finder, Teilen, Dateien-App), die noch nicht geöffnet sind.
-    @ObservationIgnored private var openQueue: [URL] = []
+    /// PDFs (Finder, Teilen, Dateien-App) und Links aus dem Export (#45) von außen, die noch
+    /// nicht geöffnet sind, in der Reihenfolge ihrer Ankunft.
+    @ObservationIgnored private var openQueue: [ExternalOpen] = []
     /// Die Reihe wird gerade abgearbeitet.
     @ObservationIgnored private var draining = false
 
@@ -172,14 +173,24 @@ final class WindowModel {
     /// Meldung, bis der Nutzer sie bestätigt.
     func openExternal(_ url: URL) {
         guard url.isFileURL, !closed else { return }
-        openQueue.append(url)
+        openQueue.append(.file(url))
         resumeOpenQueue()
     }
 
     /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
     /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
     /// Annotation; nil ist ein Link, den die App nicht lesen kann.
-    func openLink(_ link: AnnotationLink?) async {
+    /// Kommt in dieselbe Reihe wie PDFs von außen, damit ein Link weder eine wartende
+    /// Abfrage des Passworts noch ein laufendes Öffnen verdrängt.
+    func openLink(_ link: AnnotationLink?) {
+        guard !closed else { return }
+        openQueue.append(.link(link))
+        resumeOpenQueue()
+    }
+
+    /// Folgt einem Link aus der Reihe. Fragt das Dokument nach einem Passwort, öffnet es nach
+    /// der Eingabe an seiner Lesestelle, ohne Sprung zur Annotation.
+    private func followLink(_ link: AnnotationLink?) async {
         guard !closed else { return }
         guard let link else {
             linkNotice = .invalid
@@ -199,6 +210,8 @@ final class WindowModel {
         case .missingDocument(let name): linkNotice = .missingDocument(name)
         case .unreachable(let name): linkNotice = .unreachable(name)
         case .single: linkNotice = .single
+        case .downloading(let name): linkNotice = .downloading(name)
+        case .failed(let message): linkNotice = .failed(message)
         }
     }
 
@@ -213,7 +226,10 @@ final class WindowModel {
     /// Dokument noch keinen Tab hat oder eine Meldung steht.
     private func drainOpenQueue() async {
         while !closed, !openQueue.isEmpty, pendingOpen == nil, openError == nil {
-            await open(openQueue.removeFirst())
+            switch openQueue.removeFirst() {
+            case .file(let url): await open(url)
+            case .link(let link): await followLink(link)
+            }
         }
         draining = false
     }
@@ -453,6 +469,8 @@ enum LinkNotice: Equatable, Sendable {
     case missingDocument(String)
     case unreachable(String)
     case single
+    case downloading(String)
+    case failed(String)
 
     var message: String {
         switch self {
@@ -469,6 +487,15 @@ enum LinkNotice: Equatable, Sendable {
             String(
                 localized: "Der Link gehört zu einer Datei außerhalb jeder Bibliothek. Öffne die Datei selbst, dann sind ihre Markierungen da."
             )
+        case .downloading(let name):
+            String(localized: "Die Datei wird gerade aus iCloud in die Bibliothek „\(name)“ geladen. Öffne den Link gleich noch einmal.")
+        case .failed(let message): String(localized: "Der Link ließ sich nicht öffnen: \(message)")
         }
     }
+}
+
+/// Etwas von außen, das das Fenster der Reihe nach öffnet.
+private enum ExternalOpen {
+    case file(URL)
+    case link(AnnotationLink?)
 }

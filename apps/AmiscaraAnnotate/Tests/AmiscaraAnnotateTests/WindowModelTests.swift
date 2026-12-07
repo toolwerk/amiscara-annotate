@@ -504,7 +504,8 @@ final class LinkTests: XCTestCase {
         libraries.target = .document(file, annot: "0190a0b0-0000-7000-8000-00000000000a", page: 2)
         let window = window()
         await window.open(folder.appendingPathComponent("a.pdf"))
-        await window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a", page: 2))
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a", page: 2))
+        await eventually { window.activeModel?.highlight != nil }
         let model = try XCTUnwrap(window.activeModel)
         XCTAssertEqual(model.filePath, file.standardizedFileURL.path)
         XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 7, top: 300 - 24)))
@@ -515,7 +516,8 @@ final class LinkTests: XCTestCase {
 
         // Noch einmal: der offene Tab kommt nach vorn, kein dritter.
         await window.open(folder.appendingPathComponent("a.pdf"))
-        await window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a"))
+        window.openLink(link(annot: "0190a0b0-0000-7000-8000-00000000000a"))
+        await eventually { window.activeModel?.filePath == file.standardizedFileURL.path }
         XCTAssertEqual(window.state.tabs.count, 2)
         XCTAssertEqual(window.activeModel?.filePath, file.standardizedFileURL.path)
     }
@@ -526,7 +528,8 @@ final class LinkTests: XCTestCase {
         let file = folder.appendingPathComponent("b.pdf")
         libraries.target = .document(file, annot: "fehlt", page: 5)
         let window = window()
-        await window.openLink(link(annot: "fehlt", page: 5))
+        window.openLink(link(annot: "fehlt", page: 5))
+        await eventually { window.activeModel?.navigation != nil }
         let model = try XCTUnwrap(window.activeModel)
         XCTAssertEqual(model.navigation?.action, .follow(CanvasLocation(page: 4, top: nil)))
         XCTAssertNil(model.highlight)
@@ -536,19 +539,48 @@ final class LinkTests: XCTestCase {
     /// Was nichts öffnet, erklärt die App, statt einen Fehler zu zeigen.
     func testLinksThatOpenNothingExplainWhy() async {
         let window = window()
-        await window.openLink(nil)
+        window.openLink(nil)
+        await eventually { window.linkNotice != nil }
         XCTAssertEqual(window.linkNotice, .invalid)
         for (target, notice) in [
             (AnnotationLinkTarget.unknownLibrary, LinkNotice.unknownLibrary), (.missingDocument("Studium"), .missingDocument("Studium")),
             (.unreachable("Studium"), .unreachable("Studium")), (.single, .single),
+            (.downloading("Studium"), .downloading("Studium")), (.failed("x"), .failed("x")),
         ] {
             window.linkNotice = nil
             libraries.target = target
-            await window.openLink(link())
+            window.openLink(link())
+            await eventually { window.linkNotice != nil }
             XCTAssertEqual(window.linkNotice, notice)
             XCTAssertNil(window.openError)
         }
         XCTAssertTrue(LinkNotice.unknownLibrary.message.contains("Bibliothek hinzufügen"))
         XCTAssertEqual(window.state.tabs.first?.panes.first?.file, nil)
+    }
+
+    /// Ein Link wartet in der Reihe, solange ein geschütztes PDF von außen auf sein Passwort
+    /// wartet, statt dessen Abfrage zu verdrängen.
+    func testALinkWaitsBehindAPasswordPrompt() async {
+        await opener.protect("a.pdf")
+        let file = folder.appendingPathComponent("b.pdf")
+        libraries.target = .document(file, annot: nil, page: 3)
+        let window = window()
+        window.openExternal(folder.appendingPathComponent("a.pdf"))
+        await eventually { window.passwordModel != nil }
+        window.openLink(link(page: 3))
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(window.passwordModel, "die Abfrage bleibt")
+        XCTAssertTrue(libraries.resolved.isEmpty)
+        window.passwordModel?.submitPassword("geheim", remember: false)
+        await eventually { window.activeModel?.filePath == file.standardizedFileURL.path }
+        XCTAssertEqual(window.state.tabs.count, 2)
+    }
+
+    private func eventually(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<400 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("Bedingung nicht erfüllt", file: file, line: line)
     }
 }

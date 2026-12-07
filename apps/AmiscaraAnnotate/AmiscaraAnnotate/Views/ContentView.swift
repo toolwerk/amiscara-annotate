@@ -46,8 +46,7 @@ struct ContentView: View {
     /// `openExternal`.
     private static func route(_ url: URL, to window: WindowModel) {
         if url.scheme?.lowercased() == AnnotationLink.scheme {
-            let link = CoreLinks.parse(url)
-            Task { await window.openLink(link) }
+            window.openLink(CoreLinks.parse(url))
         } else {
             window.openExternal(url)
         }

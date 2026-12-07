@@ -942,6 +942,10 @@ enum AnnotationLinkTarget: Equatable, Sendable {
     case unreachable(String)
     /// Das Dokument liegt in keiner Bibliothek, sondern war eine Einzeldatei.
     case single
+    /// Seine Datei wird aus iCloud geladen und ist noch nicht da (Bibliothek `name`).
+    case downloading(String)
+    /// Lesen oder Laden scheiterte, mit Meldung.
+    case failed(String)
 }
 
 /// Ein Dokument, in dessen Text sich auswählen lässt; in der App `CoreDocument`.

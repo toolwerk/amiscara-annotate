@@ -1061,6 +1061,12 @@
     },
     "Link aus dem Export" : {
 
+    },
+    "Die Datei wird gerade aus iCloud in die Bibliothek „%@“ geladen. Öffne den Link gleich noch einmal." : {
+
+    },
+    "Der Link ließ sich nicht öffnen: %@" : {
+
     }
   },
   "version" : "1.0"
