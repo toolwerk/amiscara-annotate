@@ -493,6 +493,8 @@ fn wrap(text: &str, size: f64, width: f64) -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line: Vec<u8> = Vec::new();
+        // Width of `line`, carried along so every character is measured once.
+        let mut line_width = 0.0;
         let mut started = false;
         for word in paragraph.split([' ', '\t']) {
             let word: Vec<u8> = word
@@ -500,12 +502,13 @@ fn wrap(text: &str, size: f64, width: f64) -> Vec<Vec<u8>> {
                 .chars()
                 .filter_map(win_ansi)
                 .collect();
+            let word_width = text_width(&word, size);
             if started {
-                let mut joined = line.clone();
-                joined.push(b' ');
-                joined.extend_from_slice(&word);
-                if text_width(&joined, size) <= width {
-                    line = joined;
+                let joined_width = line_width + text_width(b" ", size) + word_width;
+                if joined_width <= width {
+                    line.push(b' ');
+                    line.extend_from_slice(&word);
+                    line_width = joined_width;
                     continue;
                 }
                 lines.push(std::mem::take(&mut line));
@@ -514,7 +517,7 @@ fn wrap(text: &str, size: f64, width: f64) -> Vec<Vec<u8>> {
             // A word wider than the line: as many characters as fit on each line, at
             // least one.
             line = Vec::new();
-            let mut line_width = 0.0;
+            line_width = 0.0;
             for code in word {
                 let code_width = text_width(&[code], size);
                 if !line.is_empty() && line_width + code_width > width {

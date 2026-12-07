@@ -88,9 +88,14 @@ fn write_through_temp(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), 
         .create_new(true)
         .open(&temp)
         .and_then(|mut file| {
+            // Private before the first byte is in it, if the original is.
+            fs::metadata(source)
+                .and_then(|meta| file.set_permissions(meta.permissions()))
+                .map_err(|err| {
+                    std::io::Error::new(err.kind(), format!("{}: {err}", source.display()))
+                })?;
             file.write_all(bytes)?;
-            file.sync_all()?;
-            fs::metadata(source).and_then(|meta| file.set_permissions(meta.permissions()))
+            file.sync_all()
         })
         .and_then(|()| fs::rename(&temp, target));
     if let Err(err) = written {
