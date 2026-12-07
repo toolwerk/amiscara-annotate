@@ -1107,7 +1107,7 @@
     "Bearbeiten" : {
 
     },
-    "Platzhalter: title, authors, file, link, date, tags, hashtags, annotations, quote, note, page, color, color_meaning, author, generator, orphaned" : {
+    "Platzhalter: title, authors, file, link, date, tags, hashtags, annotations, quote, note, page, color, color_meaning, author, generator, orphaned, tag" : {
 
     },
     "Vorlage bearbeiten" : {

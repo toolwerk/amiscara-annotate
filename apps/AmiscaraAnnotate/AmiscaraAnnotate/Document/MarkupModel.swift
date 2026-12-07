@@ -1292,11 +1292,11 @@ final class MarkupModel {
 
     // MARK: Export
 
-    /// Ob es etwas nach Markdown zu exportieren gibt (#42): eine Markierung mit Zitat oder
-    /// Notiz oder eine verwaiste Annotation.
+    /// Ob es etwas nach Markdown zu exportieren gibt (#42): eine Markierung oder eine
+    /// verwaiste Annotation mit Zitat oder Notiz, kein Lesezeichen (wie im Kern).
     var canExport: Bool {
         markups.contains { !$0.quote.isEmpty || !($0.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            || !orphans.isEmpty
+            || orphans.contains { $0.type != .bookmark && (!($0.quote ?? "").isEmpty || $0.note) }
     }
 
     /// Was der Export der offenen Datei zeigt, wenn ihr Store ihn kann; `file` ist ihr Name,
