@@ -108,6 +108,24 @@ pub(crate) fn info_text(document: &PdfDocument<'_>, key: &str) -> Option<String>
     (!text.is_empty()).then_some(text)
 }
 
+/// Bit 5 of `/P` (value `0x10`): copy or otherwise extract text and graphics.
+const PERMISSION_COPY: c_ulong = 0x10;
+
+/// Whether the PDF allows copying its text (bit 5 of `/P`). Without encryption PDFium
+/// reports every right (`0xFFFFFFFF`); opened with the owner password as well.
+///
+/// `pdfium-render` offers `can_extract_text_and_graphics`, but for security handlers of
+/// revision 3 and later it reads bit 10 (extraction for accessibility), which most locked
+/// PDFs still grant. Copying, which the data concept restricts (section 12), is bit 5.
+pub(crate) fn copy_allowed(document: &PdfDocument<'_>) -> bool {
+    let bindings = document.bindings();
+    let handle = bindings.get_handle_from_document(document);
+    // SAFETY: `handle` belongs to the borrowed, open `document`; the call only reads the
+    // permissions PDFium parsed when opening it.
+    let permissions = unsafe { bindings.FPDF_GetDocPermissions(handle) };
+    permissions & PERMISSION_COPY != 0
+}
+
 /// Most annotations read per page; later ones are left out.
 pub(crate) const MAX_ANNOTATIONS: usize = 4096;
 /// Most areas of a markup on text, strokes of an ink annotation, points of a stroke and

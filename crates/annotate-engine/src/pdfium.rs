@@ -343,6 +343,10 @@ impl PdfEngine for PdfiumEngine {
         Ok(crate::raw::info_text(self.document(document)?, key))
     }
 
+    fn copy_allowed(&self, document: DocumentId) -> Result<bool, EngineError> {
+        Ok(crate::raw::copy_allowed(self.document(document)?))
+    }
+
     fn page_count(&self, document: DocumentId) -> Result<u32, EngineError> {
         let len = self.document(document)?.pages().len();
         u32::try_from(len).map_err(|_| EngineError::Engine(format!("page count {len}")))
@@ -1145,6 +1149,31 @@ mod tests {
         let id = engine.open_file(&path, Some("geheim"))?;
         assert_fixture_page(&engine, id)?;
         engine.close(id)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_right_to_copy() -> TestResult {
+        let mut engine = engine()?;
+        for (name, password) in [
+            ("plain.pdf", None),
+            ("aes256.pdf", Some("geheim")),
+            ("rc4-128.pdf", Some("Schlüssel")),
+            // The owner password grants every right.
+            ("annots-locked.pdf", Some("besitzer")),
+        ] {
+            let id = engine.open_bytes(std::fs::read(fixture(name))?, password)?;
+            assert!(engine.copy_allowed(id)?, "{name}");
+            engine.close(id)?;
+        }
+        // Copying denied; `annots-locked.pdf` still allows extraction for accessibility
+        // (bit 10), which must not count.
+        for name in ["owner-only.pdf", "annots-locked.pdf"] {
+            let id = engine.open_bytes(std::fs::read(fixture(name))?, None)?;
+            assert!(!engine.copy_allowed(id)?, "{name}");
+            engine.close(id)?;
+            assert_eq!(engine.copy_allowed(id), Err(EngineError::UnknownDocument));
+        }
         Ok(())
     }
 
