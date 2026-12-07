@@ -1,0 +1,266 @@
+//! What the export shows of a document (#42, `docs/export.md`): its title, authors and link,
+//! and every annotation with a quote or a note, in the order of the document, with the
+//! meaning of its color, its tags and a link back to it. Markups the file shows as they are;
+//! what [`LibraryMarkups::markups`] cannot place counts as orphaned and follows at the end.
+//! Nothing is written.
+
+use std::collections::HashSet;
+
+use annotate_export::{ExportAnnotation, ExportDocument, link};
+use annotate_model::{Annotation, ColorMeaning, Selector, StyleKind};
+use serde_json::Value;
+
+use super::{
+    DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError, selector_page,
+};
+use crate::session::Document;
+
+/// Day of a time as written (`yyyy-mm-ddThh:mm:ssZ`).
+fn day(time: &str) -> String {
+    time.get(..10).unwrap_or(time).to_owned()
+}
+
+/// Name of the provider or agent of an accepted suggestion: the generator as text, else
+/// its field `name`; empty without.
+fn generator_name(generator: Option<&Value>) -> String {
+    match generator {
+        Some(Value::String(name)) => name.trim().to_owned(),
+        Some(Value::Object(fields)) => fields
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The meaning of `color` in `colors`, regardless of the case of its hex digits.
+fn meaning(colors: &[ColorMeaning], color: &str) -> String {
+    colors
+        .iter()
+        .find(|entry| entry.color.eq_ignore_ascii_case(color))
+        .and_then(|entry| entry.meaning.clone())
+        .unwrap_or_default()
+}
+
+/// The quote of an annotation on text; empty without.
+fn quote_of(annotation: &Annotation) -> String {
+    annotation
+        .target
+        .selector
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find_map(|selector| match selector {
+            Selector::TextQuote(quote) => Some(quote.exact.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The note of an annotation: the value of its first body with one; empty without.
+fn note_text(annotation: &Annotation) -> String {
+    annotation
+        .body
+        .as_ref()
+        .and_then(|bodies| bodies.iter().find_map(|body| body.value.clone()))
+        .unwrap_or_default()
+}
+
+/// Page index from 0 named by the page selector of an annotation.
+fn stored_page(annotation: &Annotation) -> Option<u32> {
+    annotation
+        .target
+        .selector
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find_map(|selector| match selector {
+            Selector::Fragment(fragment) => selector_page(&fragment.value),
+            _ => None,
+        })
+}
+
+/// `text` without white space at the edges; `None` if nothing is left.
+fn trimmed(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+impl LibraryMarkups {
+    /// What the export shows of the file of `handle`, open as `document`, named `file`
+    /// (with extension), exported on `today` (`yyyy-mm-dd`).
+    ///
+    /// The title comes from the PDF (`Title`), else from `file` without `.pdf`; the authors
+    /// from `Author`. A file that is no document yet has no annotations and no link. The
+    /// annotations are the markups in the order of [`Self::markups`], then every other live
+    /// annotation with a quote or a note as orphaned, by page and time of creation.
+    /// Bookmarks are left out, and so are notes, text boxes, shapes and ink without text.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails. A PDF whose info cannot be read
+    /// counts as one without title and authors.
+    pub fn export_document(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+        file: &str,
+        today: &str,
+    ) -> Result<ExportDocument, MarkupError> {
+        let info = |key: &str| trimmed(document.info_text(key).ok().flatten());
+        let title = info("Title").unwrap_or_else(|| {
+            let stem = file
+                .len()
+                .checked_sub(4)
+                .filter(|&cut| {
+                    file.is_char_boundary(cut) && file[cut..].eq_ignore_ascii_case(".pdf")
+                })
+                .map_or(file, |cut| &file[..cut]);
+            stem.to_owned()
+        });
+        let mut export = ExportDocument {
+            title,
+            authors: info("Author").unwrap_or_default(),
+            file: file.to_owned(),
+            link: String::new(),
+            date: today.to_owned(),
+            annotations: Vec::new(),
+        };
+        let DocumentStatus::Document(doc) = handle.status() else {
+            return Ok(export);
+        };
+        let lib = self.library_id();
+        export.link = link(lib, doc, None, None);
+        let colors = self.colors()?;
+        let annotations: Vec<Annotation> = self
+            .store
+            .annotations(doc)?
+            .iter()
+            .filter_map(annotate_model::ObjectState::annotation)
+            .collect();
+        let by_id = |id| annotations.iter().find(|annotation| annotation.id == id);
+        let entry = |annotation: Option<&Annotation>,
+                     quote: String,
+                     note: String,
+                     page: Option<u32>,
+                     color: String,
+                     tags: Vec<String>,
+                     author: Option<String>,
+                     time: &str,
+                     id,
+                     orphaned: bool| ExportAnnotation {
+            color_meaning: meaning(&colors, &color),
+            quote,
+            note,
+            page: page.map(|page| page + 1),
+            color,
+            tags,
+            author: author
+                .map(|name| name.trim().to_owned())
+                .unwrap_or_default(),
+            date: day(time),
+            link: link(lib, doc, page.map(|page| page + 1), Some(id)),
+            generator: generator_name(annotation.and_then(|a| a.generator.as_ref())),
+            orphaned,
+        };
+
+        let mut placed = HashSet::new();
+        for markup in self.markups(handle, document)? {
+            placed.insert(markup.id);
+            let note = markup.note.clone().unwrap_or_default();
+            if markup.quote.is_empty() && note.trim().is_empty() {
+                continue;
+            }
+            export.annotations.push(entry(
+                by_id(markup.id),
+                markup.quote,
+                note,
+                Some(markup.page),
+                markup.color,
+                markup.tags,
+                markup.author,
+                &markup.time,
+                markup.id,
+                false,
+            ));
+        }
+
+        let mut orphans: Vec<&Annotation> = annotations
+            .iter()
+            .filter(|annotation| {
+                !placed.contains(&annotation.id)
+                    && annotation.style.kind != StyleKind::Bookmark
+                    && (!quote_of(annotation).is_empty()
+                        || !note_text(annotation).trim().is_empty())
+            })
+            .collect();
+        orphans.sort_by(|a, b| {
+            stored_page(a)
+                .cmp(&stored_page(b))
+                .then_with(|| a.created.cmp(&b.created))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        for annotation in orphans {
+            let time = annotation
+                .modified
+                .as_deref()
+                .unwrap_or(&annotation.created);
+            export.annotations.push(entry(
+                Some(annotation),
+                quote_of(annotation),
+                note_text(annotation),
+                stored_page(annotation),
+                annotation
+                    .style
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_COLOR.to_owned()),
+                annotation.tags.clone().unwrap_or_default(),
+                annotation.creator.name.clone(),
+                time,
+                annotation.id,
+                true,
+            ));
+        }
+        Ok(export)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generators_name_their_provider() {
+        assert_eq!(generator_name(None), "");
+        assert_eq!(generator_name(Some(&Value::from(" Ollama "))), "Ollama");
+        assert_eq!(
+            generator_name(Some(
+                &serde_json::json!({"type": "Software", "name": "Claude"})
+            )),
+            "Claude"
+        );
+        assert_eq!(
+            generator_name(Some(&serde_json::json!({"type": "Software"}))),
+            ""
+        );
+    }
+
+    #[test]
+    fn meanings_ignore_the_case_of_the_color() {
+        let colors = vec![ColorMeaning {
+            color: "#FFD60A".into(),
+            meaning: Some("Wichtig".into()),
+            extra: serde_json::Map::new(),
+        }];
+        assert_eq!(meaning(&colors, "#ffd60a"), "Wichtig");
+        assert_eq!(meaning(&colors, "#000000"), "");
+    }
+
+    #[test]
+    fn days_are_cut_from_times() {
+        assert_eq!(day("2026-12-07T10:41:00Z"), "2026-12-07");
+        assert_eq!(day("kurz"), "kurz");
+    }
+}
