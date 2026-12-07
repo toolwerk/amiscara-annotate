@@ -209,7 +209,7 @@ final class LibraryModel: MarkupLibraries {
     private(set) var backups: [String: [LibraryBackup]] = [:]
     /// Liest die Kennung aus `library.json` im Ordner einer Bibliothek, ohne sie zu öffnen
     /// (#255); läuft außerhalb des Main Actors.
-    @ObservationIgnored private let libraryKey: @Sendable (URL) -> String?
+    @ObservationIgnored private let libraryKey: @Sendable (URL) -> LibraryKeyRead
     /// Das Fehlerprotokoll im Datenordner (#36); nil ohne Kern.
     let errorLog: URL?
     /// Ob nach dem Einlesen einer Bibliothek ihr Sync-Stand gelesen wird, auch ohne offenes
@@ -254,7 +254,7 @@ final class LibraryModel: MarkupLibraries {
         errorLog: URL? = nil, syncOnScan: Bool = false,
         openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil },
         tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2),
-        libraryKey: @escaping @Sendable (URL) -> String? = { _ in nil }
+        libraryKey: @escaping @Sendable (URL) -> LibraryKeyRead = { _ in .none }
     ) {
         self.libraryKey = libraryKey
         self.errorLog = errorLog
@@ -895,8 +895,9 @@ final class LibraryModel: MarkupLibraries {
 
     /// Die anderen Bibliotheken der Liste, deren `library.json` die Kennung `key` trägt
     /// (#255): Eine kopierte Bibliothek teilt sich mit ihrem Original die Sicherungen. Dazu
-    /// die, deren Kennung sich nicht lesen lässt (nicht erreichbar, `library.json` fehlt oder
-    /// ist nicht geladen), damit die Rückfrage auch sie nennt.
+    /// die, deren Kennung sich nicht lesen lässt (nicht erreichbar, oder ein Begleitordner
+    /// ohne lesbare `library.json`), damit die Rückfrage auch sie nennt; eine Bibliothek
+    /// ohne Begleitordner hat keine Kennung und zählt nicht.
     func sharing(library id: String, key: String) async -> BackupSharing {
         let others = libraries.filter { $0.id != id }.map { entry in
             (entry.name, entry.status == .ready ? entry.url : nil)
@@ -906,10 +907,10 @@ final class LibraryModel: MarkupLibraries {
         return await Task.detached(priority: .userInitiated) {
             var sharing = BackupSharing()
             for (name, url) in others {
-                switch url.flatMap(read) {
-                case key?: sharing.shared.append(name)
-                case nil: sharing.unchecked.append(name)
-                case _?: break
+                switch url.map(read) ?? .unknown {
+                case .key(key): sharing.shared.append(name)
+                case .unknown: sharing.unchecked.append(name)
+                case .key, .none: break
                 }
             }
             return sharing
@@ -928,6 +929,8 @@ final class LibraryModel: MarkupLibraries {
             }
             restored = try await store.restoreBackup(path: backup.path)
         } catch {
+            // Der Stand sagt, ob `library.json` fehlt; danach richtet sich der Rat.
+            if case .libraryChanged = error, let store = markupStores[id] { await updateSync(id, store: store) }
             return restoreFailure(id, error)
         }
         if let store {

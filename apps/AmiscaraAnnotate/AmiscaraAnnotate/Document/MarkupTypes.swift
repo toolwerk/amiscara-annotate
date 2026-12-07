@@ -834,6 +834,16 @@ struct LibraryBackup: Equatable, Identifiable, Sendable {
     var id: String { path }
 }
 
+/// Was das Lesen der Kennung einer Bibliothek ohne Öffnen ergab (#255).
+enum LibraryKeyRead: Equatable, Sendable {
+    /// Die Kennung aus `library.json`.
+    case key(String)
+    /// Kein Begleitordner: Die Bibliothek hat keine Kennung und keine Sicherung.
+    case none
+    /// Begleitordner da, aber `library.json` fehlt, ist nicht geladen oder nicht lesbar.
+    case unknown
+}
+
 /// Andere Bibliotheken der Liste, die eine Sicherung betreffen könnten (#255).
 struct BackupSharing: Equatable, Sendable {
     /// Bibliotheken mit derselben Kennung.

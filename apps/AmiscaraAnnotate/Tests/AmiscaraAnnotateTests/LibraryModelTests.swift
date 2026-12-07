@@ -676,7 +676,7 @@ final class LibraryModelTests: XCTestCase {
     /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
     private func liveModel(
         tick: Duration? = nil, followUp: Duration = .milliseconds(50),
-        libraryKey: @escaping @Sendable (URL) -> String? = { _ in nil }
+        libraryKey: @escaping @Sendable (URL) -> LibraryKeyRead = { _ in .none }
     ) async throws -> (LibraryModel, String, CountingCatalog, FakeMarkupStore) {
         try put("a.pdf")
         let catalog = CountingCatalog()
@@ -872,17 +872,24 @@ final class LibraryModelTests: XCTestCase {
 
     /// Andere Bibliotheken mit derselben Kennung nennt die Rückfrage (#255).
     func testLibrariesSharingTheIDAreNamed() async throws {
-        let other = root.deletingLastPathComponent().appendingPathComponent("Kopie")
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let parent = root.deletingLastPathComponent()
         let (model, id, _, _) = try await liveModel(libraryKey: { url in
-            url.lastPathComponent == "Kopie" ? "lib" : "anders"
+            switch url.lastPathComponent {
+            case "Kopie": .key("lib")
+            case "Geladen": .unknown
+            default: .none
+            }
         })
-        let otherID = try XCTUnwrap(model.addLibrary(other))
-        await wait(model, otherID, for: .ready)
+        for name in ["Kopie", "Geladen", "Leer"] {
+            let other = parent.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let otherID = try XCTUnwrap(model.addLibrary(other))
+            await wait(model, otherID, for: .ready)
+        }
         let shared = await model.sharing(library: id, key: "lib")
-        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: []))
+        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: ["Geladen"]))
         let none = await model.sharing(library: id, key: "fremd")
-        XCTAssertEqual(none, BackupSharing())
+        XCTAssertEqual(none, BackupSharing(shared: [], unchecked: ["Geladen"]))
     }
 
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn
