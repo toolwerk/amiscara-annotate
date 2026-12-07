@@ -24,17 +24,19 @@ final class OverlaySurfaceTests: XCTestCase {
         }
     }
 
-    /// Schrift und Fläche haben genug Kontrast, im hellen und im dunklen Erscheinungsbild über
-    /// einer weißen Seite: 4,5 für die Hauptschrift (das alte Material kam im dunklen Modus auf
-    /// 2,8), 2,8 für die zurückgenommene (die des Systems kommt auf Weiß auf etwa 3,1).
+    /// Schrift und Fläche haben genug Kontrast über einer weißen Seite: 4,5 für die Hauptschrift
+    /// (das alte Material kam im dunklen Modus auf 2,8) und im dunklen Modus auch für die
+    /// zurückgenommene (altes Material 3,0, neue Fläche 5,1). Im hellen Modus gilt für die
+    /// zurückgenommene 2,8, weil die Farbe des Systems auf Weiß selbst nur etwa 3,1 erreicht.
     func testTextContrastInLightAndDark() throws {
-        for scheme in [ColorScheme.light, .dark] {
-            for (secondary, minimum) in [(false, 4.5), (true, 2.8)] {
-                let image = try render(scheme: scheme, behind: .white, secondary: secondary)
-                let surface = try XCTUnwrap(color(image, at: Self.plain))
-                let ratio = try contrast(image, background: surface)
-                XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme), sekundär: \(secondary)")
-            }
+        let minimums: [(ColorScheme, Bool, Double)] = [
+            (.light, false, 4.5), (.light, true, 2.8), (.dark, false, 4.5), (.dark, true, 4.5),
+        ]
+        for (scheme, secondary, minimum) in minimums {
+            let image = try render(scheme: scheme, behind: .white, secondary: secondary)
+            let surface = try XCTUnwrap(color(image, at: Self.plain))
+            let ratio = try contrast(image, background: surface)
+            XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme), sekundär: \(secondary)")
         }
     }
 
