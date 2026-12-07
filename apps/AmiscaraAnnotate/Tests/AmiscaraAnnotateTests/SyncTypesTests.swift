@@ -136,4 +136,40 @@ final class SyncTypesTests: XCTestCase {
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Geräte entfernen"))
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
     }
+
+    /// Texte der Sicherungen (#255): Tag, Größe, frühere Kennung, Warnung und geteilte Kennung.
+    func testBackupTexts() {
+        XCTAssertEqual(SyncSnapshot.backupDay("2026-12-07"), "07.12.2026")
+        XCTAssertEqual(SyncSnapshot.backupDay("kaputt"), "kaputt")
+        let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b", size: 1200, earlier: true)
+        let line = SyncSnapshot.backupLine(backup)
+        XCTAssertTrue(line.hasPrefix("07.12.2026 · ") && line.hasSuffix(" · frühere Kennung"), line)
+        let warning = SyncSnapshot.restoreWarning(
+            library: "Studium", backup: backup, sharing: BackupSharing(shared: ["Kopie"], unchecked: ["Weg"]))
+        XCTAssertTrue(warning.contains("„Studium“"), warning)
+        XCTAssertTrue(warning.contains("Nur auf einem Gerät"), warning)
+        XCTAssertTrue(warning.contains("Dieselbe Kennung trägt auch „Kopie“"), warning)
+        XCTAssertTrue(warning.contains("ob „Weg“ dieselbe Kennung trägt"), warning)
+        let alone = SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: BackupSharing())
+        XCTAssertFalse(alone.contains("Dieselbe Kennung") || alone.contains("Nicht prüfen"), alone)
+        XCTAssertTrue(SyncSnapshot.backupErrorHint("voll").hasSuffix("voll"))
+        for text in [line, warning, MarkupFailure.libraryChanged.message] {
+            XCTAssertFalse(text.contains("\u{2014}"))
+        }
+    }
+
+    /// Kennung einer Bibliothek ohne Öffnen (#255): mit Kennung die Kennung, ohne nur mit
+    /// Begleitordner ungeprüft, ohne Begleitordner keine.
+    func testLibraryKeyReadOfAFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SyncTypesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = "Amiscara Annotate/"
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: nil, dataFolder: folder), .none)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: nil, dataFolder: folder), .unknown)
+        XCTAssertEqual(LibraryKeyRead.of(root: root, key: "lib", dataFolder: folder), .key("lib"))
+    }
 }

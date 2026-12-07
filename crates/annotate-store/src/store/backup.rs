@@ -16,12 +16,17 @@ use annotate_model::{ObjectId, ObjectState, ObjectStatus, ObjectType, Op};
 use serde_json::Value;
 
 use super::LibraryStore;
-use crate::backup::{backup_path, is_library_id, prune, write_file};
+use crate::backup::{MAX_BACKUP_BYTES, backup_path, is_library_id, prune, write_file};
 use crate::clock::date_of;
 use crate::library::read_library_id;
 use crate::log::{Change, StoreError};
 use crate::snapshot::{SnapshotError, header_of, read_backup};
 use crate::state::STATE_SCHEMA;
+
+/// Detail of [`StoreError::Backup`] when `library.json` is missing or names another id
+/// than at opening (#255): the caller opens the library again and tries once more.
+pub const LIBRARY_CHANGED: &str =
+    "library.json is missing or changed since opening: open the library again";
 
 /// What playing back a backup did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -39,8 +44,11 @@ pub struct Restored {
     pub colors: Option<Value>,
 }
 
+/// Ranks of the objects that are written back, in this order ([`rank`]).
+const RANKS: std::ops::RangeInclusive<u8> = 0..=3;
+
 /// Order in which the objects are written back: documents before their annotations, an
-/// annotation before its anchors.
+/// annotation before its anchors; other types (4) are passed over.
 fn rank(t: &ObjectType) -> u8 {
     match t {
         ObjectType::Library => 0,
@@ -86,11 +94,13 @@ impl LibraryStore {
                 return Ok(false);
             }
             // The id comes from `library.json`, which any device can write: only a UUID
-            // names a file, so the backup stays in its folder and is found again.
+            // names a file, so the backup stays in its folder and is found again. The text
+            // of the id stays out of the error, which the view "Sync" and the error log
+            // show (#255).
             if !is_library_id(&library) {
-                return Err(StoreError::Backup(format!(
-                    "library id {library:?} is no UUID: no backup"
-                )));
+                return Err(StoreError::Backup(
+                    "the library id in library.json is no UUID: no backup".into(),
+                ));
             }
             let path = backup_path(dir, &today, &library);
             let current = std::fs::read(&path)
@@ -134,10 +144,17 @@ impl LibraryStore {
     /// Nothing is written while a log is evicted, unreadable or waits at a line in
     /// transfer ([`Restored::waiting`]). A second call passes over what the first wrote.
     ///
+    /// The file is read whole once before anything else, without keeping an object, then
+    /// once per kind of object in the order above (#255): a file that unpacks to too many
+    /// bytes or breaks a rule is refused before anything is written, and memory holds no
+    /// more than one line of it at a time. A file larger than [`MAX_BACKUP_BYTES`] is
+    /// refused at once.
+    ///
     /// # Errors
     ///
     /// [`StoreError::ReadOnly`] for a library open read-only, [`StoreError::Backup`] for a
-    /// file that breaks a rule of the compacted state or holds another format version or
+    /// file larger than [`MAX_BACKUP_BYTES`] or that unpacks to too many bytes, breaks a
+    /// rule of the compacted state or holds another format version or
     /// [`STATE_SCHEMA`], and while `library.json` is missing or names another id than the
     /// local state (the folder was lost or created again since opening: the local state
     /// may still know objects no log holds any more; open the library again), before
@@ -147,18 +164,35 @@ impl LibraryStore {
         if let Some(newer) = self.newer_format() {
             return Err(StoreError::ReadOnly(newer));
         }
-        let (header, mut objects) = read_backup(bytes).map_err(|err| match err {
+        if bytes.len() as u64 > MAX_BACKUP_BYTES {
+            return Err(StoreError::Backup(format!(
+                "backup of {} bytes, larger than {MAX_BACKUP_BYTES}",
+                bytes.len()
+            )));
+        }
+        let unpack = |err| match err {
             SnapshotError::Unusable(detail) => StoreError::Backup(detail),
             SnapshotError::Store(err) => err,
-        })?;
+        };
+        // The whole file first, keeping nothing: what is passed over anyway is counted.
+        let mut passed = 0;
+        let header = read_backup(bytes, |object| {
+            if object
+                .state
+                .as_ref()
+                .is_none_or(|state| !RANKS.contains(&rank(state.object_type())))
+            {
+                passed += 1;
+            }
+            Ok(())
+        })
+        .map_err(unpack)?;
         let pass = self.refresh()?;
         // What counts as known comes from the local state: it must belong to the
         // `library.json` that lies there now.
         let on_disk = read_library_id(&*self.files)?;
         if on_disk.is_none() || on_disk != self.lock()?.library()? {
-            return Err(StoreError::Backup(
-                "library.json is missing or changed since opening: open the library again".into(),
-            ));
+            return Err(StoreError::Backup(LIBRARY_CHANGED.into()));
         }
         let settings: Option<ObjectId> = format!("urn:uuid:{}", header.library).parse().ok();
         let mut restored = Restored::default();
@@ -170,33 +204,35 @@ impl LibraryStore {
         if !restored.waiting.is_empty() {
             return Ok(restored);
         }
-        objects.sort_by_key(|object| {
-            object
-                .state
-                .as_ref()
-                .map_or(u8::MAX, |state| rank(state.object_type()))
-        });
-        for object in objects {
-            let Some(state) = object.state else {
-                // An anchor deleted for good with its annotation.
-                restored.skipped += 1;
-                continue;
-            };
-            if *state.object_type() == ObjectType::Library {
-                // Only the settings of the library the backup is of: a library created
-                // twice at once leaves those of the other in the logs (data concept 3).
-                if Some(state.id()) == settings {
-                    restored.colors = state
-                        .fields()
-                        .and_then(|mut fields| fields.shift_remove(COLORS));
+        // Anchors deleted for good with their annotation and types that are not played
+        // back.
+        restored.skipped = passed;
+        for wanted in RANKS {
+            read_backup(bytes, |object| {
+                let Some(state) = object.state else {
+                    return Ok(());
+                };
+                if rank(state.object_type()) != wanted {
+                    return Ok(());
                 }
-                continue;
-            }
-            if self.restore_object(&state)? {
-                restored.written += 1;
-            } else {
-                restored.skipped += 1;
-            }
+                if *state.object_type() == ObjectType::Library {
+                    // Only the settings of the library the backup is of: a library created
+                    // twice at once leaves those of the other in the logs (data concept 3).
+                    if Some(state.id()) == settings {
+                        restored.colors = state
+                            .fields()
+                            .and_then(|mut fields| fields.shift_remove(COLORS));
+                    }
+                    return Ok(());
+                }
+                if self.restore_object(&state).map_err(SnapshotError::Store)? {
+                    restored.written += 1;
+                } else {
+                    restored.skipped += 1;
+                }
+                Ok(())
+            })
+            .map_err(unpack)?;
         }
         Ok(restored)
     }

@@ -616,6 +616,9 @@ enum MarkupFailure: Error, Equatable, Sendable {
     /// Der Ordner der Bibliothek ist nicht erreichbar (ausgehängt, weggezogen, #238); nichts
     /// wurde geschrieben, die Gerätekennung bleibt.
     case unreachable
+    /// Beim Zurückspielen einer Sicherung fehlt `library.json` oder nennt eine andere Kennung
+    /// als beim Öffnen (#255): Die Bibliothek muss neu geöffnet werden.
+    case libraryChanged
     /// Jeder andere Fehler, mit dem Text des Kerns.
     case failed(String)
 
@@ -637,6 +640,11 @@ enum MarkupFailure: Error, Equatable, Sendable {
                     "Die Kennung dieser Bibliothek ist auf diesem Gerät noch nicht angekommen. Farbbedeutungen ändern und Geräte entfernen geht erst danach; in der Ansicht „Sync“ lässt sie sich neu anlegen."
             )
         case .unreachable: String(localized: "Die Bibliothek dieser Datei ist nicht erreichbar.")
+        case .libraryChanged:
+            String(
+                localized:
+                    "Die Kennung der Bibliothek hat sich seit dem Öffnen geändert. Starte die App neu und versuche es dann noch einmal."
+            )
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }
     }
@@ -809,8 +817,68 @@ protocol MarkupStore: AnyObject, Sendable {
     /// Legt `library.json` mit einer neuen Kennung an, solange die Bibliothek keine hat, auf
     /// Wunsch des Nutzers (#193); true, wenn dieser Aufruf sie angelegt hat.
     func createLibrary() async throws(MarkupFailure) -> Bool
+    /// Die täglichen Sicherungen dieser Bibliothek, neuester Tag zuerst (#255): die ihrer
+    /// Kennung und die der Kennung vor einem verlorenen Begleitordner.
+    func backups() async throws(MarkupFailure) -> [LibraryBackup]
+    /// Spielt die Sicherung unter `path` (aus `backups()`) in diese Bibliothek zurück (#255).
+    func restoreBackup(path: String) async throws(MarkupFailure) -> RestoredBackup
     /// Der Ordner der Bibliothek liegt jetzt an `root` (umbenannt oder verschoben).
     func setRoot(_ root: URL)
+}
+
+/// Eine tägliche Sicherung einer Bibliothek im Datenordner der App (#255).
+struct LibraryBackup: Equatable, Identifiable, Sendable {
+    /// Tag der Sicherung, `jjjj-mm-tt` in UTC.
+    var date: String
+    /// Kennung der Bibliothek aus `library.json`, zu der die Sicherung gehört.
+    var library: String
+    /// Voller Pfad der Datei.
+    var path: String
+    var size: UInt64
+    /// Die Sicherung gehört zur Kennung vor einem verlorenen Begleitordner.
+    var earlier: Bool
+
+    var id: String { path }
+}
+
+/// Was das Lesen der Kennung einer Bibliothek ohne Öffnen ergab (#255).
+enum LibraryKeyRead: Equatable, Sendable {
+    /// Die Kennung aus `library.json`.
+    case key(String)
+    /// Kein Begleitordner: Die Bibliothek hat keine Kennung und keine Sicherung.
+    case none
+    /// Begleitordner da, aber `library.json` fehlt, ist nicht geladen oder nicht lesbar.
+    case unknown
+
+    /// Ergebnis für die Bibliothek unter `root`: `key` ist die vom Kern gelesene Kennung
+    /// (`nil`, wenn `library.json` fehlt oder nicht lesbar ist), `dataFolder` der
+    /// Begleitordner relativ zur Wurzel. Ohne Kennung zählt nur eine Bibliothek mit
+    /// Begleitordner als ungeprüft.
+    static func of(root: URL, key: String?, dataFolder: String) -> LibraryKeyRead {
+        if let key { return .key(key) }
+        let companion = root.appendingPathComponent(dataFolder, isDirectory: true)
+        return FileManager.default.fileExists(atPath: companion.path) ? .unknown : .none
+    }
+}
+
+/// Andere Bibliotheken der Liste, die eine Sicherung betreffen könnten (#255).
+struct BackupSharing: Equatable, Sendable {
+    /// Bibliotheken mit derselben Kennung.
+    var shared: [String] = []
+    /// Bibliotheken, deren Kennung sich nicht lesen ließ.
+    var unchecked: [String] = []
+}
+
+/// Was das Zurückspielen einer Sicherung getan hat (#255).
+struct RestoredBackup: Equatable, Sendable {
+    /// Zurückgeschriebene Objekte.
+    var written: Int
+    /// Übergangene Objekte: noch bekannt, endgültig gelöscht oder nicht zurückspielbar.
+    var skipped: Int
+    /// Logs, die noch nicht gelesen sind; dann ist nichts geschrieben.
+    var waiting: Int
+    /// Die Farbbedeutungen der Sicherung gelten jetzt für die Bibliothek.
+    var colors: Bool
 }
 
 /// Was ein Abgleich der Markierungen gefunden hat (#35).

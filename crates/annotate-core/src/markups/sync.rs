@@ -24,6 +24,8 @@ pub(super) struct Reported {
     entry_error: Option<String>,
     /// Why taking over conflict copies of the own log failed in the last pass (#186).
     adopt_error: Option<String>,
+    /// Why the daily backup failed in the last pass (#255).
+    backup_error: Option<String>,
     /// Gaps of the last look: device, earlier and later month.
     gaps: BTreeSet<(DeviceId, String, String)>,
 }
@@ -32,7 +34,7 @@ impl LibraryMarkups {
     /// Id of the library as `library.json` names it now (else as it did at opening), empty
     /// without one: a library that waited for its `library.json` gets the key once it has
     /// come or was created (#193).
-    fn library_key(&self) -> String {
+    pub(super) fn library_key(&self) -> String {
         self.library_id()
             .map(|id| {
                 let text = id.to_string();
@@ -44,8 +46,9 @@ impl LibraryMarkups {
     /// Writes what is new in a pass into the error log: every line that went into
     /// quarantine (the rest of a write that broke off as a hint), every conflict copy of
     /// the own log taken over and deleted (a hint, #186), a log that could not be read, a
-    /// device entry that could not be written and a failure of taking over copies, these
-    /// three only when they were not so in the pass before.
+    /// device entry that could not be written, a failure of taking over copies and a
+    /// failure of the daily backup (#255), these four only when they were not so in the
+    /// pass before.
     pub(super) fn report(&self, refreshed: &Refreshed) {
         let now = self.clock.now_ms();
         let library = self.library_key();
@@ -128,6 +131,20 @@ impl LibraryMarkups {
             ));
         }
         reported.adopt_error = adopt_error;
+        // As the store keeps it: a pass that ends before the backup leaves it as it was,
+        // so a lasting failure is written once.
+        let backup_error = self.store.backup_error();
+        if let Some(detail) = &backup_error
+            && reported.backup_error.as_ref() != Some(detail)
+        {
+            entries.push(entry(
+                ErrorLevel::Error,
+                "backup",
+                String::new(),
+                detail.clone(),
+            ));
+        }
+        reported.backup_error = backup_error;
         drop(reported);
         self.error_log.append(&entries);
     }

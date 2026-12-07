@@ -27,7 +27,7 @@ use std::sync::{LazyLock, Mutex};
 use annotate_model::{
     DeviceId, Hlc, LineError, LogLine, ObjectId, ObjectState, ObjectStatus, ObjectType, Op,
 };
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::documents::{normalize_path, sha256_hex};
@@ -438,6 +438,23 @@ fn is_broken(err: &rusqlite::Error) -> bool {
         err.sqlite_error_code(),
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
     )
+}
+
+/// The library id a state built again for `library` keeps from the old database at
+/// `path`: the library of the old one if it was another, otherwise what the old one kept.
+/// `None` if there is nothing to keep or the old database cannot be read.
+fn previous_of(path: &Path, library: &str) -> Option<String> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let meta = |key: &str| -> Option<String> {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+        .filter(|value| !value.is_empty())
+    };
+    let old = meta("library").filter(|old| old != library);
+    old.or_else(|| meta("previous_library"))
+        .filter(|previous| previous != library)
 }
 
 /// Removes the database with its WAL files.
@@ -1283,6 +1300,9 @@ impl LocalState {
     /// Builds the state again (an empty one, which the next [`Self::refresh`] fills) if the
     /// file is missing, belongs to another version of the tables or another library, or
     /// is no database or a broken one. Once per call; if that fails as well, the error.
+    /// A state built again for another library keeps the id of the one before as
+    /// [`Self::previous_library`] (#255), one built again for the same library the one it
+    /// had kept.
     ///
     /// # Errors
     ///
@@ -1297,11 +1317,40 @@ impl LocalState {
             Err(err) if is_broken(&err) => {}
             Err(err) => return Err(cache(err)),
         }
+        let previous = previous_of(&path, library);
         remove_database(&path)?;
         match connect(&path, library).map_err(cache)? {
-            Some(conn) => Ok(Self::with(conn, path)),
+            Some(conn) => {
+                if let Some(previous) = previous {
+                    conn.execute(
+                        "INSERT INTO meta (key, value) VALUES ('previous_library', ?1)",
+                        [previous],
+                    )
+                    .map_err(cache)?;
+                }
+                Ok(Self::with(conn, path))
+            }
             None => Err(cache("the new local state does not match its library")),
         }
+    }
+
+    /// The id of the library this local state belonged to before it was built again for
+    /// another one (#255): after a lost companion folder the library gets a new id, and
+    /// its backups lie under the old one. `None` if it never belonged to another library.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`].
+    pub fn previous_library(&self) -> Result<Option<String>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'previous_library'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map(|value| value.filter(|value| !value.is_empty()))
+            .map_err(cache)
     }
 
     fn with(conn: Connection, path: PathBuf) -> Self {

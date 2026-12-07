@@ -19,6 +19,10 @@ pub const BACKUP_FOLDER: &str = "backup";
 /// Backups kept per library, the latest ones.
 pub const BACKUP_KEEP: usize = 14;
 
+/// Largest backup that is played back, in bytes (#255): a larger file is refused before it
+/// is read into memory.
+pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
+
 /// End of the name of a backup.
 const SUFFIX: &str = ".jsonl.zst";
 

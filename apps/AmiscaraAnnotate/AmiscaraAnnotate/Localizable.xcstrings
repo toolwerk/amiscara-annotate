@@ -1145,6 +1145,94 @@
     },
     "Die Vorlage ist größer als %lld KB." : {
 
+    },
+    "Zurückspielen" : {
+
+    },
+    "Aus Sicherung wiederherstellen …" : {
+
+    },
+    "Begleitordner neu anlegen?" : {
+
+    },
+    "Frühere Kennung" : {
+
+    },
+    "frühere Kennung" : {
+
+    },
+    "Sicherungen (%lld)" : {
+
+    },
+    "Noch keine Sicherung. Das Gerät sichert jede Bibliothek einmal am Tag." : {
+
+    },
+    "Sicherung vom %@ zurückspielen?" : {
+
+    },
+    "Die tägliche Sicherung dieser Bibliothek ist gescheitert: %@" : {
+
+    },
+    "Die Sicherung ließ sich nicht zurückspielen: %@" : {
+
+    },
+    "%lld schon vorhanden oder übergangen." : {
+
+    },
+    "Die Farbbedeutungen der Sicherung gelten wieder." : {
+
+    },
+    "Die Bibliothek hat keinen Begleitordner. Stelle sie zuerst wieder her." : {
+
+    },
+    "Die Sicherung gehört zur Kennung, die die Bibliothek vor dem Verlust ihres Begleitordners hatte." : {
+
+    },
+    "Aus der Sicherung der Bibliothek „%@“ kommt zurück, was die Bibliothek nicht mehr kennt. Nur auf einem Gerät zurückspielen: Zurückgespielte Markierungen gelten als neu und gewinnen gegen Änderungen, die dieses Gerät noch nicht gelesen hat." : {
+
+    },
+    "Dieselbe Kennung trägt auch %@. Die Sicherung kann Markierungen dieser Bibliothek enthalten." : {
+
+    },
+    "Nicht prüfen ließ sich, ob %@ dieselbe Kennung trägt (nicht erreichbar oder nicht geladen)." : {
+
+    },
+    "Die Bibliothek bekommt einen neuen Begleitordner mit neuer Kennung. Danach erscheinen hier die Sicherungen ihrer bisherigen Kennung zum Zurückspielen." : {
+
+    },
+    "Die Kennung der Bibliothek hat sich seit dem Öffnen geändert. Starte die App neu und versuche es dann noch einmal." : {
+
+    },
+    "Der Bibliothek fehlt ihre Kennung. Lege sie mit „Kennung neu anlegen …“ neu an, starte die App neu und spiele die Sicherung dann zurück." : {
+
+    },
+    "Der Begleitordner der Bibliothek fehlt. Starte die App neu, dann bietet „Sync“ „Aus Sicherung wiederherstellen …“ an." : {
+
+    },
+    "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal." : {
+
+    },
+    "%lld Objekte zurückgespielt." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Objekt zurückgespielt."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Objekte zurückgespielt."
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

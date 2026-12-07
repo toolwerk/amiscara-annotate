@@ -4099,8 +4099,9 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     drop(markups);
 
     // A device deletes the companion folder, and the sync service deletes it everywhere.
+    // The library opens again with its cache, which knows the id before (#255).
     fs::remove_dir_all(fixture.root.join("Amiscara Annotate"))?;
-    let again = library(fixture.open(&device, "a-cache-new", true)?)?;
+    let again = library(fixture.open(&device, "a-cache", true)?)?;
     assert_eq!(again.colors()?, defaults());
     let restored = again.restore_backup(&backups[0].path)?;
     assert!(restored.waiting.is_empty());
@@ -4120,6 +4121,237 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     let twice = again.restore_backup(&backups[0].path)?;
     assert_eq!((twice.written, twice.colors), (0, false));
     assert_eq!(again.colors()?, newer);
+    Ok(())
+}
+
+/// The view "Sync" offers the backups of the library: of its id, and after a lost
+/// companion folder those of the id before, marked; never those of another library (#255).
+#[test]
+fn the_backups_of_a_library_include_those_of_its_id_before() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    let backups = device.backups()?;
+    assert_eq!(backups.len(), 1);
+    let old = backups[0].clone();
+    // A backup of another library beside it.
+    let foreign = old
+        .path
+        .with_file_name("01937b00-0000-7000-8000-0000000000ff.jsonl.zst");
+    fs::copy(&old.path, &foreign)?;
+    let listed = markups.backups()?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].entry.path.clone(), listed[0].earlier),
+        (old.path.clone(), false)
+    );
+    drop(markups);
+
+    // The companion folder is gone; the library opens again with the same cache.
+    fs::remove_dir_all(fixture.root.join("Amiscara Annotate"))?;
+    let again = library(fixture.open(&device, "a-cache", true)?)?;
+    let listed = again.backups()?;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        (listed[0].entry.library.clone(), listed[0].earlier),
+        (old.library.clone(), true)
+    );
+    let restored = again.restore_backup(&listed[0].entry.path)?;
+    assert_eq!(restored.written, 3, "{restored:?}");
+    // After a pass the backup of the new id comes first, the earlier one stays.
+    again.refresh()?;
+    let listed = again.backups()?;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(!listed[0].earlier && listed[0].entry.library != old.library);
+    assert!(listed[1].earlier && listed[1].entry.library == old.library);
+    Ok(())
+}
+
+/// A backup that fails stands once in the error log and in the view "Sync" (#255); a
+/// file larger than the limit is refused before it is read.
+#[test]
+fn a_failing_backup_is_reported_and_a_large_one_refused() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    // A file where the folder of the backups belongs: no backup can be written.
+    let folder = fixture.dir.0.join("a").join(BACKUP_FOLDER);
+    fs::write(&folder, b"kein Ordner")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    markups.refresh()?;
+    assert!(markups.sync_status()?.backup_error.is_some());
+    let log = fs::read_to_string(device.error_log())?;
+    assert_eq!(log.matches("\"kind\":\"backup\"").count(), 1, "{log}");
+    // Once it works again, the hint goes.
+    fs::remove_file(&folder)?;
+    markups.refresh()?;
+    assert_eq!(markups.sync_status()?.backup_error, None);
+
+    // A backup of this library larger than the limit, as the list names it.
+    markups.refresh()?;
+    let listed = markups.backups()?;
+    let large = listed.first().ok_or("no backup")?.entry.path.clone();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)?
+        .set_len(annotate_store::MAX_BACKUP_BYTES + 1)?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("a large backup was played back")?;
+    // Refused by its size, before it is read: the text names the size.
+    let size = annotate_store::MAX_BACKUP_BYTES + 1;
+    assert!(
+        err.to_string().contains(&format!("backup of {size} bytes")),
+        "{err}"
+    );
+    // Another id in library.json since opening: the library has to be opened again.
+    let json = fixture.root.join("Amiscara Annotate").join("library.json");
+    let before = fs::read(&json)?;
+    fs::write(
+        &json,
+        b"{\"v\":1,\"id\":\"01937b00-0000-7000-8000-0000000000ee\"}\n",
+    )?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("played back into a changed library")?;
+    assert!(err.is_library_changed(), "{err}");
+    // A library.json that cannot be read is no changed id.
+    fs::remove_file(&json)?;
+    fs::create_dir(&json)?;
+    let err = markups
+        .restore_backup(&large)
+        .err()
+        .ok_or("played back without a readable library.json")?;
+    assert!(!err.is_library_changed(), "{err}");
+    fs::remove_dir(&json)?;
+    fs::write(&json, before)?;
+    // A file that is no backup of this library is not played back.
+    let other = fixture.dir.0.join("fremd.jsonl.zst");
+    fs::copy(&large, &other)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&other)?
+        .set_len(10)?;
+    let err = markups
+        .restore_backup(&other)
+        .err()
+        .ok_or("a foreign file was played back")?;
+    assert!(
+        err.to_string().contains("no backup of this library"),
+        "{err}"
+    );
+    Ok(())
+}
+
+/// `FsFiles` whose `library.json` can be evicted, recording the downloads asked for.
+struct EvictableLibrary {
+    files: FsFiles,
+    evicted: AtomicBool,
+    downloads: Mutex<Vec<String>>,
+}
+
+impl LibraryFiles for EvictableLibrary {
+    fn list(&self) -> Result<Vec<crate::library::FileEntry>, FileError> {
+        self.files.list()
+    }
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        if path == LIBRARY_FILE && self.evicted.load(Ordering::SeqCst) {
+            return Err(FileError::NotDownloaded);
+        }
+        self.files.read_from(path, offset)
+    }
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.files.append(path, data)
+    }
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.files.create_new(path, data)
+    }
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.files.replace(path, data)
+    }
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.files.remove(path)
+    }
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        if let Ok(mut downloads) = self.downloads.lock() {
+            downloads.push(path.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A `library.json` evicted while playing back is asked for and named, no changed id; one
+/// that could not be read at opening and came since is no changed id either: the id of
+/// the local state counts then (#255).
+#[test]
+fn an_evicted_library_json_is_no_changed_library() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let evictable = Arc::new(EvictableLibrary {
+        files: FsFiles::new(&fixture.root),
+        evicted: AtomicBool::new(false),
+        downloads: Mutex::new(Vec::new()),
+    });
+    let files: Arc<dyn LibraryFiles> = Arc::clone(&evictable) as Arc<dyn LibraryFiles>;
+    let mut markups =
+        library(device.open_library(files, &fixture.dir.0.join("a-cache"), true, &defaults())?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.refresh()?;
+    let backup = markups
+        .backups()?
+        .first()
+        .ok_or("no backup")?
+        .entry
+        .path
+        .clone();
+
+    // Evicted now: nothing is played back, the file is asked for.
+    evictable.evicted.store(true, Ordering::SeqCst);
+    let err = markups
+        .restore_backup(&backup)
+        .err()
+        .ok_or("played back without library.json")?;
+    assert!(
+        matches!(&err, MarkupError::Store(StoreError::NotDownloaded(path)) if path == LIBRARY_FILE),
+        "{err}"
+    );
+    assert!(!err.is_library_changed(), "{err}");
+    assert_eq!(
+        evictable
+            .downloads
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default(),
+        vec![LIBRARY_FILE.to_owned()]
+    );
+
+    // As if `library.json` could not be read at opening: once it has come, the id of the
+    // local state counts, which is the same.
+    evictable.evicted.store(false, Ordering::SeqCst);
+    markups.opened_library = None;
+    let restored = markups.restore_backup(&backup)?;
+    assert!(restored.waiting.is_empty(), "{restored:?}");
+    // Another id is still a change.
+    fs::write(
+        fixture.root.join("Amiscara Annotate").join("library.json"),
+        b"{\"v\":1,\"id\":\"01937b00-0000-7000-8000-0000000000ee\"}\n",
+    )?;
+    let err = markups
+        .restore_backup(&backup)
+        .err()
+        .ok_or("played back into a changed library")?;
+    assert!(err.is_library_changed(), "{err}");
     Ok(())
 }
 

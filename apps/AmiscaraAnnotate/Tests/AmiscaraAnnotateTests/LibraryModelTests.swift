@@ -775,7 +775,9 @@ final class LibraryModelTests: XCTestCase {
 
     /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
     private func liveModel(
-        tick: Duration? = nil, followUp: Duration = .milliseconds(50)
+        tick: Duration? = nil, followUp: Duration = .milliseconds(50),
+        libraryKey: @escaping @Sendable (URL) -> LibraryKeyRead = { _ in .none },
+        companion: Bool = true
     ) async throws -> (LibraryModel, String, CountingCatalog, FakeMarkupStore) {
         try put("a.pdf")
         let catalog = CountingCatalog()
@@ -787,7 +789,9 @@ final class LibraryModelTests: XCTestCase {
                 self?.watchers.append(watcher)
                 return watcher
             },
-            downloads: downloads, openMarkups: { _, _, _ in store }, tick: tick, followUp: followUp)
+            downloads: downloads, openMarkups: { _, _, create in companion || create ? store : nil },
+            tick: tick, followUp: followUp,
+            libraryKey: libraryKey)
         let id = try await addedLibrary(model)
         _ = try await model.markupStore(library: id, create: false)
         XCTAssertEqual(catalog.scans, 1)
@@ -917,6 +921,103 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(store.syncCount, before + 1)
         XCTAssertEqual(model.syncSnapshots[id]?.libraryMissing, false)
         XCTAssertEqual(model.syncState(id), .synced)
+    }
+
+    /// Die Ansicht „Sync“ liest die Sicherungen der Bibliothek mit ihrem Stand; Zurückspielen
+    /// ruft den Store mit dem Pfad, liest Stand und Sicherungen neu und meldet das Ergebnis
+    /// (#255).
+    func testBackupsAreListedAndPlayedBack() async throws {
+        let (model, id, _, store) = try await liveModel()
+        let today = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b/1", size: 1200, earlier: false)
+        let before = LibraryBackup(date: "2026-12-01", library: "alt", path: "/b/2", size: 900, earlier: true)
+        store.backupEntries = [today, before]
+        await model.loadSync(id)
+        XCTAssertEqual(model.backups[id], [today, before])
+
+        store.restoreResult = .success(RestoredBackup(written: 12, skipped: 40, waiting: 0, colors: true))
+        let syncs = store.syncCount
+        let revision = model.markupRevision
+        let text = await model.restoreBackup(library: id, backup: before)
+        XCTAssertEqual(store.restored, ["/b/2"])
+        XCTAssertEqual(store.syncCount, syncs + 1)
+        XCTAssertGreaterThan(model.markupRevision, revision)
+        XCTAssertTrue(text.contains("12") && text.contains("40"), text)
+        XCTAssertTrue(text.contains("Farbbedeutungen"), text)
+    }
+
+    /// Warten noch Logs, ist nichts geschrieben; ein Fehler kommt als Meldung mit dem
+    /// nächsten Schritt (#255).
+    func testRestoreReportsWaitingLogsAndFailures() async throws {
+        let (model, id, _, store) = try await liveModel()
+        let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b/1", size: 1, earlier: false)
+        store.restoreResult = .success(RestoredBackup(written: 0, skipped: 0, waiting: 2, colors: false))
+        let waiting = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(waiting.contains("später"), waiting)
+        store.restoreResult = .failure(.libraryChanged)
+        let changed = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertEqual(changed, MarkupFailure.libraryChanged.message)
+        store.restoreResult = .failure(.unreachable)
+        let gone = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(gone.contains("Begleitordner"), gone)
+        store.restoreResult = .failure(.failed("zu groß"))
+        let failed = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(failed.hasPrefix("Die Sicherung ließ sich nicht zurückspielen"), failed)
+        // Fehlt library.json, nennt die Meldung „Kennung neu anlegen …“ vor dem Neustart.
+        var missing = SyncSnapshot(devices: [], quarantine: [])
+        missing.libraryMissing = true
+        store.sync = missing
+        await model.loadSync(id)
+        store.restoreResult = .failure(.libraryChanged)
+        let noID = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(noID.contains("Kennung neu anlegen"), noID)
+    }
+
+    /// Andere Bibliotheken mit derselben Kennung nennt die Rückfrage (#255).
+    func testLibrariesSharingTheIDAreNamed() async throws {
+        let parent = root.deletingLastPathComponent()
+        // Die eigene Bibliothek („Studium“) trägt die Kennung auch, zählt aber nicht.
+        let (model, id, _, _) = try await liveModel(libraryKey: { url in
+            switch url.lastPathComponent {
+            case "Kopie", "Studium", "Weg": .key("lib")
+            case "Geladen": .unknown
+            default: .none
+            }
+        })
+        for name in ["Kopie", "Geladen", "Leer", "Weg"] {
+            let other = parent.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let otherID = try XCTUnwrap(model.addLibrary(other))
+            await wait(model, otherID, for: .ready)
+        }
+        // „Weg“ liegt im Papierkorb: nicht erreichbar, also ungeprüft, auch wenn ihre Kennung passte.
+        let weg = try XCTUnwrap(model.libraries.first { $0.name == "Weg" }?.id)
+        let trash = parent.appendingPathComponent(".Trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: parent.appendingPathComponent("Weg"), to: trash.appendingPathComponent("Weg"))
+        try XCTUnwrap(watchers.last).onChange()
+        await eventually(within: 4, "Weg nicht erreichbar") {
+            if case .unreachable = model.entry(weg)?.status { return true }
+            return false
+        }
+        let shared = await model.sharing(library: id, key: "lib")
+        XCTAssertEqual(shared, BackupSharing(shared: ["Kopie"], unchecked: ["Geladen", "Weg"]))
+        let none = await model.sharing(library: id, key: "fremd")
+        XCTAssertEqual(none, BackupSharing(shared: [], unchecked: ["Geladen", "Weg"]))
+    }
+
+    /// Ohne Begleitordner legt „Aus Sicherung wiederherstellen …“ ihn an und liest danach
+    /// Stand und Sicherungen (#255).
+    func testRestoringTheCompanionOpensWithCreateAndListsTheBackups() async throws {
+        let (model, id, _, store) = try await liveModel(companion: false)
+        await model.loadSync(id)
+        XCTAssertTrue(model.withoutCompanion.contains(id))
+        XCTAssertNil(model.backups[id])
+        let earlier = LibraryBackup(date: "2026-12-01", library: "alt", path: "/b/2", size: 900, earlier: true)
+        store.backupEntries = [earlier]
+        let failure = await model.restoreCompanion(library: id)
+        XCTAssertNil(failure)
+        XCTAssertFalse(model.withoutCompanion.contains(id))
+        XCTAssertEqual(model.backups[id], [earlier])
     }
 
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn

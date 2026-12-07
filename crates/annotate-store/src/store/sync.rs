@@ -96,6 +96,9 @@ pub struct SyncStatus {
     /// Names of the conflict copies of `library.json` in the companion folder
     /// ([`crate::library::library_copies`]), empty if it cannot be listed.
     pub library_copies: Vec<String>,
+    /// Why the daily backup failed in the last pass that tried to write it (#255), `None`
+    /// after one that wrote it or found it current ([`LibraryStore::backup_error`]).
+    pub backup_error: Option<String>,
 }
 
 /// What a device has in `log/`, as listed and as read.
@@ -314,6 +317,7 @@ impl LibraryStore {
             newer_format: self.newer_format(),
             library_missing: exists(&*self.files, LIBRARY_FILE) == Ok(false),
             library_copies: library_copies(&*self.files).unwrap_or_default(),
+            backup_error: self.backup_error(),
         })
     }
 }

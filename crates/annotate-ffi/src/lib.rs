@@ -941,6 +941,8 @@ pub struct AnnotateSyncStatus {
     pub library_missing: bool,
     /// Names of the conflict copies of `library.json` in the companion folder.
     pub library_copies: Vec<String>,
+    /// Why the daily backup failed in the last pass (#255), `None` without error.
+    pub backup_error: Option<String>,
 }
 
 impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
@@ -951,8 +953,71 @@ impl From<annotate_core::SyncStatus> for AnnotateSyncStatus {
             newer_format: status.newer_format,
             library_missing: status.library_missing,
             library_copies: status.library_copies,
+            backup_error: status.backup_error,
         }
     }
+}
+
+/// A daily backup of one library for the view "Sync" (#255,
+/// `annotate_core::LibraryBackup`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateLibraryBackup {
+    /// Day it was written, `yyyy-mm-dd` in UTC.
+    pub date: String,
+    /// Id of the library as in `library.json`.
+    pub library: String,
+    /// Full path of the file, for `AnnotateLibraryMarkups.restore_backup`.
+    pub path: String,
+    /// Size of the file in bytes.
+    pub size: u64,
+    /// The backup is of the id the library had before it lost its companion folder.
+    pub earlier: bool,
+}
+
+impl From<annotate_core::LibraryBackup> for AnnotateLibraryBackup {
+    fn from(backup: annotate_core::LibraryBackup) -> Self {
+        Self {
+            date: backup.entry.date,
+            library: backup.entry.library,
+            path: backup.entry.path.to_string_lossy().into_owned(),
+            size: backup.entry.size,
+            earlier: backup.earlier,
+        }
+    }
+}
+
+/// What playing back a backup did (`annotate_core::RestoredBackup`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnnotateRestoredBackup {
+    /// Objects written back into the own log.
+    pub written: u64,
+    /// Objects passed over: still known to the library, deleted for good, or of a type
+    /// that is not played back.
+    pub skipped: u64,
+    /// Logs that were not read yet: then nothing was written, try again later.
+    pub waiting: Vec<String>,
+    /// Whether the colors of the backup became the colors of the library.
+    pub colors: bool,
+}
+
+impl From<annotate_core::RestoredBackup> for AnnotateRestoredBackup {
+    fn from(restored: annotate_core::RestoredBackup) -> Self {
+        Self {
+            written: restored.written as u64,
+            skipped: restored.skipped as u64,
+            waiting: restored.waiting,
+            colors: restored.colors,
+        }
+    }
+}
+
+/// The id in `library.json` of the library behind `files` (#255), `None` if the file is
+/// missing, not downloaded or holds no id; reads only that file
+/// (`annotate_core::library_key`).
+#[uniffi::export]
+#[must_use]
+pub fn library_key(files: Arc<dyn LibraryFiles>) -> Option<String> {
+    annotate_core::library_key(&ForeignFiles { files })
 }
 
 /// Passes the foreign trait through to the core, the only place that converts the types.
@@ -2027,6 +2092,9 @@ pub enum MarkupError {
     /// The library folder is not reachable (unmounted volume, folder moved away, #238):
     /// nothing was written, the device id stayed.
     Unreachable { detail: String },
+    /// Playing back a backup found `library.json` missing or changed since opening (#255):
+    /// open the library again and try once more.
+    LibraryChanged { detail: String },
     /// Any other failure (store, engine, device id, format).
     Failed { detail: String },
 }
@@ -2045,6 +2113,9 @@ impl From<annotate_core::MarkupError> for MarkupError {
         }
         if err.is_unreachable() {
             return Self::Unreachable { detail };
+        }
+        if err.is_library_changed() {
+            return Self::LibraryChanged { detail };
         }
         match err {
             annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
@@ -2065,6 +2136,7 @@ impl std::fmt::Display for MarkupError {
             | Self::ReadOnly { detail }
             | Self::NoLibraryId { detail }
             | Self::Unreachable { detail }
+            | Self::LibraryChanged { detail }
             | Self::Failed { detail } => f.write_str(detail),
         }
     }
@@ -3588,6 +3660,17 @@ impl AnnotateLibraryMarkups {
     /// (#36); devices removed on this device are left out until they are active again.
     pub fn sync_status(&self) -> Result<AnnotateSyncStatus, MarkupError> {
         Ok(self.inner.sync_status()?.into())
+    }
+
+    /// The daily backups of this library, latest day first (#255): those of its id and
+    /// those of the id before a lost companion folder (`earlier`).
+    pub fn backups(&self) -> Result<Vec<AnnotateLibraryBackup>, MarkupError> {
+        Ok(self.inner.backups()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Plays the backup at `path` (from `backups`) back into this library (#39, #255).
+    pub fn restore_backup(&self, path: String) -> Result<AnnotateRestoredBackup, MarkupError> {
+        Ok(self.inner.restore_backup(Path::new(&path))?.into())
     }
 
     /// Removes the device `device` (UUID) from the view "Sync" on this device, until it

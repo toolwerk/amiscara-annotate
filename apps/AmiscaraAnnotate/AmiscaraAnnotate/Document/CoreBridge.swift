@@ -865,8 +865,20 @@ extension LibraryModel {
                         "Index ohne Sitzung des Kerns: \(String(describing: error), privacy: .public)")
                     return nil
                 }
-            })
+            },
+            libraryKey: { root in CoreLibraryKey.read(root: root) })
     }()
+}
+
+/// Kennung einer Bibliothek aus ihrer `library.json`, ohne sie zu öffnen (#255).
+enum CoreLibraryKey {
+    /// Ohne lesbare `library.json` zählt nur eine Bibliothek mit Begleitordner als
+    /// ungeprüft; eine ohne hat noch keine Kennung.
+    static func read(root: URL) -> LibraryKeyRead {
+        LibraryKeyRead.of(
+            root: root, key: libraryKey(files: CoreLibraryFiles(root: root)),
+            dataFolder: CoreLibraryLayout.dataFolder)
+    }
 }
 
 extension CoreSession {
@@ -941,6 +953,7 @@ extension MarkupFailure {
         case .ReadOnly: self = .readOnly
         case .NoLibraryId: self = .noLibraryId
         case .Unreachable: self = .unreachable
+        case .LibraryChanged: self = .libraryChanged
         case .Failed(let message): self = .failed(message)
         }
     }
@@ -1524,7 +1537,22 @@ final class CoreMarkupStore: MarkupStore {
                     sinceMs: line.sinceMs)
             },
             newerFormat: status.newerFormat, libraryMissing: status.libraryMissing,
-            libraryCopies: status.libraryCopies)
+            libraryCopies: status.libraryCopies, backupError: status.backupError)
+    }
+
+    func backups() async throws(MarkupFailure) -> [LibraryBackup] {
+        try await run { try $0.backups() }.map { backup in
+            LibraryBackup(
+                date: backup.date, library: backup.library, path: backup.path, size: backup.size,
+                earlier: backup.earlier)
+        }
+    }
+
+    func restoreBackup(path: String) async throws(MarkupFailure) -> RestoredBackup {
+        let restored = try await run { try $0.restoreBackup(path: path) }
+        return RestoredBackup(
+            written: Int(restored.written), skipped: Int(restored.skipped), waiting: restored.waiting.count,
+            colors: restored.colors)
     }
 
     func removeDevice(_ device: String) async throws(MarkupFailure) {

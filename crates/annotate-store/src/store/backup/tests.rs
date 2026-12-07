@@ -482,6 +482,73 @@ fn an_unusable_backup_writes_nothing() {
     assert_eq!(device.own_lines(), 0);
 }
 
+/// A backup whose objects are all valid but whose end line does not match writes nothing:
+/// the whole file is checked before the first object goes back (#255).
+#[test]
+fn a_backup_broken_behind_its_objects_writes_nothing() {
+    use std::io::Read;
+
+    let folder = Folder::new("backup-broken-end");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let source = source(&folder, &clock);
+    let mut text = String::new();
+    ruzstd::decoding::StreamingDecoder::new(source.backup.as_slice())
+        .expect("zstd")
+        .read_to_string(&mut text)
+        .expect("unpack");
+    let end = text
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .expect("end line")
+        .to_owned();
+    assert!(end.starts_with("{\"end\":"), "{end}");
+    let mut value: serde_json::Value = serde_json::from_str(&end).expect("end");
+    value["sha256"] = json!("0".repeat(64));
+    let broken = text.replacen(&end, &value.to_string(), 1);
+    assert_ne!(broken, text);
+    let bytes = ruzstd::encoding::compress_to_vec(
+        broken.as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    clock.set(NOV + DAY);
+    let files = Arc::new(FakeFiles::default());
+    let device = Device::new(&folder, "b", Arc::clone(&files), Arc::clone(&clock));
+    let store = device.open();
+    assert!(matches!(
+        store.restore_backup(&bytes),
+        Err(StoreError::Backup(_))
+    ));
+    assert_eq!(device.own_lines(), 0);
+    // The same file unbroken plays back.
+    assert_eq!(
+        store
+            .restore_backup(&source.backup)
+            .expect("restore")
+            .written,
+        7
+    );
+}
+
+/// A backup larger than the limit is refused before it is read (#255).
+#[test]
+fn a_backup_larger_than_the_limit_is_refused() {
+    let folder = Folder::new("backup-too-large");
+    let clock = Arc::new(ManualClock::new(NOV));
+    let device = Device::new(
+        &folder,
+        "a",
+        Arc::new(FakeFiles::default()),
+        Arc::clone(&clock),
+    );
+    let store = device.open();
+    let large = vec![0_u8; usize::try_from(MAX_BACKUP_BYTES + 1).expect("size")];
+    match store.restore_backup(&large) {
+        Err(StoreError::Backup(detail)) => assert!(detail.contains("larger than"), "{detail}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn playing_back_waits_for_an_evicted_log() {
     let folder = Folder::new("backup-wait");

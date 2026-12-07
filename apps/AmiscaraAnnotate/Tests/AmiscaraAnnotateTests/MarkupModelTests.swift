@@ -65,6 +65,25 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var removedDevices: [String] = []
     private var storedLibraryID: String?
     private var paths: [String: String] = [:]
+    private var backupList: [LibraryBackup] = []
+    private var restoreOutcome: Result<RestoredBackup, MarkupFailure> = .success(
+        RestoredBackup(written: 0, skipped: 0, waiting: 0, colors: false))
+    private var restoredPaths: [String] = []
+
+    /// Was `backups` meldet (#255).
+    var backupEntries: [LibraryBackup] {
+        get { lock.withLock { backupList } }
+        set { lock.withLock { backupList = newValue } }
+    }
+
+    /// Was `restoreBackup` ergibt.
+    var restoreResult: Result<RestoredBackup, MarkupFailure> {
+        get { lock.withLock { restoreOutcome } }
+        set { lock.withLock { restoreOutcome = newValue } }
+    }
+
+    /// Die zurückgespielten Sicherungen.
+    var restored: [String] { lock.withLock { restoredPaths } }
 
     /// Was `syncStatus` meldet; `removeDevice` nimmt Geräte daraus.
     var sync: SyncSnapshot {
@@ -544,6 +563,18 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             removedDevices.append(device)
             syncSnapshot.devices.removeAll { $0.id == device }
         }
+    }
+
+    func backups() async throws(MarkupFailure) -> [LibraryBackup] {
+        lock.withLock { backupList }
+    }
+
+    func restoreBackup(path: String) async throws(MarkupFailure) -> RestoredBackup {
+        let outcome = lock.withLock { () -> Result<RestoredBackup, MarkupFailure> in
+            restoredPaths.append(path)
+            return restoreOutcome
+        }
+        return try outcome.get()
     }
 
     func setRoot(_ root: URL) {}
