@@ -21,7 +21,9 @@ pub use annotate_engine::{
     EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
     TileRequest,
 };
-pub use annotate_model::{ColorMeaning, DeviceId, InkTool, ObjectId, StyleKind};
+pub use annotate_model::{
+    ColorMeaning, DeviceId, InkTool, LinkError, ObjectId, OpenLink, StyleKind,
+};
 pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};
 pub use annotate_store::{
     DeviceStatus, EntryState, LogGap, QuarantineEntry, QuarantineReason, RETIRED_DAYS, SILENT_DAYS,
