@@ -203,7 +203,7 @@ in `schema/v1/annotation.schema.json` (Abschnitt 16).
     "opacity": 0.4
   },
   "aa:pdf": {
-    "nm": "aa-01937c1e7a2b",
+    "nm": "aa-01937c1e7a2b7c3d9e8f0a1b2c3d4e5f",
     "origin": "app"
   }
 }
@@ -238,6 +238,7 @@ neues optionales Feld hinzu, beides ohne neue Formatversion.
 - **Tags** stehen in `aa:tags` als Menge, nicht als einzelne Einträge im `body`. Im W3C-Export werden sie zu `TextualBody` mit `purpose: tagging`.
 - **Notizen** sind Markdown. Beim Einbetten wird daraus Klartext (`/Contents`) und Rich Text (`/RC`). Der Text eines Textfelds steht im `body` als `text/plain`, weil er auf der Seite so aussehen soll wie später im PDF.
 - **Lage und Aussehen getrennt:** Weil `aa:geometry` und `aa:ink` eigene Felder sind, bleiben beide Änderungen erhalten, wenn ein Gerät eine Form oder einen Strich verschiebt und ein anderes sie umfärbt. Notiz, Textfeld, Formen und Freihand haben kein Zitat: Ändert ein anderes Programm die Datei so, dass sich Seiten verschieben, bleiben sie an derselben Seitennummer und Stelle.
+- **`aa:pdf.nm` der App:** Eine Annotation, die die App anlegt, bekommt `aa-` und die 32 Hex-Ziffern ihrer Kennung in Kleinbuchstaben ohne Bindestriche (`aa-01937c1e7a2b7c3d9e8f0a1b2c3d4e5f`). So ist der Wert so eindeutig wie die Kennung, und zwei Annotationen derselben Millisekunde ersetzen sich beim Einbetten (5.4) nicht gegenseitig. Bis #167 schrieb die App nur die ersten 12 Hex-Ziffern, also den Zeitstempel der UUIDv7 (`aa-01937c1e7a2b`). Solche Werte bleiben gültig: Die App liest sie, schreibt sie nicht um, und die Formatversion bleibt 1. Ein Leser nimmt jeden nicht leeren Wert an und leitet aus ihm nichts ab. Zwei ältere Annotationen können denselben kurzen Wert tragen; wie das Einbetten damit umgeht, legt #46 fest.
 
 Beispiel einer Form (Rechteck, nur die Felder, die sich von 5.1 unterscheiden):
 
@@ -419,7 +420,7 @@ zeichnen.
 - **Einlesen.** Beim Öffnen eines PDFs mit Annotationen übernimmt die App sie in die Begleitdaten (`aa:pdf.origin = "pdf"`), aber nur in einer Bibliothek, die schon Begleitdaten hat: Das Öffnen allein legt keinen Begleitordner an. Die Datei bleibt dabei unverändert. Die Regeln:
   - **Was übernommen wird:** Hervorheben, Unterstreichen, Wellenlinie und Durchstreichen über Text, Notizen (`/Text`), Textfelder (`/FreeText`), Freihand, Linien, Rechtecke und Ellipsen, Vielecke und Linienzüge als Freihand. `/Contents` wird die Notiz (beim Textfeld sein Text), `/T` der Name des Autors, `/M` die Zeit des Anlegens (nach UTC, ohne `/M` die Zeit des Einlesens), `/C` die Farbe (ohne `/C` wie gezeichnet: Markierungen an Text und Notizen in der Standardfarbe, sonst Schwarz), `/CA` die Deckkraft. Schreiber ist das Gerät, das einliest (`creator.aa:device`), Autor bleibt der aus dem PDF: Eine übernommene zählt nie als eigene Annotation des Geräts, das sie eingelesen hat (#242). Stempel, Einfügezeichen, Dateianhänge, Links, Formularfelder, Pop-ups, Arten ohne Gegenstück, vom PDF versteckte Annotationen (`Hidden`, `NoView`), Markierungen ohne Text darunter (etwa auf einem Scan) und Notizen oder Textfelder ohne Text bleiben als Teil des PDFs sichtbar und werden nicht übernommen.
   - **Schlüssel (`aa:pdf.nm`):** `/NM`, wenn es nicht leer ist und keine andere Annotation der Datei es hat. Sonst `pdf-` und die ersten 16 Hex-Ziffern von SHA-256 über `<seite>|<art>|<lage>|<contents>`: Seite ab 0, Art wie in `/Subtype`, Lage als Rechteck um Vierecke, Striche, Linie oder Eckpunkte (sonst `/Rect`) in PDF-Punkten mit zwei Nachkommastellen; bei gleichem Wert in der Reihenfolge der Seiten ab dem zweiten `-2`, `-3` usw. Die Objektnummer taugt nicht: PDFium nennt sie nicht, und andere Programme ändern sie beim Speichern.
-  - **Kennung:** UUIDv5 im eigenen Namensraum `PDF_IMPORT_NAMESPACE` über `<dokument-uuid>:<schlüssel>`, mit dem Dokument, das für die Gruppe gilt. So legen zwei Geräte dasselbe Objekt an, und eine endgültig gelöschte Annotation kommt nicht wieder. Die PDF-Kennung bleibt wörtlich, auch eine doppelte (#167 betrifft nur die Kennungen der App).
+  - **Kennung:** UUIDv5 im eigenen Namensraum `PDF_IMPORT_NAMESPACE` über `<dokument-uuid>:<schlüssel>`, mit dem Dokument, das für die Gruppe gilt. So legen zwei Geräte dasselbe Objekt an, und eine endgültig gelöschte Annotation kommt nicht wieder. Die PDF-Kennung bleibt wörtlich, auch eine doppelte; eindeutig sind nur die Werte, die die App selbst vergibt (5.1).
   - **Bekannt** ist eine Annotation, wenn es ihre Kennung schon gibt (auch im Papierkorb oder als Grabstein), eine Annotation der Gruppe ihren Schlüssel als `aa:pdf.nm` trägt oder ihr Schlüssel mit `aa-` beginnt und die Datei die eingebettete Kennung dieses Dokuments hat. Bekanntes wird nicht neu geschrieben.
   - Eine Datei, die noch kein Dokument ist, wird nur angemeldet, wenn etwas übernommen wird; eine nicht übernommene Kopie und eine mehrdeutige Datei lesen nichts.
   - **Anzeige:** Die App zeichnet übernommene Annotationen selbst. Die PDF-Engine blendet die Originale der übernommenen und bekannten nur im Speicher aus (`Hidden`), damit nichts doppelt erscheint; gelöschte bleiben so verschwunden.
