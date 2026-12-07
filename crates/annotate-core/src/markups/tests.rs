@@ -2970,11 +2970,19 @@ fn a_library_in_a_newer_format_shows_its_markups_and_writes_nothing() -> TestRes
 
     let markups = library(fixture.open(&device, "a-cache", false)?)?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
-    assert_eq!(markups.markups(&handle, &document)?, vec![created.markup]);
+    assert_eq!(
+        markups.markups(&handle, &document)?,
+        vec![created.markup.clone()]
+    );
     let again = markups.create(&handle, &document, WORD, StyleKind::Underline, "#FF453A");
     assert!(
         again.as_ref().is_err_and(MarkupError::is_read_only),
         "{again:?}"
+    );
+    let kept = markups.keep_orphan_as_note(&handle, &document, created.markup.id);
+    assert!(
+        kept.as_ref().is_err_and(MarkupError::is_read_only),
+        "{kept:?}"
     );
     let colors = markups.set_colors(&defaults());
     assert!(
@@ -3233,6 +3241,251 @@ fn orphaned_markups_are_listed_and_can_be_placed_anew() -> TestResult {
     assert_eq!(result.orphans.len(), 1);
     assert_eq!(result.orphans[0].id, varianz.markup.id);
     assert!(result.orphans[0].suggestion.is_some());
+    Ok(())
+}
+
+#[test]
+fn an_orphan_is_kept_as_a_note_and_taken_back() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Statistik.pdf"),
+        text_pdf_with(
+            &["Die Varianz der Differenz zweier Mittelwerte und ein Wort"],
+            Some(&[0xb3, 0x01]),
+            None,
+        ),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let first = handle.facts().sha256.clone();
+    let document = fixture.document("Statistik.pdf")?;
+    let varianz = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 4,
+            end: 44,
+        },
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    let wort = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 53,
+            end: 57,
+        },
+        StyleKind::Underline,
+        "#0A84FF",
+    )?;
+    markups.set_note(wort.markup.id, Some("Wichtig"), &[])?;
+    markups.add_tag(wort.markup.id, "statistik")?;
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#FFD60A",
+        Some("Frei"),
+        None,
+    )?;
+    let doc = doc_of(&handle)?;
+    let old_anchor = anchors_in(&markups, doc, &first)
+        .into_iter()
+        .find(|anchor| anchor.annotation == wort.markup.id)
+        .ok_or("no anchor")?;
+    drop(document);
+
+    fs::write(
+        fixture.root.join("Statistik.pdf"),
+        text_pdf_with(
+            &["Ganz anderer Text auf der Seite"],
+            Some(&[0xb3, 0x01]),
+            None,
+        ),
+    )?;
+    let handle = markups.identify(&fixture.session, "Statistik.pdf")?;
+    let document = fixture.document("Statistik.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!((result.total, result.found), (2, 0));
+    assert_eq!(result.orphans.len(), 2);
+
+    // The markup becomes a note beside the end of its old place, with quote and note.
+    let kept = markups.keep_orphan_as_note(&handle, &document, wort.markup.id)?;
+    let step = kept.undo.clone();
+    assert!(step.is_some(), "a step to take back");
+    let frame = document.page_text(0)?.frame;
+    let quad = old_anchor.quads.last().ok_or("no quad")?;
+    let (x, y) = frame.to_display(quad[2] as f32, quad[3] as f32);
+    let expected = ShapeGeometry::Point { x: x + 9.0, y }.to_pdf(&frame);
+    let shown = markups.markups(&handle, &document)?;
+    let shown_note = shown
+        .iter()
+        .find(|markup| markup.id == wort.markup.id)
+        .ok_or("no note 1")?;
+    assert_eq!(shown_note.kind, StyleKind::Note);
+    assert_eq!(shown_note.color, "#0A84FF");
+    assert_eq!(shown_note.page, 0);
+    assert_eq!(shown_note.opacity, 1.0);
+    assert_eq!(shown_note.tags, vec!["statistik".to_owned()]);
+    assert_eq!(shown_note.note.as_deref(), Some("> Wort\n\nWichtig"));
+    assert_eq!(
+        shown_note.geometry,
+        ShapeGeometry::from_pdf(&expected, &frame)
+    );
+    let (annotation, _, _) = markups.annotation(wort.markup.id)?;
+    assert_eq!(annotation.motivation, Motivation::Commenting);
+    assert_eq!(annotation.geometry, Some(expected));
+    assert_eq!(annotation.created, wort.markup.time);
+    assert!(annotation.style.width.is_none() && annotation.style.font_size.is_none());
+    assert!(
+        annotation
+            .target
+            .selector
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .all(|selector| !matches!(selector, Selector::TextQuote(_))),
+        "the quote leaves the target"
+    );
+    assert_eq!(shapes::annotation_page(&annotation), Some(0));
+    // The anchors stay; it is no longer orphaned and no markup on text.
+    assert_eq!(anchors_in(&markups, doc, &first).len(), 2);
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.total, 1);
+    assert_eq!(
+        result
+            .orphans
+            .iter()
+            .map(|orphan| orphan.id)
+            .collect::<Vec<_>>(),
+        vec![varianz.markup.id]
+    );
+    // Only orphaned markups on text become notes.
+    assert_eq!(
+        markups.keep_orphan_as_note(&handle, &document, wort.markup.id),
+        Err(MarkupError::UnknownMarkup)
+    );
+    assert_eq!(
+        markups.keep_orphan_as_note(&handle, &document, note.markup.id),
+        Err(MarkupError::UnknownMarkup)
+    );
+
+    // Taken back, it is orphaned again; taken back again, a note again.
+    let redo = undo(&markups, step)?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.total, 2);
+    assert_eq!(result.orphans.len(), 2);
+    let (annotation, _, _) = markups.annotation(wort.markup.id)?;
+    assert_eq!(annotation.style.kind, StyleKind::Underline);
+    assert_eq!(annotation.geometry, None);
+    assert!(
+        markups
+            .markups(&handle, &document)?
+            .iter()
+            .all(|markup| markup.id != wort.markup.id)
+    );
+    undo(&markups, Some(redo))?;
+    assert_eq!(markups.reanchor(&handle, &document)?.total, 1);
+
+    // Without a note only the quote.
+    markups.keep_orphan_as_note(&handle, &document, varianz.markup.id)?;
+    let shown = markups.markups(&handle, &document)?;
+    let kept = shown
+        .iter()
+        .find(|markup| markup.id == varianz.markup.id)
+        .ok_or("no note 2")?;
+    assert_eq!(
+        kept.note.as_deref(),
+        Some("> Varianz der Differenz zweier Mittelwerte")
+    );
+
+    // A device that did not know the change colors the markup: its kind comes back, and
+    // it still shows as a note, whose color can change again.
+    let mut style = Map::new();
+    style.insert("kind".into(), Value::from("underline"));
+    style.insert("color".into(), Value::from("#FF453A"));
+    let mut data = Map::new();
+    data.insert("aa:style".into(), Value::Object(style));
+    markups.store.write(Change {
+        op: Op::Patch,
+        t: ObjectType::Annotation,
+        id: wort.markup.id,
+        doc: Some(doc),
+        base: None,
+        data: Some(data),
+    })?;
+    let shown = markups.markups(&handle, &document)?;
+    let colored = shown
+        .iter()
+        .find(|markup| markup.id == wort.markup.id)
+        .ok_or("no note 3")?;
+    assert_eq!(
+        (
+            colored.kind.clone(),
+            colored.color.as_str(),
+            colored.opacity
+        ),
+        (StyleKind::Note, "#FF453A", 1.0)
+    );
+    markups.set_style(wort.markup.id, StyleKind::Note, "#30D158")?;
+    let (annotation, _, _) = markups.annotation(wort.markup.id)?;
+    assert_eq!(annotation.style.kind, StyleKind::Note);
+    Ok(())
+}
+
+#[test]
+fn an_orphan_on_a_page_the_version_lacks_is_kept_on_the_last_page() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(
+            &["Erste Seite", "Ein Wort auf der zweiten"],
+            Some(&[0xb4, 0x01]),
+            None,
+        ),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let wort = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 1,
+            start: 4,
+            end: 8,
+        },
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    drop(document);
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        text_pdf_with(&["Nur noch eine Seite"], Some(&[0xb4, 0x01]), None),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].page, 1);
+    markups.keep_orphan_as_note(&handle, &document, wort.markup.id)?;
+    let shown = markups.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    // No old place on the last page: near its top left corner.
+    let frame = document.page_text(0)?.frame;
+    let corner = ShapeGeometry::Point { x: 32.0, y: 32.0 }.to_pdf(&frame);
+    assert_eq!(
+        (shown[0].page, shown[0].geometry),
+        (0, ShapeGeometry::from_pdf(&corner, &frame))
+    );
+    assert_eq!(shown[0].note.as_deref(), Some("> Wort"));
     Ok(())
 }
 

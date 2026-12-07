@@ -70,9 +70,9 @@ pub use list::{
     AuthorKey, Facet, Facets, KindGroup, ListFilter, ListItem, ListResult, filter_list,
 };
 pub use reading::{READING_OFFSET_STEP, ReadPlace, ReadingNews};
-use reanchor::Placed;
 pub use reanchor::{Orphan, OrphanReason, Reanchoring, Suggestion};
-use shapes::{Class, class_of};
+use reanchor::{Placed, text_quote};
+use shapes::{Class, class_of, shown_class};
 pub use shapes::{SHAPE_LINE_WIDTH, ShapeGeometry, TEXTBOX_FONT_SIZE};
 pub use tags::normalize_tag;
 pub use undo::{Applied, UndoStep};
@@ -776,10 +776,12 @@ impl LibraryMarkups {
             };
             // What `reanchor` computed exists only where no stored anchor holds, so it goes
             // first.
+            // Orphaned only while it is a markup on text: kept as a note (#221), also by a
+            // step taken back again, it shows before the next run.
             let anchor = match computed.get(&annotation.id) {
                 Some(Placed::Anchor { anchor, .. }) => Some(anchor),
-                Some(Placed::Orphan { .. }) => continue,
-                None => anchors
+                Some(Placed::Orphan { .. }) if text_quote(&annotation).is_some() => continue,
+                Some(Placed::Orphan { .. }) | None => anchors
                     .iter()
                     .find(|anchor| anchor.annotation == annotation.id),
             };
@@ -1118,7 +1120,8 @@ impl LibraryMarkups {
     ) -> Result<Written, MarkupError> {
         let (annotation, doc, fields) = self.annotation(id)?;
         // A kind of a newer version on text counts as a markup on text.
-        let current = class_of(&annotation.style.kind)
+        // A markup on text kept as a note counts as a note (#221).
+        let current = shown_class(&annotation)
             .or_else(|| (annotation.motivation == Motivation::Highlighting).then_some(Class::Text));
         let same_class = kind == annotation.style.kind
             || class_of(&kind).is_some_and(|class| Some(class) == current);
