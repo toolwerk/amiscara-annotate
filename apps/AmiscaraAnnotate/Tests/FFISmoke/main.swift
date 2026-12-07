@@ -759,6 +759,20 @@ do {
         listed.colors.first?.value == "#FFD60A", listed.colors.first?.count == 49
     else { fail("Liste \(listed)") }
 
+    // Links aus dem Export (#45): lesen, Bibliothek und Pfad des Dokuments.
+    guard case .document(let docID) = handle.status(), let libID = library.libraryUuid() else {
+        fail("Kennung von Bibliothek oder Dokument fehlt")
+    }
+    let link = try parseOpenLink(text: "amiscara-annotate://open?lib=\(libID.uppercased())&doc=\(docID)&page=2")
+    guard link.lib == libID, docID.hasSuffix(link.doc), link.page == 2, link.annot == nil else { fail("Link \(link)") }
+    guard try library.documentPath(doc: link.doc) == "Skript.pdf", try library.documentPath(doc: libID) == nil else {
+        fail("Pfad des Dokuments")
+    }
+    do {
+        _ = try parseOpenLink(text: "amiscara-annotate://open?page=1")
+        fail("Link ohne Dokument angenommen")
+    } catch LinkFailure.MissingDocument {}
+
     let sorted = times.sorted()
     let median = (sorted[24] + sorted[25]) / 2
     let maximum = sorted.last ?? 0

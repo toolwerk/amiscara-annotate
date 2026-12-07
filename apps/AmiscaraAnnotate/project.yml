@@ -69,6 +69,10 @@ targets:
             LSItemContentTypes: [com.adobe.pdf]
         # Dateien aus der Dateien-App am Ort öffnen statt als Kopie.
         LSSupportsOpeningDocumentsInPlace: true
+        # Links aus dem Export öffnen das Dokument an der Annotation (#45, Datenkonzept 12).
+        CFBundleURLTypes:
+          - CFBundleURLName: net.staude.amiscara.annotate
+            CFBundleURLSchemes: [amiscara-annotate]
     dependencies:
       - target: AnnotateFFI
       - framework: Generated/AnnotateFFI.xcframework

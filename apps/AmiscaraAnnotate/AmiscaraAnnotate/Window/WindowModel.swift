@@ -17,6 +17,8 @@ final class WindowModel {
     }
     /// Meldung, wenn die Sitzung des Kerns nicht startet; dann lässt sich nichts öffnen.
     let sessionError: String?
+    /// Erklärung zu einem Link aus dem Export, der nichts öffnet (#45).
+    var linkNotice: LinkNotice?
 
     @ObservationIgnored private let session: Result<any DocumentOpener, CoreError>
     @ObservationIgnored private let passwordStore: any PasswordStore
@@ -172,6 +174,32 @@ final class WindowModel {
         guard url.isFileURL, !closed else { return }
         openQueue.append(url)
         resumeOpenQueue()
+    }
+
+    /// Ein Link aus dem Export (#45, docs/app.md, Abschnitt „Links aus dem Export“): öffnet
+    /// das Dokument wie „Öffnen…“ (ein offener Tab kommt nach vorn) und springt an die
+    /// Annotation; nil ist ein Link, den die App nicht lesen kann.
+    func openLink(_ link: AnnotationLink?) async {
+        guard !closed else { return }
+        guard let link else {
+            linkNotice = .invalid
+            return
+        }
+        guard let markupLibraries else {
+            linkNotice = .unknownLibrary
+            return
+        }
+        switch await markupLibraries.resolve(link) {
+        case .document(let url, let annot, let page):
+            await open(url)
+            let path = url.standardizedFileURL.path
+            guard !closed, let model = activeModel, model.filePath == path else { return }
+            await model.reveal(annotation: annot, fallbackPage: page.map { $0 - 1 })
+        case .unknownLibrary: linkNotice = .unknownLibrary
+        case .missingDocument(let name): linkNotice = .missingDocument(name)
+        case .unreachable(let name): linkNotice = .unreachable(name)
+        case .single: linkNotice = .single
+        }
     }
 
     /// Setzt die Reihe fort, wenn sie nicht schon läuft.
@@ -414,5 +442,33 @@ final class WindowModel {
         state = current
         for model in models.values { model.close() }
         models = [:]
+    }
+}
+
+/// Warum ein Link aus dem Export nichts öffnet (#45); die App erklärt es, statt einen
+/// Fehler zu melden.
+enum LinkNotice: Equatable, Sendable {
+    case invalid
+    case unknownLibrary
+    case missingDocument(String)
+    case unreachable(String)
+    case single
+
+    var message: String {
+        switch self {
+        case .invalid: String(localized: "Der Link ist unvollständig oder beschädigt.")
+        case .unknownLibrary:
+            String(
+                localized: "Der Link führt in eine Bibliothek, die auf diesem Gerät nicht eingerichtet ist. Füge ihren Ordner mit „Bibliothek hinzufügen…“ hinzu, dann öffnet der Link das Dokument."
+            )
+        case .missingDocument(let name):
+            String(localized: "Das Dokument des Links liegt nicht mehr in der Bibliothek „\(name)“.")
+        case .unreachable(let name):
+            String(localized: "Die Bibliothek „\(name)“ ist gerade nicht erreichbar. Versuche es wieder, wenn ihr Ordner da ist.")
+        case .single:
+            String(
+                localized: "Der Link gehört zu einer Datei außerhalb jeder Bibliothek. Öffne die Datei selbst, dann sind ihre Markierungen da."
+            )
+        }
     }
 }

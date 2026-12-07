@@ -1416,6 +1416,15 @@ final class CoreMarkupStore: MarkupStore {
         return CoreUndoStep.wrap(try await run { try $0.setInkTool(id: id, tool: core) }.undo)
     }
 
+    func libraryUUID() async -> String? {
+        let markups = markups
+        return await Task.detached(priority: .userInitiated) { markups.libraryUuid() }.value
+    }
+
+    func documentPath(_ doc: String) async throws(MarkupFailure) -> String? {
+        try await run { try $0.documentPath(doc: doc) }
+    }
+
     func colors() async -> [MarkupColor] {
         do throws(MarkupFailure) {
             return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
@@ -1819,5 +1828,16 @@ final class CoreMarkupStore: MarkupStore {
         case .named(let name): .named(name)
         case .unnamed: .unnamed
         }
+    }
+}
+
+// MARK: Links aus dem Export (#45)
+
+/// Liest Links `amiscara-annotate://open?...` über den Kern.
+enum CoreLinks {
+    /// Der Link in `url`; nil, wenn er keiner ist, den die App öffnet.
+    static func parse(_ url: URL) -> AnnotationLink? {
+        guard let link = try? parseOpenLink(text: url.absoluteString) else { return nil }
+        return AnnotationLink(lib: link.lib, doc: link.doc, page: link.page.map(Int.init), annot: link.annot)
     }
 }

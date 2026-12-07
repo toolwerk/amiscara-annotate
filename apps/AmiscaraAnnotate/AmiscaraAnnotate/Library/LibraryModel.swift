@@ -777,6 +777,75 @@ final class LibraryModel: MarkupLibraries {
 
     // MARK: Markierungen
 
+    // MARK: Links aus dem Export (#45)
+
+    /// So lange wartet ein Link höchstens darauf, dass die Bibliotheken eingelesen sind.
+    static let linkWait: Duration = .seconds(10)
+
+    /// Wartet, bis keine Bibliothek mehr eingelesen wird (beim Kaltstart über einen Link),
+    /// höchstens `linkWait`.
+    func whenLoaded() async {
+        let deadline = ContinuousClock.now + Self.linkWait
+        while libraries.contains(where: { $0.status == .loading }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Wohin `link` führt (docs/app.md, Abschnitt „Links aus dem Export“): zuerst die
+    /// erreichbare Bibliothek mit der Kennung aus dem Link, sonst jede erreichbare, die das
+    /// Dokument kennt; eine nicht erreichbare, deren Store die Kennung schon kannte, meldet
+    /// sich als solche; die Kennung der Ablage für Einzeldateien führt zu `.single`. Öffnet
+    /// keinen Begleitordner neu.
+    func resolve(_ link: AnnotationLink) async -> AnnotationLinkTarget {
+        await whenLoaded()
+        let lib = link.lib?.lowercased()
+        var reachable: [(entry: Entry, root: URL, store: any MarkupStore)] = []
+        for entry in libraries {
+            guard let root = entry.url else { continue }
+            if case .unreachable = entry.status { continue }
+            guard let store = try? await markupStore(library: entry.id, create: false) else { continue }
+            reachable.append((entry, root, store))
+        }
+        if let lib {
+            for candidate in reachable {
+                guard await candidate.store.libraryUUID()?.lowercased() == lib else { continue }
+                return await Self.target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+            }
+        }
+        for candidate in reachable {
+            if (try? await candidate.store.documentPath(link.doc)) != nil {
+                return await Self.target(of: link, in: candidate.entry, root: candidate.root, store: candidate.store)
+            }
+        }
+        if let lib {
+            for entry in libraries {
+                guard case .unreachable = entry.status, let store = markupStores[entry.id] else { continue }
+                if await store.libraryUUID()?.lowercased() == lib { return .unreachable(entry.name) }
+            }
+            if let single = try? await singleMarkupStore(create: false),
+                await single.libraryUUID()?.lowercased() == lib
+            {
+                return .single
+            }
+        }
+        return .unknownLibrary
+    }
+
+    /// Das Dokument des Links in der Bibliothek `entry`: seine Datei, wenn sie (auch als
+    /// Platzhalter aus iCloud) da ist, sonst `.missingDocument`.
+    private static func target(
+        of link: AnnotationLink, in entry: Entry, root: URL, store: any MarkupStore
+    ) async -> AnnotationLinkTarget {
+        guard let path = try? await store.documentPath(link.doc) else { return .missingDocument(entry.name) }
+        let url = root.appending(path: path, directoryHint: .notDirectory)
+        let placeholder = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: url.path) || manager.fileExists(atPath: placeholder.path) else {
+            return .missingDocument(entry.name)
+        }
+        return .document(url, annot: link.annot, page: link.page)
+    }
+
     /// Nach dem Einlesen: die Markierungen lesen neue Zeilen aller Geräte, dann zeigen die
     /// offenen Dokumente sie neu.
     func markupsChanged() {

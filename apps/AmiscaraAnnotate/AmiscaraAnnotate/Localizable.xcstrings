@@ -1043,6 +1043,24 @@
     },
     "Eine Kopie „%@“ von library.json liegt im Begleitordner, library.json selbst fehlt. Wer die Kopie in „library.json“ umbenennt, behält die bisherige Kennung samt Farbbedeutungen, statt sie neu anzulegen." : {
 
+    },
+    "Der Link ist unvollständig oder beschädigt." : {
+
+    },
+    "Der Link führt in eine Bibliothek, die auf diesem Gerät nicht eingerichtet ist. Füge ihren Ordner mit „Bibliothek hinzufügen…“ hinzu, dann öffnet der Link das Dokument." : {
+
+    },
+    "Das Dokument des Links liegt nicht mehr in der Bibliothek „%@“." : {
+
+    },
+    "Die Bibliothek „%@“ ist gerade nicht erreichbar. Versuche es wieder, wenn ihr Ordner da ist." : {
+
+    },
+    "Der Link gehört zu einer Datei außerhalb jeder Bibliothek. Öffne die Datei selbst, dann sind ihre Markierungen da." : {
+
+    },
+    "Link aus dem Export" : {
+
     }
   },
   "version" : "1.0"

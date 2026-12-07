@@ -26,20 +26,31 @@ struct ContentView: View {
                         let library = LibraryModel.shared
                         model.onOpened = { url in library.noteOpened(file: url) }
                         window = model
-                        for url in waiting { model.openExternal(url) }
+                        for url in waiting { Self.route(url, to: model) }
                         waiting = []
                     }
             }
         }
         .onOpenURL { url in
             if let window {
-                window.openExternal(url)
+                Self.route(url, to: window)
             } else {
                 waiting.append(url)
             }
         }
         // Ein offenes Fenster nimmt die Datei; nur ohne Fenster legt SwiftUI eins an.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+    }
+
+    /// Ein Link `amiscara-annotate://` aus dem Export (#45) geht an `openLink`, eine Datei an
+    /// `openExternal`.
+    private static func route(_ url: URL, to window: WindowModel) {
+        if url.scheme?.lowercased() == AnnotationLink.scheme {
+            let link = CoreLinks.parse(url)
+            Task { await window.openLink(link) }
+        } else {
+            window.openExternal(url)
+        }
     }
 }
 
@@ -107,6 +118,23 @@ private struct WindowView: View {
                 Text(message)
             }
             .focusedSceneValue(\.windowActions, windowActions)
+            .alert(
+                "Link aus dem Export",
+                isPresented: Binding(
+                    get: { window.linkNotice != nil },
+                    set: { if !$0 { window.linkNotice = nil } }),
+                presenting: window.linkNotice
+            ) { notice in
+                if notice == .unknownLibrary, library.shelfError == nil {
+                    Button("Bibliothek hinzufügen…") {
+                        window.linkNotice = nil
+                        showImporter(for: .newLibrary)
+                    }
+                }
+                Button("OK", role: .cancel) { window.linkNotice = nil }
+            } message: { notice in
+                Text(notice.message)
+            }
             .alert(
                 "Link öffnen?",
                 isPresented: Binding(

@@ -502,6 +502,69 @@ final class DocumentModel {
         passwordPrompt = nil
     }
 
+    // MARK: Links aus dem Export (#45)
+
+    /// So lange leuchtet eine Annotation nach einem Link auf.
+    static let flashDuration: Duration = .milliseconds(1500)
+
+    /// Springt nach einem Link zur Annotation `annotation` (UUID) an ihre heutige Stelle und
+    /// lässt sie kurz aufleuchten (docs/app.md, Abschnitt „Links aus dem Export“). Ein
+    /// Lesezeichen springt an seine Seite. Ist sie verwaist, gilt die Seite `fallbackPage`
+    /// (ab 0) aus dem Link, und die Liste der Verwaisten geht auf; ohne sie gilt nur die Seite.
+    func reveal(annotation: String?, fallbackPage: Int?) async {
+        if let annotation {
+            await markups.whenLoaded()
+            let key = Self.linkKey(annotation)
+            if let item = markups.markups.first(where: { Self.linkKey($0.id) == key }) {
+                jump(page: item.page, top: max(0, MarkupModel.top(of: item) - MarkupListModel.jumpMargin))
+                flash(item)
+                return
+            }
+            if let bookmark = markups.bookmarks.first(where: { Self.linkKey($0.id) == key }) {
+                jump(page: bookmark.page)
+                return
+            }
+            if markups.orphans.contains(where: { Self.linkKey($0.id) == key }) {
+                if let fallbackPage { jump(page: fallbackPage) }
+                markups.showsOrphans = true
+                return
+            }
+        }
+        if let fallbackPage { jump(page: fallbackPage) }
+    }
+
+    /// Kennung einer Annotation ohne `urn:uuid:`, klein, wie Links sie nennen.
+    static func linkKey(_ id: String) -> String {
+        let lower = id.lowercased()
+        return lower.hasPrefix("urn:uuid:") ? String(lower.dropFirst(9)) : lower
+    }
+
+    /// Lässt `item` kurz in der Farbe eines Treffers aufleuchten.
+    private func flash(_ item: MarkupItem) {
+        let rects: [CGRect]
+        if let bounds = item.inkBounds {
+            rects = [bounds]
+        } else if let geometry = item.geometry {
+            rects = [geometry.bounds()]
+        } else {
+            rects = item.corners.map { corners in
+                let points = [corners.topLeft, corners.topRight, corners.bottomLeft, corners.bottomRight]
+                let xs = points.map(\.x)
+                let ys = points.map(\.y)
+                return CGRect(
+                    x: xs.min() ?? 0, y: ys.min() ?? 0, width: (xs.max() ?? 0) - (xs.min() ?? 0),
+                    height: (ys.max() ?? 0) - (ys.min() ?? 0))
+            }
+        }
+        guard !rects.isEmpty else { return }
+        let shown = PageHighlight(page: item.page, rects: rects)
+        highlight = shown
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.flashDuration)
+            if self?.highlight == shown { self?.highlight = nil }
+        }
+    }
+
     // MARK: Seitenleiste
 
     /// Springt auf `page`, mit `top` (Punkte der Seite) an diese Stelle; eine Seite, die es
