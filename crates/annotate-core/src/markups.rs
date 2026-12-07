@@ -49,6 +49,7 @@ use crate::session::{Document, Session};
 mod backup;
 mod bookmarks;
 mod choose;
+mod export;
 mod import;
 mod ink;
 mod list;

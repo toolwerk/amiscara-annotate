@@ -6,6 +6,7 @@ members = [
     "crates/annotate-engine",
     "crates/annotate-index",
     "crates/annotate-anchor",
+    "crates/annotate-export",
     "crates/annotate-core",
     "crates/annotate-ffi",
     "crates/uniffi-bindgen",
@@ -33,6 +34,7 @@ annotate-store = { path = "crates/annotate-store", version = "0.1.0" }
 annotate-engine = { path = "crates/annotate-engine", version = "0.1.0" }
 annotate-index = { path = "crates/annotate-index", version = "0.1.0" }
 annotate-anchor = { path = "crates/annotate-anchor", version = "0.1.0" }
+annotate-export = { path = "crates/annotate-export", version = "0.1.0" }
 annotate-core = { path = "crates/annotate-core", version = "0.1.0" }
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 uniffi = "0.32.2"
