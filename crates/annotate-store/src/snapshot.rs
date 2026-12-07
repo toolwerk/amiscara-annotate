@@ -268,17 +268,23 @@ pub(crate) fn header_of(bytes: &[u8]) -> Option<Header> {
 }
 
 /// Reads a backup (#39), which has the form of a compacted state: every object with its
-/// state checked as for taking over a compacted state. The header must have this format
-/// version and [`crate::STATE_SCHEMA`]; library, device and positions do not count, the
-/// lines that wait in quarantine are passed over.
+/// state checked as for taking over a compacted state, handed to `visit` in the order of
+/// the file and not kept (#255), so a large file costs no more memory than its longest
+/// line. The header must have this format version and [`crate::STATE_SCHEMA`]; library,
+/// device and positions do not count, the lines that wait in quarantine are passed over.
+///
+/// `visit` sees the objects before the end line is checked: a caller that acts on them
+/// reads the file once with a `visit` that does nothing first.
 ///
 /// # Errors
 ///
 /// [`SnapshotError::Unusable`] as for [`read_snapshot`], or for another format version or
-/// schema.
-pub(crate) fn read_backup(bytes: &[u8]) -> Result<(Header, Vec<SnapshotObject>), SnapshotError> {
-    let mut objects = Vec::new();
-    let header = read_snapshot(
+/// schema; the error of `visit`.
+pub(crate) fn read_backup(
+    bytes: &[u8],
+    mut visit: impl FnMut(SnapshotObject) -> Result<(), SnapshotError>,
+) -> Result<Header, SnapshotError> {
+    read_snapshot(
         bytes,
         |header| {
             if header.v != SNAPSHOT_FORMAT {
@@ -289,14 +295,11 @@ pub(crate) fn read_backup(bytes: &[u8]) -> Result<(Header, Vec<SnapshotObject>),
             }
             Ok(())
         },
-        |item| {
-            if let Item::Object(object) = item {
-                objects.push(*object);
-            }
-            Ok(())
+        |item| match item {
+            Item::Object(object) => visit(*object),
+            Item::Deferred(_) => Ok(()),
         },
-    )?;
-    Ok((header, objects))
+    )
 }
 
 /// [`read_snapshot`] with `limit` as the most bytes the file may unpack to.
