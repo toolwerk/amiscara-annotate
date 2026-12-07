@@ -98,7 +98,7 @@ struct AnnotationPane: View {
                 .buttonStyle(.borderless)
                 .help("Nach Art, Farbe, Tag und Autor filtern")
                 .disabled(list.total == 0)
-                .popover(isPresented: $showFilter, arrowEdge: .bottom) {
+                .popover(isPresented: $showFilter, arrowEdge: PopoverEdge.belowOnPad) {
                     FilterPopover(list: list)
                 }
             }

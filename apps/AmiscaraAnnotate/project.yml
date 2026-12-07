@@ -167,6 +167,7 @@ targets:
       - path: AmiscaraAnnotate/Views/Sidebar.swift
       - path: AmiscaraAnnotate/Views/AnnotationList.swift
       - path: AmiscaraAnnotate/Views/OrphanList.swift
+      - path: AmiscaraAnnotate/Views/PopoverEdge.swift
       - path: AmiscaraAnnotate/Document/MarkdownExport.swift
     settings:
       base:
