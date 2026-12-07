@@ -3,7 +3,7 @@
 //! written as it stands in the sidecar format (data concept, 5.1), so other programs read
 //! the open format directly; `schema/v1/collection.schema.json` describes the result.
 
-use annotate_model::{Annotation, Selector, default_context};
+use annotate_model::{Annotation, default_context};
 use serde_json::{Value, json};
 
 /// Name of the app as `generator` of the collection.
@@ -14,8 +14,9 @@ const GENERATOR: &str = "Amiscara Annotate";
 /// `id` names the collection (the link to the document), `label` is its title, `generated`
 /// the time of the export (`yyyy-mm-ddThh:mm:ssZ`). The annotations stand unchanged in
 /// `first.items`, in the order given. With `withhold_quotes` (the PDF denies copying, data
-/// concept 12) every `TextQuoteSelector` is left out, a target without any other selector
-/// loses `selector`; notes, pages and everything else stay.
+/// concept 12) every `TextQuoteSelector` is left out, also one nested in another selector
+/// or in a field of a newer version; a target without any other selector loses `selector`.
+/// Notes, pages and everything else stay.
 ///
 /// # Errors
 ///
@@ -30,11 +31,11 @@ pub fn collection(
     let items = annotations
         .iter()
         .map(|annotation| {
+            let mut item = serde_json::to_value(annotation)?;
             if withhold_quotes {
-                serde_json::to_value(without_quotes(annotation))
-            } else {
-                serde_json::to_value(annotation)
+                withhold(&mut item);
             }
+            Ok(item)
         })
         .collect::<Result<Vec<Value>, _>>()?;
     let collection = json!({
@@ -55,15 +56,34 @@ pub fn collection(
     serde_json::to_string_pretty(&collection)
 }
 
-/// `annotation` without its quote: every `TextQuoteSelector` removed, `selector` dropped
-/// when nothing is left.
-fn without_quotes(annotation: &Annotation) -> Annotation {
-    let mut annotation = annotation.clone();
-    if let Some(selectors) = annotation.target.selector.as_mut() {
-        selectors.retain(|selector| !matches!(selector, Selector::TextQuote(_)));
-        if selectors.is_empty() {
-            annotation.target.selector = None;
-        }
+/// Removes every quote from an annotation written as JSON; `selector` goes when nothing is
+/// left in it.
+fn withhold(item: &mut Value) {
+    strip_quotes(item);
+    if let Some(target) = item.get_mut("target").and_then(Value::as_object_mut)
+        && target
+            .get("selector")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        target.remove("selector");
     }
-    annotation
+}
+
+/// Removes every object of type `TextQuoteSelector` at any depth, from lists and from fields
+/// such as `refinedBy`, so no quote passes in a selector this version does not know.
+fn strip_quotes(value: &mut Value) {
+    let is_quote =
+        |value: &Value| value.get("type").and_then(Value::as_str) == Some("TextQuoteSelector");
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, field| !is_quote(field));
+            map.values_mut().for_each(strip_quotes);
+        }
+        Value::Array(items) => {
+            items.retain(|item| !is_quote(item));
+            items.iter_mut().for_each(strip_quotes);
+        }
+        _ => {}
+    }
 }

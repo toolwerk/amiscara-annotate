@@ -134,3 +134,31 @@ fn withheld_quotes_leave_no_text_quote() {
     assert_valid(&validator, &json);
     assert_eq!(json["first"]["items"][0]["target"].get("selector"), None);
 }
+
+/// A quote nested in a selector or a field of a newer version does not pass either.
+#[test]
+fn withheld_quotes_leave_no_nested_text_quote() {
+    let mut value = serde_json::to_value(example()).expect("annotation as JSON");
+    value["target"]["selector"]
+        .as_array_mut()
+        .expect("selectors")
+        .push(serde_json::json!({
+            "type": "RangeSelector",
+            "startSelector": {"type": "TextQuoteSelector", "exact": "Anfang geheim"},
+            "endSelector": {"type": "XPathSelector", "value": "/p[2]"}
+        }));
+    value["target"]["selector"][0]["refinedBy"] =
+        serde_json::json!({"type": "TextQuoteSelector", "exact": "verfeinert geheim"});
+    value["aa:context"] = serde_json::json!([{"type": "TextQuoteSelector", "exact": "neu geheim"}]);
+    let annotation: Annotation = serde_json::from_value(value).expect("annotation");
+
+    let json = export(&[annotation], true);
+    assert_valid(&validator(), &json);
+    let text = json.to_string();
+    assert!(!text.contains("geheim"), "{text}");
+    assert!(!text.contains("TextQuoteSelector"), "{text}");
+    // The other selectors stay.
+    let selectors = &json["first"]["items"][0]["target"]["selector"];
+    assert_eq!(selectors[0]["value"], "page=12");
+    assert_eq!(selectors[1]["endSelector"]["value"], "/p[2]");
+}
