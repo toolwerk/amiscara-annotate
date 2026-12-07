@@ -189,12 +189,13 @@ fn rect_of(geometry: &Value) -> Option<[f64; 4]> {
 }
 
 /// The geometry that takes back a change of a text box from `before` to `after` while
-/// it is at `now`: the step moved or resized it, and since then it only changed its size on
-/// this device, without moving (one left or right edge and one lower or upper edge
-/// still where the step left them). Each edge moves back by what the step moved it, so a
-/// move goes back and the size the box grew to stays; a resize goes back on the edges it
-/// dragged. `None` if one of them has no rectangle, the box has moved since, other fields
-/// of the geometry changed since, or the result would be no rectangle.
+/// it is at `now`: the step moved or resized it, and since then only one edge moved on this
+/// device, as when typing lets the box grow (its width stays, only its lower edge on the
+/// displayed page moves). Each edge moves back by what the step moved it, so a move goes
+/// back and the size the box grew to stays; a resize goes back on the edges it dragged.
+/// `None` if one of them has no rectangle, more than one edge moved since (the box moved,
+/// or another device resized it and this device wrote over that), other fields of the
+/// geometry changed since, or the result would be no finite rectangle.
 ///
 /// The result is not kept on the page, which `apply` does not know: a box that grew near
 /// the lower edge of its old place can reach a little over the page.
@@ -209,15 +210,15 @@ fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
         return None;
     }
     #[allow(clippy::float_cmp, reason = "edges are written rounded to 1/100")]
-    let resized_only = (a[0] == n[0] || a[2] == n[2]) && (a[1] == n[1] || a[3] == n[3]);
-    if !resized_only {
+    let moved = a.iter().zip(n).filter(|(a, n)| **a != *n).count();
+    if moved != 1 {
         return None;
     }
     let mut back = [0.0; 4];
     for (edge, ((b, a), n)) in back.iter_mut().zip(b.iter().zip(a).zip(n)) {
         *edge = ((n + b - a) * 100.0).round() / 100.0;
     }
-    if back[0] > back[2] || back[1] > back[3] {
+    if !back.iter().all(|edge| edge.is_finite()) || back[0] > back[2] || back[1] > back[3] {
         return None;
     }
     let mut geometry = before.as_object()?.clone();

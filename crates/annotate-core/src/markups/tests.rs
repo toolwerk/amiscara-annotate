@@ -1827,6 +1827,38 @@ fn a_text_box_grown_on_another_device_stops_undo() -> TestResult {
 }
 
 #[test]
+fn a_resize_of_another_device_under_own_typing_stops_undo() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a drags the right edge to 300, device b drags it to 250 ...
+    let step = first.set_geometry(box_id, &document, rect(100.0, 120.0, 300.0, 168.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(100.0, 120.0, 250.0, 168.0))?;
+    // ... and typing on device a writes the box as it shows it, grown by 20 points: it is
+    // the last writer now, but undoing would move the edge of b.
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur\nKapitel 3",
+        Some(rect(100.0, 120.0, 250.0, 188.0)),
+    )?;
+    assert_eq!(
+        first.apply(&step.undo.ok_or("no step")?)?,
+        Applied::Outdated { here: true }
+    );
+    assert_eq!(
+        geometry_of(&first, &fixture, &document, box_id)?,
+        Some(rect(100.0, 120.0, 250.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_shape_resized_without_a_step_stops_undo_as_a_change_here() -> TestResult {
     let fixture = Fixture::new()?;
     let device = fixture.device("a")?;
