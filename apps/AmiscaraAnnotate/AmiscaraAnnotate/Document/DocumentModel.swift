@@ -578,6 +578,27 @@ final class DocumentModel {
         }
     }
 
+    // MARK: Export
+
+    /// Ob „Als Markdown exportieren…“ geht: Dokument offen und etwas zu exportieren (#42).
+    var canExportMarkdown: Bool { document != nil && markups.canExport }
+
+    /// Das Modell des Sheets „Als Markdown exportieren“ für das offene Dokument; nil, wenn es
+    /// nichts zu exportieren gibt. Ein Fehler beim Lesen steht als Meldung der Markierungen da.
+    func markdownExport(
+        templates: any ExportTemplateStore, defaults: UserDefaults = .standard, today: Date = .now
+    ) async -> MarkdownExportModel? {
+        guard canExportMarkdown, let fileName else { return nil }
+        let day = today.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day().dateSeparator(.dash))
+        do throws(MarkupFailure) {
+            guard let source = try await markups.markdownSource(file: fileName, today: day) else { return nil }
+            return MarkdownExportModel(source: source, templates: templates, defaults: defaults)
+        } catch {
+            markups.message = error.message
+            return nil
+        }
+    }
+
     // MARK: Seitenleiste
 
     /// Springt auf `page`, mit `top` (Punkte der Seite) an diese Stelle; eine Seite, die es

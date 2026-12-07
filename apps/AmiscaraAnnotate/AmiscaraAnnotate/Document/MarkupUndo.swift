@@ -17,7 +17,7 @@ final class MarkupUndo {
     }
 
     /// Meldung, wenn es sich nur auf diesem Gerät geändert hat (ein anderes Fenster, ein
-    /// Textfeld, das mit seinem Text wuchs).
+    /// Textfeld, das mit seinem Text wuchs, wo Widerrufen das Wachsen nicht heraushalten kann).
     static var changedHereMessage: String {
         String(localized: "Das hat sich inzwischen geändert. Dieser Schritt lässt sich nicht widerrufen.")
     }

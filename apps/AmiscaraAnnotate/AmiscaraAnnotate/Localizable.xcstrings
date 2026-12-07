@@ -1067,6 +1067,84 @@
     },
     "Der Link ließ sich nicht öffnen: %@" : {
 
+    },
+    "Der Name ist nicht möglich: leer, zu lang, mit / \\ : oder „Standard“." : {
+
+    },
+    "Eine Vorlage mit diesem Namen gibt es schon." : {
+
+    },
+    "Zeile %lld: Unbekannter Platzhalter {{%@}}" : {
+
+    },
+    "Zeile %lld: Der Abschnitt {{#%@}} ist nicht geschlossen." : {
+
+    },
+    "Zeile %lld: {{/%@}} ohne passenden Abschnitt" : {
+
+    },
+    "Zeile %lld: {{ ohne }} in derselben Zeile" : {
+
+    },
+    "Die Vorlage ließ sich nicht lesen oder sichern: %@" : {
+
+    },
+    "Eigene Vorlage" : {
+
+    },
+    "%@ Kopie" : {
+
+    },
+    "Die Datei ließ sich nicht sichern: %@" : {
+
+    },
+    "Vorschau" : {
+
+    },
+    "Als Markdown exportieren" : {
+
+    },
+    "Exportieren…" : {
+
+    },
+    "Vorlage löschen?" : {
+
+    },
+    "Die Vorlage wird von diesem Gerät gelöscht." : {
+
+    },
+    "Export" : {
+
+    },
+    "Vorlage" : {
+
+    },
+    "Standard (Obsidian)" : {
+
+    },
+    "Neue Vorlage" : {
+
+    },
+    "Bearbeiten" : {
+
+    },
+    "Vorlage bearbeiten" : {
+
+    },
+    "Annotationen als Markdown exportieren" : {
+
+    },
+    "Annotationen als Markdown exportieren (⇧⌘E)" : {
+
+    },
+    "Als Markdown exportieren…" : {
+
+    },
+    "Platzhalter: %@" : {
+
+    },
+    "Die Vorlage ist größer als %lld KB." : {
+
     }
   },
   "version" : "1.0"

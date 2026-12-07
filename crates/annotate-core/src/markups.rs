@@ -49,6 +49,7 @@ use crate::session::{Document, Session};
 mod backup;
 mod bookmarks;
 mod choose;
+mod export;
 mod import;
 mod ink;
 mod list;
@@ -602,10 +603,11 @@ fn new_id() -> ObjectId {
     ObjectId::from_uuid(Uuid::now_v7())
 }
 
-/// `aa:pdf.nm` of a new annotation: `aa-` and the first 12 hex digits of its id.
+/// `aa:pdf.nm` of a new annotation: `aa-` and all 32 hex digits of its id, so it is as
+/// unique as the id (data concept 5.1). Values written before #167 hold only the first
+/// 12 digits, the time of the UUIDv7; they stay as they are.
 fn pdf_nm(id: ObjectId) -> String {
-    let simple = id.as_uuid().simple().to_string();
-    format!("aa-{}", &simple[..12])
+    format!("aa-{}", id.as_uuid().simple())
 }
 
 /// Whether `annotation` was taken over from the PDF.

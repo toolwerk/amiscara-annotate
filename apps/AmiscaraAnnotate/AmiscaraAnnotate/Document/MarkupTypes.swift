@@ -659,7 +659,8 @@ enum MarkupUndoResult: Sendable {
     case done(redo: (any MarkupUndoStep)?)
     /// Die Annotation hat sich inzwischen geändert oder ist gelöscht: nichts geschrieben. `here`,
     /// wenn das nur auf diesem Gerät geschah (ein anderes Fenster, ein Textfeld, das mit seinem
-    /// Text wuchs), sonst hat ein anderes Gerät sie geändert.
+    /// Text wuchs, wo Widerrufen das Wachsen nicht heraushalten kann), sonst hat ein anderes
+    /// Gerät sie geändert.
     case outdated(here: Bool)
 }
 

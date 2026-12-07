@@ -62,6 +62,7 @@ version = "0.1.0"
 dependencies = [
  "annotate-anchor",
  "annotate-engine",
+ "annotate-export",
  "annotate-index",
  "annotate-model",
  "annotate-store",
@@ -77,6 +78,13 @@ version = "0.1.0"
 dependencies = [
  "pdfium-render",
  "png",
+]
+
+[[package]]
+name = "annotate-export"
+version = "0.1.0"
+dependencies = [
+ "annotate-model",
 ]
 
 [[package]]
