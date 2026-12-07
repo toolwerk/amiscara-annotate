@@ -73,11 +73,18 @@ fn decode(text: &str) -> Option<String> {
 }
 
 fn uuid(name: &str, value: &str) -> Result<Uuid, LinkError> {
+    parse_id(value).ok_or_else(|| LinkError::Invalid(name.to_owned()))
+}
+
+/// An id as links name it: a UUID with or without `urn:uuid:`, in any case; `None` for
+/// anything else.
+#[must_use]
+pub fn parse_id(value: &str) -> Option<Uuid> {
     let bare = value
         .get(..9)
         .filter(|prefix| prefix.eq_ignore_ascii_case("urn:uuid:"))
         .map_or(value, |_| &value[9..]);
-    Uuid::try_parse(bare).map_err(|_| LinkError::Invalid(name.to_owned()))
+    Uuid::try_parse(bare).ok()
 }
 
 impl OpenLink {
@@ -207,6 +214,20 @@ mod tests {
                 annot: Some(id(ANNOT)),
             }
         );
+    }
+
+    #[test]
+    fn ids_are_read_in_any_case_with_or_without_urn() {
+        for text in [
+            DOC,
+            &DOC.to_uppercase(),
+            &format!("URN:UUID:{DOC}"),
+            &format!("urn:uuid:{DOC}"),
+        ] {
+            assert_eq!(parse_id(text), Some(id(DOC)), "{text}");
+        }
+        assert_eq!(parse_id("7F3A9C"), None);
+        assert_eq!(parse_id("urn:uuid:"), None);
     }
 
     #[test]

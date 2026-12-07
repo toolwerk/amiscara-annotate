@@ -35,7 +35,7 @@ pub use ink::{
 };
 pub use library::{ColorMeaning, InvalidLibrary, LibrarySettings, MAX_COLORS, MAX_MEANING_CHARS};
 pub use line::{LineError, LogLine, ObjectType, Op};
-pub use link::{LINK_SCHEME, LinkError, OpenLink};
+pub use link::{LINK_SCHEME, LinkError, OpenLink, parse_id};
 pub use merge::{MergeError, ObjectState, ObjectStatus};
 pub use readpos::{InvalidReadPos, READPOS_NAMESPACE, ReadPos, ReadView};
 

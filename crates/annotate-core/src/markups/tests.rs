@@ -3885,8 +3885,17 @@ fn a_link_with_a_joined_document_id_finds_the_document() -> TestResult {
         first.min(second),
         "joined"
     );
-    // Whichever id a link names, it leads to the file.
-    assert_eq!(a.document_path(first)?.as_deref(), Some("Skript.pdf"));
-    assert_eq!(a.document_path(second)?.as_deref(), Some("Skript.pdf"));
+    // The file moves: only the document that counts gets the new path. Whichever id a
+    // link names, it leads to the file where it is now.
+    drop(document);
+    fs::create_dir_all(fixture.root.join("Neu"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Neu/Skript.pdf"),
+    )?;
+    let moved = a.identify(&fixture.session, "Neu/Skript.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(first.min(second)));
+    assert_eq!(a.document_path(first)?.as_deref(), Some("Neu/Skript.pdf"));
+    assert_eq!(a.document_path(second)?.as_deref(), Some("Neu/Skript.pdf"));
     Ok(())
 }

@@ -3478,18 +3478,18 @@ impl AnnotateLibraryMarkups {
             .map(|id| id.hyphenated().to_string())
     }
 
-    /// Path in the library of the document `doc` (UUID, with or without `urn:uuid:`), or
-    /// of the document that counts for it; `None` for an unknown or deleted one (#45).
+    /// Path in the library of the document `doc` (UUID, with or without `urn:uuid:`, read by
+    /// `annotate_core::parse_id`), or of the document that counts for it; `None` for an
+    /// unknown or deleted one, an error for text that is no id (#45).
     pub fn document_path(&self, doc: String) -> Result<Option<String>, MarkupError> {
-        let text = if doc.starts_with("urn:uuid:") {
-            doc
-        } else {
-            format!("urn:uuid:{doc}")
+        let Some(id) = annotate_core::parse_id(&doc) else {
+            return Err(MarkupError::Failed {
+                detail: format!("{doc:?} is no document id"),
+            });
         };
-        let Ok(id) = text.parse::<annotate_core::ObjectId>() else {
-            return Ok(None);
-        };
-        Ok(self.inner.document_path(id)?)
+        Ok(self
+            .inner
+            .document_path(annotate_core::ObjectId::from_uuid(id))?)
     }
 
     /// The colors of the library with their meanings.

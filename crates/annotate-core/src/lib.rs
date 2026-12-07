@@ -22,7 +22,7 @@ pub use annotate_engine::{
     TileRequest,
 };
 pub use annotate_model::{
-    ColorMeaning, DeviceId, InkTool, LinkError, ObjectId, OpenLink, StyleKind,
+    ColorMeaning, DeviceId, InkTool, LinkError, ObjectId, OpenLink, StyleKind, parse_id,
 };
 pub use annotate_store::{BACKUP_FOLDER, BACKUP_KEEP, BackupEntry};
 pub use annotate_store::{
