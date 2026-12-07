@@ -2,11 +2,13 @@
 //! and every annotation with a quote or a note, in the order of the document, with the
 //! meaning of its color, its tags and a link back to it. Markups the file shows as they are;
 //! what [`LibraryMarkups::markups`] cannot place counts as orphaned and follows at the end.
+//! The JSON export (#44) holds every live annotation of the document as it is stored. If the
+//! PDF denies copying its text, no export gives out a quote (data concept, section 12).
 //! Nothing is written.
 
 use std::collections::HashSet;
 
-use annotate_export::{ExportAnnotation, ExportDocument, link};
+use annotate_export::{ExportAnnotation, ExportDocument, collection, link};
 use annotate_model::{Annotation, ColorMeaning, Selector, StyleKind};
 use serde_json::Value;
 
@@ -73,6 +75,23 @@ fn trimmed(text: Option<String>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+/// Title of the export: `Title` of the PDF, else `file` without `.pdf`.
+fn title_of(document: &Document, file: &str) -> String {
+    trimmed(document.info_text("Title").ok().flatten()).unwrap_or_else(|| {
+        let stem = file
+            .len()
+            .checked_sub(4)
+            .filter(|&cut| file.is_char_boundary(cut) && file[cut..].eq_ignore_ascii_case(".pdf"))
+            .map_or(file, |cut| &file[..cut]);
+        stem.to_owned()
+    })
+}
+
+/// Whether the PDF allows copying its text; rights that cannot be read count as denied.
+fn copy_allowed(document: &Document) -> bool {
+    document.copy_allowed().unwrap_or(false)
+}
+
 impl LibraryMarkups {
     /// What the export shows of the file of `handle`, open as `document`, named `file`
     /// (with extension), exported on `today` (`yyyy-mm-dd`).
@@ -82,6 +101,10 @@ impl LibraryMarkups {
     /// annotations are the markups in the order of [`Self::markups`], then every other live
     /// annotation with a quote or a note as orphaned, by page and time of creation.
     /// Bookmarks are left out, and so are notes, text boxes, shapes and ink without text.
+    ///
+    /// If the PDF denies copying its text, every quote is empty and `quotes_withheld` set;
+    /// which annotations are shown still follows their quote, so a markup without a note
+    /// stays with its page and link.
     ///
     /// # Errors
     ///
@@ -94,24 +117,15 @@ impl LibraryMarkups {
         file: &str,
         today: &str,
     ) -> Result<ExportDocument, MarkupError> {
-        let info = |key: &str| trimmed(document.info_text(key).ok().flatten());
-        let title = info("Title").unwrap_or_else(|| {
-            let stem = file
-                .len()
-                .checked_sub(4)
-                .filter(|&cut| {
-                    file.is_char_boundary(cut) && file[cut..].eq_ignore_ascii_case(".pdf")
-                })
-                .map_or(file, |cut| &file[..cut]);
-            stem.to_owned()
-        });
+        let withheld = !copy_allowed(document);
         let mut export = ExportDocument {
-            title,
-            authors: info("Author").unwrap_or_default(),
+            title: title_of(document, file),
+            authors: trimmed(document.info_text("Author").ok().flatten()).unwrap_or_default(),
             file: file.to_owned(),
             link: String::new(),
             date: today.to_owned(),
             annotations: Vec::new(),
+            quotes_withheld: withheld,
         };
         let DocumentStatus::Document(doc) = handle.status() else {
             return Ok(export);
@@ -137,7 +151,7 @@ impl LibraryMarkups {
                      id,
                      orphaned: bool| ExportAnnotation {
             color_meaning: meaning(&colors, &color),
-            quote,
+            quote: if withheld { String::new() } else { quote },
             note,
             page: page.map(|page| page + 1),
             color,
@@ -213,6 +227,50 @@ impl LibraryMarkups {
             ));
         }
         Ok(export)
+    }
+
+    /// The JSON export of the file of `handle`, open as `document`, named `file` (with
+    /// extension), made at `generated` (`yyyy-mm-ddThh:mm:ssZ`): a W3C Annotation
+    /// Collection (`annotate_export::collection`) with every live annotation of the
+    /// document as stored, bookmarks, shapes and ink included, by page, time of creation
+    /// and id. Its id is the link to the document, its label the title as in
+    /// [`Self::export_document`]. If the PDF denies copying its text, no annotation has a
+    /// quote. `None` if the file is no document yet.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn export_collection(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+        file: &str,
+        generated: &str,
+    ) -> Result<Option<String>, MarkupError> {
+        let DocumentStatus::Document(doc) = handle.status() else {
+            return Ok(None);
+        };
+        let mut annotations: Vec<Annotation> = self
+            .store
+            .annotations(doc)?
+            .iter()
+            .filter_map(annotate_model::ObjectState::annotation)
+            .collect();
+        annotations.sort_by(|a, b| {
+            annotation_page(a)
+                .cmp(&annotation_page(b))
+                .then_with(|| a.created.cmp(&b.created))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        collection(
+            &link(self.library_id(), doc, None, None),
+            &title_of(document, file),
+            generated,
+            &annotations,
+            !copy_allowed(document),
+        )
+        .map(Some)
+        .map_err(|err| MarkupError::Invalid(err.to_string()))
     }
 }
 

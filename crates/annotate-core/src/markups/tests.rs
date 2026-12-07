@@ -4553,6 +4553,90 @@ fn the_export_shows_markups_with_text_and_orphans_at_the_end() -> TestResult {
     Ok(())
 }
 
+/// A PDF that denies copying gives out no quote, neither as Markdown nor as JSON; notes,
+/// pages and links stay (#44). The same annotations of a PDF that allows it keep theirs.
+#[test]
+fn exports_withhold_quotes_when_the_pdf_denies_copying() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Gesperrt.pdf"),
+        fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../annotate-engine/tests/fixtures/annots-locked.pdf"),
+        )?,
+    )?;
+    fs::write(fixture.root.join("Offen.pdf"), annots_pdf()?)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+
+    let handle = markups.identify(&fixture.session, "Gesperrt.pdf")?;
+    let document = fixture.document("Gesperrt.pdf")?;
+    // Not a document yet: no collection.
+    assert_eq!(
+        markups.export_collection(&handle, &document, "Gesperrt.pdf", "2026-12-07T10:41:00Z")?,
+        None
+    );
+    markups.import_pdf(&handle, &document)?;
+    let handle = markups.identify(&fixture.session, "Gesperrt.pdf")?;
+    let doc = doc_of(&handle)?;
+    assert!(
+        markups
+            .markups(&handle, &document)?
+            .iter()
+            .any(|m| m.quote == "Hallo"),
+        "the app still reads the text"
+    );
+
+    let export = markups.export_document(&handle, &document, "Gesperrt.pdf", "2026-12-07")?;
+    assert!(export.quotes_withheld);
+    assert!(!export.annotations.is_empty());
+    assert!(export.annotations.iter().all(|a| a.quote.is_empty()));
+    // The highlight over "Hallo" stays with its note, page and link.
+    let hallo = export
+        .annotations
+        .iter()
+        .find(|a| a.note == "Wichtig")
+        .ok_or("no highlight with note")?;
+    assert_eq!(hallo.page, Some(1));
+    assert!(!hallo.link.is_empty());
+
+    let json = markups
+        .export_collection(&handle, &document, "Gesperrt.pdf", "2026-12-07T10:41:00Z")?
+        .ok_or("no collection")?;
+    assert!(!json.contains("TextQuoteSelector"), "{json}");
+    assert!(json.contains("Wichtig"), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json)?;
+    let lib = markups.library_id().ok_or("no library id")?;
+    assert_eq!(
+        value["id"],
+        annotate_export::link(Some(lib), doc, None, None).as_str()
+    );
+    assert_eq!(value["label"], "Gesperrt");
+    assert_eq!(value["generated"], "2026-12-07T10:41:00Z");
+    let stored = markups
+        .store
+        .annotations(doc)?
+        .iter()
+        .filter(|state| state.annotation().is_some())
+        .count();
+    assert_eq!(value["total"], stored);
+    drop(document);
+
+    // The same annotations in a PDF that allows copying.
+    let handle = markups.identify(&fixture.session, "Offen.pdf")?;
+    let document = fixture.document("Offen.pdf")?;
+    markups.import_pdf(&handle, &document)?;
+    let handle = markups.identify(&fixture.session, "Offen.pdf")?;
+    let export = markups.export_document(&handle, &document, "Offen.pdf", "2026-12-07")?;
+    assert!(!export.quotes_withheld);
+    assert!(export.annotations.iter().any(|a| a.quote == "Hallo"));
+    let json = markups
+        .export_collection(&handle, &document, "Offen.pdf", "2026-12-07T10:41:00Z")?
+        .ok_or("no collection")?;
+    assert!(json.contains("TextQuoteSelector"), "{json}");
+    Ok(())
+}
+
 #[test]
 fn the_export_keeps_the_order_of_the_page_and_reads_title_and_authors() -> TestResult {
     let fixture = Fixture::new()?;
