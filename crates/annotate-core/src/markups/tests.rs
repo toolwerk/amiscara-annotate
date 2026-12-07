@@ -3433,9 +3433,76 @@ fn an_orphan_is_kept_as_a_note_and_taken_back() -> TestResult {
         ),
         (StyleKind::Note, "#FF453A", 1.0)
     );
+    let moved = ShapeGeometry::Point { x: 70.0, y: 80.0 };
+    markups.set_geometry(wort.markup.id, &document, moved)?;
     markups.set_style(wort.markup.id, StyleKind::Note, "#30D158")?;
     let (annotation, _, _) = markups.annotation(wort.markup.id)?;
     assert_eq!(annotation.style.kind, StyleKind::Note);
+    assert_eq!(annotation.geometry, Some(moved.to_pdf(&frame)));
+    Ok(())
+}
+
+#[test]
+fn an_orphan_is_kept_on_the_page_the_list_names() -> TestResult {
+    let fixture = Fixture::new()?;
+    let pdf = |pages: &[&str]| text_pdf_with(pages, Some(&[0xb5, 0x01]), None);
+    fs::write(fixture.root.join("Skript.pdf"), pdf(&["Alpha Wort hier"]))?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let selection = |start, end| Selection {
+        page: 0,
+        start,
+        end,
+    };
+    markups.create(
+        &handle,
+        &document,
+        selection(0, 5),
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    let wort = markups.create(
+        &handle,
+        &document,
+        selection(6, 10),
+        StyleKind::Highlight,
+        "#0A84FF",
+    )?;
+    drop(document);
+
+    // A page in front: both are found on page 2, the page selector still names page 1.
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        pdf(&["Vorne", "Alpha Wort hier"]),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    assert_eq!(markups.reanchor(&handle, &document)?.anchored, 2);
+    drop(document);
+
+    // The word is gone; the other is found, so the document takes this version at once.
+    fs::write(
+        fixture.root.join("Skript.pdf"),
+        pdf(&["Vorne", "Alpha kein hier"]),
+    )?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].page, 1);
+    markups.keep_orphan_as_note(&handle, &document, wort.markup.id)?;
+    let shown = markups.markups(&handle, &document)?;
+    let note = shown
+        .iter()
+        .find(|markup| markup.id == wort.markup.id)
+        .ok_or("no note")?;
+    assert_eq!(note.page, 1, "the page the list named");
+    let Some(ShapeGeometry::Point { x, .. }) = note.geometry else {
+        return Err("no point".into());
+    };
+    assert!(x > 32.0, "beside its old place: {x}");
     Ok(())
 }
 

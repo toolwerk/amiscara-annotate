@@ -502,7 +502,8 @@ impl LibraryMarkups {
         document: &Document,
     ) -> Result<(Annotation, ObjectId, Class, PageFrame, Map<String, Value>), MarkupError> {
         let (annotation, doc, fields) = self.annotation(id)?;
-        let class = class_of(&annotation.style.kind)
+        // A markup on text kept as a note moves as a note (#221).
+        let class = shown_class(&annotation)
             .filter(|class| has_geometry(*class))
             .ok_or_else(|| MarkupError::Invalid("no note, text box or shape".into()))?;
         let page = annotation_page(&annotation)
