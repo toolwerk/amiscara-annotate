@@ -7,7 +7,7 @@ use super::*;
 use crate::clock::{WallClock, month_of};
 use crate::device::DeviceIdentity;
 use crate::files::LibraryFiles;
-use crate::log::{Change, MAX_IDS, device_entry_path, log_path};
+use crate::log::{Change, DeviceEntry, MAX_IDS, device_entry_path, log_path};
 use crate::state::LocalState;
 use crate::state::tests::{Row, rows};
 use crate::testing::lines::{Writer, annotation, annotation_data, body, change, doc, object};
@@ -442,11 +442,18 @@ fn an_entry_of_the_library_does_not_widen_the_own_ids() {
     let foreign_state = state_path(other.device);
     setup.files.put(&foreign_state, b"fremder Stand");
     entry(&setup, current, other.device);
-    assert_eq!(store.own_ids().expect("ids"), [current]);
-    // A whole pass that writes the own compacted state leaves the other folder alone.
-    let (creates, removes) = (setup.creates(), setup.files.with(|fake| fake.removes));
+    // A change, then the app opens the library again: the store takes the predecessor of
+    // the entry over for the entry itself (`replaces` stays for the sync check), but not
+    // as an own id, and the whole pass at opening, which writes the own compacted state,
+    // leaves the other folder alone.
     store.write(note(annotation(1), "Eins")).expect("note");
-    let pass = store.refresh().expect("refresh");
+    drop(store);
+    let (creates, removes) = (setup.creates(), setup.files.with(|fake| fake.removes));
+    let store = setup.open();
+    assert_eq!(store.device().expect("device"), current);
+    let written = DeviceEntry::parse(setup.files.content(&device_entry_path(current)).as_bytes());
+    assert_eq!(written.and_then(|entry| entry.replaces), Some(other.device));
+    let pass = store.take_opening_pass().expect("opening pass");
     assert!(pass.snapshot_written, "{pass:?}");
     assert!(
         pass.adopted.is_empty() && pass.adopt_error.is_none(),
@@ -482,6 +489,18 @@ fn the_ids_of_a_change_count_after_a_restart() {
     let pass = restarted.take_opening_pass().expect("opening pass");
     assert_eq!(pass.adopted, std::slice::from_ref(&copy), "{pass:?}");
     assert!(!setup.files.exists(&copy));
+}
+
+/// An id another store of this device has renewed already counts as own before this store
+/// switches to it (#254).
+#[test]
+fn an_id_renewed_by_another_store_counts_as_own() {
+    let setup = Setup::new("adopt-renewed-elsewhere");
+    let store = setup.open();
+    let old = store.device().expect("device");
+    let new = setup.identity.renew(old).expect("renew");
+    assert_eq!(store.device().expect("device"), old);
+    assert_eq!(store.own_ids().expect("ids"), [old, new]);
 }
 
 #[test]
