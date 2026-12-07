@@ -27,6 +27,7 @@ struct AmiscaraAnnotateApp: App {
             SidebarCommands()
             ViewCommands()
             GoCommands()
+            ExportCommands()
         }
     }
 }
@@ -112,6 +113,19 @@ struct GoCommands: Commands {
             }
             .keyboardShortcut("d")
             .disabled(actions?.canBookmark != true)
+        }
+    }
+}
+
+/// „Als Markdown exportieren…“ (⇧⌘E) im Menü Ablage, für die aktive Hälfte (#42).
+struct ExportCommands: Commands {
+    @FocusedValue(\.navigationCommands) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .importExport) {
+            Button("Als Markdown exportieren…") { actions?.exportMarkdown() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(actions?.canExport != true)
         }
     }
 }

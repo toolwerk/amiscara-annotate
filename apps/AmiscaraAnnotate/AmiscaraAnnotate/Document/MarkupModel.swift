@@ -1290,6 +1290,22 @@ final class MarkupModel {
         }
     }
 
+    // MARK: Export
+
+    /// Ob es etwas nach Markdown zu exportieren gibt (#42): eine Markierung mit Zitat oder
+    /// Notiz oder eine verwaiste Annotation.
+    var canExport: Bool {
+        markups.contains { !$0.quote.isEmpty || !($0.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            || !orphans.isEmpty
+    }
+
+    /// Was der Export der offenen Datei zeigt, wenn ihr Store ihn kann; `file` ist ihr Name,
+    /// `today` der Tag des Exports (`yyyy-mm-dd`).
+    func markdownSource(file: String, today: String) async throws(MarkupFailure) -> (any MarkdownSource)? {
+        guard let exporter = store as? any MarkdownExporter, let ref, let document else { return nil }
+        return try await exporter.markdownSource(of: ref, in: document, file: file, today: today)
+    }
+
     // MARK: Tags und Lesezeichen
 
     /// Alle Tags der Datei, für die Vorschläge: jeder einmal, alphabetisch.
