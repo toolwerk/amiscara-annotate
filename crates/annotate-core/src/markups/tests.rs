@@ -3833,3 +3833,35 @@ fn the_store_of_single_files_has_its_backup_as_well() -> TestResult {
     assert_eq!(backups[0].library, id);
     Ok(())
 }
+
+#[test]
+fn a_link_finds_its_library_and_the_path_of_its_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    drop(document);
+
+    let json = fs::read_to_string(fixture.root.join(LIBRARY_FILE))?;
+    let lib = markups.library_uuid().ok_or("no library id")?;
+    assert!(json.contains(&lib.hyphenated().to_string()), "{json}");
+    assert_eq!(markups.document_path(doc)?.as_deref(), Some("Skript.pdf"));
+    assert_eq!(markups.document_path(new_id())?, None);
+
+    // Moved: the path follows the file once it is recognized again.
+    fs::create_dir_all(fixture.root.join("Kapitel"))?;
+    fs::rename(
+        fixture.root.join("Skript.pdf"),
+        fixture.root.join("Kapitel/Skript 1.pdf"),
+    )?;
+    let moved = markups.identify(&fixture.session, "Kapitel/Skript 1.pdf")?;
+    assert_eq!(moved.status(), DocumentStatus::Document(doc));
+    assert_eq!(
+        markups.document_path(doc)?.as_deref(),
+        Some("Kapitel/Skript 1.pdf")
+    );
+    Ok(())
+}
