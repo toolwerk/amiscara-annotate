@@ -10,6 +10,7 @@ use annotate_export::{ExportAnnotation, ExportDocument, link};
 use annotate_model::{Annotation, ColorMeaning, Selector, StyleKind};
 use serde_json::Value;
 
+use super::reanchor::Placed;
 use super::{
     DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError, selector_page,
 };
@@ -186,6 +187,13 @@ impl LibraryMarkups {
             ));
         }
 
+        // The page an orphan lay on as the list of orphans names it (the anchor of the version
+        // the document pointed to first); without one its page selector.
+        let computed = self.reanchored_in(&handle.facts().sha256);
+        let page_of = |annotation: &Annotation| match computed.get(&annotation.id) {
+            Some(Placed::Orphan { orphan, .. }) => Some(orphan.page),
+            _ => stored_page(annotation),
+        };
         let mut orphans: Vec<&Annotation> = annotations
             .iter()
             .filter(|annotation| {
@@ -196,8 +204,8 @@ impl LibraryMarkups {
             })
             .collect();
         orphans.sort_by(|a, b| {
-            stored_page(a)
-                .cmp(&stored_page(b))
+            page_of(a)
+                .cmp(&page_of(b))
                 .then_with(|| a.created.cmp(&b.created))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -210,7 +218,7 @@ impl LibraryMarkups {
                 Some(annotation),
                 quote_of(annotation),
                 note_text(annotation),
-                stored_page(annotation),
+                page_of(annotation),
                 annotation
                     .style
                     .color

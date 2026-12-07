@@ -438,7 +438,10 @@ fn yaml(text: &str) -> String {
 
 /// A tag as the note vault takes it: white space inside as `-`.
 fn vault_tag(tag: &str) -> String {
-    tag.split_whitespace().collect::<Vec<_>>().join("-")
+    one_line(tag)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn text(value: &str) -> Option<Value<'_>> {
@@ -499,7 +502,11 @@ fn render<'a>(nodes: &[Node], scopes: &mut Vec<Scope<'a>>, out: &mut String) {
                     Some(Value::Text(text)) => text.into_owned(),
                     Some(Value::Flag(true)) => "true".to_owned(),
                     Some(Value::Flag(false)) | None => String::new(),
-                    Some(Value::Strings(items)) => items.join(", "),
+                    Some(Value::Strings(items)) => items
+                        .iter()
+                        .map(|item| one_line(item))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     Some(Value::Annotations(items)) => items.len().to_string(),
                 };
                 if *front {
@@ -667,6 +674,18 @@ mod tests {
         );
         let front = Template::parse("---\ntitle: \"{{title}}\"\n---\n").expect("template");
         assert!(!front.render(&doc).contains('\u{c}'));
+    }
+
+    #[test]
+    fn tags_stay_on_one_line_without_control_characters() {
+        let mut doc = document();
+        doc.annotations[0].tags = vec!["x\n\n# Kopf".into(), "a\u{1b}[31m".into()];
+        let template =
+            Template::parse("{{tags}}|{{hashtags}}|{{#tags}}{{tag}};{{/tags}}").expect("template");
+        assert_eq!(
+            template.render(&doc),
+            "x  # Kopf, a [31m, x|#x-#-Kopf #a-[31m #x|x-#-Kopf;a-[31m;x;"
+        );
     }
 
     #[test]
