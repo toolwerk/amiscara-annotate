@@ -1770,19 +1770,24 @@ fn a_move_by_parts_of_a_point_is_undone_after_typing() -> TestResult {
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
     let document = fixture.document("Skript.pdf")?;
     let box_id = text_box(&markups, &fixture, &document)?;
-    // Moved by fractions of a point, whose differences are not exact in f64.
-    let step = markups.set_geometry(box_id, &document, rect(28.63, 38.63, 100.63, 86.63))?;
+    // Moved by fractions of a point: on this page of 200 points the edges in PDF space go
+    // from 32 and 80 to 127.99 and 175.99, and 32 - 127.99 and 80 - 175.99 differ in f64.
+    let step = markups.set_geometry(box_id, &document, rect(28.0, 24.01, 100.0, 72.01))?;
     markups.set_text(
         box_id,
         &document,
         "Klausur\nKapitel 3",
-        Some(rect(28.63, 38.63, 100.63, 106.63)),
+        Some(rect(28.0, 24.01, 100.0, 92.01)),
     )?;
-    undo(&markups, step.undo)?;
+    // As shown, through f32 and back.
+    let grown = geometry_of(&markups, &fixture, &document, box_id)?;
+    let redo = undo(&markups, step.undo)?;
     assert_eq!(
         geometry_of(&markups, &fixture, &document, box_id)?,
         Some(rect(100.0, 120.0, 172.0, 188.0))
     );
+    undo(&markups, Some(redo))?;
+    assert_eq!(geometry_of(&markups, &fixture, &document, box_id)?, grown);
     Ok(())
 }
 
@@ -1940,6 +1945,36 @@ fn a_resize_of_another_device_under_own_typing_stops_undo() -> TestResult {
     assert_eq!(
         geometry_of(&first, &fixture, &document, box_id)?,
         Some(rect(100.0, 120.0, 250.0, 188.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edge_of_another_device_moves_back_with_the_box_and_keeps_its_size() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let document = fixture.document("Skript.pdf")?;
+    let box_id = text_box(&first, &fixture, &document)?;
+    // Device a moves the box, device b drags its upper edge by 10 points, and device a
+    // writes the box as it shows it while typing, without growing.
+    let step = first.set_geometry(box_id, &document, rect(20.0, 30.0, 92.0, 78.0))?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    second.set_geometry(box_id, &document, rect(20.0, 20.0, 92.0, 78.0))?;
+    first.refresh()?;
+    first.set_text(
+        box_id,
+        &document,
+        "Klausur 3",
+        Some(rect(20.0, 20.0, 92.0, 78.0)),
+    )?;
+    // Undo takes the move back; the box keeps the height that b gave it (docs/store.md,
+    // section „Rückgängig“).
+    undo(&first, step.undo)?;
+    assert_eq!(
+        geometry_of(&first, &fixture, &document, box_id)?,
+        Some(rect(100.0, 110.0, 172.0, 168.0))
     );
     Ok(())
 }

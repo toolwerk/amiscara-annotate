@@ -75,7 +75,8 @@ pub enum Applied {
     Done(Written),
     /// The annotation has changed since, or is deleted: nothing was written.
     Outdated {
-        /// Every field that stops the step was written last by this device (another window);
+        /// Every field that stops the step was written last by this device (another window,
+        /// or a text box that grew with its text where undo cannot keep the growth apart);
         /// else another device changed it.
         here: bool,
     },
@@ -223,7 +224,8 @@ fn rect_of(geometry: &Value) -> Option<([i64; 4], Map<String, Value>)> {
 /// displayed page moves). The step either left that edge alone or moved it together with
 /// the opposite edge (a move). Each edge moves back by what the step moved it, so a move
 /// goes back and the size the box has now stays; a resize goes back on the edges it
-/// dragged. Edges are compared and computed in whole hundredths of a point.
+/// dragged. Edges are compared and computed in whole hundredths of a point; two edges
+/// count as moved alike if their distances differ by one hundredth at most.
 ///
 /// `None` if one of them has no rectangle, more than one edge moved since (the box moved,
 /// or another device dragged another edge and this device wrote over that), the edge that
@@ -231,7 +233,7 @@ fn rect_of(geometry: &Value) -> Option<([i64; 4], Map<String, Value>)> {
 /// its value now may be another device's, and the step's distance must not shift it),
 /// other fields of the geometry changed since, or the result would be no ordered
 /// rectangle. After a move, an edge another device dragged since and this device wrote
-/// over while typing moves back with the box, keeping the size.
+/// over (typing writes the whole box) moves back with the box, keeping the size.
 ///
 /// The result is not kept on the page, which `apply` does not know: a box that grew near
 /// the lower edge of its old place can reach a little over the page.
@@ -245,8 +247,10 @@ fn grown_back(before: &Value, after: &Value, now: &Value) -> Option<Value> {
     let (Some(edge), None) = (moved.next(), moved.next()) else {
         return None;
     };
+    // The shell computes the edges of a move one by one, in f32: two edges moved alike can
+    // differ by one hundredth.
     let step = |edge: usize| b[edge] - a[edge];
-    if step(edge) != 0 && step(edge) != step((edge + 2) % 4) {
+    if step(edge) != 0 && (step(edge) - step((edge + 2) % 4)).abs() > 1 {
         return None;
     }
     let back: Vec<i64> = (0..4).map(|edge| n[edge] + step(edge)).collect();
@@ -460,6 +464,26 @@ mod tests {
             &rect([90.0, 8.63, 162.0, 38.63]),
         );
         assert_eq!(back, Some(rect([80.0, 50.0, 152.0, 80.0])));
+    }
+
+    #[test]
+    fn edges_moved_alike_may_differ_by_one_hundredth() {
+        // Moved by 81.37 and 81.38: the shell rounds each edge on its own.
+        let back = grown_back(
+            &rect([100.0, 32.0, 172.0, 80.0]),
+            &rect([28.0, 113.37, 100.0, 161.38]),
+            &rect([28.0, 93.37, 100.0, 161.38]),
+        );
+        assert_eq!(back, Some(rect([100.0, 12.0, 172.0, 80.0])));
+        // Two hundredths are a resize.
+        assert_eq!(
+            grown_back(
+                &rect([100.0, 32.0, 172.0, 80.0]),
+                &rect([28.0, 113.37, 100.0, 161.39]),
+                &rect([28.0, 93.37, 100.0, 161.39]),
+            ),
+            None
+        );
     }
 
     #[test]
