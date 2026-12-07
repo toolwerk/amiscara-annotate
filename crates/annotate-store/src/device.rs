@@ -28,7 +28,7 @@ pub const DEVICE_FILE: &str = "device.json";
 const FORMAT: u64 = 1;
 
 /// Earlier ids `device.json` keeps beside the current one, the newest ones.
-pub const MAX_EARLIER: usize = 15;
+pub(crate) const MAX_EARLIER: usize = 15;
 
 /// Error of the device id.
 #[derive(Debug, Clone, PartialEq, Eq)]
