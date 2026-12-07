@@ -970,8 +970,9 @@ final class LibraryModel: MarkupLibraries {
                     "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal."
             )
         }
-        var text = String(
-            localized: "\(restored.written) Objekte zurückgespielt, \(restored.skipped) schon vorhanden oder übergangen.")
+        var text =
+            String(localized: "\(restored.written) Objekte zurückgespielt.") + " "
+            + String(localized: "\(restored.skipped) schon vorhanden oder übergangen.")
         if restored.colors {
             text += " " + String(localized: "Die Farbbedeutungen der Sicherung gelten wieder.")
         }
