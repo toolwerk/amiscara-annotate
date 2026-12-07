@@ -20,6 +20,7 @@ final class MarkdownExportModelTests: XCTestCase {
     private final class FakeTemplates: ExportTemplateStore {
         var stored: [String: String] = [:]
         var failDelete = false
+        var failSave = false
         let standardText = "STANDARD"
 
         static func issue(_ text: String) -> TemplateIssue? {
@@ -39,6 +40,7 @@ final class MarkdownExportModelTests: XCTestCase {
 
         func save(_ name: String, text: String) throws(TemplateIssue) {
             guard name.lowercased() != "standard" else { throw .invalidName }
+            if failSave { throw .failed("voll") }
             if let issue = Self.issue(text) { throw issue }
             stored[name] = text
         }
@@ -164,6 +166,24 @@ final class MarkdownExportModelTests: XCTestCase {
         XCTAssertEqual(model.choice, .standard)
         XCTAssertEqual(model.names, [])
         XCTAssertNil(defaults.string(forKey: MarkdownExportModel.defaultsKey))
+    }
+
+    func testARenameStaysWhenSavingFailsAfterwards() {
+        templates.stored["A"] = "a"
+        let model = model()
+        model.choose(.own("A"))
+        model.startEdit()
+        model.editor?.name = "B"
+        model.editor?.text = "b"
+        templates.failSave = true
+        XCTAssertFalse(model.saveEditor())
+        XCTAssertEqual(model.editor?.original, "B")
+        XCTAssertEqual(model.editor?.saveIssue, .failed("voll"))
+        XCTAssertEqual(model.names, ["B"])
+        XCTAssertEqual(model.choice, .own("B"))
+        templates.failSave = false
+        XCTAssertTrue(model.saveEditor())
+        XCTAssertEqual(templates.stored, ["B": "b"])
     }
 
     func testTheStandardTemplateCannotBeEdited() {

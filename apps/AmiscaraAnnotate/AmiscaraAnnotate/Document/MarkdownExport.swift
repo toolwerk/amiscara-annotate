@@ -172,6 +172,11 @@ final class MarkdownExportModel {
         do throws(TemplateIssue) {
             if let original = editor.original, original != name {
                 try templates.rename(original, to: name)
+                // Umbenannt ist umbenannt, auch wenn das Sichern danach scheitert.
+                editor = Editor(original: name, name: editor.name, text: editor.text)
+                reloadNames()
+                choice = .own(name)
+                defaults.set(name, forKey: Self.defaultsKey)
             } else if editor.original == nil, names.contains(where: { $0.lowercased() == name.lowercased() }) {
                 throw .exists
             }
