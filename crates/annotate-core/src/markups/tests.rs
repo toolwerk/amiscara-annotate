@@ -10,7 +10,7 @@ use annotate_model::{AnchorSource, Hlc};
 use annotate_store::FsFiles;
 
 use super::*;
-use crate::testing::{pdfium_library, text_pdf_turned, text_pdf_with};
+use crate::testing::{pdfium_library, text_pdf_info, text_pdf_turned, text_pdf_with};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -3976,5 +3976,113 @@ fn the_export_shows_markups_with_text_and_orphans_at_the_end() -> TestResult {
     );
     assert_eq!(last.color_meaning, "Frage");
     assert!(export.annotations[..2].iter().all(|a| !a.orphaned));
+    Ok(())
+}
+
+#[test]
+fn the_export_keeps_the_order_of_the_page_and_reads_title_and_authors() -> TestResult {
+    let fixture = Fixture::new()?;
+    let pdf = text_pdf_info(
+        &["Erstes Wort hier", "Zweites Wort dort"],
+        Some(&[0xb2, 0x03]),
+        &[("Title", " Statistik, Kap. 3 "), ("Author", "M. Weber")],
+        0,
+    );
+    fs::write(fixture.root.join("Kapitel.pdf"), &pdf)?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Kapitel.pdf")?;
+    let document = fixture.document("Kapitel.pdf")?;
+    let on = |page, start, end| Selection { page, start, end };
+    // Created out of order: the export follows the page, not the time of creation.
+    markups.create(
+        &handle,
+        &document,
+        on(1, 8, 12),
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    markups.create(
+        &handle,
+        &document,
+        on(0, 8, 12),
+        StyleKind::Underline,
+        "#30D158",
+    )?;
+    markups.create(
+        &handle,
+        &document,
+        on(0, 0, 6),
+        StyleKind::Highlight,
+        "#0A84FF",
+    )?;
+
+    let export = markups.export_document(&handle, &document, "Kapitel.pdf", "2026-12-07")?;
+    assert_eq!(
+        (export.title.as_str(), export.authors.as_str()),
+        ("Statistik, Kap. 3", "M. Weber")
+    );
+    let shown: Vec<String> = markups
+        .markups(&handle, &document)?
+        .into_iter()
+        .map(|markup| markup.quote)
+        .collect();
+    let exported: Vec<String> = export.annotations.iter().map(|a| a.quote.clone()).collect();
+    assert_eq!(exported, shown);
+    assert_eq!(exported.last().map(String::as_str), Some("Wort"));
+    assert_eq!(
+        export
+            .annotations
+            .iter()
+            .map(|a| a.page)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(1), Some(2)]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_orphan_is_exported_on_the_page_the_orphan_list_names() -> TestResult {
+    let fixture = Fixture::new()?;
+    let write = |pages: &[&str]| {
+        fs::write(
+            fixture.root.join("Wandert.pdf"),
+            text_pdf_with(pages, Some(&[0xb2, 0x04]), None),
+        )
+    };
+    write(&["Ein Wort hier", "Nichts weiter"])?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(document);
+
+    // Second version: the word moved to page 2 and is anchored there; the page selector
+    // still names page 1.
+    write(&["Nichts weiter", "Ein Wort hier"])?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let found = markups.reanchor(&handle, &document)?;
+    assert_eq!(found.anchored, 1);
+    drop(document);
+
+    // Third version: the word is gone. The orphan list names page 2, and so does the export.
+    write(&["Nichts weiter", "Kein Satz da"])?;
+    let handle = markups.identify(&fixture.session, "Wandert.pdf")?;
+    let document = fixture.document("Wandert.pdf")?;
+    let result = markups.reanchor(&handle, &document)?;
+    assert_eq!(result.orphans.len(), 1);
+    assert_eq!(result.orphans[0].page, 1);
+    let export = markups.export_document(&handle, &document, "Wandert.pdf", "2026-12-07")?;
+    let orphan = export.annotations.first().ok_or("no orphan")?;
+    assert!(orphan.orphaned);
+    assert_eq!(orphan.page, Some(2));
+    assert!(orphan.link.contains("&page=2&"));
+    assert!(
+        orphan
+            .link
+            .ends_with(&created.markup.id.as_uuid().hyphenated().to_string())
+    );
     Ok(())
 }

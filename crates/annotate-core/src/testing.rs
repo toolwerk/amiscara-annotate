@@ -251,6 +251,20 @@ pub(crate) fn text_pdf_turned(
     embedded: Option<&str>,
     rotation: u16,
 ) -> Vec<u8> {
+    let info: Vec<(&str, &str)> = embedded
+        .map(|embedded| vec![("AmiscaraDocID", embedded)])
+        .unwrap_or_default();
+    text_pdf_info(pages, id, &info, rotation)
+}
+
+/// [`text_pdf`] with the entries `info` (key without `/`, text) in its info dictionary,
+/// such as `Title` and `Author`.
+pub(crate) fn text_pdf_info(
+    pages: &[&str],
+    id: Option<&[u8]>,
+    info: &[(&str, &str)],
+    rotation: u16,
+) -> Vec<u8> {
     let count = pages.len();
     let rotate = if rotation == 0 {
         String::new()
@@ -295,12 +309,16 @@ pub(crate) fn text_pdf_turned(
         pdf.extend_from_slice(b"\nendobj\n");
     }
     let mut trailer = String::new();
-    if let Some(embedded) = embedded {
+    if !info.is_empty() {
         offsets.push(pdf.len());
-        let mut info = format!("{} 0 obj\n<< /AmiscaraDocID (", objects.len() + 1).into_bytes();
-        info.extend(win_ansi(embedded));
-        info.extend_from_slice(b") >>\nendobj\n");
-        pdf.extend(info);
+        let mut dictionary = format!("{} 0 obj\n<<", objects.len() + 1).into_bytes();
+        for (key, text) in info {
+            dictionary.extend(format!(" /{key} (").into_bytes());
+            dictionary.extend(win_ansi(text));
+            dictionary.push(b')');
+        }
+        dictionary.extend_from_slice(b" >>\nendobj\n");
+        pdf.extend(dictionary);
         trailer.push_str(&format!(" /Info {} 0 R", objects.len() + 1));
     }
     if let Some(id) = id {
