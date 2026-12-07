@@ -136,4 +136,23 @@ final class SyncTypesTests: XCTestCase {
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Geräte entfernen"))
         XCTAssertTrue(MarkupFailure.noLibraryId.message.contains("Ansicht „Sync“"))
     }
+
+    /// Texte der Sicherungen (#255): Tag, Größe, frühere Kennung, Warnung und geteilte Kennung.
+    func testBackupTexts() {
+        XCTAssertEqual(SyncSnapshot.backupDay("2026-12-07"), "07.12.2026")
+        XCTAssertEqual(SyncSnapshot.backupDay("kaputt"), "kaputt")
+        let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b", size: 1200, earlier: true)
+        let line = SyncSnapshot.backupLine(backup)
+        XCTAssertTrue(line.hasPrefix("07.12.2026 · ") && line.hasSuffix(" · frühere Kennung"), line)
+        let warning = SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: ["Kopie"])
+        XCTAssertTrue(warning.contains("„Studium“"), warning)
+        XCTAssertTrue(warning.contains("Nur auf einem Gerät"), warning)
+        XCTAssertTrue(warning.contains("„Kopie“"), warning)
+        XCTAssertFalse(
+            SyncSnapshot.restoreWarning(library: "Studium", backup: backup, sharing: []).contains("Dieselbe Kennung"))
+        XCTAssertTrue(SyncSnapshot.backupErrorHint("voll").hasSuffix("voll"))
+        for text in [line, warning, MarkupFailure.libraryChanged.message] {
+            XCTAssertFalse(text.contains("\u{2014}"))
+        }
+    }
 }

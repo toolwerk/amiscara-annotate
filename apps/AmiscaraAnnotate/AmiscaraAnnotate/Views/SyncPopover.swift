@@ -1,8 +1,8 @@
 // Ansicht „Sync“ einer Bibliothek als Popover am Wolken-Knopf (#36, docs/app.md, Abschnitt
 // „Sync“; Mockup C5): Kopf mit Zustand und Ort, die Geräte nach System mit „zuletzt aktiv“,
 // Hinweise auf stille Geräte und fehlende Änderungen, Dateien in Übertragung, Zeilen in
-// Quarantäne und auf dem Mac das Fehlerprotokoll. Die App zeigt nur den Stand, abgeglichen
-// wird über den Ordner.
+// Quarantäne, die täglichen Sicherungen zum Zurückspielen (#255) und auf dem Mac das
+// Fehlerprotokoll. Die App zeigt nur den Stand, abgeglichen wird über den Ordner.
 import SwiftUI
 
 #if os(macOS)
@@ -16,6 +16,17 @@ struct SyncPopover: View {
     @State private var removing: SyncDevice?
     /// Rückfrage, bevor die Kennung der Bibliothek neu angelegt wird (#193).
     @State private var creatingID = false
+    /// Sicherung, die nach Rückfrage zurückgespielt wird (#255).
+    @State private var restoring: LibraryBackup?
+    /// Andere Bibliotheken mit derselben Kennung wie die Sicherung in `restoring`.
+    @State private var sharing: [String] = []
+    /// Rückfrage, bevor der Begleitordner für das Wiederherstellen neu angelegt wird.
+    @State private var recreating = false
+    /// Läuft gerade ein Zurückspielen.
+    @State private var working = false
+    /// Meldung nach dem letzten Zurückspielen oder Neuanlegen.
+    @State private var restoreMessage: String?
+    @State private var backupsShown = false
 
     private var state: SyncState { library.syncState(id) }
     private var snapshot: SyncSnapshot { library.syncSnapshots[id] ?? .empty }
@@ -31,7 +42,14 @@ struct SyncPopover: View {
             case .noData:
                 Text("Noch keine Begleitdaten. Sie entstehen mit der ersten Markierung.")
                     .foregroundStyle(.secondary)
+                Button("Aus Sicherung wiederherstellen …") { recreating = true }
+                    .controlSize(.small)
+                    .disabled(working)
+                restoreNote
             default:
+                if let backupError = snapshot.backupError {
+                    hint(SyncSnapshot.backupErrorHint(backupError)) { EmptyView() }
+                }
                 if state == .readOnly {
                     hint(MarkupFailure.readOnly.message, symbol: "lock.fill") { EmptyView() }
                 }
@@ -51,6 +69,7 @@ struct SyncPopover: View {
                         .foregroundStyle(.secondary)
                 }
                 quarantine
+                backupsSection
             }
             Divider()
             footer
@@ -67,6 +86,31 @@ struct SyncPopover: View {
         } message: { _ in
             Text("Es erscheint wieder, sobald es etwas liefert. Seine Änderungen bleiben in der Bibliothek.")
         }
+        .confirmationDialog(
+            restoreQuestion, isPresented: restoreShown, titleVisibility: .visible, presenting: restoring
+        ) { backup in
+            Button("Zurückspielen") { restore(backup) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { backup in
+            Text(SyncSnapshot.restoreWarning(library: library.entry(id)?.name ?? "", backup: backup, sharing: sharing))
+        }
+        .confirmationDialog(
+            "Begleitordner neu anlegen?", isPresented: $recreating, titleVisibility: .visible
+        ) {
+            Button("Neu anlegen") {
+                working = true
+                Task {
+                    restoreMessage = await library.restoreCompanion(library: id)
+                    backupsShown = true
+                    working = false
+                }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text(
+                "Die Bibliothek bekommt einen neuen Begleitordner mit neuer Kennung. Danach erscheinen hier die Sicherungen ihrer bisherigen Kennung zum Zurückspielen."
+            )
+        }
         .confirmationDialog("Kennung neu anlegen?", isPresented: $creatingID, titleVisibility: .visible) {
             Button("Neu anlegen") {
                 Task { await library.createLibraryID(library: id) }
@@ -76,6 +120,80 @@ struct SyncPopover: View {
             Text(
                 "Nur nötig, wenn library.json verloren ist. Kommt sie später doch an, gilt eine der beiden Kennungen; Markierungen bleiben erhalten."
             )
+        }
+    }
+
+    private var restoreShown: Binding<Bool> {
+        Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } })
+    }
+
+    private var restoreQuestion: String {
+        guard let restoring else { return "" }
+        return String(localized: "Sicherung vom \(SyncSnapshot.backupDay(restoring.date)) zurückspielen?")
+    }
+
+    /// Fragt nach, nachdem die Namen anderer Bibliotheken mit derselben Kennung gelesen sind.
+    private func ask(_ backup: LibraryBackup) {
+        Task {
+            sharing = await library.sharingNames(library: id, key: backup.library)
+            restoring = backup
+        }
+    }
+
+    private func restore(_ backup: LibraryBackup) {
+        working = true
+        restoreMessage = nil
+        Task {
+            restoreMessage = await library.restoreBackup(library: id, backup: backup)
+            working = false
+        }
+    }
+
+    /// Die Sicherungen dieser Bibliothek, eingeklappt (#255).
+    @ViewBuilder private var backupsSection: some View {
+        let list = library.backups[id] ?? []
+        DisclosureGroup(isExpanded: $backupsShown) {
+            VStack(alignment: .leading, spacing: 6) {
+                if list.isEmpty {
+                    Text("Noch keine Sicherung. Das Gerät sichert jede Bibliothek einmal am Tag.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(list) { backup in
+                    HStack(spacing: 6) {
+                        if backup.earlier {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("Frühere Kennung")
+                        }
+                        Text(SyncSnapshot.backupLine(backup))
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Zurückspielen") { ask(backup) }
+                            .controlSize(.small)
+                            .disabled(working)
+                    }
+                }
+                restoreNote
+            }
+            .padding(.top, 4)
+        } label: {
+            Text("Sicherungen (\(list.count))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+        }
+    }
+
+    @ViewBuilder private var restoreNote: some View {
+        if working {
+            ProgressView().controlSize(.small)
+        } else if let restoreMessage {
+            Text(restoreMessage)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

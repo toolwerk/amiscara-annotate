@@ -675,7 +675,8 @@ final class LibraryModelTests: XCTestCase {
 
     /// Ein Modell mit einem Store als Attrappe, der zählende Katalog und der Store.
     private func liveModel(
-        tick: Duration? = nil, followUp: Duration = .milliseconds(50)
+        tick: Duration? = nil, followUp: Duration = .milliseconds(50),
+        libraryKey: @escaping @Sendable (URL) -> String? = { _ in nil }
     ) async throws -> (LibraryModel, String, CountingCatalog, FakeMarkupStore) {
         try put("a.pdf")
         let catalog = CountingCatalog()
@@ -687,7 +688,8 @@ final class LibraryModelTests: XCTestCase {
                 self?.watchers.append(watcher)
                 return watcher
             },
-            downloads: downloads, openMarkups: { _, _, _ in store }, tick: tick, followUp: followUp)
+            downloads: downloads, openMarkups: { _, _, _ in store }, tick: tick, followUp: followUp,
+            libraryKey: libraryKey)
         let id = try await addedLibrary(model)
         _ = try await model.markupStore(library: id, create: false)
         XCTAssertEqual(catalog.scans, 1)
@@ -817,6 +819,55 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(store.syncCount, before + 1)
         XCTAssertEqual(model.syncSnapshots[id]?.libraryMissing, false)
         XCTAssertEqual(model.syncState(id), .synced)
+    }
+
+    /// Die Ansicht „Sync“ liest die Sicherungen der Bibliothek mit ihrem Stand; Zurückspielen
+    /// ruft den Store mit dem Pfad, liest Stand und Sicherungen neu und meldet das Ergebnis
+    /// (#255).
+    func testBackupsAreListedAndPlayedBack() async throws {
+        let (model, id, _, store) = try await liveModel()
+        let today = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b/1", size: 1200, earlier: false)
+        let before = LibraryBackup(date: "2026-12-01", library: "alt", path: "/b/2", size: 900, earlier: true)
+        store.backupEntries = [today, before]
+        await model.loadSync(id)
+        XCTAssertEqual(model.backups[id], [today, before])
+
+        store.restoreResult = .success(RestoredBackup(written: 12, skipped: 40, waiting: 0, colors: true))
+        let syncs = store.syncCount
+        let revision = model.markupRevision
+        let text = await model.restoreBackup(library: id, backup: before)
+        XCTAssertEqual(store.restored, ["/b/2"])
+        XCTAssertEqual(store.syncCount, syncs + 1)
+        XCTAssertGreaterThan(model.markupRevision, revision)
+        XCTAssertTrue(text.contains("12") && text.contains("40"), text)
+        XCTAssertTrue(text.contains("Farbbedeutungen"), text)
+    }
+
+    /// Warten noch Logs, ist nichts geschrieben; ein Fehler kommt als Meldung (#255).
+    func testRestoreReportsWaitingLogsAndFailures() async throws {
+        let (model, id, _, store) = try await liveModel()
+        let backup = LibraryBackup(date: "2026-12-07", library: "lib", path: "/b/1", size: 1, earlier: false)
+        store.restoreResult = .success(RestoredBackup(written: 0, skipped: 0, waiting: 2, colors: false))
+        let waiting = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertTrue(waiting.contains("später"), waiting)
+        store.restoreResult = .failure(.libraryChanged)
+        let changed = await model.restoreBackup(library: id, backup: backup)
+        XCTAssertEqual(changed, MarkupFailure.libraryChanged.message)
+    }
+
+    /// Andere Bibliotheken mit derselben Kennung nennt die Rückfrage (#255).
+    func testLibrariesSharingTheIDAreNamed() async throws {
+        let other = root.deletingLastPathComponent().appendingPathComponent("Kopie")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let (model, id, _, _) = try await liveModel(libraryKey: { url in
+            url.lastPathComponent == "Kopie" ? "lib" : "anders"
+        })
+        let otherID = try XCTUnwrap(model.addLibrary(other))
+        await wait(model, otherID, for: .ready)
+        let names = await model.sharingNames(library: id, key: "lib")
+        XCTAssertEqual(names, ["Kopie"])
+        let none = await model.sharingNames(library: id, key: "fremd")
+        XCTAssertEqual(none, [])
     }
 
     /// Ein Takt ohne Änderung liest den Stand nur, solange keiner gelesen ist, oder wenn

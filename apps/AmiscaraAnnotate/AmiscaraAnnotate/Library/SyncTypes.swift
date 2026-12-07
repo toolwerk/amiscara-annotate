@@ -120,6 +120,8 @@ struct SyncSnapshot: Equatable, Sendable {
     var libraryMissing = false
     /// Konfliktkopien von `library.json` im Begleitordner, nur zur Erklärung (#193).
     var libraryCopies: [String] = []
+    /// Warum die tägliche Sicherung im letzten Abgleich gescheitert ist (#255).
+    var backupError: String? = nil
 
     static let empty = SyncSnapshot(devices: [], quarantine: [])
 
@@ -180,6 +182,45 @@ struct SyncSnapshot: Equatable, Sendable {
         case "android": String(localized: "Android-Gerät")
         default: String(localized: "Gerät")
         }
+    }
+
+    /// Hinweis, wenn die tägliche Sicherung scheitert (#255), mit dem Grund aus dem Kern.
+    static func backupErrorHint(_ detail: String) -> String {
+        String(localized: "Die tägliche Sicherung dieser Bibliothek ist gescheitert: \(shownName(detail))")
+    }
+
+    /// Ein Tag `jjjj-mm-tt` als `tt.mm.jjjj`; ein anderer Text bleibt, wie er ist.
+    static func backupDay(_ date: String) -> String {
+        let parts = date.split(separator: "-")
+        guard parts.count == 3 else { return date }
+        return "\(parts[2]).\(parts[1]).\(parts[0])"
+    }
+
+    /// Zeile einer Sicherung in der Liste: Tag, Größe und bei der früheren Kennung ein Zusatz.
+    static func backupLine(_ backup: LibraryBackup) -> String {
+        let size = Int64(clamping: backup.size).formatted(.byteCount(style: .file))
+        let line = "\(backupDay(backup.date)) · \(size)"
+        return backup.earlier ? line + " · " + String(localized: "frühere Kennung") : line
+    }
+
+    /// Text der Rückfrage vor dem Zurückspielen (#255): Herkunft, Warnung für mehrere Geräte
+    /// und bei geteilter Kennung die anderen Bibliotheken.
+    static func restoreWarning(library: String, backup: LibraryBackup, sharing: [String]) -> String {
+        var text = String(
+            localized:
+                "Aus der Sicherung der Bibliothek „\(shownName(library))“ kommt zurück, was die Bibliothek nicht mehr kennt. Nur auf einem Gerät zurückspielen: Zurückgespielte Markierungen gelten als neu und gewinnen gegen Änderungen, die dieses Gerät noch nicht gelesen hat."
+        )
+        if backup.earlier {
+            text += " " + String(
+                localized: "Die Sicherung gehört zur Kennung, die die Bibliothek vor dem Verlust ihres Begleitordners hatte.")
+        }
+        if !sharing.isEmpty {
+            let names = sharing.map { "„\(shownName($0))“" }.joined(separator: ", ")
+            text += " " + String(
+                localized:
+                    "Dieselbe Kennung trägt auch \(names). Die Sicherung kann Markierungen dieser Bibliothek enthalten.")
+        }
+        return text
     }
 
     /// Hinweis, solange `library.json` fehlt (#193).

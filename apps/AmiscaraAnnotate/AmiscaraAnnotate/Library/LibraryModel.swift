@@ -204,6 +204,12 @@ final class LibraryModel: MarkupLibraries {
     private(set) var syncSnapshots: [String: SyncSnapshot] = [:]
     /// Bibliotheken ohne Begleitordner, wie die Ansicht „Sync“ zuletzt sah.
     private(set) var withoutCompanion: Set<String> = []
+    /// Die täglichen Sicherungen je Bibliothek für die Ansicht „Sync“ (#255), gelesen mit
+    /// ihrem Stand; ohne Eintrag noch nicht gelesen oder ohne Begleitordner.
+    private(set) var backups: [String: [LibraryBackup]] = [:]
+    /// Liest die Kennung aus `library.json` im Ordner einer Bibliothek, ohne sie zu öffnen
+    /// (#255); läuft außerhalb des Main Actors.
+    @ObservationIgnored private let libraryKey: @Sendable (URL) -> String?
     /// Das Fehlerprotokoll im Datenordner (#36); nil ohne Kern.
     let errorLog: URL?
     /// Ob nach dem Einlesen einer Bibliothek ihr Sync-Stand gelesen wird, auch ohne offenes
@@ -247,8 +253,10 @@ final class LibraryModel: MarkupLibraries {
         openSingleMarkups: @escaping @Sendable (Bool) throws(MarkupFailure) -> (any MarkupStore)? = { _ in nil },
         errorLog: URL? = nil, syncOnScan: Bool = false,
         openIndex: @escaping (String, URL) -> (any LibrarySearchIndex)? = { _, _ in nil },
-        tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2)
+        tick: Duration? = LibraryModel.defaultTick, followUp: Duration = .seconds(2),
+        libraryKey: @escaping @Sendable (URL) -> String? = { _ in nil }
     ) {
+        self.libraryKey = libraryKey
         self.errorLog = errorLog
         self.syncOnScan = syncOnScan
         self.tick = tick
@@ -732,6 +740,7 @@ final class LibraryModel: MarkupLibraries {
         let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
         if let store = markupStores.removeValue(forKey: id), let path { retiredStores[path] = store }
         syncSnapshots[id] = nil
+        backups[id] = nil
         syncRead[id] = nil
         lastWaiting[id] = nil
         withoutCompanion.remove(id)
@@ -865,10 +874,89 @@ final class LibraryModel: MarkupLibraries {
         guard let store else {
             withoutCompanion.insert(id)
             syncSnapshots[id] = nil
+            backups[id] = nil
             return
         }
         withoutCompanion.remove(id)
         await updateSync(id, store: store)
+        await loadBackups(id, store: store)
+    }
+
+    /// Liest die Sicherungen der Bibliothek `id` für die Ansicht „Sync“ (#255).
+    private func loadBackups(_ id: String, store: any MarkupStore) async {
+        do throws(MarkupFailure) {
+            let list = try await store.backups()
+            guard markupStores[id] === store else { return }
+            if backups[id] != list { backups[id] = list }
+        } catch {
+            Self.log.notice("Sicherungen nicht gelesen: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Namen der anderen Bibliotheken, deren `library.json` die Kennung `key` trägt (#255):
+    /// eine kopierte Bibliothek teilt sich mit ihrem Original die Sicherungen. Nicht
+    /// erreichbare Bibliotheken und solche ohne lesbare Kennung zählen nicht.
+    func sharingNames(library id: String, key: String) async -> [String] {
+        let others = libraries.compactMap { entry -> (String, URL)? in
+            guard entry.id != id, entry.status == .ready, let url = entry.url else { return nil }
+            return (entry.name, url)
+        }
+        guard !others.isEmpty else { return [] }
+        let read = libraryKey
+        return await Task.detached(priority: .userInitiated) {
+            others.filter { read($0.1) == key }.map(\.0)
+        }.value
+    }
+
+    /// Spielt die Sicherung `backup` in die Bibliothek `id` zurück (#255) und liest danach
+    /// Stand und Sicherungen neu; gibt die Meldung für den Nutzer zurück.
+    func restoreBackup(library id: String, backup: LibraryBackup) async -> String {
+        let restored: RestoredBackup
+        let store: (any MarkupStore)?
+        do throws(MarkupFailure) {
+            store = try await markupStore(library: id, create: false)
+            guard let store else {
+                return String(localized: "Die Bibliothek hat keinen Begleitordner. Stelle sie zuerst wieder her.")
+            }
+            restored = try await store.restoreBackup(path: backup.path)
+        } catch {
+            return error.message
+        }
+        if let store {
+            await updateSync(id, store: store)
+            await loadBackups(id, store: store)
+        }
+        markupRevision += 1
+        return Self.restoredText(restored)
+    }
+
+    /// Meldung nach dem Zurückspielen einer Sicherung.
+    static func restoredText(_ restored: RestoredBackup) -> String {
+        if restored.waiting > 0 {
+            return String(
+                localized:
+                    "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal."
+            )
+        }
+        var text = String(
+            localized: "\(restored.written) Objekte zurückgespielt, \(restored.skipped) schon vorhanden oder übergangen.")
+        if restored.colors {
+            text += " " + String(localized: "Die Farbbedeutungen der Sicherung gelten wieder.")
+        }
+        return text
+    }
+
+    /// Legt den Begleitordner der Bibliothek `id` neu an, damit sich eine Sicherung
+    /// zurückspielen lässt (#255, nach Rückfrage in der Ansicht „Sync“), und liest Stand und
+    /// Sicherungen. Gibt eine Fehlermeldung zurück, nil bei Erfolg.
+    func restoreCompanion(library id: String) async -> String? {
+        do throws(MarkupFailure) {
+            _ = try await markupStore(library: id, create: true)
+        } catch {
+            return error.message
+        }
+        await loadSync(id)
+        return nil
     }
 
     /// Blendet das Gerät `device` der Bibliothek `id` aus, bis es wieder etwas liefert.
