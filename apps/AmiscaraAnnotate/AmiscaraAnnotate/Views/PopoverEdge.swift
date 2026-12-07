@@ -1,7 +1,8 @@
-// Kante des Pfeils der Popover je Plattform (docs/app.md, Abschnitte „Sync“ und „Annotationen
-// und Lesezeichen“). Auf dem Mac bleibt `.bottom`; auf dem iPad drückte `.bottom` ein Popover
-// am oberen Rand auf den Streifen über seinem Knopf zusammen (#240, #259). iOS beachtet die
-// Kante erst ab 18.1, unter 18.0 wählt das System die Seite selbst.
+// Kante des Pfeils der Popover je Plattform (docs/app.md, Abschnitte „Markierungen“ (Neue
+// Fassung), „Annotationsliste und Lesezeichen“ und „Sync“). Auf dem Mac bleibt `.bottom`; auf
+// dem iPad drückte `.bottom` ein Popover am oberen Rand auf den Streifen über seinem Knopf
+// zusammen (#240, #259). iOS beachtet die Kante erst ab 18.1, auf 18.0 wählt das System die
+// Seite selbst.
 import SwiftUI
 
 enum PopoverEdge {
@@ -19,7 +20,7 @@ enum PopoverEdge {
     /// `belowOnPad`, auf dem iPad wählt das System die Seite mit dem meisten Platz (`nil`).
     static var freeOnPad: Edge? {
         #if os(macOS)
-        .bottom
+        belowOnPad
         #else
         nil
         #endif
