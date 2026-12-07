@@ -859,6 +859,33 @@ final class MarkupModel {
         }
     }
 
+    /// „Als freie Notiz behalten“ (#221): Die verwaiste Markierung `orphan` wird eine Notiz auf
+    /// der Seite, auf der sie lag, mit Zitat und bisheriger Notiz; Widerrufen macht sie wieder
+    /// verwaist.
+    func keepAsNote(_ orphan: OrphanItem) async {
+        guard let store, let ref, let document, canMark, orphan.quote != nil else { return }
+        let generation = generation
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.keepOrphanAsNote(orphan.id, of: ref, in: document)
+            localChanges += 1
+            guard generation == self.generation else { return }
+            if placing?.id == orphan.id { placing = nil }
+            // Keine Markierung am Text mehr: Sie zählt im Hinweis nicht mehr mit.
+            if let notice = reanchorNotice, notice.total > 0 {
+                reanchorNotice?.total = notice.total - 1
+            }
+            orphans.removeAll { $0.id == orphan.id }
+            reanchorNotice?.orphans.removeAll { $0.id == orphan.id }
+            if orphans.isEmpty { showsOrphans = false }
+            register(step, String(localized: "Als freie Notiz behalten"), store: store)
+            reload()
+        } catch {
+            guard generation == self.generation else { return }
+            fail(error, store: store)
+        }
+    }
+
     private static func availability(of state: MarkupDocumentState) -> Availability {
         switch state {
         case .document, .unknown: .ready
