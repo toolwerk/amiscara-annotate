@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "annotate-export"
+version = "0.1.0"
+dependencies = [
+ "annotate-model",
+]
+
+[[package]]
 name = "annotate-ffi"
 version = "0.1.0"
 dependencies = [
