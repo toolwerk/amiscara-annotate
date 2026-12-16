@@ -3581,6 +3581,44 @@ impl AnnotateLibraryMarkups {
         }))
     }
 
+    /// Writes the live export of this library, known to the app as `library`, into the
+    /// folder behind `target` through the template `template` (its text), dated `today`
+    /// (`yyyy-mm-dd`); `force` writes every document again (#43). A template with an error
+    /// writes nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of the shell with everything a run needs"
+    )]
+    pub fn live_export(
+        &self,
+        session: Arc<AnnotateSession>,
+        target: Arc<dyn LibraryFiles>,
+        exports: Arc<AnnotateLiveExports>,
+        library: String,
+        template: String,
+        today: String,
+        force: bool,
+    ) -> Result<LiveExportReport, LiveExportFailure> {
+        let parsed = annotate_core::Template::parse(&template)
+            .map_err(|err| LiveExportFailure::from(TemplateFailure::from(err)))?;
+        let report = self
+            .inner
+            .live_export(
+                &session.inner,
+                &ForeignFiles { files: target },
+                &exports.inner,
+                &library,
+                &parsed,
+                &template,
+                &today,
+                force,
+            )
+            .map_err(|err| LiveExportFailure::Failed {
+                detail: err.to_string(),
+            })?;
+        Ok(report.into())
+    }
+
     /// The colors of the library with their meanings.
     pub fn colors(&self) -> Result<Vec<ColorMeaning>, MarkupError> {
         Ok(self.inner.colors()?.into_iter().map(Into::into).collect())
@@ -3908,3 +3946,196 @@ impl AnnotateExportTemplates {
         Ok(self.inner.delete(&name)?)
     }
 }
+
+/// The live exports of this device in `exports.json` (#43), wraps
+/// `annotate_core::LiveExports`.
+#[derive(uniffi::Object)]
+pub struct AnnotateLiveExports {
+    inner: annotate_core::LiveExports,
+}
+
+#[uniffi::export]
+impl AnnotateLiveExports {
+    /// Reads `exports.json` from `data_folder`, the data folder of the app.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Result<Arc<Self>, LiveExportFailure> {
+        Ok(Arc::new(Self {
+            inner: annotate_core::LiveExports::open(Path::new(&data_folder))?,
+        }))
+    }
+
+    /// The live export of the library `library`; `None` without one.
+    pub fn target(&self, library: String) -> Option<LiveExportTarget> {
+        self.inner.target(&library).map(|target| LiveExportTarget {
+            files: u32::try_from(
+                target
+                    .documents
+                    .values()
+                    .filter(|record| !record.file.is_empty())
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+            bookmark: target.bookmark,
+            path: target.path,
+            template: target.template,
+            enabled: target.enabled,
+        })
+    }
+
+    /// Sets target folder (bookmark and path), template and whether the export runs; a
+    /// target at another path starts anew.
+    pub fn set_target(
+        &self,
+        library: String,
+        bookmark: Vec<u8>,
+        path: String,
+        template: String,
+        enabled: bool,
+    ) -> Result<(), LiveExportFailure> {
+        Ok(self
+            .inner
+            .set_target(&library, bookmark, &path, &template, enabled)?)
+    }
+
+    /// Forgets the live export of `library`; the files in its target stay.
+    pub fn remove(&self, library: String) -> Result<(), LiveExportFailure> {
+        Ok(self.inner.remove(&library)?)
+    }
+}
+
+/// The live export of one library, mirrors `annotate_core::LiveTarget`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveExportTarget {
+    pub bookmark: Vec<u8>,
+    pub path: String,
+    /// Name of the template, `Standard` for the built-in one.
+    pub template: String,
+    pub enabled: bool,
+    /// Files in the target this device serves.
+    pub files: u32,
+}
+
+/// What a run of the live export did, mirrors `annotate_core::LiveReport`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveExportReport {
+    /// Files written, by name in the target.
+    pub written: Vec<String>,
+    pub unchanged: u32,
+    pub problems: Vec<LiveExportProblem>,
+    /// Files in the target this device serves.
+    pub files: u32,
+}
+
+/// A document the run did not write, mirrors `annotate_core::LiveProblem`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveExportProblem {
+    /// Path of the PDF in the library.
+    pub document: String,
+    /// Name of the export file, if known.
+    pub file: Option<String>,
+    pub kind: LiveExportProblemKind,
+}
+
+/// Why a document was not written, mirrors `annotate_core::LiveProblemKind`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LiveExportProblemKind {
+    /// Another device serves the file; `device` is its id (UUID).
+    OtherDevice { device: String },
+    /// The markers of the region are broken or gone.
+    Broken,
+    /// Not on the device (evicted).
+    NotDownloaded,
+    /// The PDF needs a password.
+    Protected,
+    /// Reading or writing failed.
+    Io { detail: String },
+}
+
+impl From<annotate_core::LiveReport> for LiveExportReport {
+    fn from(report: annotate_core::LiveReport) -> Self {
+        use annotate_core::LiveProblemKind as K;
+        Self {
+            written: report.written,
+            unchanged: u32::try_from(report.unchanged).unwrap_or(u32::MAX),
+            files: u32::try_from(report.files).unwrap_or(u32::MAX),
+            problems: report
+                .problems
+                .into_iter()
+                .map(|problem| LiveExportProblem {
+                    document: problem.document,
+                    file: problem.file,
+                    kind: match problem.kind {
+                        K::OtherDevice(device) => LiveExportProblemKind::OtherDevice {
+                            device: device.to_string(),
+                        },
+                        K::Broken => LiveExportProblemKind::Broken,
+                        K::NotDownloaded => LiveExportProblemKind::NotDownloaded,
+                        K::Protected => LiveExportProblemKind::Protected,
+                        K::Io(detail) => LiveExportProblemKind::Io { detail },
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Error of the live export.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum LiveExportFailure {
+    /// The template has an error on `line`; nothing was written.
+    Template {
+        line: u32,
+        problem: TemplateProblem,
+        name: String,
+    },
+    /// `exports.json` is of a newer version of the app; nothing is read or written.
+    Newer,
+    /// Any other failure.
+    Failed { detail: String },
+}
+
+impl From<TemplateFailure> for LiveExportFailure {
+    fn from(failure: TemplateFailure) -> Self {
+        match failure {
+            TemplateFailure::Template {
+                line,
+                problem,
+                name,
+            } => Self::Template {
+                line,
+                problem,
+                name,
+            },
+            other => Self::Failed {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
+impl From<annotate_core::LiveExportsError> for LiveExportFailure {
+    fn from(err: annotate_core::LiveExportsError) -> Self {
+        match err {
+            annotate_core::LiveExportsError::Newer => Self::Newer,
+            other => Self::Failed {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for LiveExportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Template {
+                line,
+                problem,
+                name,
+            } => write!(f, "line {line}: {problem:?} {name}"),
+            Self::Newer => f.write_str("exports.json was written by a newer version of the app"),
+            Self::Failed { detail } => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for LiveExportFailure {}

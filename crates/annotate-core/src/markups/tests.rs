@@ -4694,3 +4694,97 @@ fn an_orphan_is_exported_on_the_page_the_orphan_list_names() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn the_live_export_writes_only_its_region_and_only_for_its_device() -> TestResult {
+    use annotate_export::live::{BEGIN, END};
+    use annotate_export::{LiveExports, STANDARD_TEMPLATE, Template};
+
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(document);
+
+    let target_dir = fixture.dir.0.join("Vault");
+    fs::create_dir_all(&target_dir)?;
+    let target = FsFiles::new(&target_dir);
+    let exports = LiveExports::open(&fixture.dir.0.join("a"))?;
+    exports.set_target("lib", Vec::new(), "/Vault", "Standard", true)?;
+    let template = Template::parse(STANDARD_TEMPLATE)?;
+    let run = |force: bool| {
+        markups.live_export(
+            &fixture.session,
+            &target,
+            &exports,
+            "lib",
+            &template,
+            STANDARD_TEMPLATE,
+            "2026-12-16",
+            force,
+        )
+    };
+
+    // First run writes the file, the second one nothing.
+    let first = run(false)?;
+    assert_eq!(first.written, vec!["Skript.md".to_owned()], "{first:?}");
+    assert_eq!(first.files, 1);
+    let file = target_dir.join("Skript.md");
+    let text = fs::read_to_string(&file)?;
+    assert!(text.starts_with("---\ntitle: \"Skript\""), "{text}");
+    assert!(text.contains(BEGIN) && text.contains(END) && text.contains("> Wort"));
+    let second = run(false)?;
+    assert!(second.written.is_empty());
+    assert_eq!(second.unchanged, 1);
+
+    // Own text around the region stays when a new note comes.
+    let own = text
+        .replace(BEGIN, &format!("Eigener Text davor\n{BEGIN}"))
+        .replace(
+            &format!("{END}\n"),
+            &format!("{END}\nEigener Text danach\n"),
+        );
+    fs::write(&file, &own)?;
+    markups.set_note(created.markup.id, Some("Neue Notiz"), &[])?;
+    let third = run(false)?;
+    assert_eq!(third.written, vec!["Skript.md".to_owned()]);
+    let text = fs::read_to_string(&file)?;
+    assert!(text.contains("Eigener Text davor\n<!-- amiscara-annotate:begin -->"));
+    assert!(text.ends_with("<!-- amiscara-annotate:end -->\nEigener Text danach\n"));
+    assert!(text.contains("Neue Notiz"));
+
+    // Forced, the same text is written as unchanged.
+    let forced = run(true)?;
+    assert!(forced.written.is_empty());
+    assert_eq!(forced.unchanged, 1);
+
+    // A second device with the same target leaves the file alone and names the first one.
+    let other = fixture.device("b")?;
+    let markups_b = library(fixture.open(&other, "b-cache", false)?)?;
+    markups_b.refresh()?;
+    let exports_b = LiveExports::open(&fixture.dir.0.join("b"))?;
+    exports_b.set_target("lib", Vec::new(), "/Vault", "Standard", true)?;
+    let report = markups_b.live_export(
+        &fixture.session,
+        &target,
+        &exports_b,
+        "lib",
+        &template,
+        STANDARD_TEMPLATE,
+        "2026-12-17",
+        false,
+    )?;
+    assert!(report.written.is_empty());
+    assert_eq!(
+        report.problems,
+        vec![LiveProblem {
+            document: "Skript.pdf".into(),
+            file: Some("Skript.md".into()),
+            kind: LiveProblemKind::OtherDevice(device.device()),
+        }]
+    );
+    assert_eq!(fs::read_to_string(&file)?, text);
+    Ok(())
+}
