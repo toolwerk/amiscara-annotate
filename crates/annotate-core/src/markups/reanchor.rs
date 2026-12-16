@@ -12,28 +12,41 @@
 //! [`LibraryMarkups::place_orphan`] places an orphaned markup on a selection of the user:
 //! the quote and page of the annotation become the new text, with an anchor for this
 //! version; the anchors of other versions stay.
+//!
+//! [`LibraryMarkups::keep_orphan_as_note`] keeps an orphaned markup on text as a pop-up
+//! note on the page where it lay, with its quote and note as text (#221; data concept 5.2).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 
-use annotate_anchor::{Located, PageSource, Resolution, anchor_at, locate, mark, resolve};
-use annotate_engine::{PDFIUM_VERSION, PageText};
+use annotate_anchor::{
+    Located, PageSource, Resolution, anchor_at, locate, mark, page_selector, resolve,
+};
+use annotate_engine::{PDFIUM_VERSION, PageFrame, PageText};
 use annotate_model::{
-    Anchor, AnchorSource, Annotation, Motivation, ObjectId, ObjectType, Op, Selector, StyleKind,
-    TextQuoteSelector,
+    Anchor, AnchorSource, Annotation, Geometry, Motivation, ObjectId, ObjectType, Op, Selector,
+    Style, StyleKind, TextQuoteSelector,
 };
 use annotate_store::{Change, StoreError};
 use serde_json::{Map, Value};
 
-use super::shapes::annotation_page;
+use super::shapes::{ShapeGeometry, annotation_page, narrow, text_body};
 use super::{
     DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError, Selection, Written,
-    display_quads, to_map,
+    display_quads, opacity_of, to_map,
 };
 use crate::session::Document;
 
 /// Pages whose text one run keeps; beyond, it starts over.
 const KEPT_PAGES: usize = 256;
+
+/// Distance in points of the displayed page between the end of the old place of a markup
+/// kept as a note and the middle of the note symbol (#221).
+const NOTE_GAP: f32 = 9.0;
+
+/// Place of a note kept from a markup without an old place on its page, in points of the
+/// displayed page: near the top left corner (#221).
+const NOTE_CORNER: f32 = 32.0;
 
 /// Why a markup is orphaned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +119,13 @@ pub struct Reanchoring {
 pub(super) enum Placed {
     /// An anchor that could not be stored (a library open read-only).
     Anchor { anchor: Anchor, stamp: String },
-    /// Orphaned.
-    Orphan { orphan: Orphan, stamp: String },
+    /// Orphaned; `version` is the version the document pointed to then, whose anchor
+    /// gave its page (#221).
+    Orphan {
+        orphan: Orphan,
+        stamp: String,
+        version: Option<String>,
+    },
 }
 
 impl Placed {
@@ -153,7 +171,7 @@ impl PageSource for Pages<'_> {
 }
 
 /// The quote of a markup on text; `None` for any other annotation.
-fn text_quote(annotation: &Annotation) -> Option<&TextQuoteSelector> {
+pub(super) fn text_quote(annotation: &Annotation) -> Option<&TextQuoteSelector> {
     if annotation.motivation != Motivation::Highlighting {
         return None;
     }
@@ -221,6 +239,63 @@ fn holds(pages: &Pages<'_>, quote: &TextQuoteSelector, anchor: &Anchor) -> bool 
     })
 }
 
+/// The page a markup on text lay on before: of the anchor of the version the document
+/// pointed to (`current`), else as its page selector names it (where it was created or
+/// last placed), else of any anchor. Sorts `previous`, the anchors of the markup, with the
+/// anchor of `current` first.
+fn page_before(annotation: &Annotation, previous: &mut [Anchor], current: Option<&String>) -> u32 {
+    previous.sort_by_key(|anchor| Some(&anchor.sha256) != current);
+    previous
+        .first()
+        .filter(|anchor| Some(&anchor.sha256) == current)
+        .map(|anchor| anchor.page)
+        .or_else(|| annotation_page(annotation))
+        .or_else(|| previous.first().map(|anchor| anchor.page))
+        .unwrap_or(0)
+}
+
+/// `aa:geometry` of a note kept from a markup on a page with `frame` (#221): [`NOTE_GAP`]
+/// points of the displayed page right of the displayed top right corner of `last`, the last
+/// quadrilateral of its old place, so it stands right of the text also on a turned page;
+/// without one [`NOTE_CORNER`] points from the displayed top left corner. Kept on the page.
+fn note_point(last: Option<&[f64; 8]>, frame: &PageFrame) -> Geometry {
+    last.map_or(
+        ShapeGeometry::Point {
+            x: NOTE_CORNER,
+            y: NOTE_CORNER,
+        },
+        |quad| {
+            // x2, y2: the displayed top right corner.
+            let (x, y) = frame.to_display(narrow(quad[2]), narrow(quad[3]));
+            ShapeGeometry::Point { x: x + NOTE_GAP, y }
+        },
+    )
+    .to_pdf(frame)
+}
+
+/// The text of a note kept from a markup with the quote `exact` and the note `note`: the
+/// quote as a Markdown block quote, then, after an empty line, the note (#221). Every line
+/// break of the quote, also a lone `\r`, starts a line of the block quote.
+fn quoted(exact: &str, note: Option<&str>) -> String {
+    let quote = exact
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(|line| {
+            if line.trim().is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    match note.filter(|note| !note.trim().is_empty()) {
+        Some(note) => format!("{quote}\n\n{note}"),
+        None => quote,
+    }
+}
+
 const fn anchor_change(doc: ObjectId, id: ObjectId, data: Map<String, Value>) -> Change {
     Change {
         op: Op::Put,
@@ -232,7 +307,30 @@ const fn anchor_change(doc: ObjectId, id: ObjectId, data: Map<String, Value>) ->
     }
 }
 
+/// The version the document of `handle` pointed to, `stored` as its row names it: before
+/// a choice for this file, the one it pointed to then (#164).
+fn current_version(handle: &DocumentHandle, stored: Option<String>) -> Option<String> {
+    handle
+        .chosen
+        .get()
+        .and_then(|chosen| chosen.sha256.clone())
+        .or(stored)
+}
+
 impl LibraryMarkups {
+    /// The anchors of the document `doc` in all versions.
+    fn anchors_of(&self, doc: ObjectId) -> Result<Vec<Anchor>, MarkupError> {
+        Ok(self
+            .store
+            .anchors(doc)?
+            .into_iter()
+            .filter_map(|state| {
+                let fields = state.fields()?;
+                serde_json::from_value::<Anchor>(Value::Object(fields)).ok()
+            })
+            .collect())
+    }
+
     /// What earlier runs found for the file version `sha256` and did not store.
     pub(super) fn reanchored_in(&self, sha256: &str) -> HashMap<ObjectId, Placed> {
         self.reanchored
@@ -297,22 +395,8 @@ impl LibraryMarkups {
             .unwrap_or_else(PoisonError::into_inner);
         let sha256 = handle.facts.sha256.clone();
         let row = self.store.document(doc)?;
-        // The version the document pointed to: before a choice for this file, the one it
-        // pointed to then (#164).
-        let current = handle
-            .chosen
-            .get()
-            .and_then(|chosen| chosen.sha256.clone())
-            .or_else(|| row.as_ref().map(|row| row.sha256.clone()));
-        let anchors: Vec<Anchor> = self
-            .store
-            .anchors(doc)?
-            .into_iter()
-            .filter_map(|state| {
-                let fields = state.fields()?;
-                serde_json::from_value::<Anchor>(Value::Object(fields)).ok()
-            })
-            .collect();
+        let current = current_version(handle, row.as_ref().map(|row| row.sha256.clone()));
+        let anchors = self.anchors_of(doc)?;
         let mut kept = self.reanchored_in(&sha256);
         let pages = Pages::new(document);
         let mut live = HashSet::new();
@@ -324,6 +408,8 @@ impl LibraryMarkups {
             let id = annotation.id;
             live.insert(id);
             let Some(quote) = text_quote(&annotation) else {
+                // No markup on text (any more, #221): nothing found for it counts.
+                kept.remove(&id);
                 if let Some(page) = annotation_page(&annotation)
                     && page >= pages_now
                 {
@@ -358,20 +444,12 @@ impl LibraryMarkups {
                 }
                 continue;
             }
-            // The anchor of the version the document pointed to first.
-            previous.sort_by_key(|anchor| Some(&anchor.sha256) != current.as_ref());
-            // The page it lay on: in the version the document pointed to, else as its page
-            // selector names it (where it was created or last placed), else of any anchor.
-            let start = previous
-                .first()
-                .filter(|anchor| Some(&anchor.sha256) == current.as_ref())
-                .map(|anchor| anchor.page)
-                .or_else(|| annotation_page(&annotation))
-                .or_else(|| previous.first().map(|anchor| anchor.page))
-                .unwrap_or(0);
+            // The page it lay on; the anchor of the version the document pointed to first.
+            let start = page_before(&annotation, &mut previous, current.as_ref());
             let orphan = |suggestion| Placed::Orphan {
                 orphan: orphan_of(&annotation, start, OrphanReason::NotFound, suggestion),
                 stamp: stamp.clone(),
+                version: current.clone(),
             };
             let placed = match locate(&pages, quote, start, &previous) {
                 Located::Found { page, chars, .. } => pages
@@ -433,9 +511,20 @@ impl LibraryMarkups {
                     }
                     kept.insert(id, Placed::Anchor { anchor, stamp });
                 }
-                Placed::Orphan { orphan, stamp } => {
+                Placed::Orphan {
+                    orphan,
+                    stamp,
+                    version,
+                } => {
                     result.orphans.push(orphan.clone());
-                    kept.insert(id, Placed::Orphan { orphan, stamp });
+                    kept.insert(
+                        id,
+                        Placed::Orphan {
+                            orphan,
+                            stamp,
+                            version,
+                        },
+                    );
                 }
             }
         }
@@ -597,6 +686,15 @@ impl LibraryMarkups {
             marked.anchor.object_id(),
             to_map(&marked.anchor)?,
         ))?;
+        self.forget_orphan(sha256, id);
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+            undo: None,
+        })
+    }
+
+    /// Drops what earlier runs found for `id` in the file version `sha256`.
+    fn forget_orphan(&self, sha256: &str, id: ObjectId) {
         if let Some(kept) = self
             .reanchored
             .lock()
@@ -605,9 +703,196 @@ impl LibraryMarkups {
         {
             kept.remove(&id);
         }
-        Ok(Written {
-            device_changed: self.identity.id() != before,
-            undo: None,
-        })
+    }
+
+    /// Keeps the orphaned markup on text `id` as a pop-up note (#221; data concept 5.2):
+    /// one `patch` of the annotation in `document`, the open file of `handle`. Its kind
+    /// becomes `note` (motivation `commenting`, the opacity of a note, without line width,
+    /// font size and pencil; color and unknown style fields stay), its quote leaves the
+    /// target and its page selector names the page it lay on ([`Orphan::page`], the last
+    /// page of this version if this version has fewer pages). The note symbol stands
+    /// [`NOTE_GAP`] points right of the top right corner of the last quadrilateral of its
+    /// anchor on that page, else [`NOTE_CORNER`] points from the top left corner, kept on
+    /// the page. Its note is the quote as a Markdown block quote, then the note it had; the
+    /// first body with a text takes it, other bodies stay. Id, tags, author, creation time,
+    /// `aa:pdf` and the anchors stay: the change holds in every version of the file. Taken
+    /// back by [`Written::undo`], after which it is orphaned again.
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryMarkups::place_orphan`]; [`MarkupError::Invalid`] if the note would be
+    /// too long, nothing written then.
+    pub fn keep_orphan_as_note(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+        id: ObjectId,
+    ) -> Result<Written, MarkupError> {
+        let DocumentStatus::Document(here) = handle.status() else {
+            return Err(MarkupError::NotMarkable);
+        };
+        let (annotation, doc, fields) = self.annotation(id)?;
+        let Some(quote) = text_quote(&annotation) else {
+            return Err(MarkupError::UnknownMarkup);
+        };
+        if self.store.canonical(doc)? != here {
+            return Err(MarkupError::UnknownMarkup);
+        }
+        // The page and version the list of orphans names: found before `reanchor` let the
+        // document take this version, so the version it pointed to then counts, and its
+        // anchor gives the place.
+        let (listed, version) = match self.reanchored_in(&handle.facts.sha256).remove(&id) {
+            Some(Placed::Orphan {
+                orphan, version, ..
+            }) => (Some(orphan.page), version),
+            _ => (None, None),
+        };
+        let current = match version {
+            Some(version) => Some(version),
+            None => current_version(handle, self.store.document(here)?.map(|row| row.sha256)),
+        };
+        let mut previous: Vec<Anchor> = self
+            .anchors_of(here)?
+            .into_iter()
+            .filter(|anchor| anchor.annotation == id)
+            .collect();
+        let before = page_before(&annotation, &mut previous, current.as_ref());
+        let page = listed
+            .unwrap_or(before)
+            .min(document.page_count().saturating_sub(1));
+        let frame = document.page_text(page)?.frame;
+        let last = previous
+            .iter()
+            .find(|anchor| anchor.page == page)
+            .and_then(|anchor| anchor.quads.last());
+
+        let mut kept = annotation.clone();
+        kept.motivation = Motivation::Commenting;
+        kept.style = Style {
+            kind: StyleKind::Note,
+            color: annotation.style.color.clone(),
+            opacity: Some(opacity_of(&StyleKind::Note)),
+            width: None,
+            font_size: None,
+            tool: None,
+            extra: annotation.style.extra.clone(),
+        };
+        kept.geometry = Some(note_point(last, &frame));
+        let mut fragment = Some(Selector::Fragment(page_selector(page)));
+        let mut selectors: Vec<Selector> = annotation
+            .target
+            .selector
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|selector| match selector {
+                Selector::Fragment(_) => fragment.take(),
+                Selector::TextQuote(_) => None,
+                other => Some(other),
+            })
+            .collect();
+        selectors.extend(fragment);
+        kept.target.selector = Some(selectors);
+        let mut bodies = annotation.body.clone().unwrap_or_default();
+        match bodies.iter_mut().find(|body| body.value.is_some()) {
+            Some(body) => body.value = Some(quoted(&quote.exact, body.value.as_deref())),
+            None => bodies.push(text_body("text/markdown", &quoted(&quote.exact, None))),
+        }
+        kept.body = Some(bodies);
+        kept.validate()
+            .map_err(|err| MarkupError::Invalid(err.to_string()))?;
+
+        let value = |value: Result<Value, serde_json::Error>| {
+            value.map_err(|err| MarkupError::Invalid(err.to_string()))
+        };
+        let mut data = Map::new();
+        data.insert(
+            "motivation".into(),
+            value(serde_json::to_value(&kept.motivation))?,
+        );
+        data.insert("aa:style".into(), Value::Object(to_map(&kept.style)?));
+        data.insert(
+            "aa:geometry".into(),
+            value(serde_json::to_value(&kept.geometry))?,
+        );
+        data.insert("target".into(), value(serde_json::to_value(&kept.target))?);
+        data.insert("body".into(), value(serde_json::to_value(&kept.body))?);
+        let written = self.patch(id, doc, data, None, Some(&fields))?;
+        self.forget_orphan(&handle.facts.sha256, id);
+        Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use annotate_anchor::quads;
+    use annotate_engine::{PageFrame, PageText, Rect, TextChar};
+    use annotate_model::Geometry;
+
+    use super::{NOTE_CORNER, NOTE_GAP, note_point, quoted};
+
+    fn frame(rotation: u16) -> PageFrame {
+        PageFrame {
+            origin_x: 10.0,
+            origin_y: 20.0,
+            width: 600.0,
+            height: 800.0,
+            rotation,
+        }
+    }
+
+    /// The last quadrilateral of a word from 100 to 200 on the displayed line 300 to 312.
+    fn last_quad(frame: PageFrame) -> [f64; 8] {
+        let text = PageText {
+            chars: vec![TextChar {
+                ch: 'x',
+                bounds: Some(Rect {
+                    left: 100.0,
+                    top: 300.0,
+                    right: 200.0,
+                    bottom: 312.0,
+                }),
+                generated: false,
+            }],
+            frame,
+        };
+        quads(&text, 0, 1)[0]
+    }
+
+    #[test]
+    fn a_kept_note_stands_right_of_its_text_on_every_rotation() {
+        for rotation in [0, 90, 180, 270] {
+            let frame = frame(rotation);
+            let quad = last_quad(frame);
+            let (x, y) = frame.to_pdf(200.0 + NOTE_GAP, 300.0);
+            assert_eq!(
+                note_point(Some(&quad), &frame),
+                Geometry::point(f64::from(x), f64::from(y)),
+                "rotation {rotation}"
+            );
+        }
+        // Turned by 90 degrees, right on the displayed page is up in PDF space: not the
+        // PDF x of the corner plus the gap.
+        let turned = frame(90);
+        let quad = last_quad(turned);
+        assert_eq!(
+            note_point(Some(&quad), &turned),
+            Geometry::point(310.0, 229.0)
+        );
+        let (x, y) = frame(270).to_pdf(NOTE_CORNER, NOTE_CORNER);
+        assert_eq!(
+            note_point(None, &frame(270)),
+            Geometry::point(f64::from(x), f64::from(y))
+        );
+    }
+
+    #[test]
+    fn every_line_break_of_a_quote_stays_in_the_block_quote() {
+        assert_eq!(quoted("Ein Satz", None), "> Ein Satz");
+        assert_eq!(quoted("Ein Satz", Some("  ")), "> Ein Satz");
+        assert_eq!(
+            quoted("eins\r\nzwei\rdrei\n\nvier", Some("Notiz")),
+            "> eins\n> zwei\n> drei\n>\n> vier\n\nNotiz"
+        );
     }
 }

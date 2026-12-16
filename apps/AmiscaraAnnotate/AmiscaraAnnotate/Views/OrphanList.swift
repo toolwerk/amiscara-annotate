@@ -74,7 +74,8 @@ struct PlacingBar: View {
     }
 }
 
-/// Die verwaisten Markierungen mit „Hier verankern“, „Von Hand setzen“ und „Löschen“.
+/// Die verwaisten Markierungen mit „Hier verankern“, „Von Hand setzen“, „Als freie Notiz
+/// behalten“ und „Löschen“.
 struct OrphanList: View {
     let model: MarkupModel
     /// Mit Überschrift (im Popover); im Reiter steht sie als Abschnitt darüber.
@@ -139,16 +140,15 @@ private struct OrphanRow: View {
                     .font(.caption)
                     .lineLimit(3)
                 }
-                HStack(spacing: 6) {
-                    if orphan.suggestion != nil {
-                        Button("Hier verankern") { Task { await model.acceptSuggestion(orphan) } }
-                            .buttonStyle(.borderedProminent)
+                // Passen nicht alle Knöpfe in eine Zeile, stehen Behalten und Löschen darunter.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        placeButtons
+                        keepButtons
                     }
-                    if orphan.quote != nil {
-                        Button("Von Hand setzen") { model.startPlacing(orphan) }
-                    }
-                    Button("Löschen", role: .destructive) {
-                        Task { await model.deleteAnnotation(orphan.id) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) { placeButtons }
+                        HStack(spacing: 6) { keepButtons }
                     }
                 }
                 .controlSize(.small)
@@ -156,6 +156,27 @@ private struct OrphanRow: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    /// „Hier verankern“ und „Von Hand setzen“.
+    @ViewBuilder private var placeButtons: some View {
+        if orphan.suggestion != nil {
+            Button("Hier verankern") { Task { await model.acceptSuggestion(orphan) } }
+                .buttonStyle(.borderedProminent)
+        }
+        if orphan.quote != nil {
+            Button("Von Hand setzen") { model.startPlacing(orphan) }
+        }
+    }
+
+    /// „Als freie Notiz behalten“ (#221) und „Löschen“.
+    @ViewBuilder private var keepButtons: some View {
+        if orphan.quote != nil {
+            Button("Als freie Notiz behalten") { Task { await model.keepAsNote(orphan) } }
+        }
+        Button("Löschen", role: .destructive) {
+            Task { await model.deleteAnnotation(orphan.id) }
+        }
     }
 
     private var details: String {

@@ -3649,6 +3649,21 @@ impl AnnotateLibraryMarkups {
             .into())
     }
 
+    /// Keeps the orphaned markup on text `id` as a pop-up note on the page where it lay,
+    /// with its quote and note as text (#221); the step takes it back, after which it is
+    /// orphaned again.
+    pub fn keep_orphan_as_note(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        id: String,
+    ) -> Result<MarkupWritten, MarkupError> {
+        Ok(self
+            .inner
+            .keep_orphan_as_note(&handle.inner, &document.inner, markup_id(&id)?)?
+            .into())
+    }
+
     /// Takes the copy of `handle` over as a document of its own; true if the device id
     /// changed.
     pub fn adopt_copy(&self, handle: Arc<AnnotateDocumentHandle>) -> Result<bool, MarkupError> {
