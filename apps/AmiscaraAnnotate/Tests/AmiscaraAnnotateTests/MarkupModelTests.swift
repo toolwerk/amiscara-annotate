@@ -507,6 +507,18 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
     }
 
+    func keepOrphanAsNote(_ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument)
+        async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    {
+        try record("keep \(id)")
+        return lock.withLock {
+            if reanchorSummary.orphans.contains(where: { $0.id == id }) { reanchorSummary.total -= 1 }
+            reanchorSummary.orphans.removeAll { $0.id == id }
+            reanchorSummary.anchored = 0
+            return FakeUndoStep([])
+        }
+    }
+
     private var importLog: [MarkupDocumentState] = []
     private var hiding = 0
 
@@ -2161,6 +2173,50 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(model.reanchorNotice?.found, 2)
         XCTAssertEqual(model.reanchorNotice?.total, 2)
         XCTAssertNotNil(model.reanchorNotice)
+    }
+
+    /// „Als freie Notiz behalten“ nimmt die Verwaiste aus Liste und Hinweis, zählt sie nicht mehr
+    /// zu den Markierungen am Text und lässt sich widerrufen; ohne Zitat geht es nicht (#221).
+    func testKeepingAnOrphanAsNote() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let first = orphan("o1", quote: "Satz")
+        let second = orphan("o2", quote: "Wort")
+        let page = orphan("o3", quote: nil)
+        libraries.store.reanchorResult = ReanchorSummary(
+            total: 3, found: 1, anchored: 1, orphans: [first, second, page], newVersion: true, pagesNow: 3)
+        let model = model(libraries)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        model.undoManager = manager
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.reanchorNotice?.orphans.count == 3)
+        libraries.store.reanchorResult.anchored = 0
+
+        // Ohne Zitat gibt es nichts zu behalten.
+        await model.keepAsNote(page)
+        XCTAssertFalse(libraries.store.calls.contains("keep o3"))
+
+        model.showsOrphans = true
+        await model.keepAsNote(first)
+        XCTAssertEqual(libraries.store.calls.last, "keep o1")
+        XCTAssertEqual(model.orphans.map(\.id), ["o2", "o3"])
+        XCTAssertEqual(model.reanchorNotice?.orphans.map(\.id), ["o2", "o3"])
+        XCTAssertEqual(model.reanchorNotice?.total, 2, "keine Markierung am Text mehr")
+        XCTAssertEqual(model.reanchorNotice?.found, 1)
+        XCTAssertTrue(model.showsOrphans, "die Liste bleibt, solange Verwaiste da sind")
+        XCTAssertTrue(manager.canUndo)
+        XCTAssertEqual(manager.undoActionName, "Als freie Notiz behalten")
+
+        manager.undo()
+        await eventually(libraries.store.calls.contains("apply []"))
+
+        // Ein Fehler kommt als Meldung, die Verwaiste bleibt.
+        libraries.store.failure = .failed("Platte voll")
+        await model.keepAsNote(second)
+        XCTAssertEqual(model.orphans.map(\.id), ["o2", "o3"])
+        XCTAssertNotNil(model.message)
     }
 
     /// Escape und ein Werkzeug brechen das Setzen ab; ohne Neues und ohne Verwaiste gibt es

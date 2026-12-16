@@ -1493,6 +1493,18 @@ final class CoreMarkupStore: MarkupStore {
         }
     }
 
+    func keepOrphanAsNote(_ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument)
+        async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        return CoreUndoStep.wrap(
+            try await run { try $0.keepOrphanAsNote(handle: handle, document: opened, id: id) }.undo)
+    }
+
     func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> Int
     {
