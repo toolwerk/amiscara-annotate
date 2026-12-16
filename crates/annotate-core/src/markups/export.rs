@@ -239,7 +239,8 @@ impl LibraryMarkups {
     ///
     /// # Errors
     ///
-    /// [`MarkupError::Store`] if the local state fails.
+    /// [`MarkupError::Store`] if the local state fails, [`MarkupError::Invalid`] if the
+    /// collection cannot be written as JSON.
     pub fn export_collection(
         &self,
         handle: &DocumentHandle,
