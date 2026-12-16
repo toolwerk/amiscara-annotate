@@ -85,6 +85,10 @@ name = "annotate-export"
 version = "0.1.0"
 dependencies = [
  "annotate-model",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]
