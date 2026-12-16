@@ -1233,6 +1233,81 @@
           }
         }
       }
+    },
+    "Live-Export…" : {
+
+    },
+    "Live-Export auf diesem Gerät" : {
+
+    },
+    "Ziel" : {
+
+    },
+    "Kein Ordner" : {
+
+    },
+    "Wählen…" : {
+
+    },
+    "Die App schreibt nur den Bereich zwischen den Markierungen der Datei. Eigener Text davor und danach bleibt." : {
+
+    },
+    "Stand" : {
+
+    },
+    "Schreibt…" : {
+
+    },
+    "Zuletzt geschrieben %@: %@" : {
+
+    },
+    "%lld Dateien im Ziel" : {
+
+    },
+    "Live-Export: %@" : {
+
+    },
+    "Jetzt alle schreiben" : {
+
+    },
+    "%@: wird von %@ bedient, nicht geschrieben" : {
+
+    },
+    "%@: Bereich unvollständig, nicht geschrieben" : {
+
+    },
+    "%@: nicht auf dem Gerät, folgt" : {
+
+    },
+    "%@: braucht ein Passwort, nicht geschrieben" : {
+
+    },
+    "%@: nicht geschrieben (%@)" : {
+
+    },
+    "einem anderen Gerät" : {
+
+    },
+    "„%@“" : {
+
+    },
+    "Die Einstellungen des Live-Exports stammen von einer neueren Version der App." : {
+
+    },
+    "Der Live-Export ist gescheitert: %@" : {
+
+    },
+    "Der Ordner lässt sich nicht merken: %@" : {
+
+    },
+    "Der Zielordner ist nicht erreichbar. Wähle ihn neu." : {
+
+    },
+    "Die Vorlage „%@“ fehlt. Wähle eine andere." : {
+
+    },
+    "Die Einstellungen des Live-Exports fehlen." : {
+
     }
   },
   "version" : "1.0"
