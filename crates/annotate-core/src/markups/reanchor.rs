@@ -22,10 +22,10 @@ use std::sync::{Arc, PoisonError};
 use annotate_anchor::{
     Located, PageSource, Resolution, anchor_at, locate, mark, page_selector, resolve,
 };
-use annotate_engine::{PDFIUM_VERSION, PageText};
+use annotate_engine::{PDFIUM_VERSION, PageFrame, PageText};
 use annotate_model::{
-    Anchor, AnchorSource, Annotation, Motivation, ObjectId, ObjectType, Op, Selector, Style,
-    StyleKind, TextQuoteSelector,
+    Anchor, AnchorSource, Annotation, Geometry, Motivation, ObjectId, ObjectType, Op, Selector,
+    Style, StyleKind, TextQuoteSelector,
 };
 use annotate_store::{Change, StoreError};
 use serde_json::{Map, Value};
@@ -252,6 +252,25 @@ fn page_before(annotation: &Annotation, previous: &mut [Anchor], current: Option
         .or_else(|| annotation_page(annotation))
         .or_else(|| previous.first().map(|anchor| anchor.page))
         .unwrap_or(0)
+}
+
+/// `aa:geometry` of a note kept from a markup on a page with `frame` (#221): [`NOTE_GAP`]
+/// points of the displayed page right of the displayed top right corner of `last`, the last
+/// quadrilateral of its old place, so it stands right of the text also on a turned page;
+/// without one [`NOTE_CORNER`] points from the displayed top left corner. Kept on the page.
+fn note_point(last: Option<&[f64; 8]>, frame: &PageFrame) -> Geometry {
+    last.map_or(
+        ShapeGeometry::Point {
+            x: NOTE_CORNER,
+            y: NOTE_CORNER,
+        },
+        |quad| {
+            // x2, y2: the displayed top right corner.
+            let (x, y) = frame.to_display(narrow(quad[2]), narrow(quad[3]));
+            ShapeGeometry::Point { x: x + NOTE_GAP, y }
+        },
+    )
+    .to_pdf(frame)
 }
 
 /// The text of a note kept from a markup with the quote `exact` and the note `note`: the
@@ -742,21 +761,10 @@ impl LibraryMarkups {
             .unwrap_or(before)
             .min(document.page_count().saturating_sub(1));
         let frame = document.page_text(page)?.frame;
-        let point = previous
+        let last = previous
             .iter()
             .find(|anchor| anchor.page == page)
-            .and_then(|anchor| anchor.quads.last())
-            .map_or(
-                ShapeGeometry::Point {
-                    x: NOTE_CORNER,
-                    y: NOTE_CORNER,
-                },
-                |quad| {
-                    // x2, y2: the displayed top right corner.
-                    let (x, y) = frame.to_display(narrow(quad[2]), narrow(quad[3]));
-                    ShapeGeometry::Point { x: x + NOTE_GAP, y }
-                },
-            );
+            .and_then(|anchor| anchor.quads.last());
 
         let mut kept = annotation.clone();
         kept.motivation = Motivation::Commenting;
@@ -769,7 +777,7 @@ impl LibraryMarkups {
             tool: None,
             extra: annotation.style.extra.clone(),
         };
-        kept.geometry = Some(point.to_pdf(&frame));
+        kept.geometry = Some(note_point(last, &frame));
         let mut fragment = Some(Selector::Fragment(page_selector(page)));
         let mut selectors: Vec<Selector> = annotation
             .target
@@ -817,7 +825,66 @@ impl LibraryMarkups {
 
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use annotate_anchor::quads;
+    use annotate_engine::{PageFrame, PageText, Rect, TextChar};
+    use annotate_model::Geometry;
+
+    use super::{NOTE_CORNER, NOTE_GAP, note_point, quoted};
+
+    fn frame(rotation: u16) -> PageFrame {
+        PageFrame {
+            origin_x: 10.0,
+            origin_y: 20.0,
+            width: 600.0,
+            height: 800.0,
+            rotation,
+        }
+    }
+
+    /// The last quadrilateral of a word from 100 to 200 on the displayed line 300 to 312.
+    fn last_quad(frame: PageFrame) -> [f64; 8] {
+        let text = PageText {
+            chars: vec![TextChar {
+                ch: 'x',
+                bounds: Some(Rect {
+                    left: 100.0,
+                    top: 300.0,
+                    right: 200.0,
+                    bottom: 312.0,
+                }),
+                generated: false,
+            }],
+            frame,
+        };
+        quads(&text, 0, 1)[0]
+    }
+
+    #[test]
+    fn a_kept_note_stands_right_of_its_text_on_every_rotation() {
+        for rotation in [0, 90, 180, 270] {
+            let frame = frame(rotation);
+            let quad = last_quad(frame);
+            let (x, y) = frame.to_pdf(200.0 + NOTE_GAP, 300.0);
+            assert_eq!(
+                note_point(Some(&quad), &frame),
+                Geometry::point(f64::from(x), f64::from(y)),
+                "rotation {rotation}"
+            );
+        }
+        // Turned by 90 degrees, right on the displayed page is up in PDF space: not the
+        // PDF x of the corner plus the gap.
+        let turned = frame(90);
+        let quad = last_quad(turned);
+        assert_eq!(
+            note_point(Some(&quad), &turned),
+            Geometry::point(310.0, 229.0)
+        );
+        let (x, y) = frame(270).to_pdf(NOTE_CORNER, NOTE_CORNER);
+        assert_eq!(
+            note_point(None, &frame(270)),
+            Geometry::point(f64::from(x), f64::from(y))
+        );
+    }
 
     #[test]
     fn every_line_break_of_a_quote_stays_in_the_block_quote() {
