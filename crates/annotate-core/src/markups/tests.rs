@@ -4587,8 +4587,40 @@ fn exports_withhold_quotes_when_the_pdf_denies_copying() -> TestResult {
         "the app still reads the text"
     );
 
+    // A highlight over "Welt" without a note: its quote decides it is shown.
+    let welt = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 6,
+            end: 10,
+        },
+        StyleKind::Highlight,
+        "#FFD60A",
+    )?;
+    assert!(
+        markups
+            .markups(&handle, &document)?
+            .iter()
+            .any(|m| m.id == welt.markup.id && m.quote == "Welt" && m.note.is_none()),
+        "the highlight over Welt has its quote and no note"
+    );
+
     let export = markups.export_document(&handle, &document, "Gesperrt.pdf", "2026-12-07")?;
     assert!(export.quotes_withheld);
+    // The highlight without a note stays, with its page and link but without its quote.
+    let lib = markups.library_id().ok_or("no library id")?;
+    let welt_link = annotate_export::link(Some(lib), doc, Some(1), Some(welt.markup.id));
+    let unnoted = export
+        .annotations
+        .iter()
+        .find(|a| a.link == welt_link)
+        .ok_or("the highlight without a note is missing")?;
+    assert_eq!(
+        (unnoted.quote.as_str(), unnoted.note.as_str(), unnoted.page),
+        ("", "", Some(1))
+    );
     assert!(!export.annotations.is_empty());
     assert!(export.annotations.iter().all(|a| a.quote.is_empty()));
     // The highlight over "Hallo" stays with its note, page and link.
