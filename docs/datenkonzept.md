@@ -817,7 +817,8 @@ Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
 `logline.schema.json` für die Zeile, `annotation.schema.json`,
 `anchor.schema.json`, `document.schema.json` und `library.schema.json` für den Inhalt
 von `put` (und `patch`, soweit das Schema es beschreibt), `device.schema.json` für den
-Geräteeintrag `devices/<geraet>.json`. Die Kennungen (`$id`) beginnen mit
+Geräteeintrag `devices/<geraet>.json`, `collection.schema.json` für den Export als JSON
+(Abschnitt 12, `docs/export.md`). Die Kennungen (`$id`) beginnen mit
 `https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
 eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
 Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,

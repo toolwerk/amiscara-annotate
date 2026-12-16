@@ -1340,10 +1340,12 @@ final class MarkupModel {
     }
 
     /// Was der Export der offenen Datei zeigt, wenn ihr Store ihn kann; `file` ist ihr Name,
-    /// `today` der Tag des Exports (`yyyy-mm-dd`).
-    func markdownSource(file: String, today: String) async throws(MarkupFailure) -> (any MarkdownSource)? {
+    /// `today` der Tag des Exports (`yyyy-mm-dd`), `now` seine Zeit (`yyyy-mm-ddThh:mm:ssZ`).
+    func markdownSource(file: String, today: String, now: String) async throws(MarkupFailure)
+        -> (any MarkdownSource)?
+    {
         guard let exporter = store as? any MarkdownExporter, let ref, let document else { return nil }
-        return try await exporter.markdownSource(of: ref, in: document, file: file, today: today)
+        return try await exporter.markdownSource(of: ref, in: document, file: file, today: today, now: now)
     }
 
     // MARK: Tags und Lesezeichen

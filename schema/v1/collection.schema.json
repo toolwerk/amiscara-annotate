@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staude.net/ns/amiscara-annotate/v1/collection.schema.json",
+  "title": "Amiscara Annotate export as JSON",
+  "description": "The annotations of one document as a W3C Annotation Collection with one page, as the JSON export writes it (docs/datenkonzept.md, 12; docs/export.md). Each item is an annotation as in the sidecar format. If the PDF denies copying its text, items have no TextQuoteSelector. Unknown fields are allowed.",
+  "type": "object",
+  "required": ["@context", "id", "type", "label", "total", "generated", "generator", "first"],
+  "properties": {
+    "@context": { "$ref": "annotation.schema.json#/$defs/context" },
+    "id": {
+      "description": "Link to the document (amiscara-annotate://open?lib=…&doc=…).",
+      "type": "string",
+      "minLength": 1
+    },
+    "type": { "const": "AnnotationCollection" },
+    "label": {
+      "description": "Title of the document: from the PDF, else the file name without .pdf.",
+      "type": "string"
+    },
+    "total": {
+      "description": "Number of annotations, equal to the length of first.items.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "generated": { "$ref": "annotation.schema.json#/$defs/time" },
+    "generator": {
+      "type": "object",
+      "required": ["type", "name"],
+      "properties": {
+        "type": { "const": "Software" },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "first": {
+      "type": "object",
+      "required": ["id", "type", "startIndex", "items"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "const": "AnnotationPage" },
+        "startIndex": { "const": 0 },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "annotation.schema.json" }
+        }
+      }
+    }
+  }
+}

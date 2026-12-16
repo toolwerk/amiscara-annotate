@@ -48,12 +48,19 @@ protocol MarkdownSource: AnyObject, Sendable {
     var fileName: String { get }
     /// Zahl der Annotationen im Export.
     var count: Int { get }
+    /// Alle Annotationen des Dokuments als W3C Annotation Collection (#44); nil, solange die
+    /// Datei kein Dokument ist.
+    var json: String? { get }
+    /// Ob das PDF das Kopieren von Text verbietet; dann fehlen alle Zitate im Export (#44).
+    var quotesWithheld: Bool { get }
 }
 
-/// Liest, was der Export eines Dokuments zeigt; in der App `CoreMarkupStore`.
+/// Liest, was der Export eines Dokuments zeigt; in der App `CoreMarkupStore`. `today` ist der
+/// Tag (`yyyy-mm-dd`), `now` die Zeit des Exports (`yyyy-mm-ddThh:mm:ssZ`).
 protocol MarkdownExporter: AnyObject, Sendable {
-    func markdownSource(of ref: any MarkupDocumentRef, in document: any OpenedDocument, file: String, today: String)
-        async throws(MarkupFailure) -> any MarkdownSource
+    func markdownSource(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, file: String, today: String, now: String
+    ) async throws(MarkupFailure) -> any MarkdownSource
 }
 
 /// Die eigenen Vorlagen dieses Geräts (Datenordner der App, `templates/`); in der App
@@ -72,15 +79,31 @@ protocol ExportTemplateStore: AnyObject {
     func delete(_ name: String) throws(TemplateIssue)
 }
 
-/// Das Sheet „Als Markdown exportieren“ (#42, docs/app.md, Abschnitt „Export“): Auswahl der
-/// Vorlage, Vorschau als Quelltext und eigene Vorlagen. Geschrieben wird erst über den
-/// Dialog zum Sichern; was er schreibt, ist genau die Vorschau.
+/// Das Sheet „Exportieren“ (#42, #44, docs/app.md, Abschnitt „Export“): Format Markdown
+/// oder JSON, bei Markdown Auswahl der Vorlage und eigene Vorlagen, Vorschau als Quelltext.
+/// Geschrieben wird erst über den Dialog zum Sichern; was er schreibt, ist genau die Vorschau.
 @MainActor
 @Observable
 final class MarkdownExportModel {
     enum Choice: Hashable {
         case standard
         case own(String)
+    }
+
+    /// Format der Datei; der Rohwert steht in den UserDefaults.
+    enum Format: String, CaseIterable, Hashable {
+        /// Markdown über eine Vorlage (#42).
+        case markdown
+        /// W3C Annotation Collection mit allen Annotationen (#44).
+        case json
+
+        /// Endung der Datei.
+        var fileExtension: String {
+            switch self {
+            case .markdown: "md"
+            case .json: "json"
+            }
+        }
     }
 
     /// Eine Vorlage in Arbeit: neu (ohne `original`) oder eine eigene unter `original`.
@@ -94,6 +117,8 @@ final class MarkdownExportModel {
 
     /// Schlüssel der zuletzt gewählten Vorlage in den UserDefaults; ohne Wert die eingebaute.
     static let defaultsKey = "markdownExportTemplate"
+    /// Schlüssel des zuletzt gewählten Formats in den UserDefaults; ohne Wert Markdown.
+    static let formatKey = "exportFormat"
 
     let source: any MarkdownSource
     @ObservationIgnored private let templates: any ExportTemplateStore
@@ -101,6 +126,7 @@ final class MarkdownExportModel {
 
     /// Die eigenen Vorlagen.
     private(set) var names: [String] = []
+    private(set) var format: Format = .markdown
     private(set) var choice: Choice = .standard
     /// Text der gewählten Vorlage.
     private(set) var templateText = ""
@@ -120,7 +146,25 @@ final class MarkdownExportModel {
         if let stored = defaults.string(forKey: Self.defaultsKey), names.contains(stored) {
             choice = .own(stored)
         }
+        if let stored = defaults.string(forKey: Self.formatKey).flatMap(Format.init(rawValue:)) {
+            format = stored
+        }
         refresh()
+    }
+
+    /// Hinweis unter der Vorschau, wenn das PDF das Kopieren verbietet; sonst nil.
+    var rightsHint: String? {
+        source.quotesWithheld
+            ? String(localized: "Dieses PDF erlaubt kein Kopieren von Text. Zitate fehlen im Export, Notizen sind dabei.")
+            : nil
+    }
+
+    /// Die Vorschau im gewählten Format.
+    var shownText: String {
+        switch format {
+        case .markdown: preview
+        case .json: source.json ?? ""
+        }
     }
 
     /// Hinweis unter dem Editor: alle Platzhalter, wie der Kern sie kennt.
@@ -128,13 +172,24 @@ final class MarkdownExportModel {
         String(localized: "Platzhalter: \(templates.placeholders.joined(separator: ", "))")
     }
 
-    /// Der Text, den „Exportieren…“ schreibt; nil bei einem Fehler der Vorlage.
-    var exportText: String? { issue == nil ? preview : nil }
+    /// Der Text, den „Exportieren…“ schreibt; nil bei einem Fehler der Vorlage oder ohne
+    /// JSON.
+    var exportText: String? {
+        switch format {
+        case .markdown: issue == nil ? preview : nil
+        case .json: source.json
+        }
+    }
 
-    /// Dateiname ohne `.md`, für den Dialog zum Sichern.
+    /// Dateiname ohne Endung, für den Dialog zum Sichern; die Endung kommt aus dem Format.
     var fileStem: String {
         let name = source.fileName
         return name.hasSuffix(".md") ? String(name.dropLast(3)) : name
+    }
+
+    func choose(format: Format) {
+        self.format = format
+        defaults.set(format.rawValue, forKey: Self.formatKey)
     }
 
     func choose(_ choice: Choice) {

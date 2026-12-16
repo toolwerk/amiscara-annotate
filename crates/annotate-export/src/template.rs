@@ -576,6 +576,7 @@ mod tests {
                 annotation("eins", "", &["x", "y z"]),
                 annotation("zwei\nZeilen", "Notiz", &["x"]),
             ],
+            quotes_withheld: false,
         }
     }
 
