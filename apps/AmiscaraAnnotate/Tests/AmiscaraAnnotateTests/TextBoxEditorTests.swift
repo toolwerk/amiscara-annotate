@@ -88,6 +88,8 @@ final class TextBoxEditorTests: XCTestCase {
         for (index, character) in sentence.enumerated() {
             field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
             field.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            // Sofort im Modell, nicht erst beim nächsten Neuzeichnen: Escape gleich danach schreibt es mit.
+            XCTAssertEqual(model.textBox?.text, field.string, "nach Zeichen \(index)")
             if index % 3 == 2 { settle(window) }
             if index % 7 == 6 { model.reload() }
         }

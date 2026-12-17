@@ -30,7 +30,9 @@ struct TextBoxEditorView: View {
         let height = editor.rect.height * editor.zoom
         let top = TextBoxLayout.editingTop(origin: editor.origin.y, height: height, visibleHeight: visible.height)
         let lifted = top < editor.origin.y
-        TextEditor(text: $text)
+        // Jeder Stand geht sofort an das Modell, nicht erst beim nächsten Neuzeichnen: Escape
+        // oder Scrollen gleich nach dem letzten Zeichen schreibt es so mit.
+        TextEditor(text: Binding(get: { text }, set: { text = $0; model.editText($0) }))
             .font(.system(size: editor.fontSize * editor.zoom))
             .foregroundStyle(Color(cgColor: MarkupColor.cgColor(hex: editor.color)))
             .scrollContentBackground(.hidden)
@@ -49,7 +51,6 @@ struct TextBoxEditorView: View {
             .offset(x: editor.origin.x, y: top)
             .focused($focused)
             .onAppear { focused = true }
-            .onChange(of: text) { _, new in model.editText(new) }
             .reportsRemovedTyping()
             .onKeyPress(.escape) {
                 model.closeTextBox()
