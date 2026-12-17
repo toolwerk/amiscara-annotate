@@ -12,7 +12,8 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, text_st
 use sha2::{Digest, Sha256};
 
 use crate::{
-    EmbedAnnotation, EmbedUpdate, Removal, WriteError, append, load, place, save, start_update,
+    EmbedAnnotation, EmbedUpdate, HASH_KEY, Removal, WriteError, append, item_hash, load, place,
+    save, start_update,
 };
 
 /// Key of the document id in the info dictionary, `urn:uuid:<uuid>` (data concept 4).
@@ -72,12 +73,26 @@ pub fn cut_last(pdf: &[u8]) -> Option<Vec<u8>> {
     pdf.get(..len).map(<[u8]>::to_vec)
 }
 
+/// What [`embed_update`] and [`remove_own`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Updated {
+    /// The new file; `pdf` as it was if nothing changed.
+    pub pdf: Vec<u8>,
+    /// Annotations appended.
+    pub written: usize,
+    /// Annotations taken out of `/Annots`, pop-ups included.
+    pub removed: usize,
+}
+
 /// `pdf` with `update` appended as one incremental update:
 ///
-/// - out of `/Annots` of each page go the annotations of the app embedded before (`/NM`
-///   starting with `aa-`), if `/AmiscaraDocID` of the file is `update.doc_id`, and those
-///   of `update.remove`, each with the pop-ups that belong to it;
-/// - then `update.items` are appended as [`crate::append_annotations`] does;
+/// - an item that stands in the file as it would be written stays where it is: one
+///   annotation on its page with its `/NM` and the same `/AmiscaraHash`, a hash of
+///   everything the item holds; it is neither taken out nor appended again;
+/// - out of `/Annots` of each page go the other annotations of the app embedded before
+///   (`/NM` starting with `aa-`), if `/AmiscaraDocID` of the file is `update.doc_id`, and
+///   those of `update.remove`, each with the pop-ups that belong to it;
+/// - then the other `update.items` are appended as [`crate::append_annotations`] does;
 /// - the trailer names a new info dictionary, a copy of the one before, with
 ///   `/AmiscaraDocID`, `/AmiscaraPrev` (`<sha256>:<length>` of `pdf`) and `/AmiscaraBase`
 ///   (SHA-256 of `pdf`, or the base `pdf` names if it ends with an update of the app).
@@ -89,19 +104,19 @@ pub fn cut_last(pdf: &[u8]) -> Option<Vec<u8>> {
 /// As [`crate::append_annotations`], also [`WriteError::PageMissing`] for a removal on a
 /// page the PDF does not have, and [`WriteError::Mismatch`] if the entry a removal names
 /// has another `/NM`. Nothing is written then.
-pub fn embed_update(pdf: &[u8], update: &EmbedUpdate) -> Result<Vec<u8>, WriteError> {
-    write(pdf, &update.items, &update.remove, &update.doc_id, true).map(|(bytes, _)| bytes)
+pub fn embed_update(pdf: &[u8], update: &EmbedUpdate) -> Result<Updated, WriteError> {
+    write(pdf, &update.items, &update.remove, &update.doc_id, true)
 }
 
-/// `pdf` without the annotations of the app, in one more update, with how many it took
-/// out; only if `/AmiscaraDocID` of the file is `doc_id`. The update keeps the id but
-/// carries no mark, so it is no update that [`cut_last`] could take back. Without an
-/// annotation of the app `pdf` comes back as it is, with 0.
+/// `pdf` without the annotations of the app, in one more update; only if
+/// `/AmiscaraDocID` of the file is `doc_id`. The update keeps the id but carries no mark,
+/// so it is no update that [`cut_last`] could take back. Without an annotation of the app
+/// `pdf` comes back as it is.
 ///
 /// # Errors
 ///
 /// As [`embed_update`].
-pub fn remove_own(pdf: &[u8], doc_id: &str) -> Result<(Vec<u8>, usize), WriteError> {
+pub fn remove_own(pdf: &[u8], doc_id: &str) -> Result<Updated, WriteError> {
     write(pdf, &[], &[], doc_id, false)
 }
 
@@ -111,16 +126,29 @@ fn write(
     remove: &[Removal],
     doc_id: &str,
     mark: bool,
-) -> Result<(Vec<u8>, usize), WriteError> {
+) -> Result<Updated, WriteError> {
     let mut doc = load(pdf)?;
-    let placed = place(&doc, items)?;
+    let mut placed = place(&doc, items)?;
     let prev = doc.get_prev_documents();
     let found = inspect_doc(prev, pdf);
     let own = found.doc_id.as_deref() == Some(doc_id);
-    let drops = dropped(prev, remove, own)?;
+    let mut kept = HashSet::new();
+    placed.retain(|(item, page_id, _)| match standing(prev, item, *page_id) {
+        Some(index) => {
+            kept.insert((*page_id, index));
+            false
+        }
+        None => true,
+    });
+    let drops = dropped(prev, remove, own, &kept)?;
     let removed = drops.values().map(BTreeSet::len).sum();
-    if items.is_empty() && removed == 0 {
-        return Ok((pdf.to_vec(), 0));
+    let written = placed.len();
+    if written == 0 && removed == 0 {
+        return Ok(Updated {
+            pdf: pdf.to_vec(),
+            written,
+            removed,
+        });
     }
     let base = info_text(prev, BASE_KEY);
     start_update(&mut doc);
@@ -146,7 +174,27 @@ fn write(
     }
     let info = doc.new_document.add_object(info);
     doc.new_document.trailer.set("Info", info);
-    Ok((save(&mut doc, pdf.len())?, removed))
+    Ok(Updated {
+        pdf: save(&mut doc, pdf.len())?,
+        written,
+        removed,
+    })
+}
+
+/// Index in `/Annots` of the page of `item` as written before: the one annotation there
+/// with its `/NM`, carrying the hash of `item`.
+fn standing(doc: &Document, item: &EmbedAnnotation, page_id: ObjectId) -> Option<usize> {
+    let entries = annots(doc, page_id);
+    let mut named = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| nm_of(doc, entry).as_deref() == Some(item.nm.as_str()));
+    let (index, entry) = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    let hash = text_of(doc, dict(doc, entry)?.get(HASH_KEY.as_bytes()).ok()?)?;
+    (hash == item_hash(item)).then_some(index)
 }
 
 fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
@@ -299,6 +347,7 @@ fn dropped(
     doc: &Document,
     remove: &[Removal],
     own: bool,
+    kept: &HashSet<(ObjectId, usize)>,
 ) -> Result<BTreeMap<ObjectId, BTreeSet<usize>>, WriteError> {
     let pages = doc.get_pages();
     let mut by_page: BTreeMap<u32, Vec<&Removal>> = BTreeMap::new();
@@ -340,6 +389,7 @@ fn dropped(
                 }
             }
         }
+        drop.retain(|index| !kept.contains(&(*page_id, *index)));
         if drop.is_empty() {
             continue;
         }

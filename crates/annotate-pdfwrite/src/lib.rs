@@ -20,8 +20,24 @@ mod revision;
 mod text;
 
 pub use revision::{
-    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, cut_last, embed_update, inspect, remove_own,
+    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, Updated, cut_last, embed_update, inspect,
+    remove_own,
 };
+
+/// Key of the hash of everything an annotation of the app was written from, in its
+/// dictionary: an embedding finds there whether it stands in the file as it would write it.
+pub const HASH_KEY: &str = "AmiscaraHash";
+
+/// The hash of `item` for [`HASH_KEY`]: the first 32 hex digits of the SHA-256 of all its
+/// fields.
+pub(crate) fn item_hash(item: &EmbedAnnotation) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{item:?}").as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 use text::{markdown_plain, markdown_rich};
 
 /// One annotation of the PDF to take out of `/Annots`, as the engine lists it.
@@ -347,6 +363,7 @@ fn annotation_object(
         "C" => reals(&item.color.map(|c| c.clamp(0.0, 1.0))),
         "CA" => Object::Real(round(opacity)),
         "AP" => dictionary! { "N" => ap },
+        HASH_KEY => Object::string_literal(item_hash(item)),
     };
     if let Some(author) = item
         .author

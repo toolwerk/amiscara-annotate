@@ -547,7 +547,8 @@ fn a_second_embedding_replaces_and_removes_and_each_can_be_cut_off() -> TestResu
     let once = embed_update(
         &original,
         &update(vec![note("aa-1", 50.0), note("aa-2", 80.0)], vec![]),
-    )?;
+    )?
+    .pdf;
     assert!(once.starts_with(&original));
     assert_eq!(names(&once)?, ["old", "aa-1", "aa-2"]);
     assert_eq!(info(&once, DOC_ID_KEY)?, DOC);
@@ -568,28 +569,51 @@ fn a_second_embedding_replaces_and_removes_and_each_can_be_cut_off() -> TestResu
         index: 0,
         nm: Some("old".into()),
     };
-    let twice = embed_update(&once, &update(vec![note("aa-1", 60.0)], vec![removal]))?;
+    let done = embed_update(&once, &update(vec![note("aa-1", 60.0)], vec![removal]))?;
+    assert_eq!(
+        (done.written, done.removed),
+        (1, 3),
+        "aa-1, aa-2 and the old one"
+    );
+    let twice = done.pdf;
     assert_eq!(names(&twice)?, ["aa-1"], "every /NM once");
     assert_eq!(info(&twice, BASE_KEY)?, sha(&original), "the base stays");
     assert_eq!(inspect(&twice)?.last_own, Some(once.len()));
     assert_eq!(cut_last(&twice).as_deref(), Some(once.as_slice()));
     assert!(inspect(&original)?.last_own.is_none());
     assert!(cut_last(&original).is_none());
+
+    // The same once more: it stands in the file as it would be written.
+    let again = embed_update(&twice, &update(vec![note("aa-1", 60.0)], vec![]))?;
+    assert_eq!((again.written, again.removed), (0, 0));
+    assert_eq!(again.pdf, twice);
+    // A removal of a standing one is no change either; another one is written beside it.
+    let removal = Removal {
+        page: 0,
+        index: 0,
+        nm: Some("aa-1".into()),
+    };
+    let beside = embed_update(
+        &twice,
+        &update(vec![note("aa-1", 60.0), note("aa-3", 90.0)], vec![removal]),
+    )?;
+    assert_eq!((beside.written, beside.removed), (1, 0));
+    assert_eq!(names(&beside.pdf)?, ["aa-1", "aa-3"]);
     Ok(())
 }
 
 #[test]
 fn annotations_of_another_document_stay() -> TestResult {
     let original = pdf(1, None, Annots::Reference)?;
-    let once = embed_update(&original, &update(vec![note("aa-1", 50.0)], vec![]))?;
+    let once = embed_update(&original, &update(vec![note("aa-1", 50.0)], vec![]))?.pdf;
     let other = EmbedUpdate {
         doc_id: "urn:uuid:01937c1d-0000-7e8f-9a0b-1c2d3e4f5a6b".into(),
         ..update(vec![note("aa-2", 50.0)], vec![])
     };
-    let twice = embed_update(&once, &other)?;
+    let twice = embed_update(&once, &other)?.pdf;
     assert_eq!(names(&twice)?, ["old", "aa-1", "aa-2"]);
     assert_eq!(
-        remove_own(&twice, DOC)?.1,
+        remove_own(&twice, DOC)?.removed,
         0,
         "the file names the other one now"
     );
@@ -599,8 +623,12 @@ fn annotations_of_another_document_stay() -> TestResult {
 #[test]
 fn nothing_to_do_writes_nothing() -> TestResult {
     let original = pdf(1, None, Annots::Direct)?;
-    assert_eq!(embed_update(&original, &update(vec![], vec![]))?, original);
-    assert_eq!(remove_own(&original, DOC)?, (original.clone(), 0));
+    assert_eq!(
+        embed_update(&original, &update(vec![], vec![]))?.pdf,
+        original
+    );
+    let removed = remove_own(&original, DOC)?;
+    assert_eq!((removed.pdf, removed.removed), (original, 0));
     Ok(())
 }
 
@@ -642,7 +670,8 @@ fn after_a_foreign_update_only_the_own_annotations_are_removed() -> TestResult {
     let once = embed_update(
         &original,
         &update(vec![note("aa-1", 50.0), note("aa-2", 80.0)], vec![]),
-    )?;
+    )?
+    .pdf;
     let foreign = foreign_update(&once)?;
     assert!(foreign.starts_with(&once));
     let found = inspect(&foreign)?;
@@ -652,8 +681,9 @@ fn after_a_foreign_update_only_the_own_annotations_are_removed() -> TestResult {
     );
     assert_eq!(found.doc_id.as_deref(), Some(DOC));
     assert!(cut_last(&foreign).is_none());
-    let (removed, count) = remove_own(&foreign, DOC)?;
-    assert_eq!(count, 2);
+    let done = remove_own(&foreign, DOC)?;
+    assert_eq!(done.removed, 2);
+    let removed = done.pdf;
     assert!(removed.starts_with(&foreign));
     assert_eq!(names(&removed)?, ["old"]);
     let after = inspect(&removed)?;
@@ -688,7 +718,9 @@ fn a_popup_goes_with_its_annotation() -> TestResult {
         index: 0,
         nm: Some("weg".into()),
     };
-    let written = embed_update(&bytes, &update(vec![], vec![removal]))?;
+    let done = embed_update(&bytes, &update(vec![], vec![removal]))?;
+    assert_eq!(done.removed, 2, "the note and its pop-up");
+    let written = done.pdf;
     assert!(names(&written)?.is_empty());
     Ok(())
 }
