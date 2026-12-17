@@ -119,13 +119,13 @@ struct GoCommands: Commands {
     }
 }
 
-/// „Als Markdown exportieren…“ (⇧⌘E) im Menü Ablage, für die aktive Hälfte (#42).
+/// „Exportieren…“ (⇧⌘E) im Menü Ablage, für die aktive Hälfte (#42, #44).
 struct ExportCommands: Commands {
     @FocusedValue(\.navigationCommands) private var actions
 
     var body: some Commands {
         CommandGroup(after: .importExport) {
-            Button("Als Markdown exportieren…") { actions?.exportMarkdown() }
+            Button("Exportieren…") { actions?.exportMarkdown() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(actions?.canExport != true)
         }

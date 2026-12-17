@@ -79,6 +79,21 @@ pub(crate) const fn class_of(kind: &StyleKind) -> Option<Class> {
     }
 }
 
+/// The class `annotation` is shown in: the class of its kind, but a note for a markup on
+/// text kept as a note (motivation `commenting` with a point) whose kind a device that did
+/// not know the change set back since (#221): kind and color are one field, so such a
+/// change of color brings back the old kind.
+pub(super) fn shown_class(annotation: &Annotation) -> Option<Class> {
+    let class = class_of(&annotation.style.kind)?;
+    let kept_as_note = class == Class::Text
+        && annotation.motivation == Motivation::Commenting
+        && annotation
+            .geometry
+            .as_ref()
+            .is_some_and(|geometry| geometry.point.is_some());
+    Some(if kept_as_note { Class::Point } else { class })
+}
+
 /// Whether `class` is placed by a geometry: note, text box and shape.
 const fn has_geometry(class: Class) -> bool {
     matches!(
@@ -106,7 +121,7 @@ fn round(value: f32) -> f64 {
     clippy::cast_possible_truncation,
     reason = "points of a page, far inside the range of f32"
 )]
-const fn narrow(value: f64) -> f32 {
+pub(super) const fn narrow(value: f64) -> f32 {
     value as f32
 }
 
@@ -262,7 +277,13 @@ impl LibraryMarkups {
             return None;
         }
         let style = &annotation.style;
-        let class = class_of(&style.kind).filter(|class| has_geometry(*class))?;
+        let class = shown_class(annotation).filter(|class| has_geometry(*class))?;
+        // A markup on text kept as a note shows as a note (`shown_class`).
+        let kind = if class_of(&style.kind) == Some(class) {
+            style.kind.clone()
+        } else {
+            StyleKind::Note
+        };
         let page = annotation_page(annotation)?;
         if page >= document.page_count() {
             return None;
@@ -274,12 +295,16 @@ impl LibraryMarkups {
         }
         Some(Markup {
             id: annotation.id,
-            kind: style.kind.clone(),
             color: style
                 .color
                 .clone()
                 .unwrap_or_else(|| DEFAULT_COLOR.to_owned()),
-            opacity: style.opacity.unwrap_or_else(|| opacity_of(&style.kind)),
+            opacity: if kind == style.kind {
+                style.opacity.unwrap_or_else(|| opacity_of(&kind))
+            } else {
+                opacity_of(&kind)
+            },
+            kind,
             page,
             quads: Vec::new(),
             chars: [0, 0],
@@ -477,7 +502,8 @@ impl LibraryMarkups {
         document: &Document,
     ) -> Result<(Annotation, ObjectId, Class, PageFrame, Map<String, Value>), MarkupError> {
         let (annotation, doc, fields) = self.annotation(id)?;
-        let class = class_of(&annotation.style.kind)
+        // A markup on text kept as a note moves as a note (#221).
+        let class = shown_class(&annotation)
             .filter(|class| has_geometry(*class))
             .ok_or_else(|| MarkupError::Invalid("no note, text box or shape".into()))?;
         let page = annotation_page(&annotation)

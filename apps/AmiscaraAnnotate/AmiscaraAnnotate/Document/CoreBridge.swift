@@ -1493,6 +1493,18 @@ final class CoreMarkupStore: MarkupStore {
         }
     }
 
+    func keepOrphanAsNote(_ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument)
+        async throws(MarkupFailure) -> (any MarkupUndoStep)?
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        return CoreUndoStep.wrap(
+            try await run { try $0.keepOrphanAsNote(handle: handle, document: opened, id: id) }.undo)
+    }
+
     func importPDF(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> Int
     {
@@ -1870,19 +1882,19 @@ enum CoreLinks {
     }
 }
 
-// MARK: Markdown-Export (#42)
+// MARK: Export (#42, #44)
 
 extension CoreMarkupStore: MarkdownExporter {
-    func markdownSource(of ref: any MarkupDocumentRef, in document: any OpenedDocument, file: String, today: String)
-        async throws(MarkupFailure) -> any MarkdownSource
-    {
+    func markdownSource(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, file: String, today: String, now: String
+    ) async throws(MarkupFailure) -> any MarkdownSource {
         guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
             throw .notMarkable
         }
         let handle = ref.handle
         let opened = document.document
         let source = try await run {
-            try $0.markdownSource(handle: handle, document: opened, file: file, today: today)
+            try $0.markdownSource(handle: handle, document: opened, file: file, today: today, now: now)
         }
         return CoreMarkdownSource(source)
     }
@@ -1893,11 +1905,15 @@ final class CoreMarkdownSource: MarkdownSource {
     private let source: AnnotateMarkdownSource
     let fileName: String
     let count: Int
+    let json: String?
+    let quotesWithheld: Bool
 
     init(_ source: AnnotateMarkdownSource) {
         self.source = source
         fileName = source.fileName()
         count = Int(source.count())
+        json = source.json()
+        quotesWithheld = source.quotesWithheld()
     }
 
     func render(template: String) -> Result<String, TemplateIssue> {

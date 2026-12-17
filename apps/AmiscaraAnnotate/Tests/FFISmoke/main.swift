@@ -772,12 +772,16 @@ do {
         _ = try parseOpenLink(text: "amiscara-annotate://open?page=1")
         fail("Link ohne Dokument angenommen")
     } catch LinkFailure.MissingDocument {}
-    // Markdown-Export (#42): Quelle, Standardvorlage, Fehler mit Zeile, eigene Vorlagen.
-    let source = try library.markdownSource(handle: handle, document: document, file: "Skript.pdf", today: "2026-12-07")
+    // Export (#42, #44): Quelle, Standardvorlage, JSON, Fehler mit Zeile, eigene Vorlagen.
+    let source = try library.markdownSource(
+        handle: handle, document: document, file: "Skript.pdf", today: "2026-12-07", now: "2026-12-07T10:41:00Z")
     let markdown = try source.render(template: standardTemplate())
     guard source.count() > 0, markdown.hasPrefix("---\ntitle: "), markdown.contains("amiscara-annotate://open?"),
         source.fileName().hasSuffix(".md")
     else { fail("Markdown \(markdown)") }
+    guard let json = source.json(), json.hasPrefix("{"), json.contains("\"AnnotationCollection\""),
+        !source.quotesWithheld()
+    else { fail("JSON \(source.json() ?? "fehlt")") }
     do {
         try checkTemplate(template: "a\n{{titel}}")
         fail("Vorlage mit Fehler angenommen")

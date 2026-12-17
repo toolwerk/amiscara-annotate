@@ -859,6 +859,43 @@ final class MarkupModel {
         }
     }
 
+    /// „Als freie Notiz behalten“ (#221): Die verwaiste Markierung `orphan` wird eine Notiz auf
+    /// der Seite, auf der sie lag, mit Zitat und bisheriger Notiz; Widerrufen macht sie wieder
+    /// verwaist.
+    func keepAsNote(_ orphan: OrphanItem) async {
+        guard let store, let ref, let document, canMark, orphan.quote != nil else { return }
+        let generation = generation
+        localChanges += 1
+        do throws(MarkupFailure) {
+            let step = try await store.keepOrphanAsNote(orphan.id, of: ref, in: document)
+            localChanges += 1
+            // Geschrieben ist geschrieben: widerrufbar, auch wenn die Hälfte inzwischen ein
+            // anderes Dokument zeigt (wie beim Löschen).
+            register(step, String(localized: "Als freie Notiz behalten"), store: store)
+            guard generation == self.generation else { return }
+            dropOrphan(orphan.id)
+            reload()
+        } catch {
+            guard generation == self.generation else { return }
+            fail(error, store: store)
+        }
+    }
+
+    /// Nimmt die Verwaiste `id` aus Liste und Hinweis, nach Löschen oder „Als freie Notiz
+    /// behalten“: Eine mit Zitat zählt im Hinweis nicht mehr zu den Markierungen am Text. Ohne
+    /// Verwaiste schließt die Liste.
+    private func dropOrphan(_ id: String) {
+        if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
+            notice.total > 0
+        {
+            reanchorNotice?.total = notice.total - 1
+        }
+        orphans.removeAll { $0.id == id }
+        reanchorNotice?.orphans.removeAll { $0.id == id }
+        if placing?.id == id { placing = nil }
+        if orphans.isEmpty { showsOrphans = false }
+    }
+
     private static func availability(of state: MarkupDocumentState) -> Availability {
         switch state {
         case .document, .unknown: .ready
@@ -1178,15 +1215,7 @@ final class MarkupModel {
             markups.removeAll { $0.id == id }
             bookmarks.removeAll { $0.id == id }
             // Eine gelöschte Verwaiste verschwindet aus Liste und Hinweis; Rückgängig lädt neu.
-            if let gone = orphans.first(where: { $0.id == id }), gone.quote != nil, let notice = reanchorNotice,
-                notice.total > 0
-            {
-                reanchorNotice?.total = notice.total - 1
-            }
-            orphans.removeAll { $0.id == id }
-            reanchorNotice?.orphans.removeAll { $0.id == id }
-            if placing?.id == id { placing = nil }
-            if orphans.isEmpty { showsOrphans = false }
+            dropOrphan(id)
             register(
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
@@ -1311,10 +1340,12 @@ final class MarkupModel {
     }
 
     /// Was der Export der offenen Datei zeigt, wenn ihr Store ihn kann; `file` ist ihr Name,
-    /// `today` der Tag des Exports (`yyyy-mm-dd`).
-    func markdownSource(file: String, today: String) async throws(MarkupFailure) -> (any MarkdownSource)? {
+    /// `today` der Tag des Exports (`yyyy-mm-dd`), `now` seine Zeit (`yyyy-mm-ddThh:mm:ssZ`).
+    func markdownSource(file: String, today: String, now: String) async throws(MarkupFailure)
+        -> (any MarkdownSource)?
+    {
         guard let exporter = store as? any MarkdownExporter, let ref, let document else { return nil }
-        return try await exporter.markdownSource(of: ref, in: document, file: file, today: today)
+        return try await exporter.markdownSource(of: ref, in: document, file: file, today: today, now: now)
     }
 
     // MARK: Tags und Lesezeichen

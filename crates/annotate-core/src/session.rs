@@ -383,6 +383,12 @@ impl Document {
         self.0.call(move |engine, id| engine.info_text(id, &key))
     }
 
+    /// Whether the PDF allows copying its text (see
+    /// [`annotate_engine::PdfEngine::copy_allowed`]). Exports leave quotes out otherwise.
+    pub fn copy_allowed(&self) -> Result<bool, EngineError> {
+        self.0.call(|engine, id| engine.copy_allowed(id))
+    }
+
     /// The outline (bookmarks) of the document, flat in reading order
     /// (see [`annotate_engine::PdfEngine::outline`]). Empty if the PDF has none.
     pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {

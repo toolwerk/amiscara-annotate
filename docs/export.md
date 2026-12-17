@@ -1,6 +1,6 @@
-# Export nach Markdown
+# Export
 
-Das Crate `annotate-export` schreibt die Annotationen eines Dokuments als Markdown, über eine Vorlage mit Platzhaltern (Datenkonzept, Abschnitt 12; Konzept, Abschnitt 6.4). Der Kern sammelt dafür das Dokument (`LibraryMarkups::export_document` in `crates/annotate-core/src/markups/export.rs`), die App zeigt Vorschau und Vorlagen (`docs/app.md`, Abschnitt „Export“). Den Live-Export mit verwaltetem Bereich beschreibt der Abschnitt „Live-Export“ (#43), JSON und die Rechte-Flags des PDFs folgen mit #44.
+Das Crate `annotate-export` schreibt die Annotationen eines Dokuments als Markdown, über eine Vorlage mit Platzhaltern, oder als JSON nach dem W3C-Standard für Web-Annotationen (Datenkonzept, Abschnitt 12; Konzept, Abschnitt 6.4). Der Kern sammelt dafür das Dokument (`LibraryMarkups::export_document` und `export_collection` in `crates/annotate-core/src/markups/export.rs`), die App zeigt Format, Vorschau und Vorlagen (`docs/app.md`, Abschnitt „Export“). Den Live-Export mit verwaltetem Bereich beschreibt der Abschnitt „Live-Export“ (#43).
 
 ## Was exportiert wird
 
@@ -8,6 +8,24 @@ Das Crate `annotate-export` schreibt die Annotationen eines Dokuments als Markdo
 - **Annotationen:** jede mit Zitat oder Notiz. Zuerst die Markierungen, die die Datei zeigt, in der Reihenfolge der Seite (Seite, oberer Rand); danach jede andere lebende Annotation mit Zitat oder Notiz als verwaist, nach Seite und Zeit der Anlage. Lesezeichen bleiben draußen, Notizen, Textfelder, Formen und Freihand nur mit Text (Freihand als Bild folgt mit V1).
 - Je Annotation: Zitat, Notiz in Markdown, Seite ab 1, Farbe, Bedeutung der Farbe in der Bibliothek, Tags, Autorname, Tag der letzten Änderung, Rücksprung-Link, Anbieter oder Agent eines übernommenen Vorschlags (`generator`) und ob sie verwaist ist.
 - Eine Datei, die noch kein Dokument ist, hat keine Annotationen und keinen Link; die App bietet den Export dann nicht an.
+
+## JSON
+
+`annotate_export::collection` (`crates/annotate-export/src/json.rs`) schreibt eine W3C `AnnotationCollection` mit einer Seite, eingerückt:
+
+- `@context` wie bei einer Annotation (`http://www.w3.org/ns/anno.jsonld` und das Präfix `aa:`), `id` der Rücksprung-Link auf das Dokument, `type` `AnnotationCollection`, `label` der Titel wie beim Markdown, `total` die Zahl der Annotationen, `generated` die Zeit des Exports (`yyyy-mm-ddThh:mm:ssZ`, UTC), `generator` `{"type": "Software", "name": "Amiscara Annotate"}`.
+- `first` ist die `AnnotationPage` mit `id` `<id>#1`, `startIndex` 0 und `items`: jede lebende Annotation des Dokuments genau so, wie sie im offenen Format steht (Datenkonzept 5.1), auch Lesezeichen, Formen und Freihand ohne Text, nach Seite, Zeit der Anlage und Kennung. JSON dient dem Austausch, deshalb fehlt dort nichts; die Auswahl nach Zitat oder Notiz gilt nur für Markdown.
+- Das Schema steht in `schema/v1/collection.schema.json` (Draft 2020-12), jedes Element verweist auf `annotation.schema.json`.
+- Eine Datei, die noch kein Dokument ist, hat kein JSON (`None`).
+
+## Rechte des PDFs
+
+Verbietet ein PDF das Kopieren von Text, gibt kein Export Zitate heraus (Datenkonzept 12). Die Engine liest das Recht mit `copy_allowed` (Bit 5 von `/P` über `FPDF_GetDocPermissions`, `docs/engine.md`); meldet sie dabei einen Fehler, gilt Kopieren als verboten. Eine Engine ohne eigene Abfrage meldet nach der Vorgabe des Traits „erlaubt“; jede neue Engine muss `copy_allowed` deshalb selbst umsetzen. Ohne Verschlüsselung und mit dem Besitzerpasswort geöffnet ist alles erlaubt.
+
+- **Markdown:** Jedes Zitat ist leer, `quotes_withheld` in `ExportDocument` ist gesetzt. Welche Annotationen im Export stehen, entscheidet weiter das Zitat: Eine Markierung ohne Notiz bleibt mit Seite, Farbe, Tags und Link.
+- **JSON:** Jeder `TextQuoteSelector` fällt weg, auch einer in einem anderen Selektor (etwa `refinedBy`) oder in einem Feld einer neueren Version, mit `type` oder `@type`, als Text oder Liste, mit Präfix `oa:` oder als volle IRI; ein Selektor mit einem Zitat als Anfang oder Ende (`RangeSelector`) fällt ganz weg. Zitattext in anderer Form erkennt der Export nicht, das Format hält ihn nur in `TextQuoteSelector`. Bleibt kein Selektor, fällt `selector` ganz weg. Notizen, Seite und alles andere bleiben.
+- Notizen gehören dem Nutzer und gehen mit, auch eine aus `/Contents` einer übernommenen Annotation und der Name eines Lesezeichens (sein Vorschlag aus dem Inhaltsverzeichnis lässt sich ändern), ebenso der Titel aus den Metadaten.
+- Die App liest den Text des PDFs weiter, zum Markieren, Suchen und Verankern. Sie zeigt unter der Vorschau „Dieses PDF erlaubt kein Kopieren von Text. Zitate fehlen im Export, Notizen sind dabei.“
 
 ## Rücksprung-Link
 
@@ -56,4 +74,4 @@ Der Live-Export (#43) schreibt die Markdown-Datei jedes annotierten Dokuments ei
 
 ## Tests
 
-`cargo test -p annotate-export` (Sprache, Fehler mit Zeile, Front Matter, Link, Dateiname, Ablage im Temp-Ordner, Standardvorlage gegen die erwartete Datei) und `the_export_shows_markups_with_text_and_orphans_at_the_end` in `crates/annotate-core/src/markups/tests.rs` mit echtem PDFium (Reihenfolge, Bedeutung, Lesezeichen und Formen ohne Text draußen, Verwaiste am Ende, Titel aus dem Dateinamen). Der Live-Export: `cargo test -p annotate-export` (Bereich, Front Matter, fremdes Gerät und Dokument, kaputte Marken, CRLF, frühere eigene Kennung, `exports.json` mit Rundweg, kaputter und neuerer Datei) und `the_live_export_writes_only_its_region_and_only_for_its_device` in `crates/annotate-core/src/markups/tests.rs` mit echtem PDFium (erster Lauf schreibt, zweiter nicht, neue Notiz mit erhaltenem eigenem Text, zweites Gerät schreibt nicht und nennt das erste).
+`cargo test -p annotate-export` (Sprache, Fehler mit Zeile, Front Matter, Link, Dateiname, Ablage im Temp-Ordner, Standardvorlage gegen die erwartete Datei; in `tests/json.rs` die Sammlung mit dem Beispiel aus Datenkonzept 5.1 und leer gegen das Schema, ohne Zitate kein `TextQuoteSelector`) und mit echtem PDFium in `crates/annotate-core/src/markups/tests.rs` `the_export_shows_markups_with_text_and_orphans_at_the_end` (Reihenfolge, Bedeutung, Lesezeichen und Formen ohne Text draußen, Verwaiste am Ende, Titel aus dem Dateinamen) und `exports_withhold_quotes_when_the_pdf_denies_copying` (`annots-locked.pdf` ohne Zitate, mit Notiz, Seite und Link, `annots.pdf` mit Zitaten). Der Live-Export: `cargo test -p annotate-export` (Bereich, Front Matter, fremdes Gerät und Dokument, kaputte Marken, CRLF, frühere eigene Kennung, `exports.json` mit Rundweg, kaputter und neuerer Datei) und `the_live_export_writes_only_its_region_and_only_for_its_device` in `crates/annotate-core/src/markups/tests.rs` mit echtem PDFium (erster Lauf schreibt, zweiter nicht, neue Notiz mit erhaltenem eigenem Text, zweites Gerät schreibt nicht und nennt das erste).
