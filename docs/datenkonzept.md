@@ -770,7 +770,9 @@ Bibliothek mit derselben Kennung keine Zeilen der anderen. Danach schreibt
 es die Sicherung des Tages, die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur
 bis zur letzten Sicherung: Änderungen danach fehlen. Beim Zurückspielen in der Ansicht
 „Sync“ kommen die Zeilen aus der Sicherung der Logs desselben Tags zuerst zurück, danach
-nur noch, was sie nicht bringen, aus der Sicherung des Stands.
+nur noch, was sie nicht bringen, aus der Sicherung des Stands. Nach einem verlorenen
+Begleitordner bringt das meist nichts: Die neu angelegte Bibliothek hat unter derselben
+Kennung schon neue Zeilen mit denselben Nummern.
 
 ## 11. Cache
 

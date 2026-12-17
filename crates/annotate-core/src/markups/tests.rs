@@ -4433,11 +4433,6 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
             .path
             .starts_with(fixture.dir.0.join("a").join(BACKUP_FOLDER))
     );
-    let note_time = markups
-        .store
-        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
-        .ok_or("no annotation")?
-        .put_time();
     drop(markups);
 
     // A device deletes the companion folder, and the sync service deletes it everywhere.
@@ -4447,14 +4442,9 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     assert_eq!(again.colors()?, defaults());
     let restored = again.restore_backup(&backups[0].path)?;
     assert!(restored.waiting.is_empty());
-    // The own log lines of that day come back first, unchanged (#58): every object is
-    // known then, and nothing is written anew.
-    assert_eq!((restored.lines, restored.written), (6, 0), "{restored:?}");
-    let back = again
-        .store
-        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
-        .ok_or("no annotation")?;
-    assert_eq!(back.put_time(), note_time);
+    // The own log lines of that day do not come back (#58): the library created again has
+    // new lines under the same numbers, so they are another log.
+    assert_eq!((restored.lines, restored.written), (0, 3), "{restored:?}");
     assert!(restored.colors);
     assert_eq!(again.colors()?, own);
     let handle = again.identify(&fixture.session, "Skript.pdf")?;
@@ -4470,6 +4460,39 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     let twice = again.restore_backup(&backups[0].path)?;
     assert_eq!((twice.lines, twice.written, twice.colors), (0, 0, false));
     assert_eq!(again.colors()?, newer);
+    Ok(())
+}
+
+/// Playing back a backup in "Sync" brings the lost own log lines of that day back first,
+/// unchanged with their time (#58); the objects are known then and not written anew.
+#[test]
+fn playing_back_brings_lost_own_log_lines_back_first() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    markups.set_note(created.markup.id, Some("Gilt hier."), &[])?;
+    markups.refresh()?;
+    let backups = markups.backups()?;
+    assert_eq!(backups.len(), 1);
+    let before = markups
+        .store
+        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
+        .ok_or("no annotation")?;
+    // The own log goes; the local state still shows the markup.
+    let own = markups.store.device()?;
+    let log = annotate_store::log_path(own, &annotate_store::month_of(SystemClock.now_ms()));
+    fs::remove_file(fixture.root.join(&log))?;
+    let restored = markups.restore_backup(&backups[0].entry.path)?;
+    assert!(restored.lines > 0, "{restored:?}");
+    assert_eq!(restored.written, 0, "{restored:?}");
+    let after = markups
+        .store
+        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
+        .ok_or("no annotation")?;
+    assert_eq!(after.put_time(), before.put_time());
     Ok(())
 }
 
@@ -4510,7 +4533,7 @@ fn the_backups_of_a_library_include_those_of_its_id_before() -> TestResult {
         (old.library.clone(), true)
     );
     let restored = again.restore_backup(&listed[0].entry.path)?;
-    assert_eq!((restored.lines, restored.written), (4, 0), "{restored:?}");
+    assert_eq!((restored.lines, restored.written), (0, 3), "{restored:?}");
     // After a pass the backup of the new id comes first, the earlier one stays.
     again.refresh()?;
     let listed = again.backups()?;
