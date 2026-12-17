@@ -45,12 +45,12 @@ pub(crate) const MAX_STATE_LINE: u64 = 16 * 1024 * 1024;
 
 /// Largest window a compacted state may ask the decoder for. The writer uses 128 KiB; a
 /// larger one would only let a hostile file claim memory at once.
-const MAX_WINDOW: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// Bytes a compacted state may unpack to: a fixed part plus a multiple of its compressed
 /// size, so a small file cannot unpack to gigabytes while the store holds its lock.
-const UNPACK_BASE: u64 = 64 * 1024 * 1024;
-const UNPACK_RATIO: u64 = 200;
+pub(crate) const UNPACK_BASE: u64 = 64 * 1024 * 1024;
+pub(crate) const UNPACK_RATIO: u64 = 200;
 
 const OBJECT_START: &str = "{\"t\":";
 const DEFERRED_START: &str = "{\"deferred\":";

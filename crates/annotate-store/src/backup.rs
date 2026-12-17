@@ -7,6 +7,9 @@
 //! device deleted and a sync service deleted everywhere. The app keeps the
 //! [`BACKUP_KEEP`] latest backups per library, not the backups of the last days, so the
 //! last one of a library not opened for weeks is still there when it is opened again.
+//!
+//! Beside it lies the backup of the own log lines, `<library>.logs.jsonl.zst` (#58,
+//! `crate::store` in `store/log_backup.rs`), kept the same way on its own.
 
 use std::fs;
 use std::io::{self, Write};
@@ -26,6 +29,9 @@ pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
 /// End of the name of a backup.
 const SUFFIX: &str = ".jsonl.zst";
 
+/// End of the name of a backup of the own log lines (#58).
+const LOG_SUFFIX: &str = ".logs.jsonl.zst";
+
 /// One backup in the folder of the backups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupEntry {
@@ -43,6 +49,13 @@ pub struct BackupEntry {
 #[must_use]
 pub fn backup_path(dir: &Path, date: &str, library: &str) -> PathBuf {
     dir.join(date).join(format!("{library}{SUFFIX}"))
+}
+
+/// Path of the backup of the own log lines of `library` on `date` in the folder of the
+/// backups `dir` (#58).
+#[must_use]
+pub fn log_backup_path(dir: &Path, date: &str, library: &str) -> PathBuf {
+    dir.join(date).join(format!("{library}{LOG_SUFFIX}"))
 }
 
 /// Whether `name` is a day `yyyy-mm-dd`.
@@ -70,6 +83,13 @@ fn library_of(name: &str) -> Option<String> {
     is_library_id(stem).then(|| stem.to_owned())
 }
 
+/// The library of a backup of the own log lines `<uuid>.logs.jsonl.zst`; `None` for any
+/// other name.
+fn log_library_of(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(LOG_SUFFIX)?;
+    is_library_id(stem).then(|| stem.to_owned())
+}
+
 /// The backups in `dir`, latest day first, then by library. Folders that are no day and
 /// files that are no backup are passed over; a missing folder has none.
 ///
@@ -77,6 +97,21 @@ fn library_of(name: &str) -> Option<String> {
 ///
 /// The error of reading a folder other than a missing one.
 pub fn list_backups(dir: &Path) -> io::Result<Vec<BackupEntry>> {
+    list_with(dir, library_of)
+}
+
+/// The backups of the own log lines in `dir` (#58), in the order of [`list_backups`],
+/// which passes them over.
+///
+/// # Errors
+///
+/// As [`list_backups`].
+pub fn list_log_backups(dir: &Path) -> io::Result<Vec<BackupEntry>> {
+    list_with(dir, log_library_of)
+}
+
+/// The files in the day folders of `dir` whose name `library` turns into a library id.
+fn list_with(dir: &Path, library: fn(&str) -> Option<String>) -> io::Result<Vec<BackupEntry>> {
     let days = match fs::read_dir(dir) {
         Ok(days) => days,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -93,7 +128,7 @@ pub fn list_backups(dir: &Path) -> io::Result<Vec<BackupEntry>> {
         }
         for file in fs::read_dir(day.path())? {
             let file = file?;
-            let Some(library) = file.file_name().to_str().and_then(library_of) else {
+            let Some(library) = file.file_name().to_str().and_then(library) else {
                 continue;
             };
             let meta = file.metadata()?;
@@ -159,7 +194,21 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// The error of listing or deleting.
 pub(crate) fn prune(dir: &Path, library: &str) -> io::Result<()> {
-    let old = list_backups(dir)?
+    prune_entries(list_backups(dir)?, library)
+}
+
+/// [`prune`] for the backups of the own log lines (#58): the [`BACKUP_KEEP`] latest of
+/// `library` stay, counted apart from the backups of the merged state.
+///
+/// # Errors
+///
+/// The error of listing or deleting.
+pub(crate) fn prune_logs(dir: &Path, library: &str) -> io::Result<()> {
+    prune_entries(list_log_backups(dir)?, library)
+}
+
+fn prune_entries(entries: Vec<BackupEntry>, library: &str) -> io::Result<()> {
+    let old = entries
         .into_iter()
         .filter(|entry| entry.library == library)
         .skip(BACKUP_KEEP);

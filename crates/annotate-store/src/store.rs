@@ -92,6 +92,9 @@ pub struct LibraryStore {
     backup_day: Mutex<Option<String>>,
     /// Why the last try to write the backup failed (#255, [`Self::backup_error`]).
     backup_failed: Mutex<Option<String>>,
+    /// The day whose backup of the own log lines is written or found in this process
+    /// (#58): lost lines are brought back on the first whole pass of a day only.
+    log_backup_day: Mutex<Option<String>>,
 }
 
 impl LibraryStore {
@@ -162,6 +165,7 @@ impl LibraryStore {
             backups: backups.map(Path::to_path_buf),
             backup_day: Mutex::new(None),
             backup_failed: Mutex::new(None),
+            log_backup_day: Mutex::new(None),
         };
         let pass = store.refresh()?;
         if let Ok(mut opening) = store.opening.lock() {
@@ -263,7 +267,10 @@ impl LibraryStore {
     /// cannot be taken back.
     ///
     /// After the compacted state the daily backup is written if the store has a folder for
-    /// it ([`Self::open_with_backups`], [`Refreshed::backup_written`], #39).
+    /// it ([`Self::open_with_backups`], [`Refreshed::backup_written`], #39). Before it, on
+    /// the first whole pass of a day, own log lines that no file of the library holds any
+    /// more come back from the latest backup of the own logs, and the one of today is
+    /// written ([`Refreshed::restored`], #58).
     ///
     /// After that, and only then, conflict copies of the own log are taken over and
     /// deleted, and the compacted states of earlier ids of this device once its own one
@@ -382,10 +389,16 @@ impl LibraryStore {
                 None
             }
         };
+        // Lost own lines first, then the backup of today, so it holds them (#58).
+        let (restored, log_error) = self.back_up_logs();
+        result.restored = restored.files;
         // The backup only after a whole pass as well, so it holds every log (#39).
         match self.write_backup(snapshot) {
             Ok(written) => result.backup_written = written,
             Err(err) => result.backup_error = Some(err),
+        }
+        if result.backup_error.is_none() {
+            result.backup_error = log_error;
         }
         if let Ok(mut failed) = self.backup_failed.lock() {
             *failed = result.backup_error.as_ref().map(ToString::to_string);
@@ -734,8 +747,10 @@ const fn short(op: Op, t: ObjectType, id: ObjectId, doc: Option<ObjectId>) -> Ch
 
 mod adopt;
 mod backup;
+mod log_backup;
 mod recognize;
 pub use backup::{LIBRARY_CHANGED, Restored};
+pub use log_backup::{LOG_BACKUP_FORMAT, RestoredLines};
 #[cfg(test)]
 mod simulation;
 pub mod sync;
