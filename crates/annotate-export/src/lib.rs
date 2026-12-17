@@ -9,16 +9,22 @@
 //! template for a note vault with front matter and the source of the document.
 //! [`TemplateStore`] keeps the own templates of this device as Markdown files in a folder.
 //! [`collection`] writes the annotations of a document as JSON.
+//! [`live`] puts an export into the managed region of a file of the live export (#43),
+//! [`LiveExports`] keeps its targets in `exports.json`.
 //!
-//! Pure apart from [`TemplateStore`]: nothing here reads a PDF or the store.
+//! Pure apart from [`TemplateStore`] and [`LiveExports`]: nothing here reads a PDF or the
+//! store.
 
+mod exports;
 mod json;
+pub mod live;
 mod store;
 mod template;
 
 use annotate_model::{ObjectId, OpenLink};
 
 pub use annotate_model::LINK_SCHEME;
+pub use exports::{EXPORTS_FILE, ExportRecord, LiveExports, LiveExportsError, LiveTarget};
 pub use json::collection;
 pub use store::{MAX_NAME_CHARS, TEMPLATES_FOLDER, TemplateStore, TemplateStoreError};
 pub use template::{MAX_TEMPLATE_BYTES, NAMES, Template, TemplateError, TemplateErrorKind};

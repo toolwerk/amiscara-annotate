@@ -686,7 +686,7 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     }
 
     /// Ersetzt den Geräteeintrag ganz (nur für die Markierungen, `writes`), koordiniert über
-    /// eine temporäre Datei (#36).
+    /// eine temporäre Datei (#36); ebenso eine Datei des Live-Exports in seinem Zielordner (#43).
     func replace(path: String, data: Data) throws {
         guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
         do throws(LibraryWriteError) {
@@ -1991,4 +1991,125 @@ extension TemplateIssue {
         case .Io(let detail): self = .failed(detail)
         }
     }
+}
+
+// MARK: Live-Export (#43)
+
+/// Die Live-Exporte dieses Geräts in `exports.json` im Datenordner, aus dem Kern.
+final class CoreLiveExports: LiveExportSettingsStore, Sendable {
+    private let exports: AnnotateLiveExports
+
+    init(dataFolder: URL) throws(LiveExportIssue) {
+        do {
+            exports = try AnnotateLiveExports(dataFolder: dataFolder.path)
+        } catch {
+            throw LiveExportIssue(error)
+        }
+    }
+
+    func settings(_ library: String) -> LiveExportSettings? {
+        exports.target(library: library).map {
+            LiveExportSettings(
+                bookmark: $0.bookmark, path: $0.path, template: $0.template, enabled: $0.enabled, files: Int($0.files))
+        }
+    }
+
+    func save(_ library: String, settings: LiveExportSettings) throws(LiveExportIssue) {
+        do {
+            try exports.setTarget(
+                library: library, bookmark: settings.bookmark, path: settings.path, template: settings.template,
+                enabled: settings.enabled)
+        } catch {
+            throw LiveExportIssue(error)
+        }
+    }
+
+    /// Die Einstellungen der App, einmal geöffnet.
+    static let shared: Result<any LiveExportSettingsStore, LiveExportIssue> = {
+        guard let data = AppFolders.data else { return .failure(.failed(String(localized: "Datenordner der App fehlt"))) }
+        do throws(LiveExportIssue) {
+            return .success(try CoreLiveExports(dataFolder: data))
+        } catch {
+            return .failure(error)
+        }
+    }()
+
+    /// Für den Lauf im Kern.
+    fileprivate var core: AnnotateLiveExports { exports }
+}
+
+extension LiveExportIssue {
+    /// Aus einem Fehler des Kerns.
+    init(_ error: any Error) {
+        guard let failure = error as? LiveExportFailure else {
+            self = .failed(String(describing: error))
+            return
+        }
+        switch failure {
+        case .Template(let line, let problem, let name):
+            self = .template(TemplateIssue(TemplateFailure.Template(line: line, problem: problem, name: name)))
+        case .Newer: self = .newer
+        case .Failed(let detail): self = .failed(detail)
+        }
+    }
+}
+
+extension CoreMarkupStore: LiveExporter {
+    func liveExport(target: URL, library: String, template: String, today: String, force: Bool)
+        async throws(LiveExportIssue) -> LiveExportSummary
+    {
+        guard case .success(let session) = CoreSession.shared else {
+            throw .failed(String(localized: "Die PDF-Engine läuft nicht."))
+        }
+        guard case .success(let store) = CoreLiveExports.shared, let exports = (store as? CoreLiveExports)?.core
+        else {
+            throw .failed(String(localized: "Die Einstellungen des Live-Exports fehlen."))
+        }
+        let core = session.session
+        let markups = self.markups
+        let result = await Task.detached(priority: .utility) { () -> Result<LiveExportSummary, LiveExportIssue> in
+            let accessing = target.startAccessingSecurityScopedResource()
+            defer { if accessing { target.stopAccessingSecurityScopedResource() } }
+            do {
+                let report = try markups.liveExport(
+                    session: core, target: CoreLibraryFiles(root: target, writes: true), exports: exports,
+                    library: library, template: template, today: today, force: force)
+                return .success(Self.report(report))
+            } catch {
+                return .failure(LiveExportIssue(error))
+            }
+        }.value
+        return try result.get()
+    }
+
+    private static func report(_ report: LiveExportReport) -> LiveExportSummary {
+        LiveExportSummary(
+            written: report.written, unchanged: Int(report.unchanged),
+            problems: report.problems.map { problem in
+                let kind: LiveExportHintKind =
+                    switch problem.kind {
+                    case .otherDevice(let device): .otherDevice(device)
+                    case .broken: .broken
+                    case .notDownloaded: .notDownloaded
+                    case .protected: .protected
+                    case .io(let detail): .failed(detail)
+                    }
+                return LiveExportHint(document: problem.document, file: problem.file, kind: kind)
+            },
+            files: Int(report.files))
+    }
+}
+
+extension LiveExportModel {
+    /// Der Live-Export der App, eingehängt in die Bibliotheken.
+    static let shared: LiveExportModel = {
+        let library = LibraryModel.shared
+        let model = LiveExportModel(
+            store: CoreLiveExports.shared, templates: CoreExportTemplates.shared,
+            exporter: { id in
+                (try? await library.markupStore(library: id, create: false)) as? any LiveExporter
+            })
+        library.onMarkupsUpdated = { [weak model] ids in model?.markupsChanged(in: ids) }
+        return model
+    }()
 }

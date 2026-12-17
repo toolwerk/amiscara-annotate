@@ -180,6 +180,10 @@ final class LibraryModel: MarkupLibraries {
     /// nil ohne Begleitordner. Läuft außerhalb des Main Actors.
     @ObservationIgnored private let openMarkups:
         @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)?
+    /// Nach einem Abgleich, der etwas gelesen haben kann, nach einem Rückgängig, nach dem
+    /// Einlesen und nach dem Öffnen der Markierungen einer Bibliothek, mit den betroffenen
+    /// Bibliotheken: Der Live-Export schreibt dann nach (#43).
+    @ObservationIgnored var onMarkupsUpdated: (([String]) -> Void)?
     /// Markierungen je Bibliothek, eine je Bibliothek und Prozess (docs/store.md).
     @ObservationIgnored private var markupStores: [String: any MarkupStore] = [:]
     /// Öffnet die Ablage für Einzeldateien (Begleitordner anlegen); nil ohne Begleitordner.
@@ -903,6 +907,7 @@ final class LibraryModel: MarkupLibraries {
     /// offenen Dokumente sie neu.
     func markupsChanged() {
         markupRevision += 1
+        onMarkupsUpdated?(libraries.map(\.id))
     }
 
     /// Liest neue Zeilen aller Geräte. Offene Dokumente zeichnen neu, wenn sich etwas
@@ -932,6 +937,8 @@ final class LibraryModel: MarkupLibraries {
             let result = await store.refresh()
             markupRefreshing.remove(id)
             if always || (result?.changed ?? 0) > 0 { markupRevision += 1 }
+            // Eigene Zeilen meldet der Beobachter wie fremde; ein Takt ohne Änderung nicht.
+            if trigger != .tick || (result?.changed ?? 0) > 0 { onMarkupsUpdated?([id]) }
             if let result {
                 let ms = Self.milliseconds(ContinuousClock.now - since)
                 // Der Takt läuft auf dem iPad alle 5 s; er steht nur im Log, wenn er etwas fand.
@@ -991,6 +998,7 @@ final class LibraryModel: MarkupLibraries {
             return
         }
         withoutCompanion.remove(id)
+        onMarkupsUpdated?([id])
         await updateSync(id, store: store)
         await loadBackups(id, store: store)
     }

@@ -123,7 +123,8 @@ targets:
     # Rückgängig mit echtem UndoManager samt den Knöpfen Widerrufen und Wiederholen und der
     # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen,
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
-    # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen.
+    # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen und die
+    # Steuerung des Live-Exports mit Attrappen.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -173,6 +174,7 @@ targets:
       - path: AmiscaraAnnotate/Views/OrphanList.swift
       - path: AmiscaraAnnotate/Views/PopoverEdge.swift
       - path: AmiscaraAnnotate/Document/MarkdownExport.swift
+      - path: AmiscaraAnnotate/Library/LiveExportModel.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.tests

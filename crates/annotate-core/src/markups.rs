@@ -54,6 +54,7 @@ mod export;
 mod import;
 mod ink;
 mod list;
+mod live;
 mod reading;
 mod reanchor;
 mod shapes;
@@ -71,6 +72,7 @@ use ink::{ink_opacity, ink_top};
 pub use list::{
     AuthorKey, Facet, Facets, KindGroup, ListFilter, ListItem, ListResult, filter_list,
 };
+pub use live::{LiveProblem, LiveProblemKind, LiveReport};
 pub use reading::{READING_OFFSET_STEP, ReadPlace, ReadingNews};
 pub use reanchor::{Orphan, OrphanReason, Reanchoring, Suggestion};
 use reanchor::{Placed, text_quote};
@@ -373,6 +375,7 @@ impl Annotator {
             removed: Arc::clone(&self.removed),
             reported: Mutex::new(sync::Reported::default()),
             backups: self.backups.clone(),
+            live_exporting: Mutex::new(HashMap::new()),
         };
         // What the pass at opening put into quarantine is new only there.
         if let Some(pass) = markups.store.take_opening_pass() {
@@ -607,6 +610,10 @@ pub struct LibraryMarkups {
     reported: Mutex<sync::Reported>,
     /// Folder of the daily backups in the data folder of the app (#39, #255).
     backups: PathBuf,
+    /// Held while the live export runs, one run at a time per library (#43); keeps the
+    /// problem of each document by target path and document, with the fingerprint it had,
+    /// so an unchanged document with a problem is not read again.
+    live_exporting: Mutex<HashMap<(String, ObjectId), (String, LiveProblem)>>,
 }
 
 /// Id of the settings object of the library: the id in `library.json` as a URN. `None` if

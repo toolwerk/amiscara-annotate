@@ -21,6 +21,7 @@ pub use annotate_engine::{
     EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
     TileRequest,
 };
+pub use annotate_export::{EXPORTS_FILE, ExportRecord, LiveExports, LiveExportsError, LiveTarget};
 pub use annotate_export::{
     ExportAnnotation, ExportDocument, MAX_TEMPLATE_BYTES, NAMES as TEMPLATE_NAMES, STANDARD_NAME,
     STANDARD_TEMPLATE, Template, TemplateError, TemplateErrorKind, TemplateStore,
@@ -56,6 +57,7 @@ pub use markups::{
     ListResult, filter_list, normalize_tag,
 };
 pub use markups::{LibraryBackup, RestoredBackup, library_key};
+pub use markups::{LiveProblem, LiveProblemKind, LiveReport};
 pub use reading::{
     MAX_READING_ENTRIES, READING_FILE, READING_VERSION, ReadingError, ReadingPosition,
     ReadingStore, ReadingView, ReadingZoom,

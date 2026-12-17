@@ -113,7 +113,10 @@ version = "0.1.0"
 dependencies = [
  "annotate-model",
  "jsonschema",
+ "serde",
  "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]
