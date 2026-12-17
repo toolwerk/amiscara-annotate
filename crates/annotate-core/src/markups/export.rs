@@ -87,11 +87,6 @@ fn title_of(document: &Document, file: &str) -> String {
     })
 }
 
-/// Whether the PDF allows copying its text; rights that cannot be read count as denied.
-fn copy_allowed(document: &Document) -> bool {
-    document.copy_allowed().unwrap_or(false)
-}
-
 impl LibraryMarkups {
     /// What the export shows of the file of `handle`, open as `document`, named `file`
     /// (with extension), exported on `today` (`yyyy-mm-dd`).
@@ -117,7 +112,7 @@ impl LibraryMarkups {
         file: &str,
         today: &str,
     ) -> Result<ExportDocument, MarkupError> {
-        let withheld = !copy_allowed(document);
+        let withheld = !document.may_copy();
         let mut export = ExportDocument {
             title: title_of(document, file),
             authors: trimmed(document.info_text("Author").ok().flatten()).unwrap_or_default(),
@@ -268,7 +263,7 @@ impl LibraryMarkups {
             &title_of(document, file),
             generated,
             &annotations,
-            !copy_allowed(document),
+            !document.may_copy(),
         )
         .map(Some)
         .map_err(|err| MarkupError::Invalid(err.to_string()))

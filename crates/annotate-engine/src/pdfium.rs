@@ -1161,6 +1161,7 @@ mod tests {
             ("rc4-128.pdf", Some("Schlüssel")),
             // The owner password grants every right.
             ("annots-locked.pdf", Some("besitzer")),
+            ("copy-locked.pdf", Some("besitzer")),
         ] {
             let id = engine.open_bytes(std::fs::read(fixture(name))?, password)?;
             assert!(engine.copy_allowed(id)?, "{name}");
@@ -1174,6 +1175,10 @@ mod tests {
             engine.close(id)?;
             assert_eq!(engine.copy_allowed(id), Err(EngineError::UnknownDocument));
         }
+        // The user password opens the document but keeps copying denied.
+        let id = engine.open_bytes(std::fs::read(fixture("copy-locked.pdf"))?, Some("geheim"))?;
+        assert!(!engine.copy_allowed(id)?);
+        engine.close(id)?;
         Ok(())
     }
 

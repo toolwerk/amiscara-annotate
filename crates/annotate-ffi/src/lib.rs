@@ -526,6 +526,13 @@ impl AnnotateDocument {
         Ok(self.inner.selection_text(page, start, end)?)
     }
 
+    /// Whether the PDF allows copying its text (bit 5 of `/P`; opened with the owner
+    /// password always), see `annotate_core::Document::may_copy`: a permission that cannot
+    /// be read counts as denied. The app locks "Copy" for text from the PDF with it.
+    pub fn copy_allowed(&self) -> bool {
+        self.inner.may_copy()
+    }
+
     /// Renders a tile of a page as RGBA pixels.
     pub fn render_tile(&self, request: TileRequest) -> Result<Tile, AnnotateError> {
         Ok(self.inner.render_tile(&request.into())?.into())

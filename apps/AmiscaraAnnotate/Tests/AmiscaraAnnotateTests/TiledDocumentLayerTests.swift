@@ -34,6 +34,31 @@ actor FakeRenderer: TileRenderer {
 
     func holdText() { textHeld = true }
 
+    /// Ob das PDF der Attrappe das Kopieren erlaubt (`MarkupModelTests`, #284).
+    private(set) var allowsCopy = true
+    /// Hält die Antwort auf das Recht zum Kopieren an, bis `releaseCopy()` kommt.
+    private var copyHeld = false
+    private var copyWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func denyCopy() { allowsCopy = false }
+
+    func holdCopy() { copyHeld = true }
+
+    func releaseCopy() {
+        copyHeld = false
+        let continuations = copyWaiting
+        copyWaiting = []
+        for continuation in continuations { continuation.resume() }
+    }
+
+    var copyWaitingCount: Int { copyWaiting.count }
+
+    /// Das Recht zum Kopieren, nach dem Warten, solange es angehalten ist.
+    func answerCopy() async -> Bool {
+        if copyHeld { await withCheckedContinuation { copyWaiting.append($0) } }
+        return allowsCopy
+    }
+
     func releaseText() {
         textHeld = false
         let continuations = textWaiting

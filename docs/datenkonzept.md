@@ -770,7 +770,7 @@ wurden, und bieten an, sie zu laden.
 - **Live-Export:** Die App schreibt nur den Bereich zwischen `<!-- amiscara-annotate:begin -->` und `<!-- amiscara-annotate:end -->` neu. Text außerhalb bleibt erhalten. Ein Exportziel gehört genau einem Gerät. Bedient ein zweites Gerät dasselbe Ziel (erkennbar an einer Kennung im verwalteten Bereich), warnt die App und schreibt nicht.
 - **Rücksprung-Link:** `amiscara-annotate://open?lib=<bibliothek>&doc=<dokument>&page=<n>&annot=<annotation>`. Kennungen als UUID in Kleinbuchstaben mit Bindestrichen ohne `urn:uuid:`, `lib` aus `library.json`, `page` ab 1; der Link auf ein Dokument hat nur `lib` und `doc`. Kennt das Gerät die Bibliothek nicht, öffnet die App eine Erklärung statt eines Fehlers.
 - **XFDF, JSON:** XFDF für den Austausch mit anderen PDF-Programmen, JSON als W3C-Annotation-Collection.
-- **Rechte im PDF:** Verbietet ein PDF das Kopieren von Inhalt (Rechte-Flags, abgefragt mit `FPDF_GetDocPermissions`), exportiert die App Zitate daraus nicht, sendet keinen Text an KI-Anbieter und gibt über MCP keinen Text heraus. Lesen und Annotieren bleiben möglich, Notizen werden weiter exportiert.
+- **Rechte im PDF:** Verbietet ein PDF das Kopieren von Inhalt (Rechte-Flags, abgefragt mit `FPDF_GetDocPermissions`), exportiert die App Zitate daraus nicht, legt mit „Kopieren“ und ⌘C keinen Text aus dem PDF (Auswahl, Zitat einer Markierung) in die Zwischenablage, sendet keinen Text an KI-Anbieter und gibt über MCP keinen Text heraus. Lesen und Annotieren bleiben möglich, Notizen werden weiter exportiert, eigener Text in Notizen und Textfeldern bleibt kopierbar. Lässt sich das Recht nicht lesen, gilt Kopieren als verboten.
 
 ## 13. Datenflüsse nach außen
 
