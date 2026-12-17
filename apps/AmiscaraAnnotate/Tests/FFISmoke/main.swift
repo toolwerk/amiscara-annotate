@@ -71,6 +71,7 @@ do {
     guard abs(size.width - 200) < 0.5, abs(size.height - 100) < 0.5 else {
         fail("Seitengröße \(size.width) x \(size.height) statt 200 x 100")
     }
+    guard document.copyAllowed() else { fail("PDF ohne Schutz verbietet das Kopieren") }
     let outline = try document.outline()
     guard outline.isEmpty else { fail("Gliederung mit \(outline.count) Einträgen statt leer") }
 
