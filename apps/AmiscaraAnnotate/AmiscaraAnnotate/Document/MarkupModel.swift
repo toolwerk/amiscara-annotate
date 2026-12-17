@@ -2256,7 +2256,7 @@ final class MarkupModel {
         // Steht das Schreiben dieses Felds noch in der Reihe, gilt der zuletzt getippte Stand,
         // nicht der in der Liste (#298).
         if let pending = unwrittenText?.editor,
-            (pending.markup ?? createdTextBoxes[pending.key]) == item.id,
+            markupID(of: pending) == item.id,
             Self.noteText(pending.text) != nil
         {
             text = pending.text
@@ -2317,7 +2317,7 @@ final class MarkupModel {
         textTask = nil
         let open = textDirty ? textBox.map { (editor: $0, store: store, document: document) } : nil
         guard let pending = open ?? unwrittenText,
-            let id = pending.editor.markup ?? createdTextBoxes[pending.editor.key], let store = pending.store,
+            let id = markupID(of: pending.editor), let store = pending.store,
             let document = pending.document, Self.noteText(pending.editor.text) != nil
         else { return }
         store.setTextNow(id, document: document, text: pending.editor.text, geometry: .rect(pending.editor.rect))
@@ -2349,7 +2349,7 @@ final class MarkupModel {
             if let pending = unwrittenText, pending.editor == editor { unwrittenText = nil }
         }
         let text = Self.noteText(editor.text)
-        guard let id = editor.markup ?? createdTextBoxes[editor.key] else {
+        guard let id = markupID(of: editor) else {
             defer { creatingTextBoxes.remove(editor.key) }
             // Nur im Dokument, in dem das Textfeld begann.
             guard let text, generation == self.generation else { return }
@@ -2387,6 +2387,11 @@ final class MarkupModel {
         } catch {
             fail(error, store: store)
         }
+    }
+
+    /// Kennung der Annotation zu `editor`, auch wenn erst sein erstes Zeichen sie angelegt hat.
+    private func markupID(of editor: TextBoxEditor) -> String? {
+        editor.markup ?? createdTextBoxes[editor.key]
     }
 
     /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung), und
