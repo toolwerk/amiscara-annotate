@@ -945,6 +945,16 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertTrue(text.contains("Farbbedeutungen"), text)
     }
 
+    /// Zurückgeholte Zeilen aus den Protokollen stehen vor der Meldung zu den Objekten,
+    /// ohne Zeilen fehlt der Satz (#58).
+    func testRestoredLinesComeFirstInTheMessage() {
+        let with = LibraryModel.restoredText(RestoredBackup(written: 0, skipped: 3, waiting: 0, colors: false, lines: 6))
+        XCTAssertTrue(with.hasPrefix("6 Änderungen aus den Protokollen zurückgeholt."), with)
+        XCTAssertTrue(with.contains("0 Objekte zurückgespielt."), with)
+        let without = LibraryModel.restoredText(RestoredBackup(written: 2, skipped: 0, waiting: 0, colors: false))
+        XCTAssertFalse(without.contains("Protokollen"), without)
+    }
+
     /// Warten noch Logs, ist nichts geschrieben; ein Fehler kommt als Meldung mit dem
     /// nächsten Schritt (#255).
     func testRestoreReportsWaitingLogsAndFailures() async throws {

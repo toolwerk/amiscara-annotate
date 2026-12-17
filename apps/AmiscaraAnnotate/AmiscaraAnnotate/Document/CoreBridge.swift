@@ -1569,7 +1569,7 @@ final class CoreMarkupStore: MarkupStore {
         let restored = try await run { try $0.restoreBackup(path: path) }
         return RestoredBackup(
             written: Int(restored.written), skipped: Int(restored.skipped), waiting: restored.waiting.count,
-            colors: restored.colors)
+            colors: restored.colors, lines: Int(restored.lines))
     }
 
     func removeDevice(_ device: String) async throws(MarkupFailure) {

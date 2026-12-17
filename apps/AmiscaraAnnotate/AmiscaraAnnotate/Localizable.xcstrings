@@ -1206,6 +1206,28 @@
     "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal." : {
 
     },
+    "%lld Änderungen aus den Protokollen zurückgeholt." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Änderung aus den Protokollen zurückgeholt."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Änderungen aus den Protokollen zurückgeholt."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Objekte zurückgespielt." : {
       "localizations" : {
         "de" : {
