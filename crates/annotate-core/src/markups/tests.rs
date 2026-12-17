@@ -5456,3 +5456,84 @@ fn embed_copy_refuses_a_changed_file_and_the_original_and_skips_an_empty_one() -
     assert!(!target.exists());
     Ok(())
 }
+
+#[test]
+fn embed_copy_names_the_generator_skips_pdf_annotations_and_keeps_the_copy_private() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let suggested = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let taken_over = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 0,
+            end: 3,
+        },
+        StyleKind::Underline,
+        "#30D158",
+    )?;
+    let DocumentStatus::Document(doc) = handle.status() else {
+        return Err("no document".into());
+    };
+    for (id, key, value) in [
+        (
+            suggested.markup.id,
+            "generator",
+            serde_json::json!({"name": "Testmodell"}),
+        ),
+        (
+            taken_over.markup.id,
+            "aa:pdf",
+            serde_json::json!({"nm": "fremd-1", "origin": "pdf"}),
+        ),
+    ] {
+        let mut data = Map::new();
+        data.insert(key.into(), value);
+        markups.store.write(Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id,
+            doc: Some(doc),
+            base: None,
+            data: Some(data),
+        })?;
+    }
+    let source = fixture.root.join("Skript.pdf");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600))?;
+    }
+    let target = fixture.dir.0.join("Kopie.pdf");
+    assert_eq!(
+        markups.embed_copy(&handle, &document, &source, &target)?,
+        Embedded {
+            written: 1,
+            skipped: 1
+        }
+    );
+    let found = embedded_annotations(&fixture, &target)?;
+    assert_eq!(found.len(), 1);
+    let annotation = &found[&pdf_nm(suggested.markup.id)];
+    assert_eq!(annotation.author.as_deref(), Some("Testmodell"));
+    let opacity = annotation.opacity.ok_or("no opacity")?;
+    assert!(
+        (f64::from(opacity) - HIGHLIGHT_OPACITY).abs() < 0.01,
+        "{opacity}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o600);
+    }
+    let left: Vec<String> = fs::read_dir(&fixture.dir.0)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".embedding"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}

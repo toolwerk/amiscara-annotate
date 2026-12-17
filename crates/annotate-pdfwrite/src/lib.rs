@@ -15,7 +15,7 @@ mod appearance;
 mod ink;
 mod text;
 
-pub use text::{markdown_plain, markdown_rich};
+use text::{markdown_plain, markdown_rich};
 
 /// One annotation to embed.
 #[derive(Debug, Clone, PartialEq)]

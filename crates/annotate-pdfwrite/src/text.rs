@@ -129,6 +129,9 @@ fn escape(text: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            // Not allowed in XML 1.0, so `/RC` would no longer be well formed.
+            c if (u32::from(c) < 0x20 && !matches!(c, '\t' | '\n' | '\r'))
+                || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             c => out.push(c),
         }
     }
@@ -189,7 +192,7 @@ fn blocks(markdown: &str, rich: bool) -> Vec<String> {
 /// A note in Markdown as plain text: one line per paragraph, heading, item and line of
 /// the note, without the marks of Markdown; empty for a note without text.
 #[must_use]
-pub fn markdown_plain(markdown: &str) -> String {
+pub(crate) fn markdown_plain(markdown: &str) -> String {
     blocks(markdown, false)
         .iter()
         .map(|line| line.trim())
@@ -200,7 +203,7 @@ pub fn markdown_plain(markdown: &str) -> String {
 /// A note in Markdown as rich text for `/RC`: XHTML with one `<p>` per line as in
 /// [`markdown_plain`], bold as `<b>`, italic as `<i>`.
 #[must_use]
-pub fn markdown_rich(markdown: &str) -> String {
+pub(crate) fn markdown_rich(markdown: &str) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" \
          xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:spec=\"2.0.2\">",
@@ -275,6 +278,16 @@ mod tests {
         let rich = markdown_rich("**eins\nzwei**");
         assert!(
             rich.contains("<p><b>eins</b></p><p><b>zwei</b></p>"),
+            "{rich}"
+        );
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_left_out_of_the_rich_text() {
+        let rich = markdown_rich("a\u{0}b\u{7}c\u{1B}d\u{FFFF}e\tf");
+        assert!(rich.contains("<p>abcde\tf</p>"), "{rich}");
+        assert!(
+            !rich.chars().any(|c| u32::from(c) < 0x20 && c != '\t'),
             "{rich}"
         );
     }

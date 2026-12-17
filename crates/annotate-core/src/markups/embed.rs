@@ -255,7 +255,7 @@ fn embed_one(
             .as_deref()
             .and_then(rgb)
             .or_else(|| rgb(DEFAULT_COLOR))
-            .unwrap_or([1.0, 0.84, 0.04]),
+            .unwrap_or_default(),
         opacity,
         contents: annotation
             .body
@@ -393,5 +393,6 @@ mod tests {
         assert_eq!(rgb("#FF00"), None);
         assert_eq!(rgb("#GG0000"), None);
         assert_eq!(rgb("#ÄÄÄ"), None);
+        assert!(rgb(DEFAULT_COLOR).is_some());
     }
 }
