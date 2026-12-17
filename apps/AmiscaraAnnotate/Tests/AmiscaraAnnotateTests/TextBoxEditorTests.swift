@@ -141,6 +141,66 @@ final class TextBoxEditorTests: XCTestCase {
         }
     }
 
+    /// Geschlossen und sofort wieder geöffnet, bevor das Schreiben ankommt: Das Feld zeigt den
+    /// zuletzt getippten Text an der zuletzt geschriebenen Lage, und Weitertippen hängt an (#298).
+    func testReopeningRightAfterClosingShowsTheLastTypedText() async {
+        let libraries = FakeLibraries()
+        libraries.store.add(
+            MarkupItem(
+                id: "t1", type: .textbox, color: "#FF453A", opacity: 1, page: 1, corners: [], chars: 0..<0,
+                quote: "", note: "Alt", time: Date(), author: nil, own: true,
+                geometry: .rect(CGRect(x: 100, y: 100, width: 60, height: 20)), fontSize: 12))
+        let model = await ready(libraries)
+        await eventually(model.markups.count == 1)
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 120, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        // Lang genug, dass das schmale Feld umbricht und wächst.
+        model.editText("Alt und ein neuer, langer Satz")
+        guard let grown = model.textBox?.rect else { return XCTFail("kein Textfeld") }
+        XCTAssertGreaterThan(grown.height, 20)
+        libraries.store.holdText()
+        model.closeTextBox()
+        await eventually(libraries.store.textWaitingCount == 1)
+        XCTAssertEqual(model.markups.first?.note, "Alt", "das Schreiben beim Schließen steht noch aus")
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 120, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        XCTAssertEqual(model.textBox?.text, "Alt und ein neuer, langer Satz")
+        XCTAssertEqual(model.textBox?.rect, grown)
+        model.editText((model.textBox?.text ?? "") + "!")
+        model.closeTextBox()
+        libraries.store.releaseText()
+        await eventually(libraries.store.calls.last?.hasPrefix("text t1 Alt und ein neuer, langer Satz! rect ") == true)
+        XCTAssertEqual(model.markups.first?.note, "Alt und ein neuer, langer Satz!")
+    }
+
+    /// Dasselbe für ein neues Textfeld, das geschlossen wird, während sein erstes Zeichen es
+    /// noch anlegt: Sein ausstehendes Schreiben kennt die Kennung noch nicht (#298).
+    func testReopeningANewFieldClosedWhileCreatingShowsTheLastTypedText() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 272, y: 160))
+        await model.endShapeDrag()
+        libraries.store.holdText()
+        // Das erste Zeichen legt das Feld an, das Schließen folgt, bevor es angelegt ist.
+        model.editText("N")
+        model.editText("Neu dazu")
+        model.closeTextBox()
+        XCTAssertTrue(model.markups.isEmpty, "das Anlegen läuft noch")
+        await eventually(libraries.store.textWaitingCount == 1)
+        XCTAssertEqual(model.markups.first?.note, "N", "das Schreiben beim Schließen steht noch aus")
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 100, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        XCTAssertEqual(model.textBox?.text, "Neu dazu")
+        model.editText((model.textBox?.text ?? "") + "!")
+        model.closeTextBox()
+        libraries.store.releaseText()
+        guard let id = model.markups.first?.id else { return XCTFail("kein Textfeld angelegt") }
+        await eventually(libraries.store.calls.last?.hasPrefix("text \(id) Neu dazu! rect ") == true)
+        XCTAssertEqual(model.markups.first?.note, "Neu dazu!")
+    }
+
     /// Wird das Feld mit einem veralteten Stand des Modells neu gezeichnet, behält es den
     /// getippten Text, statt auf den Stand vom Öffnen zurückzuspringen (#207).
     func testRedrawingWithAStaleEditorKeepsTheTypedText() async {

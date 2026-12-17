@@ -2250,8 +2250,18 @@ final class MarkupModel {
 
     /// „Text bearbeiten“ im Menü eines Textfelds: das Feld zum Tippen öffnet über ihm.
     func editTextBox() {
-        guard let item = menuMarkup, item.type == .textbox, case .rect(let rect) = item.geometry else { return }
+        guard let item = menuMarkup, item.type == .textbox, case .rect(var rect) = item.geometry else { return }
         if textBox != nil { closeTextBox() }
+        var text = item.note ?? ""
+        // Steht das Schreiben dieses Felds noch in der Reihe, gilt der zuletzt getippte Stand,
+        // nicht der in der Liste (#298).
+        if let pending = unwrittenText?.editor,
+            markupID(of: pending) == item.id,
+            Self.noteText(pending.text) != nil
+        {
+            text = pending.text
+            rect = pending.rect
+        }
         let tap = menuTap
         menu = nil
         let zoom = tap?.zoom ?? 1
@@ -2261,7 +2271,7 @@ final class MarkupModel {
         selectedShape = nil
         nextDraft += 1
         textBox = TextBoxEditor(
-            key: nextDraft, markup: item.id, page: item.page, rect: rect, text: item.note ?? "", fontSize: item.fontSize ?? 12,
+            key: nextDraft, markup: item.id, page: item.page, rect: rect, text: text, fontSize: item.fontSize ?? 12,
             color: item.color, minHeight: rect.height, origin: origin, zoom: zoom)
     }
 
@@ -2307,7 +2317,7 @@ final class MarkupModel {
         textTask = nil
         let open = textDirty ? textBox.map { (editor: $0, store: store, document: document) } : nil
         guard let pending = open ?? unwrittenText,
-            let id = pending.editor.markup ?? createdTextBoxes[pending.editor.key], let store = pending.store,
+            let id = markupID(of: pending.editor), let store = pending.store,
             let document = pending.document, Self.noteText(pending.editor.text) != nil
         else { return }
         store.setTextNow(id, document: document, text: pending.editor.text, geometry: .rect(pending.editor.rect))
@@ -2339,7 +2349,7 @@ final class MarkupModel {
             if let pending = unwrittenText, pending.editor == editor { unwrittenText = nil }
         }
         let text = Self.noteText(editor.text)
-        guard let id = editor.markup ?? createdTextBoxes[editor.key] else {
+        guard let id = markupID(of: editor) else {
             defer { creatingTextBoxes.remove(editor.key) }
             // Nur im Dokument, in dem das Textfeld begann.
             guard let text, generation == self.generation else { return }
@@ -2377,6 +2387,11 @@ final class MarkupModel {
         } catch {
             fail(error, store: store)
         }
+    }
+
+    /// Kennung der Annotation zu `editor`, auch wenn erst sein erstes Zeichen sie angelegt hat.
+    private func markupID(of editor: TextBoxEditor) -> String? {
+        editor.markup ?? createdTextBoxes[editor.key]
     }
 
     /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung), und

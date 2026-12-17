@@ -373,9 +373,29 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         }
     }
 
+    /// Mit `holdText` wartet `setText`, bis `releaseText` kommt.
+    private var textHeld = false
+    private var textWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdText() { lock.withLock { textHeld = true } }
+
+    var textWaitingCount: Int { lock.withLock { textWaiting.count } }
+
+    func releaseText() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            textHeld = false
+            defer { textWaiting = [] }
+            return textWaiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
     func setText(_ id: String, document: any OpenedDocument, text: String, geometry: ShapeGeometry?)
         async throws(MarkupFailure)
     {
+        if lock.withLock({ textHeld }) {
+            await withCheckedContinuation { continuation in lock.withLock { textWaiting.append(continuation) } }
+        }
         try record("text \(id) \(text) \(geometry.map(Self.describe) ?? "-")")
         lock.withLock {
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
