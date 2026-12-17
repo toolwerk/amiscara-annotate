@@ -527,10 +527,10 @@ impl AnnotateDocument {
     }
 
     /// Whether the PDF allows copying its text (bit 5 of `/P`; opened with the owner
-    /// password always). A permission that cannot be read counts as denied, as in the
-    /// export. The app locks "Copy" for text from the PDF with it.
+    /// password always), see `annotate_core::Document::may_copy`: a permission that cannot
+    /// be read counts as denied. The app locks "Copy" for text from the PDF with it.
     pub fn copy_allowed(&self) -> bool {
-        self.inner.copy_allowed().unwrap_or(false)
+        self.inner.may_copy()
     }
 
     /// Renders a tile of a page as RGBA pixels.
