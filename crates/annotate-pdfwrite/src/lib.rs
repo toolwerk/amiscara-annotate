@@ -4,9 +4,9 @@
 //!
 //! [`append_annotations`] and [`embed_update`] keep the bytes of the PDF as they are and
 //! append the new objects, the changed pages, a cross-reference section and a trailer.
-//! [`embed_update`] also replaces the annotations of the app embedded before, removes
-//! annotations the caller names and marks the update in the info dictionary, so it can be
-//! taken back ([`inspect`], [`cut_last`], [`remove_own`]). The crate knows no engine,
+//! [`embed_update`] also removes the annotations the caller names (among them those of the
+//! app embedded before, which the caller looks up), leaves those that stand in the file as it
+//! would write them and marks the update in the info dictionary, so it can be taken back ([`inspect`], [`cut_last`], [`remove_own`]). The crate knows no engine,
 //! model or store: the caller passes every annotation in PDF page space (points of the
 //! unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
 
@@ -34,6 +34,11 @@ const APPEARANCE_VERSION: u32 = 1;
 
 /// The hash of `item` for [`HASH_KEY`] on a page turned by `rotation`: the first 32 hex
 /// digits of the SHA-256 of all its fields, the rotation and [`APPEARANCE_VERSION`].
+///
+/// The fields go in as their `Debug` text: renaming or adding a field of
+/// [`EmbedAnnotation`] or one of its inner types changes every hash, so the next embedding
+/// writes every annotation anew once. That is harmless (nothing doubles), but such a change
+/// should be made knowingly, as a raise of [`APPEARANCE_VERSION`].
 pub(crate) fn item_hash(item: &EmbedAnnotation, rotation: u16) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(format!("{APPEARANCE_VERSION}|{rotation}|{item:?}").as_bytes())
@@ -64,13 +69,15 @@ pub struct Removal {
 pub struct EmbedUpdate {
     /// Annotations to append.
     pub items: Vec<EmbedAnnotation>,
-    /// Annotations to take out of `/Annots`, besides those of the app embedded before.
+    /// Annotations to take out of `/Annots`, those of the app embedded before included:
+    /// [`embed_update`] removes nothing the caller does not name here.
     pub remove: Vec<Removal>,
     /// Id of the document, `urn:uuid:<uuid>`, for `/AmiscaraDocID`.
     pub doc_id: String,
 }
 
-/// One annotation to embed.
+/// One annotation to embed. Its fields, and those of its inner types, make up
+/// [`item_hash`]: a change of them writes embedded annotations anew.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbedAnnotation {
     /// Page index from 0.

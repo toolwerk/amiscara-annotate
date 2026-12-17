@@ -423,7 +423,7 @@ Typ: Feature · Aufwand: normal · Kurzname: pdfwrite-kennungen · Abhängig: M5
 ### M5-07 (#48) Einbetten: Einbett-Gerät je Bibliothek
 Typ: Feature · Aufwand: normal · Kurzname: einbett-geraet · Abhängig: M5-06, M4-05 · Bezug: datenkonzept 5.4, konzept 6.6
 
-Nur das Einbett-Gerät schreibt in die Datei, `document.version` meldet die eigene neue Fassung, andere Geräte bieten „Als Kopie exportieren“.
+Nur das Einbett-Gerät schreibt in die Datei, die eigene neue Fassung melden `patch` und `add` an den Dokumenten der Gruppe (Datenkonzept 5.4, seit #47), andere Geräte bieten „Als Kopie exportieren“.
 
 - [ ] Eingebettete Fassung wird auf anderen Geräten nicht als fremde Änderung gewertet
 - [ ] Andere Geräte schreiben nie in die Originaldatei
