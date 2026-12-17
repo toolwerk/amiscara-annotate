@@ -48,7 +48,7 @@ pub struct Embedded {
     /// Live annotations of the document left out: taken over from the PDF and unchanged
     /// (their original stands in the file), orphaned, on a page the file does not have,
     /// and kinds without an image yet (bookmark, link, stamp, polygon, cloud and kinds of
-    /// a newer version).
+    /// a newer version), and those on a page whose annotations the engine could not list.
     pub skipped: usize,
     /// Annotations of the PDF taken out: those of the app embedded before, and originals
     /// of annotations taken over that were changed or deleted.
@@ -277,7 +277,7 @@ impl LibraryMarkups {
     /// Takes the last embedding into the file of `handle` back (data concept 5.4): if the
     /// file still ends with the last update of the app and the file before it is a known
     /// version of the document, that update is cut off; else the annotations of the app
-    /// are taken out in one more update, if the file names this document. The new version
+    /// are taken out in one more update, if the file names a document of this group. The new version
     /// is taken as in [`Self::embed_original`].
     ///
     /// # Errors
@@ -394,7 +394,8 @@ impl LibraryMarkups {
     /// group `canonical`; one whose `put` has not arrived yet only with `incomplete`. One of
     /// another document, whose file was copied into this one, is an original here. One
     /// deleted for good no longer names its document: it counts as own with `purged`, which
-    /// the caller sets if the file names this group (`/AmiscaraDocID`).
+    /// the caller sets if the file names this group (`/AmiscaraDocID`), and only if the
+    /// group did not take its `/NM` over as an original.
     fn own_of(
         &self,
         nm: &str,
@@ -410,7 +411,16 @@ impl LibraryMarkups {
         };
         match state.status() {
             ObjectStatus::Incomplete if !incomplete => return Ok(false),
-            ObjectStatus::Purged { .. } => return Ok(purged),
+            // Unless the group took the same `/NM` over as an original: then it came with a
+            // file of another document and is one here.
+            ObjectStatus::Purged { .. } => {
+                let original = ObjectId::of_pdf_annotation(canonical, nm);
+                return Ok(purged
+                    && self
+                        .store
+                        .object(&ObjectType::Annotation, original)?
+                        .is_none());
+            }
             _ => {}
         }
         let Some(doc) = state

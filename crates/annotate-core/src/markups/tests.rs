@@ -6082,6 +6082,75 @@ fn an_embedded_annotation_deleted_for_good_goes_with_the_next_embedding() -> Tes
     let again = markups.embed_original(&handle, &document)?;
     assert_eq!(again.embedded.removed, 1);
     assert!(names_in(&fixture, &path)?.0.is_empty());
+
+    // Taken out after a foreign change as well.
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let later = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#30D158")?;
+    markups.embed_original(&handle, &document)?;
+    let foreign = annotate_pdfwrite::append_annotations(
+        &fs::read(&path)?,
+        &[annotate_pdfwrite::EmbedAnnotation {
+            page: 0,
+            nm: "fremd-x".into(),
+            author: None,
+            modified: None,
+            color: [0.0, 0.0, 1.0],
+            opacity: 1.0,
+            contents: None,
+            subject: None,
+            shape: annotate_pdfwrite::EmbedShape::Note { x: 30.0, y: 30.0 },
+        }],
+    )?;
+    fs::write(&path, &foreign)?;
+    markups.delete(later.markup.id)?;
+    markups
+        .store
+        .purge(ObjectType::Annotation, later.markup.id, Some(doc))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Removed(1));
+    assert_eq!(names_in(&fixture, &path)?.0, ["fremd-x"]);
+    Ok(())
+}
+
+#[test]
+fn an_own_annotation_deleted_for_good_stays_in_a_file_naming_no_document() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let gone = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    markups.delete(gone.markup.id)?;
+    markups
+        .store
+        .purge(ObjectType::Annotation, gone.markup.id, Some(doc))?;
+    // The file carries its `/NM` without `/AmiscaraDocID`: which document it came from is
+    // not known, so it stays.
+    let stray = format!(
+        "<< /Type /Annot /Subtype /Square /NM ({}) /Rect [20 20 80 60] /C [0 0 1] >>",
+        pdf_nm(gone.markup.id)
+    );
+    fs::write(&path, pdf_with_annots(&[&stray], None))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let mine = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 200.0, y: 50.0 },
+        "#BF5AF2",
+        Some("Neu"),
+        None,
+    )?;
+    let embedded = markups.embed_original(&handle, &document)?;
+    assert_eq!(embedded.embedded.removed, 0);
+    let mut expected = vec![pdf_nm(gone.markup.id), pdf_nm(mine.markup.id)];
+    expected.sort();
+    assert_eq!(names_in(&fixture, &path)?.0, expected);
     Ok(())
 }
 
@@ -6231,6 +6300,7 @@ fn an_annotation_of_another_document_stays_in_the_file_it_was_copied_into() -> T
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
     let document = fixture.document("Skript.pdf")?;
     let theirs = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let skript = doc_of(&handle)?;
     // A file with the annotation of `Skript.pdf`, as if a copy of it became a document of
     // its own.
     let copied = format!(
@@ -6256,6 +6326,17 @@ fn an_annotation_of_another_document_stays_in_the_file_it_was_copied_into() -> T
     assert_eq!(first.embedded.removed, 0);
     let mut expected = vec![pdf_nm(theirs.markup.id), pdf_nm(mine.markup.id)];
     expected.sort();
+    assert_eq!(names_in(&fixture, &path)?.0, expected);
+    // Deleted for good in `Skript.pdf`, it stays an original here, though the file now
+    // names this document.
+    markups.delete(theirs.markup.id)?;
+    markups
+        .store
+        .purge(ObjectType::Annotation, theirs.markup.id, Some(skript))?;
+    let handle = markups.identify(&fixture.session, "Kopie.pdf")?;
+    let document = fixture.document("Kopie.pdf")?;
+    let again = markups.embed_original(&handle, &document)?;
+    assert_eq!(again.embedded.removed, 0);
     assert_eq!(names_in(&fixture, &path)?.0, expected);
     // Taken out after a foreign change, only the own one goes.
     let foreign = annotate_pdfwrite::append_annotations(
