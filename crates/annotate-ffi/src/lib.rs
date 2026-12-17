@@ -1006,6 +1006,8 @@ pub struct AnnotateRestoredBackup {
     pub waiting: Vec<String>,
     /// Whether the colors of the backup became the colors of the library.
     pub colors: bool,
+    /// Own log lines brought back from the backup of the own logs of the same day (#58).
+    pub lines: u64,
 }
 
 impl From<annotate_core::RestoredBackup> for AnnotateRestoredBackup {
@@ -1015,6 +1017,7 @@ impl From<annotate_core::RestoredBackup> for AnnotateRestoredBackup {
             skipped: restored.skipped as u64,
             waiting: restored.waiting,
             colors: restored.colors,
+            lines: restored.lines as u64,
         }
     }
 }

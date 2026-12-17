@@ -23,6 +23,7 @@ mod testing;
 
 pub use backup::{
     BACKUP_FOLDER, BACKUP_KEEP, BackupEntry, MAX_BACKUP_BYTES, backup_path, list_backups,
+    list_log_backups, log_backup_path,
 };
 pub use clock::{DAY_MS, SystemClock, WallClock, date_of, days_of, month_of, time_of};
 pub use device::{DEVICE_FILE, DeviceError, DeviceIdentity};
@@ -48,4 +49,6 @@ pub use state::{
     STATE_SCHEMA, TrashEntry,
 };
 pub use store::sync::{DeviceStatus, EntryState, LogGap, RETIRED_DAYS, SILENT_DAYS, SyncStatus};
-pub use store::{LIBRARY_CHANGED, LibraryStore, Restored, TRASH_DAYS, Written};
+pub use store::{
+    LIBRARY_CHANGED, LOG_BACKUP_FORMAT, LibraryStore, Restored, RestoredLines, TRASH_DAYS, Written,
+};

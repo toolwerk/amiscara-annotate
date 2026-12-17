@@ -678,8 +678,11 @@ final class CoreLibraryFiles: LibraryFiles, @unchecked Sendable {
     /// `writes`): so bekommt eine Bibliothek genau eine `library.json` (#157).
     func createNew(path: String, data: Data) throws -> Bool {
         guard writes else { throw FileAccessError.Io(detail: "Der Index schreibt nicht in die Bibliothek") }
+        // Nie hinter einem Link (#58): Dateien `adopted-…` entstehen gerade dann, wenn ein
+        // Geräteordner leer erscheint, wie hinter einem Link.
         do throws(LibraryWriteError) {
-            return try LibraryFileWriter.createNew(url: url(of: path), data: data)
+            let target = try LibraryFileWriter.removableURL(root: lock.withLock { self.root }, path: path)
+            return try LibraryFileWriter.createNew(url: target, data: data)
         } catch {
             throw FileAccessError.Io(detail: error.description)
         }
@@ -1569,7 +1572,7 @@ final class CoreMarkupStore: MarkupStore {
         let restored = try await run { try $0.restoreBackup(path: path) }
         return RestoredBackup(
             written: Int(restored.written), skipped: Int(restored.skipped), waiting: restored.waiting.count,
-            colors: restored.colors)
+            colors: restored.colors, lines: Int(restored.lines))
     }
 
     func removeDevice(_ device: String) async throws(MarkupFailure) {

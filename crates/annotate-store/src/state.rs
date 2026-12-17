@@ -176,8 +176,12 @@ pub struct Refreshed {
     /// Whether this pass wrote the daily backup into the data folder of the app (#39).
     pub backup_written: bool,
     /// Why the daily backup could not be written, if it could not; the next whole pass
-    /// tries again.
+    /// tries again. Also why the backup of the own log lines could not be written or read
+    /// (#58), if the backup of the state did not fail.
     pub backup_error: Option<StoreError>,
+    /// Files of own log lines this pass brought back from the backup of the own logs,
+    /// each with its number of lines (#58): no file of the library held them any more.
+    pub restored: Vec<(String, usize)>,
 }
 
 /// An object in the trash.

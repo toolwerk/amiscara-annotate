@@ -247,8 +247,24 @@ pub(crate) fn read_snapshot(
     check: impl FnOnce(&Header) -> Result<(), SnapshotError>,
     visit: impl FnMut(Item) -> Result<(), SnapshotError>,
 ) -> Result<Header, SnapshotError> {
-    let limit = UNPACK_BASE.saturating_add((bytes.len() as u64).saturating_mul(UNPACK_RATIO));
-    read_limited(bytes, limit, check, visit)
+    read_limited(bytes, unpack_limit(bytes.len()), check, visit)
+}
+
+/// The most bytes a file of `len` packed bytes may unpack to.
+pub(crate) fn unpack_limit(len: usize) -> u64 {
+    UNPACK_BASE.saturating_add((len as u64).saturating_mul(UNPACK_RATIO))
+}
+
+/// The unpacked lines of a zstd file, at most `limit` bytes, for [`next_line`].
+pub(crate) type Unpacked<'a> =
+    BufReader<std::io::Take<StreamingDecoder<&'a [u8], ruzstd::decoding::FrameDecoder>>>;
+
+/// Opens the zstd file `bytes` for [`next_line`] with a window of at most [`MAX_WINDOW`],
+/// unpacking to at most `limit` bytes.
+pub(crate) fn unpacked(bytes: &[u8], limit: u64) -> Result<Unpacked<'_>, SnapshotError> {
+    let decoder = StreamingDecoder::new_with_max_window_size(bytes, MAX_WINDOW)
+        .map_err(|err| unusable(format!("zstd: {err}")))?;
+    Ok(BufReader::new(decoder.take(limit)))
 }
 
 /// The header of a compacted state or a backup, without reading further; `None` if the
@@ -309,9 +325,7 @@ fn read_limited(
     check: impl FnOnce(&Header) -> Result<(), SnapshotError>,
     mut visit: impl FnMut(Item) -> Result<(), SnapshotError>,
 ) -> Result<Header, SnapshotError> {
-    let decoder = StreamingDecoder::new_with_max_window_size(bytes, MAX_WINDOW)
-        .map_err(|err| unusable(format!("zstd: {err}")))?;
-    let mut reader = BufReader::new(decoder.take(limit));
+    let mut reader = unpacked(bytes, limit)?;
     let mut hash = Sha256::new();
     let mut buf = Vec::new();
     let header: Header = match next_line(&mut reader, &mut buf)? {
@@ -474,7 +488,7 @@ fn check_state(state: &ObjectState, parent: Option<&str>) -> Result<(), String> 
 }
 
 /// The next line without its line end, in `buf` with it; `None` at the end of the file.
-fn next_line<'a, R: Read>(
+pub(crate) fn next_line<'a, R: Read>(
     reader: &mut BufReader<std::io::Take<R>>,
     buf: &'a mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, SnapshotError> {
