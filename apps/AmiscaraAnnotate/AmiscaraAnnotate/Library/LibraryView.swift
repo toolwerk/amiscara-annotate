@@ -34,6 +34,8 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     /// Ob die Ansicht „Sync“ am Wolken-Knopf offen ist.
     @State private var syncShown = false
+    /// Bibliothek, deren Sheet „Live-Export“ offen ist (#43).
+    @State private var liveExportLibrary: String?
 
     /// Ein Dokument, das nach dem Laden öffnet; aus der Suche mit seinem Treffer.
     private struct Awaiting: Equatable {
@@ -110,6 +112,13 @@ struct LibraryView: View {
         .onChange(of: selectedFolderIsGone, initial: true) { _, gone in
             // Ein Ordner, den es nicht mehr gibt, gibt die Auswahl an seine Bibliothek.
             if gone, case .folder(let id, _) = selection { selection = .library(id) }
+        }
+        .sheet(
+            isPresented: Binding(get: { liveExportLibrary != nil }, set: { if !$0 { liveExportLibrary = nil } })
+        ) {
+            if let liveExportLibrary {
+                LiveExportSheet(model: LiveExportModel.shared, library: library, libraryID: liveExportLibrary)
+            }
         }
     }
 
@@ -237,6 +246,7 @@ struct LibraryView: View {
     @ViewBuilder private func libraryMenu(_ entry: LibraryModel.Entry) -> some View {
         Button("Neu einlesen") { library.refresh(entry.id) }
         Button("Ordner neu wählen…") { actions.rechoose(entry.id) }
+        Button("Live-Export…") { liveExportLibrary = entry.id }
         Divider()
         Button("Entfernen", role: .destructive) {
             library.removeLibrary(entry.id)

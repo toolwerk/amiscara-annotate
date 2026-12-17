@@ -132,7 +132,8 @@ pub trait LibraryFiles: Send + Sync {
     /// temporary file in the same folder first, which then takes the place of the file.
     /// The new content is on the disk when the call returns, as after
     /// [`LibraryFiles::append`]. Only for files that one device alone writes, such as its
-    /// entry in `devices/`; a log is never replaced.
+    /// entry in `devices/` or a file of the live export in its target folder (#43); a log is
+    /// never replaced.
     ///
     /// There is no default: appending cannot replace a file.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError>;

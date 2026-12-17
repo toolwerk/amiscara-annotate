@@ -17,7 +17,8 @@ use annotate_engine::{
     TileRequest, WorkerConfig, WorkerDocument,
 };
 
-use crate::index::{CharRange, IndexError, LibraryIndex};
+use crate::documents::DocumentError;
+use crate::index::{CharRange, IndexError, LibraryIndex, MAX_FILE_BYTES};
 use crate::library::LibraryFiles;
 use crate::style::{self, PageStyle};
 
@@ -92,6 +93,42 @@ impl Session {
             self.worker
                 .open_file_with(path, password.map(str::to_owned), priority),
         )?;
+        self.finish_open(doc, priority)
+    }
+
+    /// Opens the PDF at `path` of a library (relative to its root) through `files`, all its
+    /// calls at [`Priority::Background`], for work no one waits on: the live export (#43).
+    /// Without a password.
+    ///
+    /// # Errors
+    ///
+    /// [`DocumentError::File`] if the file cannot be read ([`FileError::NotFound`],
+    /// [`FileError::NotDownloaded`] for an evicted file), [`DocumentError::TooLarge`] above
+    /// [`MAX_FILE_BYTES`], [`DocumentError::Engine`] if the engine cannot open it, with
+    /// [`EngineError::Password`] for a protected one.
+    ///
+    /// [`FileError::NotFound`]: crate::library::FileError::NotFound
+    /// [`FileError::NotDownloaded`]: crate::library::FileError::NotDownloaded
+    pub fn open_in(&self, files: &dyn LibraryFiles, path: &str) -> Result<Document, DocumentError> {
+        let bytes = files.read_from(path, 0)?;
+        let size = bytes.len() as u64;
+        if size > MAX_FILE_BYTES {
+            return Err(DocumentError::TooLarge(size));
+        }
+        let doc = self
+            .worker
+            .open_bytes_with(bytes, None, Priority::Background)
+            .wait()?;
+        self.finish_open(doc, Priority::Background)
+            .map_err(|err| DocumentError::Engine(JobError::Engine(err)))
+    }
+
+    /// Reads the page count of the document `doc` the worker has just opened.
+    fn finish_open(
+        &self,
+        doc: WorkerDocument,
+        priority: Priority,
+    ) -> Result<Document, EngineError> {
         let page_count = match wait(self.worker.page_count_with(doc, priority)) {
             Ok(count) => count,
             Err(err) => {

@@ -14,6 +14,8 @@ struct AmiscaraAnnotateApp: App {
         // Systemeinstellungen „Fenster beim Beenden schließen“ an ist.
         UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
         #endif
+        // Der Live-Export hängt sich an die Bibliotheken, bevor sie eingelesen werden (#43).
+        _ = LiveExportModel.shared
     }
 
     var body: some Scene {
