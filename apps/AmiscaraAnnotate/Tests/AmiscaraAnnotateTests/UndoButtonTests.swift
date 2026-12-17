@@ -58,6 +58,7 @@ final class UndoButtonTests: XCTestCase {
                 if let note = model.note { NotePopover(model: model, editor: note) }
                 if let box = model.textBox {
                     TextBoxEditorView(model: model, editor: box, visible: CGSize(width: 320, height: 360))
+                        .id(box.key)
                 }
             }
             .frame(width: 320, height: 360, alignment: .topLeading)

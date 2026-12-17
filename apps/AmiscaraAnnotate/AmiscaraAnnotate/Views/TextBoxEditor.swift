@@ -4,7 +4,10 @@
 // daneben schließen es; geschrieben wird mit dem ersten Zeichen, nach der Pause und beim
 // Schließen. Läge es unter dem unteren Rand der sichtbaren Fläche (auf dem iPad hinter der
 // Bildschirmtastatur), rückt es beim Tippen darüber, mit Hintergrund; die Seite bleibt stehen,
-// geschrieben wird die gewählte Stelle (#258).
+// geschrieben wird die gewählte Stelle (#258). Beim Tippen hält das Feld seinen Text selbst und
+// gibt jeden Stand an das Modell weiter, statt ihn bei jedem Neuzeichnen vom Modell zurückzubekommen;
+// so kann kein älterer Stand Getipptes überschreiben (#207). Ein anderes geöffnetes Feld bekommt
+// über `.id(editor.key)` eine neue Ansicht und nimmt seinen Text neu aus dem Modell.
 import SwiftUI
 
 struct TextBoxEditorView: View {
@@ -13,12 +16,23 @@ struct TextBoxEditorView: View {
     /// Die sichtbare Fläche der Überlagerung; auf dem iPad endet sie über der Tastatur (#241).
     let visible: CGSize
     @FocusState private var focused: Bool
+    /// Der getippte Text; das Modell setzt ihn nur beim Öffnen (#207).
+    @State private var text: String
+
+    init(model: MarkupModel, editor: MarkupModel.TextBoxEditor, visible: CGSize) {
+        self.model = model
+        self.editor = editor
+        self.visible = visible
+        _text = State(initialValue: editor.text)
+    }
 
     var body: some View {
         let height = editor.rect.height * editor.zoom
         let top = TextBoxLayout.editingTop(origin: editor.origin.y, height: height, visibleHeight: visible.height)
         let lifted = top < editor.origin.y
-        TextEditor(text: Binding(get: { editor.text }, set: { model.editText($0) }))
+        // Jeder Stand geht sofort an das Modell, nicht erst beim nächsten Neuzeichnen: Escape
+        // oder Scrollen gleich nach dem letzten Zeichen schreibt es so mit.
+        TextEditor(text: Binding(get: { text }, set: { text = $0; model.editText($0) }))
             .font(.system(size: editor.fontSize * editor.zoom))
             .foregroundStyle(Color(cgColor: MarkupColor.cgColor(hex: editor.color)))
             .scrollContentBackground(.hidden)
