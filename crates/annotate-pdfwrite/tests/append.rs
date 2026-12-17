@@ -808,6 +808,19 @@ fn signatures_are_found() -> TestResult {
         (field(None), false),
         (field(Some(Object::Null)), false),
         (kid, true),
+        // Entries that cannot be read count as signed.
+        (field(Some(Object::Reference((999, 0)))), true),
+        (
+            dictionary! { "AcroForm" => dictionary! { "SigFlags" => 3.0, "Fields" => vec![] } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "SigFlags" => "Drei", "Fields" => vec![] } },
+            true,
+        ),
+        (dictionary! { "AcroForm" => 5 }, true),
+        (dictionary! { "Perms" => Object::Reference((999, 0)) }, true),
+        (dictionary! { "Perms" => dictionary! {} }, false),
     ] {
         let label = format!("{extra:?}");
         assert_eq!(inspect(&with_catalog(extra)?)?.signed, signed, "{label}");

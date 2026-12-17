@@ -313,34 +313,35 @@ fn dict<'a>(doc: &'a Document, value: &'a Object) -> Option<&'a Dictionary> {
     doc.dereference(value).ok()?.1.as_dict().ok()
 }
 
-/// Whether the PDF is signed (see [`Inspection::signed`]).
+/// Whether the PDF is signed (see [`Inspection::signed`]). In doubt, an entry that names a
+/// signature but cannot be read counts as signed: writing would break the signature.
 fn signed(doc: &Document) -> bool {
     let Ok(catalog) = doc.catalog() else {
         return false;
     };
-    if catalog
-        .get(b"Perms")
-        .ok()
-        .and_then(|perms| dict(doc, perms))
-        .is_some_and(|perms| !perms.is_empty())
+    if let Ok(perms) = catalog.get(b"Perms")
+        && dict(doc, perms).is_none_or(|perms| !perms.is_empty())
     {
         return true;
     }
-    let Some(form) = catalog
-        .get(b"AcroForm")
-        .ok()
-        .and_then(|form| dict(doc, form))
-    else {
+    let Ok(form) = catalog.get(b"AcroForm") else {
         return false;
     };
-    let flags = form
-        .get(b"SigFlags")
-        .ok()
-        .and_then(|flags| doc.dereference(flags).ok())
-        .and_then(|(_, flags)| flags.as_i64().ok())
-        .unwrap_or(0);
-    if flags & 1 != 0 {
+    let Some(form) = dict(doc, form) else {
         return true;
+    };
+    if let Ok(flags) = form.get(b"SigFlags") {
+        let flags = match doc.dereference(flags) {
+            Ok((_, Object::Integer(flags))) => *flags,
+            // A real such as `3.0`, as some writers put it.
+            #[allow(clippy::cast_possible_truncation)]
+            Ok((_, Object::Real(flags))) => *flags as i64,
+            Ok((_, Object::Null)) => 0,
+            _ => 1,
+        };
+        if flags & 1 != 0 {
+            return true;
+        }
     }
     // Fields and their kids; a kid inherits `/FT`.
     let mut stack: Vec<(&Object, bool)> = form
@@ -377,7 +378,8 @@ fn signed(doc: &Document) -> bool {
         if sig
             && field
                 .get(b"V")
-                .is_ok_and(|v| !matches!(doc.dereference(v), Ok((_, Object::Null)) | Err(_)))
+                // A value that cannot be resolved still counts.
+                .is_ok_and(|v| !matches!(doc.dereference(v), Ok((_, Object::Null))))
         {
             return true;
         }
