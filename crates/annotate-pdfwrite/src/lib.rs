@@ -2,10 +2,13 @@
 //! annotations with an appearance of their own, appended to a PDF as an incremental update,
 //! so other programs show them as the app does.
 //!
-//! [`append_annotations`] keeps the bytes of the PDF as they are and appends the new
-//! objects, the changed pages, a cross-reference section and a trailer. The crate knows no
-//! engine, model or store: the caller passes every annotation in PDF page space (points of
-//! the unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
+//! [`append_annotations`] and [`embed_update`] keep the bytes of the PDF as they are and
+//! append the new objects, the changed pages, a cross-reference section and a trailer.
+//! [`embed_update`] also removes the annotations the caller names (among them those of the
+//! app embedded before, which the caller looks up), leaves those that stand in the file as it
+//! would write them and marks the update in the info dictionary, so it can be taken back ([`inspect`], [`cut_last`], [`remove_own`]). The crate knows no engine,
+//! model or store: the caller passes every annotation in PDF page space (points of the
+//! unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
 
 use std::fmt;
 
@@ -13,11 +16,68 @@ use lopdf::{Dictionary, IncrementalDocument, Object, ObjectId, Stream, dictionar
 
 mod appearance;
 mod ink;
+mod revision;
 mod text;
 
+pub use revision::{
+    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, Updated, cut_last, embed_update, inspect,
+    remove_own,
+};
+
+/// Key of the hash of everything an annotation of the app was written from, in its
+/// dictionary: an embedding finds there whether it stands in the file as it would write it.
+pub const HASH_KEY: &str = "AmiscaraHash";
+
+/// Version of the appearance streams; a change of them that should reach annotations
+/// embedded before raises it, so [`item_hash`] no longer fits.
+const APPEARANCE_VERSION: u32 = 1;
+
+/// The hash of `item` for [`HASH_KEY`] on a page turned by `rotation`: the first 32 hex
+/// digits of the SHA-256 of all its fields, the rotation and [`APPEARANCE_VERSION`].
+///
+/// The fields go in as their `Debug` text: renaming or adding a field of
+/// [`EmbedAnnotation`] or one of its inner types changes every hash, so the next embedding
+/// writes every annotation anew once. That is harmless (nothing doubles), but such a change
+/// should be made knowingly, as a raise of [`APPEARANCE_VERSION`].
+pub(crate) fn item_hash(item: &EmbedAnnotation, rotation: u16) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{APPEARANCE_VERSION}|{rotation}|{item:?}").as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 use text::{markdown_plain, markdown_rich};
 
-/// One annotation to embed.
+/// One annotation of the PDF to take out of `/Annots`, as the engine lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    /// Page index from 0.
+    pub page: u32,
+    /// Index in `/Annots` of the page, as the engine counts it.
+    pub index: u32,
+    /// `/NM` as the engine read it; `None` or empty for an annotation without one. The
+    /// entry at `index` must carry the same, else nothing is written
+    /// ([`WriteError::Mismatch`]).
+    pub nm: Option<String>,
+    /// `/Subtype` as the engine read it, such as `Square`; checked as `nm`.
+    pub subtype: String,
+}
+
+/// What [`embed_update`] writes in one incremental update.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmbedUpdate {
+    /// Annotations to append.
+    pub items: Vec<EmbedAnnotation>,
+    /// Annotations to take out of `/Annots`, those of the app embedded before included:
+    /// [`embed_update`] removes nothing the caller does not name here.
+    pub remove: Vec<Removal>,
+    /// Id of the document, `urn:uuid:<uuid>`, for `/AmiscaraDocID`.
+    pub doc_id: String,
+}
+
+/// One annotation to embed. Its fields, and those of its inner types, make up
+/// [`item_hash`]: a change of them writes embedded annotations anew.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbedAnnotation {
     /// Page index from 0.
@@ -128,6 +188,12 @@ pub enum WriteError {
     PageMissing(u32),
     /// The update could not be written.
     Save(String),
+    /// The cross-reference of the PDF is broken, or bytes stand before its header: an
+    /// update appended to it would not be found by other readers.
+    Damaged,
+    /// The entry at this index in `/Annots` of the page (from 0) is not the annotation to
+    /// remove ([`Removal`]): another `/NM` or `/Subtype`, or no entry.
+    Mismatch { page: u32, index: u32 },
 }
 
 impl fmt::Display for WriteError {
@@ -137,6 +203,11 @@ impl fmt::Display for WriteError {
             Self::Encrypted => f.write_str("the PDF is encrypted"),
             Self::PageMissing(page) => write!(f, "the PDF has no page {page}"),
             Self::Save(detail) => write!(f, "the update cannot be written: {detail}"),
+            Self::Damaged => f.write_str("the PDF is damaged"),
+            Self::Mismatch { page, index } => write!(
+                f,
+                "annotation {index} on page {page} is not the one to remove"
+            ),
         }
     }
 }
@@ -145,7 +216,7 @@ impl std::error::Error for WriteError {}
 
 /// `pdf` with `items` appended as an incremental update: the bytes of `pdf` unchanged,
 /// then the annotations with their appearance and the pages that list them. An empty list
-/// returns `pdf` as it is.
+/// returns `pdf` as it is. Nothing is replaced or marked; [`embed_update`] does that.
 ///
 /// # Errors
 ///
@@ -156,7 +227,16 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
     if items.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let mut doc: IncrementalDocument = pdf.try_into().map_err(|err| match err {
+    let mut doc = load(pdf)?;
+    let placed = place(&doc, items)?;
+    start_update(&mut doc);
+    append(&mut doc, placed)?;
+    save(&mut doc, pdf.len())
+}
+
+/// `pdf` read for an update; encrypted files are refused.
+fn load(pdf: &[u8]) -> Result<IncrementalDocument, WriteError> {
+    let doc: IncrementalDocument = pdf.try_into().map_err(|err| match err {
         lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => WriteError::Encrypted,
         err => WriteError::Parse(err.to_string()),
     })?;
@@ -164,6 +244,16 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
     if prev.is_encrypted() || prev.was_encrypted() {
         return Err(WriteError::Encrypted);
     }
+    Ok(doc)
+}
+
+/// Each of `items` with its page and the rotation of that page; checked before anything
+/// is built.
+fn place<'a>(
+    doc: &IncrementalDocument,
+    items: &'a [EmbedAnnotation],
+) -> Result<Vec<(&'a EmbedAnnotation, ObjectId, u16)>, WriteError> {
+    let prev = doc.get_prev_documents();
     let pages = prev.get_pages();
     let mut placed = Vec::with_capacity(items.len());
     for item in items {
@@ -175,16 +265,30 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
             .ok_or(WriteError::PageMissing(item.page))?;
         placed.push((item, page_id, page_rotation(prev, page_id)));
     }
-    doc.new_document.version = prev.version.clone();
+    Ok(placed)
+}
+
+fn start_update(doc: &mut IncrementalDocument) {
+    doc.new_document.version = doc.get_prev_documents().version.clone();
     // A hybrid file names its cross-reference stream in the trailer; the trailer of the
     // previous section still does, so the update names only its own table.
     doc.new_document.trailer.remove(b"XRefStm");
+}
+
+fn append(
+    doc: &mut IncrementalDocument,
+    placed: Vec<(&EmbedAnnotation, ObjectId, u16)>,
+) -> Result<(), WriteError> {
     for (item, page_id, rotation) in placed {
-        let annotation = annotation_object(&mut doc, item, page_id, rotation)?;
+        let annotation = annotation_object(doc, item, page_id, rotation)?;
         let id = doc.new_document.add_object(annotation);
-        push_annotation(&mut doc, page_id, id).map_err(|err| WriteError::Save(err.to_string()))?;
+        push_annotation(doc, page_id, id).map_err(|err| WriteError::Save(err.to_string()))?;
     }
-    let mut out = Vec::with_capacity(pdf.len() + 4096);
+    Ok(())
+}
+
+fn save(doc: &mut IncrementalDocument, len: usize) -> Result<Vec<u8>, WriteError> {
+    let mut out = Vec::with_capacity(len + 4096);
     doc.save_to(&mut out)
         .map_err(|err| WriteError::Save(err.to_string()))?;
     Ok(out)
@@ -276,6 +380,7 @@ fn annotation_object(
         "C" => reals(&item.color.map(|c| c.clamp(0.0, 1.0))),
         "CA" => Object::Real(round(opacity)),
         "AP" => dictionary! { "N" => ap },
+        HASH_KEY => Object::string_literal(item_hash(item, rotation)),
     };
     if let Some(author) = item
         .author
@@ -284,29 +389,39 @@ fn annotation_object(
     {
         annotation.set("T", text::text_string(author));
     }
-    if let Some(time) = item.modified.as_deref().and_then(text::pdf_date) {
+    let (contents, time) = written_text(item);
+    if let Some(time) = time {
         annotation.set("M", Object::string_literal(time));
     }
     if let Some(subject) = item.subject.as_deref().filter(|s| !s.is_empty()) {
         annotation.set("Subj", text::text_string(subject));
     }
-    match (&item.shape, item.contents.as_deref()) {
-        (EmbedShape::TextBox { .. }, Some(contents)) if !contents.trim().is_empty() => {
-            annotation.set("Contents", text::text_string(contents));
-        }
-        (EmbedShape::TextBox { .. }, _) | (_, None) => {}
-        (_, Some(markdown)) => {
-            let plain = markdown_plain(markdown);
-            if !plain.is_empty() {
-                annotation.set("Contents", text::text_string(&plain));
-                annotation.set("RC", text::text_string(&markdown_rich(markdown)));
-            }
+    if let Some(contents) = contents {
+        annotation.set("Contents", text::text_string(&contents));
+        if let (false, Some(markdown)) = (
+            matches!(item.shape, EmbedShape::TextBox { .. }),
+            item.contents.as_deref(),
+        ) {
+            annotation.set("RC", text::text_string(&markdown_rich(markdown)));
         }
     }
     for (key, value) in built.fields {
         annotation.set(key, value);
     }
     Ok(annotation)
+}
+
+/// `/Contents` and `/M` as [`annotation_object`] writes them for `item`: a text box its
+/// text, any other kind its note as plain text; `None` for none.
+pub(crate) fn written_text(item: &EmbedAnnotation) -> (Option<String>, Option<String>) {
+    let contents = match (&item.shape, item.contents.as_deref()) {
+        (EmbedShape::TextBox { .. }, Some(contents)) if !contents.trim().is_empty() => {
+            Some(contents.to_owned())
+        }
+        (EmbedShape::TextBox { .. }, _) | (_, None) => None,
+        (_, Some(markdown)) => Some(markdown_plain(markdown)).filter(|plain| !plain.is_empty()),
+    };
+    (contents, item.modified.as_deref().and_then(text::pdf_date))
 }
 
 /// Appends `annotation` to `/Annots` of the page: an array in the page, one it refers to,

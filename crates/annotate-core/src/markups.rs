@@ -65,7 +65,7 @@ mod undo;
 pub use backup::{LibraryBackup, RestoredBackup, library_key};
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
-pub use embed::Embedded;
+pub use embed::{Embedded, EmbeddedOriginal, Undone};
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
@@ -116,6 +116,9 @@ pub enum MarkupError {
     FileChanged,
     /// The PDF cannot take the embedded annotations (encrypted, unreadable, ...).
     Embed(String),
+    /// The PDF is signed: embedding writes it never into the original and into a copy only
+    /// once the user confirmed it (#47).
+    Signed,
 }
 
 impl fmt::Display for MarkupError {
@@ -133,6 +136,7 @@ impl fmt::Display for MarkupError {
             Self::Io(detail) => f.write_str(detail),
             Self::FileChanged => f.write_str("the file changed since it was opened"),
             Self::Embed(detail) => write!(f, "cannot embed: {detail}"),
+            Self::Signed => f.write_str("the PDF is signed"),
         }
     }
 }
@@ -415,6 +419,9 @@ pub struct DocumentHandle {
     new_version: AtomicBool,
     /// The document as it was before it was chosen for this file (#164).
     chosen: OnceLock<Chosen>,
+    /// A single file outside every library ([`LibraryMarkups::identify_single`]): its PDF
+    /// is not a file of the library the markups write to.
+    single: bool,
 }
 
 /// Pages and hash of a document before [`LibraryMarkups::choose`] pointed it to a file:
@@ -474,6 +481,7 @@ impl DocumentHandle {
             status: Mutex::new(status),
             new_version: AtomicBool::new(new_version),
             chosen: OnceLock::new(),
+            single: false,
         }
     }
 }
@@ -746,7 +754,10 @@ impl LibraryMarkups {
         }
         let facts = session.document_facts(file, name)?;
         let recognition = self.store.recognize_single(&facts)?;
-        Ok(DocumentHandle::new(facts, recognition))
+        Ok(DocumentHandle {
+            single: true,
+            ..DocumentHandle::new(facts, recognition)
+        })
     }
 
     /// The markups of the document of `handle` on the pages of `document`, the open file:

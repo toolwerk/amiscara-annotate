@@ -14,3 +14,4 @@ workspace = true
 [dependencies]
 lopdf.workspace = true
 pulldown-cmark.workspace = true
+sha2 = { version = "0.11.1", default-features = false }

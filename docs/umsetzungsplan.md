@@ -181,7 +181,7 @@ Mockups: `sync`, `neue-fassung`
 - URL-Schema `amiscara-annotate://` für Öffnen an einer Annotation
 - W3C-JSON-Export
 - Einbetten mit `lopdf`: Appearance-Streams für alle Arten, `/NM`, `/AmiscaraDocID`, Zurücknehmen, Schutz bei signierten PDFs
-- Einbett-Gerät je Bibliothek, `document.version` für die eigene neue Fassung, „Als Kopie exportieren“ auf anderen Geräten
+- Einbett-Gerät je Bibliothek, die eigene neue Fassung über `patch` und `add` am Dokument (Datenkonzept 5.4), „Als Kopie exportieren“ auf anderen Geräten
 - „Automatisch einbetten“ beim Schließen, standardmäßig aus
 
 Mockups: `export`, `markdown`, `einbetten`

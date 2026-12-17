@@ -233,7 +233,9 @@ impl LibraryFiles for FsFiles {
     /// Writes `.<name>.tmp-<pid>` in the same folder, flushes it and renames it over the
     /// file, then flushes the folder (and every folder created for it the folder above),
     /// so the new name survives a power loss. A temporary file left by a crash is passed
-    /// over by every reader: its name starts with `.`.
+    /// over by every reader: its name starts with `.`. The new file gets the permissions of
+    /// the one it replaces, so a private file stays private; a read-only file is not
+    /// replaced.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let full = self.full(path)?;
         let mut changed = new_entries(&full);
@@ -246,10 +248,25 @@ impl LibraryFiles for FsFiles {
             .ok_or_else(|| FileError::Io(format!("{path}: no name")))?
             .to_string_lossy();
         let temporary = folder.join(format!(".{name}.tmp-{}", std::process::id()));
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()
-        });
+        let before = fs::metadata(&full).ok().map(|meta| meta.permissions());
+        // A file the user made read-only stays as it is.
+        if before.as_ref().is_some_and(fs::Permissions::readonly) {
+            return Err(FileError::Io(format!("{path}: read-only")));
+        }
+        // Never through what lies at the temporary name (a leftover, or a symbolic link
+        // someone put there): removed first, then created anew only.
+        let _ = fs::remove_file(&temporary);
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut file| {
+                if let Some(permissions) = before {
+                    file.set_permissions(permissions)?;
+                }
+                file.write_all(data)?;
+                file.sync_all()
+            });
         if let Err(err) = written.and_then(|()| fs::rename(&temporary, &full)) {
             let _ = fs::remove_file(&temporary);
             return Err(io_error(path)(err));
@@ -376,6 +393,35 @@ mod tests {
         );
         files.replace("a/b/c.json", b"x").expect("shorter");
         assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"x");
+        // A private file stays private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let full = folder.path().join("a/b/c.json");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("private");
+            files.replace("a/b/c.json", b"y").expect("again");
+            let mode = fs::metadata(&full).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o444)).expect("read-only");
+            assert!(matches!(
+                files.replace("a/b/c.json", b"z"),
+                Err(FileError::Io(_))
+            ));
+            assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"y");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("back");
+            // A symbolic link at the temporary name is not written through.
+            let outside = Folder::new("fs-replace-outside");
+            fs::create_dir_all(outside.path()).expect("outside folder");
+            let target = outside.path().join("fremd.txt");
+            fs::write(&target, b"fremd").expect("outside");
+            let temporary = folder
+                .path()
+                .join(format!("a/b/.c.json.tmp-{}", std::process::id()));
+            std::os::unix::fs::symlink(&target, &temporary).expect("link");
+            files.replace("a/b/c.json", b"w").expect("past the link");
+            assert_eq!(fs::read(&target).expect("outside"), b"fremd");
+            assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"w");
+        }
         // No temporary file stays behind.
         let listed: Vec<String> = files
             .list()
