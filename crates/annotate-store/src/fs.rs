@@ -230,13 +230,20 @@ impl LibraryFiles for FsFiles {
         if before.as_ref().is_some_and(fs::Permissions::readonly) {
             return Err(FileError::Io(format!("{path}: read-only")));
         }
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            if let Some(permissions) = before {
-                file.set_permissions(permissions)?;
-            }
-            file.write_all(data)?;
-            file.sync_all()
-        });
+        // Never through what lies at the temporary name (a leftover, or a symbolic link
+        // someone put there): removed first, then created anew only.
+        let _ = fs::remove_file(&temporary);
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut file| {
+                if let Some(permissions) = before {
+                    file.set_permissions(permissions)?;
+                }
+                file.write_all(data)?;
+                file.sync_all()
+            });
         if let Err(err) = written.and_then(|()| fs::rename(&temporary, &full)) {
             let _ = fs::remove_file(&temporary);
             return Err(io_error(path)(err));
@@ -389,6 +396,18 @@ mod tests {
             ));
             assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"y");
             fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("back");
+            // A symbolic link at the temporary name is not written through.
+            let outside = Folder::new("fs-replace-outside");
+            fs::create_dir_all(outside.path()).expect("outside folder");
+            let target = outside.path().join("fremd.txt");
+            fs::write(&target, b"fremd").expect("outside");
+            let temporary = folder
+                .path()
+                .join(format!("a/b/.c.json.tmp-{}", std::process::id()));
+            std::os::unix::fs::symlink(&target, &temporary).expect("link");
+            files.replace("a/b/c.json", b"w").expect("past the link");
+            assert_eq!(fs::read(&target).expect("outside"), b"fremd");
+            assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"w");
         }
         // No temporary file stays behind.
         let listed: Vec<String> = files
