@@ -27,7 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::export::generator_name;
-use super::import::{PdfImport, keyed};
+use super::import::{PdfImport, fallback_key, keyed};
 use super::ink::ink_opacity;
 use super::reanchor::Placed;
 use super::shapes::annotation_page;
@@ -301,7 +301,14 @@ impl LibraryMarkups {
                 (before.to_vec(), Undone::Cut)
             }
             _ => {
-                let updated = remove_own(&bytes, &doc_id).map_err(embed_error)?;
+                // Only those the store knows: an annotation of the app from another library,
+                // whose id the file took over, stays.
+                let own = |nm: &str| {
+                    own_id(nm).is_some_and(|id| {
+                        matches!(self.store.object(&ObjectType::Annotation, id), Ok(Some(_)))
+                    })
+                };
+                let updated = remove_own(&bytes, &doc_id, &own).map_err(embed_error)?;
                 if updated.removed == 0 {
                     return Ok(Undone::Nothing);
                 }
@@ -351,6 +358,15 @@ impl LibraryMarkups {
         bytes: &[u8],
     ) -> Result<String, MarkupError> {
         let facts = facts_after(handle.facts(), bytes);
+        // Read once more right before: a version another program or the sync service put
+        // there while the update was built is not overwritten.
+        let now = self
+            .files
+            .read_from(&facts.path, 0)
+            .map_err(DocumentError::File)?;
+        if sha256_hex(&now) != handle.facts().sha256 {
+            return Err(MarkupError::FileChanged);
+        }
         self.files
             .replace(&facts.path, bytes)
             .map_err(DocumentError::File)?;
@@ -391,8 +407,24 @@ impl LibraryMarkups {
         // Originals of annotations taken over: changed ones are written in the version of
         // the app, deleted ones go; unknown and unchanged ones stay.
         for item in keyed(&all, &mut PdfImport::default()) {
-            let id = ObjectId::of_pdf_annotation(canonical, &item.key);
-            let gone = match self.store.object(&ObjectType::Annotation, id)? {
+            // Under its key, or under the computed one it had while another original shared
+            // its `/NM` (the other one was removed since).
+            let mut key = item.key;
+            let mut state = self.store.object(
+                &ObjectType::Annotation,
+                ObjectId::of_pdf_annotation(canonical, &key),
+            )?;
+            let computed = fallback_key(item.page, item.pdf);
+            if state.is_none() && computed != key {
+                state = self.store.object(
+                    &ObjectType::Annotation,
+                    ObjectId::of_pdf_annotation(canonical, &computed),
+                )?;
+                if state.is_some() {
+                    key = computed;
+                }
+            }
+            let gone = match state {
                 Some(state) => match state.status() {
                     ObjectStatus::Live => state
                         .annotation()
@@ -405,7 +437,7 @@ impl LibraryMarkups {
             if gone {
                 drop.insert((item.page, item.pdf.index));
             } else {
-                present.insert(item.key);
+                present.insert(key);
             }
         }
         // Annotations of the app embedded before, also without the id of the document in
@@ -424,6 +456,7 @@ impl LibraryMarkups {
                 page: *page,
                 index: pdf.index,
                 nm: pdf.nm.clone(),
+                subtype: pdf.subtype.name().to_owned(),
             })
             .collect();
         let (items, skipped) = self.embeddable(handle, document, &present)?;

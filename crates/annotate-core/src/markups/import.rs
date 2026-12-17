@@ -175,9 +175,20 @@ impl LibraryMarkups {
         let read_only = self.store.newer_format().is_some();
         for item in items {
             let id = ObjectId::of_pdf_annotation(canonical, &item.key);
+            // Also under the computed key, which it had while another annotation of the
+            // file shared its `/NM`: embedding removed that one since (#47).
+            let computed = fallback_key(item.page, item.pdf);
             let known = self.store.object(&ObjectType::Annotation, id)?.is_some()
                 || !self.store.find_by_pdf_nm(doc, &item.key)?.is_empty()
-                || (own_file && item.key.starts_with("aa-"));
+                || (own_file && item.key.starts_with("aa-"))
+                || (computed != item.key
+                    && self
+                        .store
+                        .object(
+                            &ObjectType::Annotation,
+                            ObjectId::of_pdf_annotation(canonical, &computed),
+                        )?
+                        .is_some());
             if known {
                 result.known += 1;
                 hide.push((item.page, item.pdf.index));

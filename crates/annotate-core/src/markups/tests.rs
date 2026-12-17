@@ -6077,3 +6077,54 @@ fn a_signed_pdf_is_embedded_only_into_a_confirmed_copy() -> TestResult {
     assert_eq!(fs::read(&path)?, original);
     Ok(())
 }
+
+#[test]
+fn an_original_whose_double_nm_became_single_stays_known() -> TestResult {
+    let fixture = Fixture::new()?;
+    let first = "<< /Type /Annot /Subtype /Text /NM (doppelt) /Rect [20 20 40 40] /Contents (A) >>";
+    let second =
+        "<< /Type /Annot /Subtype /Text /NM (doppelt) /Rect [60 20 80 40] /Contents (B) >>";
+    let path = fixture.root.join("Notizen.pdf");
+    fs::write(&path, pdf_with_annots(&[first, second], None))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    assert_eq!(counts(&markups.import_pdf(&handle, &document)?).0, 2);
+    let shown = markups.markups(&handle, &document)?;
+    let a = shown
+        .iter()
+        .find(|m| m.note.as_deref() == Some("A"))
+        .ok_or("no A")?;
+    markups.delete(a.id)?;
+    let embedded = markups.embed_original(&handle, &document)?;
+    assert_eq!(
+        embedded.embedded,
+        Embedded {
+            written: 0,
+            skipped: 1,
+            removed: 1
+        }
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+    }
+    // B now has its /NM alone: still known, neither taken over again nor written twice.
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    let import = markups.import_pdf(&handle, &document)?;
+    assert_eq!((import.added, import.known), (0, 1));
+    let bytes = fs::read(&path)?;
+    let again = markups.embed_original(&handle, &document)?;
+    assert_eq!(again.embedded.written, 0);
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(names_in(&fixture, &path)?.0, ["doppelt"]);
+    Ok(())
+}
