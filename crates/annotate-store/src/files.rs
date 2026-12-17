@@ -131,7 +131,8 @@ pub trait LibraryFiles: Send + Sync {
     /// A reader sees the old content or the new one, never a piece: the bytes go to a
     /// temporary file in the same folder first, which then takes the place of the file.
     /// The new content is on the disk when the call returns, as after
-    /// [`LibraryFiles::append`]. The file keeps its permissions. Only for files that one
+    /// [`LibraryFiles::append`]. The file keeps its permissions; one the user made read-only
+    /// is not replaced ([`FileError::Io`]). Only for files that one
     /// device alone writes, such as its entry in `devices/`, a file of the live export in its
     /// target folder (#43) or a PDF the embedding device embeds into (#47); a log is never
     /// replaced.
