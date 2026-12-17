@@ -1,46 +1,82 @@
-//! Embedding into a copy (#46, `docs/einbetten.md`): the markups of a document as PDF
-//! annotations with an appearance of their own, appended to a copy of the file as an
-//! incremental update (`annotate-pdfwrite`), so other programs show them.
+//! Embedding (#46, #47, `docs/einbetten.md`): the markups of a document as PDF
+//! annotations with an appearance of their own, appended to the file or to a copy of it as
+//! an incremental update (`annotate-pdfwrite`), so other programs show them.
 //!
-//! The original stays as it is, and nothing is written into the companion data: writing
-//! into the original, the replacement of annotations taken over from the PDF and the
-//! change `document.version` follow with #47.
+//! Each update replaces the annotations of the app embedded before and removes the
+//! originals of annotations taken over from the PDF that were changed or deleted (data
+//! concept 5.4); its info dictionary names the document and the file before it, so the
+//! last embedding can be taken back ([`LibraryMarkups::undo_embedding`]). A signed PDF is
+//! never written into, and copied only once the user confirmed it.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
 
 use annotate_anchor::{Resolution, resolve};
-use annotate_engine::PDFIUM_VERSION;
-use annotate_model::{Anchor, Annotation, InkTool, Motivation, StyleKind};
-use annotate_pdfwrite::{
-    EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, InkPen, TextMarkup, append_annotations,
+use annotate_engine::{PDFIUM_VERSION, PdfAnnotation};
+use annotate_model::{
+    Anchor, Annotation, InkTool, Motivation, ObjectId, ObjectStatus, ObjectType, StyleKind,
 };
-use annotate_store::sha256_hex;
+use annotate_pdfwrite::{
+    EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, EmbedUpdate, InkPen, Inspection, Removal,
+    TextMarkup, WriteError, embed_update, inspect, remove_own,
+};
+use annotate_store::{DocumentFacts, StoreError, sha256_hex};
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::export::generator_name;
+use super::import::{PdfImport, keyed};
 use super::ink::ink_opacity;
 use super::reanchor::Placed;
 use super::shapes::annotation_page;
 use super::{
-    DEFAULT_COLOR, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError, from_pdf,
-    opacity_of, pdf_nm, selector_page,
+    DEFAULT_COLOR, DocumentError, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError,
+    from_pdf, opacity_of, pdf_nm, selector_page,
 };
 use crate::session::Document;
 
 /// `/Subj` of an annotation from an accepted suggestion (data concept 5.1, „Herkunft“).
 const GENERATED_SUBJECT: &str = "KI-erzeugt";
 
-/// What [`LibraryMarkups::embed_copy`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`LibraryMarkups::embed_copy`] and [`LibraryMarkups::embed_original`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Embedded {
-    /// Annotations written into the copy.
+    /// Annotations written into the file.
     pub written: usize,
-    /// Live annotations of the document left out: taken over from the PDF, orphaned, on a
-    /// page the file does not have, and kinds without an image yet (bookmark, link, stamp,
-    /// polygon, cloud and kinds of a newer version).
+    /// Live annotations of the document left out: taken over from the PDF and unchanged
+    /// (their original stands in the file), orphaned, on a page the file does not have,
+    /// and kinds without an image yet (bookmark, link, stamp, polygon, cloud and kinds of
+    /// a newer version).
     pub skipped: usize,
+    /// Annotations of the PDF taken out: those of the app embedded before, and originals
+    /// of annotations taken over that were changed or deleted.
+    pub removed: usize,
+}
+
+/// What [`LibraryMarkups::embed_original`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedOriginal {
+    pub embedded: Embedded,
+    /// SHA-256 of the file now: the new version if something was written, else the one
+    /// it had. The document knows it as one of its versions; open the file again to go on
+    /// with it.
+    pub sha256: String,
+}
+
+/// What [`LibraryMarkups::undo_embedding`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undone {
+    /// The last update of the app was cut off: the file is the version before it again,
+    /// byte for byte.
+    Cut,
+    /// The file was changed after embedding, so this many annotations of the app were
+    /// taken out in one more update. Originals the embedding had replaced or removed do
+    /// not come back.
+    Removed(usize),
+    /// The file holds nothing of the app to take back.
+    Nothing,
 }
 
 /// `#RRGGBB` as red, green and blue from 0 to 1; `None` for any other text.
@@ -66,6 +102,29 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn io(path: &Path, err: &std::io::Error) -> MarkupError {
     MarkupError::Io(format!("{}: {err}", path.display()))
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "used as the function of map_err"
+)]
+fn embed_error(err: WriteError) -> MarkupError {
+    MarkupError::Embed(err.to_string())
+}
+
+/// Id of an annotation of the app from its `/NM`: `aa-` and 32 hex digits.
+fn own_id(nm: &str) -> Option<ObjectId> {
+    let hex = nm.strip_prefix("aa-").filter(|hex| hex.len() == 32)?;
+    Uuid::try_parse(hex).ok().map(ObjectId::from_uuid)
+}
+
+/// The facts of `facts` for the bytes `bytes` the app wrote over the file.
+fn facts_after(facts: &DocumentFacts, bytes: &[u8]) -> DocumentFacts {
+    DocumentFacts {
+        sha256: sha256_hex(bytes),
+        size: bytes.len() as u64,
+        ..facts.clone()
+    }
 }
 
 /// Writes `bytes` to `target` through a file of its own next to it, so a failure leaves no
@@ -105,6 +164,12 @@ fn write_through_temp(source: &Path, target: &Path, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
+/// What one update of embedding writes, and how many live annotations it leaves out.
+struct Prepared {
+    update: EmbedUpdate,
+    skipped: usize,
+}
+
 impl LibraryMarkups {
     /// Writes a copy of `source`, the file of `handle` open as `document`, to `target` with
     /// the markups of its document as PDF annotations with their own appearance, appended
@@ -112,24 +177,32 @@ impl LibraryMarkups {
     /// companion data and the error log.
     ///
     /// Every markup [`Self::markups`] shows is written, in PDF page space; left out are
-    /// annotations taken over from the PDF (their original stands in the file), bookmarks,
-    /// links, stamps, polygons, clouds and kinds of a newer version. Each gets `/NM` = `aa-`
-    /// and the 32 hex digits of its id, also where `aa:pdf.nm` holds the short form of
-    /// versions before #167 (`docs/einbetten.md`). With nothing to write, or for a file
-    /// that is no document yet, no file is written.
+    /// annotations taken over from the PDF and not changed (their original stands in the
+    /// file), bookmarks, links, stamps, polygons, clouds and kinds of a newer version. Each
+    /// gets `/NM` = `aa-` and the 32 hex digits of its id, also where `aa:pdf.nm` holds the
+    /// short form of versions before #167; one taken over gets its `aa:pdf.nm`
+    /// (`docs/einbetten.md`). The update replaces the annotations of the app embedded
+    /// before and removes the originals of those taken over that were changed or deleted;
+    /// the info dictionary gets `/AmiscaraDocID` and the mark of the update. With nothing
+    /// to write, or for a file that is no document yet, no file is written.
+    ///
+    /// A signed PDF is copied only with `allow_signed`, after the user confirmed that
+    /// the copy shows the signature as changed.
     ///
     /// # Errors
     ///
     /// [`MarkupError::Invalid`] if `target` is `source`, [`MarkupError::FileChanged`] if
-    /// `source` is no longer the version of `handle`, [`MarkupError::Io`] if a file cannot
-    /// be read or written, [`MarkupError::Embed`] if the PDF cannot take the annotations
-    /// (encrypted, unreadable), [`MarkupError::Store`] if the local state fails.
+    /// `source` is no longer the version of `handle`, [`MarkupError::Signed`] for a signed
+    /// PDF without `allow_signed`, [`MarkupError::Io`] if a file cannot be read or written,
+    /// [`MarkupError::Embed`] if the PDF cannot take the annotations (encrypted,
+    /// unreadable), [`MarkupError::Store`] if the local state fails.
     pub fn embed_copy(
         &self,
         handle: &DocumentHandle,
         document: &Document,
         source: &Path,
         target: &Path,
+        allow_signed: bool,
     ) -> Result<Embedded, MarkupError> {
         if same_file(source, target) {
             return Err(MarkupError::Invalid(
@@ -140,28 +213,238 @@ impl LibraryMarkups {
         if sha256_hex(&bytes) != handle.facts().sha256 {
             return Err(MarkupError::FileChanged);
         }
-        let (items, skipped) = self.embeddable(handle, document)?;
-        if items.is_empty() {
-            return Ok(Embedded {
-                written: 0,
-                skipped,
+        if inspect(&bytes).map_err(embed_error)?.signed && !allow_signed {
+            return Err(MarkupError::Signed);
+        }
+        let Some(prepared) = self.prepare(handle, document)? else {
+            return Ok(Embedded::default());
+        };
+        let (copy, embedded) = embed(&bytes, &prepared)?;
+        if copy != bytes {
+            write_through_temp(source, target, &copy)?;
+        }
+        Ok(embedded)
+    }
+
+    /// Embeds the markups of the document of `handle`, open as `document`, into its file
+    /// in the library, as [`Self::embed_copy`] does into a copy. The file is read anew
+    /// (never from the document on screen, where originals taken over are hidden) and
+    /// replaced as a whole. Then each document of the group points to the new version and
+    /// knows it, as after a version recognized by another program (`patch` and `add`, data
+    /// concept 6.3). With nothing to change, no file and no line is written.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Invalid`] for a single file outside every library or a file that is
+    /// no document, [`MarkupError::FileChanged`] if the file is no longer the version of
+    /// `handle`, [`MarkupError::Signed`] for a signed PDF, always, [`MarkupError::Store`]
+    /// with [`StoreError::ReadOnly`] in a library open read-only (nothing written),
+    /// [`MarkupError::Document`] if the file cannot be read or written,
+    /// [`MarkupError::Embed`] if the PDF cannot take the annotations.
+    pub fn embed_original(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> Result<EmbeddedOriginal, MarkupError> {
+        let doc = self.writable(handle)?;
+        let (bytes, found) = self.current_file(handle)?;
+        if found.signed {
+            return Err(MarkupError::Signed);
+        }
+        let Some(prepared) = self.prepare(handle, document)? else {
+            return Err(MarkupError::Invalid("the file is no document".into()));
+        };
+        let (written, embedded) = embed(&bytes, &prepared)?;
+        if written == bytes {
+            return Ok(EmbeddedOriginal {
+                embedded,
+                sha256: handle.facts().sha256.clone(),
             });
         }
-        let copy = append_annotations(&bytes, &items)
-            .map_err(|err| MarkupError::Embed(err.to_string()))?;
-        write_through_temp(source, target, &copy)?;
-        Ok(Embedded {
-            written: items.len(),
+        let sha256 = self.replace_file(handle, doc, &written)?;
+        Ok(EmbeddedOriginal { embedded, sha256 })
+    }
+
+    /// Takes the last embedding into the file of `handle` back (data concept 5.4): if the
+    /// file still ends with the last update of the app and the file before it is a known
+    /// version of the document, that update is cut off; else the annotations of the app
+    /// are taken out in one more update, if the file names this document. The new version
+    /// is taken as in [`Self::embed_original`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::embed_original`].
+    pub fn undo_embedding(&self, handle: &DocumentHandle) -> Result<Undone, MarkupError> {
+        let doc = self.writable(handle)?;
+        let (bytes, found) = self.current_file(handle)?;
+        if found.signed {
+            return Err(MarkupError::Signed);
+        }
+        // The id in the file counts if it is one of this group, also after the group
+        // changed its id that counts.
+        let Some(doc_id) = found
+            .doc_id
+            .as_deref()
+            .filter(|id| {
+                id.parse::<ObjectId>()
+                    .ok()
+                    .and_then(|id| self.store.canonical(id).ok())
+                    == Some(doc)
+            })
+            .map(str::to_owned)
+        else {
+            return Ok(Undone::Nothing);
+        };
+        let before = found.last_own.and_then(|len| bytes.get(..len));
+        let (written, undone) = match before {
+            Some(before) if self.known_version(doc, &sha256_hex(before))? => {
+                (before.to_vec(), Undone::Cut)
+            }
+            _ => {
+                let updated = remove_own(&bytes, &doc_id).map_err(embed_error)?;
+                if updated.removed == 0 {
+                    return Ok(Undone::Nothing);
+                }
+                (updated.pdf, Undone::Removed(updated.removed))
+            }
+        };
+        self.replace_file(handle, doc, &written)?;
+        Ok(undone)
+    }
+
+    /// The document of `handle` (the id that counts) if its file may be written: a file of
+    /// this library, a document, the library not read-only.
+    fn writable(&self, handle: &DocumentHandle) -> Result<ObjectId, MarkupError> {
+        if handle.single {
+            return Err(MarkupError::Invalid(
+                "a single file is embedded only into a copy".into(),
+            ));
+        }
+        let DocumentStatus::Document(doc) = handle.status() else {
+            return Err(MarkupError::Invalid("the file is no document".into()));
+        };
+        if let Some(newer) = self.store.newer_format() {
+            return Err(StoreError::ReadOnly(newer).into());
+        }
+        Ok(self.store.canonical(doc)?)
+    }
+
+    /// The bytes of the file of `handle` as they are now, and what they tell.
+    fn current_file(&self, handle: &DocumentHandle) -> Result<(Vec<u8>, Inspection), MarkupError> {
+        let bytes = self
+            .files
+            .read_from(&handle.facts().path, 0)
+            .map_err(DocumentError::File)?;
+        if sha256_hex(&bytes) != handle.facts().sha256 {
+            return Err(MarkupError::FileChanged);
+        }
+        let found = inspect(&bytes).map_err(embed_error)?;
+        Ok((bytes, found))
+    }
+
+    /// Replaces the file of `handle` with `bytes` and takes them as a version of `doc`;
+    /// the SHA-256 of the new version.
+    fn replace_file(
+        &self,
+        handle: &DocumentHandle,
+        doc: ObjectId,
+        bytes: &[u8],
+    ) -> Result<String, MarkupError> {
+        let facts = facts_after(handle.facts(), bytes);
+        self.files
+            .replace(&facts.path, bytes)
+            .map_err(DocumentError::File)?;
+        self.take_version_of(&facts, doc)?;
+        Ok(facts.sha256)
+    }
+
+    /// Whether `sha256` is a version some document of the group of `doc` knows.
+    fn known_version(&self, doc: ObjectId, sha256: &str) -> Result<bool, MarkupError> {
+        for row in self.store.documents()? {
+            if row.knows(sha256) && self.store.canonical(row.id)? == doc {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The update of embedding for the document of `handle`; `None` for a file that is no
+    /// document.
+    fn prepare(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> Result<Option<Prepared>, MarkupError> {
+        let DocumentStatus::Document(doc) = handle.status() else {
+            return Ok(None);
+        };
+        let canonical = self.store.canonical(doc)?;
+        let mut all: Vec<(u32, PdfAnnotation)> = Vec::new();
+        for page in 0..document.page_count() {
+            // A page the engine cannot read keeps its annotations as they are.
+            if let Ok(list) = document.pdf_annotations(page) {
+                all.extend(list.into_iter().map(|pdf| (page, pdf)));
+            }
+        }
+        let mut drop: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let mut present = HashSet::new();
+        // Originals of annotations taken over: changed ones are written in the version of
+        // the app, deleted ones go; unknown and unchanged ones stay.
+        for item in keyed(&all, &mut PdfImport::default()) {
+            let id = ObjectId::of_pdf_annotation(canonical, &item.key);
+            let gone = match self.store.object(&ObjectType::Annotation, id)? {
+                Some(state) => match state.status() {
+                    ObjectStatus::Live => state
+                        .annotation()
+                        .is_some_and(|annotation| annotation.modified.is_some()),
+                    ObjectStatus::Deleted { .. } | ObjectStatus::Purged { .. } => true,
+                    ObjectStatus::Incomplete => false,
+                },
+                None => false,
+            };
+            if gone {
+                drop.insert((item.page, item.pdf.index));
+            } else {
+                present.insert(item.key);
+            }
+        }
+        // Annotations of the app embedded before, also without the id of the document in
+        // the file (a copy made before #47 laid over the original) and with a doubled `/NM`.
+        for (page, pdf) in &all {
+            if let Some(id) = pdf.nm.as_deref().and_then(own_id)
+                && self.store.object(&ObjectType::Annotation, id)?.is_some()
+            {
+                drop.insert((*page, pdf.index));
+            }
+        }
+        let remove = all
+            .iter()
+            .filter(|(page, pdf)| drop.contains(&(*page, pdf.index)))
+            .map(|(page, pdf)| Removal {
+                page: *page,
+                index: pdf.index,
+                nm: pdf.nm.clone(),
+            })
+            .collect();
+        let (items, skipped) = self.embeddable(handle, document, &present)?;
+        Ok(Some(Prepared {
+            update: EmbedUpdate {
+                items,
+                remove,
+                doc_id: canonical.to_string(),
+            },
             skipped,
-        })
+        }))
     }
 
     /// The annotations of the document of `handle` to embed, in the order of the store,
-    /// and how many live ones are left out.
+    /// and how many live ones are left out. `present`: keys of the originals of annotations
+    /// taken over that stay in the file.
     fn embeddable(
         &self,
         handle: &DocumentHandle,
         document: &Document,
+        present: &HashSet<String>,
     ) -> Result<(Vec<EmbedAnnotation>, usize), MarkupError> {
         let DocumentStatus::Document(doc) = handle.status() else {
             return Ok((Vec::new(), 0));
@@ -194,7 +477,7 @@ impl LibraryMarkups {
                     .iter()
                     .find(|anchor| anchor.annotation == annotation.id),
             };
-            match embed_one(&annotation, anchor, document) {
+            match embed_one(&annotation, anchor, document, present) {
                 Some(item) => items.push(item),
                 None => skipped += 1,
             }
@@ -203,15 +486,43 @@ impl LibraryMarkups {
     }
 }
 
-/// `annotation` as an annotation to embed; `None` if it is left out.
+/// `pdf` with the update of `prepared`, and what it holds. An annotation that stands in
+/// the file as it would be written counts as written.
+fn embed(pdf: &[u8], prepared: &Prepared) -> Result<(Vec<u8>, Embedded), MarkupError> {
+    let updated = embed_update(pdf, &prepared.update).map_err(embed_error)?;
+    let embedded = if updated.pdf == pdf {
+        Embedded {
+            skipped: prepared.skipped,
+            ..Embedded::default()
+        }
+    } else {
+        Embedded {
+            written: updated.written,
+            skipped: prepared.skipped,
+            removed: updated.removed,
+        }
+    };
+    Ok((updated.pdf, embedded))
+}
+
+/// `annotation` as an annotation to embed; `None` if it is left out. One taken over from
+/// the PDF is written only if it was changed or its original is no longer in the file
+/// (not in `present`), with its key as `/NM`.
 fn embed_one(
     annotation: &Annotation,
     anchor: Option<&Anchor>,
     document: &Document,
+    present: &HashSet<String>,
 ) -> Option<EmbedAnnotation> {
-    if from_pdf(annotation) {
-        return None;
-    }
+    let nm = match annotation.pdf.as_ref() {
+        Some(pdf) if from_pdf(annotation) => {
+            if annotation.modified.is_none() && present.contains(&pdf.nm) {
+                return None;
+            }
+            pdf.nm.clone()
+        }
+        _ => pdf_nm(annotation.id),
+    };
     let style = &annotation.style;
     let (page, shape) = match (&annotation.motivation, &style.kind) {
         (
@@ -242,7 +553,7 @@ fn embed_one(
     };
     Some(EmbedAnnotation {
         page,
-        nm: pdf_nm(annotation.id),
+        nm,
         author,
         modified: Some(
             annotation

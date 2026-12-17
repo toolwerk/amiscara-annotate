@@ -56,6 +56,7 @@ pub use markups::{
     AuthorKey, Bookmark, CreatedBookmark, Facet, Facets, KindGroup, ListFilter, ListItem,
     ListResult, filter_list, normalize_tag,
 };
+pub use markups::{EmbeddedOriginal, Undone};
 pub use markups::{LibraryBackup, RestoredBackup, library_key};
 pub use markups::{LiveProblem, LiveProblemKind, LiveReport};
 pub use reading::{

@@ -61,10 +61,10 @@ pub struct PdfImport {
 }
 
 /// One annotation of the PDF to take over: its page and its key (`aa:pdf.nm`).
-struct Item<'a> {
-    page: u32,
-    pdf: &'a PdfAnnotation,
-    key: String,
+pub(super) struct Item<'a> {
+    pub(super) page: u32,
+    pub(super) pdf: &'a PdfAnnotation,
+    pub(super) key: String,
 }
 
 impl LibraryMarkups {
@@ -270,7 +270,7 @@ const fn takes_over(kind: AnnotationSubtype) -> bool {
 /// as skipped. The key is `/NM` if it is not empty and no other annotation of the file has
 /// it, else [`fallback_key`], from the second one with the same value on in the order of
 /// the pages with `-<n>` (`-2`, `-3`, ...).
-fn keyed<'a>(all: &'a [(u32, PdfAnnotation)], result: &mut PdfImport) -> Vec<Item<'a>> {
+pub(super) fn keyed<'a>(all: &'a [(u32, PdfAnnotation)], result: &mut PdfImport) -> Vec<Item<'a>> {
     let mut names: HashMap<&str, usize> = HashMap::new();
     for (_, pdf) in all {
         if let Some(nm) = pdf.nm.as_deref().filter(|nm| !nm.is_empty()) {

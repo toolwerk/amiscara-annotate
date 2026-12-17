@@ -27,7 +27,7 @@ use annotate_model::{
     Anchor, AnchorSource, Annotation, Geometry, Motivation, ObjectId, ObjectType, Op, Selector,
     Style, StyleKind, TextQuoteSelector,
 };
-use annotate_store::{Change, StoreError};
+use annotate_store::{Change, DocumentFacts, StoreError};
 use serde_json::{Map, Value};
 
 use super::shapes::{ShapeGeometry, annotation_page, narrow, text_body};
@@ -577,7 +577,16 @@ impl LibraryMarkups {
         handle: &DocumentHandle,
         doc: ObjectId,
     ) -> Result<(), MarkupError> {
-        let facts = &handle.facts;
+        self.take_version_of(&handle.facts, doc)
+    }
+
+    /// [`Self::take_version`] with the facts of a version the app wrote itself, such as
+    /// the file after embedding (#47).
+    pub(super) fn take_version_of(
+        &self,
+        facts: &DocumentFacts,
+        doc: ObjectId,
+    ) -> Result<(), MarkupError> {
         let here = annotate_store::normalize_path(&facts.path);
         // Every live document of the group gets the facts, as a move in `recognize` gives
         // each the new path: no member keeps an old path or hash to be taken for a file later.

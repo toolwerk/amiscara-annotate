@@ -2327,12 +2327,17 @@ fn annots_pdf() -> Result<Vec<u8>, Box<dyn Error>> {
 /// A page of 300 x 200 pt with "Hallo Welt" and the annotation dictionaries `annots`, with
 /// `/AmiscaraDocID` `embedded` in the info dictionary if given.
 fn pdf_with_annots(annots: &[&str], embedded: Option<&str>) -> Vec<u8> {
+    pdf_with(annots, embedded, "")
+}
+
+/// [`pdf_with_annots`] with `catalog` added to the catalog dictionary.
+fn pdf_with(annots: &[&str], embedded: Option<&str>, catalog: &str) -> Vec<u8> {
     let content = "BT /F1 20 Tf 20 150 Td (Hallo Welt) Tj ET";
     let refs: Vec<String> = (0..annots.len())
         .map(|i| format!("{} 0 R", 6 + i))
         .collect();
     let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog}>>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R \
@@ -3773,6 +3778,15 @@ fn a_single_file_keeps_its_markups_in_the_data_folder() -> TestResult {
     let document = fixture.session.open(&downloads.join("Skript.pdf"), None)?;
     let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
     let doc = doc_of(&handle)?;
+    // A single file is no file of the store it writes to: embedded only into a copy (#47).
+    assert!(matches!(
+        markups.embed_original(&handle, &document),
+        Err(MarkupError::Invalid(_))
+    ));
+    assert!(matches!(
+        markups.undo_embedding(&handle),
+        Err(MarkupError::Invalid(_))
+    ));
     assert!(single.join("Amiscara Annotate/library.json").exists());
     let row = markups.store.document(doc)?.ok_or("no document")?;
     assert_eq!(row.path, "Skript.pdf", "the name alone");
@@ -5312,13 +5326,19 @@ fn embed_copy_writes_every_kind_with_its_nm() -> TestResult {
     markups.create_bookmark(&handle, 0, "Anfang")?;
 
     let target = fixture.dir.0.join("Alle-eingebettet.pdf");
-    let embedded =
-        markups.embed_copy(&handle, &document, &fixture.root.join("Alle.pdf"), &target)?;
+    let embedded = markups.embed_copy(
+        &handle,
+        &document,
+        &fixture.root.join("Alle.pdf"),
+        &target,
+        false,
+    )?;
     assert_eq!(
         embedded,
         Embedded {
             written: 13,
-            skipped: 1
+            skipped: 1,
+            removed: 0
         }
     );
     let original = fs::read(fixture.root.join("Alle.pdf"))?;
@@ -5414,6 +5434,7 @@ fn embed_copy_gives_short_nms_the_whole_id() -> TestResult {
         &document,
         &fixture.root.join("Skript.pdf"),
         &target,
+        false,
     )?;
     assert_eq!(embedded.written, 2);
     let found = embedded_annotations(&fixture, &target)?;
@@ -5436,21 +5457,18 @@ fn embed_copy_refuses_a_changed_file_and_the_original_and_skips_an_empty_one() -
     let target = fixture.dir.0.join("Kopie.pdf");
     // Nothing to write: no file.
     assert_eq!(
-        markups.embed_copy(&handle, &document, &source, &target)?,
-        Embedded {
-            written: 0,
-            skipped: 0
-        }
+        markups.embed_copy(&handle, &document, &source, &target, false)?,
+        Embedded::default()
     );
     assert!(!target.exists());
     markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
     assert!(matches!(
-        markups.embed_copy(&handle, &document, &source, &source),
+        markups.embed_copy(&handle, &document, &source, &source, false),
         Err(MarkupError::Invalid(_))
     ));
     fs::write(&source, text_pdf(&["Ein Wort hier, geändert"]))?;
     assert_eq!(
-        markups.embed_copy(&handle, &document, &source, &target),
+        markups.embed_copy(&handle, &document, &source, &target, false),
         Err(MarkupError::FileChanged)
     );
     assert!(!target.exists());
@@ -5458,7 +5476,8 @@ fn embed_copy_refuses_a_changed_file_and_the_original_and_skips_an_empty_one() -
 }
 
 #[test]
-fn embed_copy_names_the_generator_skips_pdf_annotations_and_keeps_the_copy_private() -> TestResult {
+fn embed_copy_names_the_generator_writes_a_lost_original_and_keeps_the_copy_private() -> TestResult
+{
     let fixture = Fixture::new()?;
     let device = fixture.device("a")?;
     let markups = library(fixture.open(&device, "a-cache", true)?)?;
@@ -5510,14 +5529,17 @@ fn embed_copy_names_the_generator_skips_pdf_annotations_and_keeps_the_copy_priva
     }
     let target = fixture.dir.0.join("Kopie.pdf");
     assert_eq!(
-        markups.embed_copy(&handle, &document, &source, &target)?,
+        markups.embed_copy(&handle, &document, &source, &target, false)?,
         Embedded {
-            written: 1,
-            skipped: 1
+            written: 2,
+            skipped: 0,
+            removed: 0
         }
     );
+    // The one taken over has no original in the file: written with its key (#47).
     let found = embedded_annotations(&fixture, &target)?;
-    assert_eq!(found.len(), 1);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found["fremd-1"].subtype.name(), "Underline");
     let annotation = &found[&pdf_nm(suggested.markup.id)];
     assert_eq!(annotation.author.as_deref(), Some("Testmodell"));
     let opacity = annotation.opacity.ok_or("no opacity")?;
@@ -5814,5 +5836,244 @@ fn the_live_export_leaves_foreign_broken_and_busy_files_alone() -> TestResult {
     let back = run("2026-12-18", false)?;
     assert_eq!(back.written, vec!["Skript 2.md".to_owned()], "{back:?}");
     assert!(target.inner.content("Skript 2.md").contains("Notiz 4"));
+    Ok(())
+}
+
+/// `/NM` of the annotations of a page, sorted with doubles, and their contents by `/NM`.
+type Names = (Vec<String>, std::collections::BTreeMap<String, String>);
+
+/// The [`Names`] PDFium reads on page 1 of the file at `path`.
+fn names_in(fixture: &Fixture, path: &Path) -> Result<Names, Box<dyn Error>> {
+    let list = fixture.session.open(path, None)?.pdf_annotations(0)?;
+    let mut names: Vec<String> = list.iter().filter_map(|a| a.nm.clone()).collect();
+    names.sort();
+    let contents = list
+        .into_iter()
+        .filter_map(|a| Some((a.nm?, a.contents.unwrap_or_default())))
+        .collect();
+    Ok((names, contents))
+}
+
+#[test]
+fn embed_original_twice_writes_each_annotation_once() -> TestResult {
+    let fixture = Fixture::new()?;
+    let kept = "<< /Type /Annot /Subtype /Square /NM (fremd-a) /Rect [20 20 80 60] /C [0 0 1] >>";
+    let changed =
+        "<< /Type /Annot /Subtype /Text /NM (fremd-b) /Rect [100 20 120 40] /Contents (Alt) >>";
+    let deleted =
+        "<< /Type /Annot /Subtype /Text /NM (fremd-c) /Rect [140 20 160 40] /Contents (Weg) >>";
+    let path = fixture.root.join("Notizen.pdf");
+    fs::write(&path, pdf_with_annots(&[kept, changed, deleted], None))?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    assert_eq!(counts(&markups.import_pdf(&handle, &document)?).0, 3);
+    let doc = doc_of(&handle)?;
+    let shown = markups.markups(&handle, &document)?;
+    let by_note = |text: &str| {
+        shown
+            .iter()
+            .find(|m| m.note.as_deref() == Some(text))
+            .map(|m| m.id)
+            .ok_or(format!("no markup {text}"))
+    };
+    let (changed_id, deleted_id) = (by_note("Alt")?, by_note("Weg")?);
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 200.0, y: 50.0 },
+        "#BF5AF2",
+        Some("Eins"),
+        None,
+    )?;
+    let rect = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Rect,
+        ShapeGeometry::Rect {
+            left: 220.0,
+            top: 100.0,
+            right: 280.0,
+            bottom: 150.0,
+        },
+        "#30D158",
+        None,
+        None,
+    )?;
+    let original = fs::read(&path)?;
+    let first = markups.embed_original(&handle, &document)?;
+    assert_eq!(
+        first.embedded,
+        Embedded {
+            written: 2,
+            skipped: 3,
+            removed: 0
+        }
+    );
+    let once = fs::read(&path)?;
+    assert!(once.starts_with(&original));
+    assert_eq!(first.sha256, annotate_store::sha256_hex(&once));
+    // The file names the document, and the new version is a known one of it.
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
+    assert!(!handle.is_new_version());
+    assert_eq!(handle.facts().embedded, Some(doc));
+    let document = fixture.document("Notizen.pdf")?;
+    assert_eq!(counts(&markups.import_pdf(&handle, &document)?).0, 0);
+    assert_eq!(markups.markups(&handle, &document)?.len(), 5);
+
+    // The note of the app and one taken over changed, one of each deleted.
+    markups.set_note(note.markup.id, Some("Zwei"), &[])?;
+    markups.set_note(changed_id, Some("Neu"), &[])?;
+    markups.delete(deleted_id)?;
+    markups.delete(rect.markup.id)?;
+    let second = markups.embed_original(&handle, &document)?;
+    assert_eq!(
+        second.embedded,
+        Embedded {
+            written: 2,
+            skipped: 1,
+            // The note and the rectangle of the app, the changed and the deleted original.
+            removed: 4
+        }
+    );
+    let twice = fs::read(&path)?;
+    assert!(twice.starts_with(&once));
+    if let Some(out) = std::env::var_os("AMISCARA_EMBED_OUT") {
+        let out = PathBuf::from(out);
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("zweimal.pdf"), &twice)?;
+    }
+    let (names, contents) = names_in(&fixture, &path)?;
+    let note_nm = pdf_nm(note.markup.id);
+    let mut expected = vec![note_nm.clone(), "fremd-a".into(), "fremd-b".into()];
+    expected.sort();
+    assert_eq!(names, expected, "every /NM once");
+    assert_eq!(contents["fremd-b"], "Neu");
+    assert_eq!(contents[&note_nm], "Zwei");
+    // The one taken over and unchanged stands as it was, the same object.
+    assert!(contains(&twice, b"/NM (fremd-a)"));
+
+    // Opened again, nothing is taken over and nothing shows twice.
+    let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
+    let document = fixture.document("Notizen.pdf")?;
+    let import = markups.import_pdf(&handle, &document)?;
+    assert_eq!((import.added, import.known), (0, 3));
+    assert_eq!(markups.markups(&handle, &document)?.len(), 3);
+    // Nothing to change: no file, no line.
+    let lines = fixture.logs_of(device.device());
+    assert_eq!(
+        markups.embed_original(&handle, &document)?.sha256,
+        handle.facts().sha256
+    );
+    assert_eq!(fs::read(&path)?, twice);
+    assert_eq!(fixture.logs_of(device.device()), lines);
+    Ok(())
+}
+
+fn contains(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
+}
+
+#[test]
+fn undo_embedding_cuts_off_or_takes_out_the_own_annotations() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    let original = fs::read(&path)?;
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Nothing);
+
+    // Nothing changed the file after embedding: cut off, byte for byte.
+    markups.embed_original(&handle, &document)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Cut);
+    assert_eq!(fs::read(&path)?, original);
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
+    assert!(!handle.is_new_version());
+
+    // Another program appended an update: only the own annotations go.
+    let document = fixture.document("Skript.pdf")?;
+    markups.embed_original(&handle, &document)?;
+    let foreign = annotate_pdfwrite::append_annotations(
+        &fs::read(&path)?,
+        &[annotate_pdfwrite::EmbedAnnotation {
+            page: 0,
+            nm: "fremd-x".into(),
+            author: None,
+            modified: None,
+            color: [0.0, 0.0, 1.0],
+            opacity: 1.0,
+            contents: Some("Fremd".into()),
+            subject: None,
+            shape: annotate_pdfwrite::EmbedShape::Note { x: 30.0, y: 30.0 },
+        }],
+    )?;
+    fs::write(&path, &foreign)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Removed(1));
+    let after = fs::read(&path)?;
+    assert!(after.starts_with(&foreign));
+    assert_eq!(names_in(&fixture, &path)?.0, ["fremd-x"]);
+    // Taking out again finds nothing of the app.
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Nothing);
+    assert_eq!(fs::read(&path)?, after);
+    Ok(())
+}
+
+#[test]
+fn a_signed_pdf_is_embedded_only_into_a_confirmed_copy() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Signiert.pdf");
+    fs::write(
+        &path,
+        pdf_with(&[], None, "/AcroForm << /SigFlags 3 /Fields [] >> "),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Signiert.pdf")?;
+    let document = fixture.document("Signiert.pdf")?;
+    markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 100.0, y: 50.0 },
+        "#BF5AF2",
+        Some("Notiz"),
+        None,
+    )?;
+    let original = fs::read(&path)?;
+    assert_eq!(
+        markups.embed_original(&handle, &document),
+        Err(MarkupError::Signed)
+    );
+    assert_eq!(markups.undo_embedding(&handle), Err(MarkupError::Signed));
+    assert_eq!(fs::read(&path)?, original);
+    let target = fixture.dir.0.join("Signiert-Kopie.pdf");
+    assert_eq!(
+        markups.embed_copy(&handle, &document, &path, &target, false),
+        Err(MarkupError::Signed)
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        markups
+            .embed_copy(&handle, &document, &path, &target, true)?
+            .written,
+        1
+    );
+    assert!(fs::read(&target)?.starts_with(&original));
+    assert_eq!(fs::read(&path)?, original);
     Ok(())
 }
