@@ -12,8 +12,9 @@
 //!
 //! The file is JSON Lines compressed with zstd, `backup/<yyyy-mm-dd>/<library>.logs.jsonl.zst`:
 //!
-//! - a header `{"v":1,"library","device","ids":[…],"written"}`, `ids` the ids this device
-//!   writes and wrote under ([`LibraryStore::own_ids`]),
+//! - a header `{"v":1,"library","device","ids":[…],"written","cache"}`, `ids` the ids this
+//!   device writes and wrote under ([`LibraryStore::own_ids`]), `cache` the key of the
+//!   local state it was written beside,
 //! - per log a line `{"file":"<path in the library>","lines":<n>}`, followed by its `n`
 //!   whole lines with a right checksum, byte for byte,
 //! - an end line `{"end":<lines between header and end>,"sha256":"<hex of every byte before>"}`.
