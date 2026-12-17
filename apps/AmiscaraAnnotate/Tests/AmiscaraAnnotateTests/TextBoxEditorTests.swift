@@ -7,18 +7,23 @@ import XCTest
 /// Zeichen und zeigt nach einem Wechsel den Text des geöffneten Felds (#207).
 @MainActor
 final class TextBoxEditorTests: XCTestCase {
-    /// Das Textfeld des Modells wie in `MarkupOverlay`, mit `.id(box.key)`.
-    private struct Editors: View {
+    /// Zählt Neuzeichnen von außen, ohne dass sich das Modell ändert.
+    @Observable final class Ticker {
+        var count = 0
+    }
+
+    /// Das Feld mit einem festen Stand des Modells, der beim Tippen veraltet: So zeichnet die
+    /// App ein Feld neu, dessen `editor` noch vom Öffnen stammt.
+    private struct Frozen: View {
         let model: MarkupModel
+        let editor: MarkupModel.TextBoxEditor
+        let ticker: Ticker
 
         var body: some View {
-            ZStack(alignment: .topLeading) {
-                if let box = model.textBox {
-                    TextBoxEditorView(model: model, editor: box, visible: CGSize(width: 320, height: 360))
-                        .id(box.key)
-                }
-            }
-            .frame(width: 320, height: 360, alignment: .topLeading)
+            // Die Höhe wechselt mit jedem Zählen, damit SwiftUI das Feld neu aufbaut.
+            TextBoxEditorView(
+                model: model, editor: editor, visible: CGSize(width: 320, height: 360 + CGFloat(ticker.count % 2)))
+                .frame(width: 320, height: 360, alignment: .topLeading)
         }
     }
 
@@ -49,12 +54,17 @@ final class TextBoxEditorTests: XCTestCase {
         return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
     }
 
+    /// Ein Fenster mit der Überlagerung der App, wie über der Kachelansicht.
     private func window(for model: MarkupModel) -> NSWindow {
+        window(with: MarkupOverlay(model: model).frame(width: 320, height: 360))
+    }
+
+    private func window(with view: some View) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 360), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Editors(model: model))
+        window.contentView = NSHostingView(rootView: view)
         window.orderFrontRegardless()
         return window
     }
@@ -85,7 +95,8 @@ final class TextBoxEditorTests: XCTestCase {
         guard let field = find(NSTextView.self, in: window.contentView) else { return XCTFail("kein Feld zum Tippen") }
         window.makeFirstResponder(field)
         let sentence = "Dies ist ein langer Testsatz, der in diesem Textfeld ueber mehrere Zeilen umbrechen soll. abc def ghi jkl"
-        for (index, character) in sentence.enumerated() {
+        // Das letzte Zeichen kommt erst nach dem Prüfen, direkt gefolgt vom Schließen.
+        for (index, character) in sentence.dropLast().enumerated() {
             field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
             field.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
             // Sofort im Modell, nicht erst beim nächsten Neuzeichnen: Escape gleich danach schreibt es mit.
@@ -94,11 +105,15 @@ final class TextBoxEditorTests: XCTestCase {
             if index % 7 == 6 { model.reload() }
         }
         settle(window)
-        XCTAssertEqual(field.string, sentence, "das Feld")
-        XCTAssertEqual(model.textBox?.text, sentence, "das Modell")
+        let typed = String(sentence.dropLast())
+        XCTAssertEqual(field.string, typed, "das Feld")
+        XCTAssertEqual(model.textBox?.text, typed, "das Modell")
         XCTAssertGreaterThan(model.textBox?.rect.height ?? 0, startHeight, "das Feld ist gewachsen")
         await eventually(model.textBox?.markup != nil)
         guard let id = model.textBox?.markup else { return XCTFail("kein Textfeld angelegt") }
+        // Wie Escape gleich nach dem letzten Zeichen, ohne Neuzeichnen dazwischen.
+        field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
+        field.insertText(String(sentence.last ?? "."), replacementRange: NSRange(location: NSNotFound, length: 0))
         model.closeTextBox()
         await eventually(libraries.store.calls.last?.hasPrefix("text \(id) \(sentence) rect ") == true)
     }
@@ -124,5 +139,32 @@ final class TextBoxEditorTests: XCTestCase {
             settle(window)
             XCTAssertEqual(find(NSTextView.self, in: window.contentView)?.string, text)
         }
+    }
+
+    /// Wird das Feld mit einem veralteten Stand des Modells neu gezeichnet, behält es den
+    /// getippten Text, statt auf den Stand vom Öffnen zurückzuspringen (#207).
+    func testRedrawingWithAStaleEditorKeepsTheTypedText() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 272, y: 160))
+        await model.endShapeDrag()
+        guard let editor = model.textBox else { return XCTFail("kein Textfeld") }
+        let ticker = Ticker()
+        let window = window(with: Frozen(model: model, editor: editor, ticker: ticker))
+        defer { window.orderOut(nil) }
+        settle(window)
+        guard let field = find(NSTextView.self, in: window.contentView) else { return XCTFail("kein Feld zum Tippen") }
+        window.makeFirstResponder(field)
+        let text = "abc def ghi"
+        for character in text {
+            field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
+            field.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            ticker.count += 1
+            settle(window)
+        }
+        XCTAssertEqual(field.string, text, "das Feld")
+        XCTAssertEqual(model.textBox?.text, text, "das Modell")
     }
 }
