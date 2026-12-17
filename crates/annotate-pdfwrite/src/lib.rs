@@ -2,10 +2,13 @@
 //! annotations with an appearance of their own, appended to a PDF as an incremental update,
 //! so other programs show them as the app does.
 //!
-//! [`append_annotations`] keeps the bytes of the PDF as they are and appends the new
-//! objects, the changed pages, a cross-reference section and a trailer. The crate knows no
-//! engine, model or store: the caller passes every annotation in PDF page space (points of
-//! the unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
+//! [`append_annotations`] and [`embed_update`] keep the bytes of the PDF as they are and
+//! append the new objects, the changed pages, a cross-reference section and a trailer.
+//! [`embed_update`] also replaces the annotations of the app embedded before, removes
+//! annotations the caller names and marks the update in the info dictionary, so it can be
+//! taken back ([`inspect`], [`cut_last`], [`remove_own`]). The crate knows no engine,
+//! model or store: the caller passes every annotation in PDF page space (points of the
+//! unrotated page, origin bottom left, y growing upwards), as [`EmbedAnnotation`].
 
 use std::fmt;
 
@@ -13,9 +16,37 @@ use lopdf::{Dictionary, IncrementalDocument, Object, ObjectId, Stream, dictionar
 
 mod appearance;
 mod ink;
+mod revision;
 mod text;
 
+pub use revision::{
+    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, cut_last, embed_update, inspect, remove_own,
+};
 use text::{markdown_plain, markdown_rich};
+
+/// One annotation of the PDF to take out of `/Annots`, as the engine lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    /// Page index from 0.
+    pub page: u32,
+    /// Index in `/Annots` of the page, as the engine counts it.
+    pub index: u32,
+    /// `/NM` as the engine read it; `None` or empty for an annotation without one. The
+    /// entry at `index` must carry the same, else nothing is written
+    /// ([`WriteError::Mismatch`]).
+    pub nm: Option<String>,
+}
+
+/// What [`embed_update`] writes in one incremental update.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmbedUpdate {
+    /// Annotations to append.
+    pub items: Vec<EmbedAnnotation>,
+    /// Annotations to take out of `/Annots`, besides those of the app embedded before.
+    pub remove: Vec<Removal>,
+    /// Id of the document, `urn:uuid:<uuid>`, for `/AmiscaraDocID`.
+    pub doc_id: String,
+}
 
 /// One annotation to embed.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +159,9 @@ pub enum WriteError {
     PageMissing(u32),
     /// The update could not be written.
     Save(String),
+    /// The entry at this index in `/Annots` of the page (from 0) is not the annotation to
+    /// remove ([`Removal`]).
+    Mismatch { page: u32, index: u32 },
 }
 
 impl fmt::Display for WriteError {
@@ -137,6 +171,10 @@ impl fmt::Display for WriteError {
             Self::Encrypted => f.write_str("the PDF is encrypted"),
             Self::PageMissing(page) => write!(f, "the PDF has no page {page}"),
             Self::Save(detail) => write!(f, "the update cannot be written: {detail}"),
+            Self::Mismatch { page, index } => write!(
+                f,
+                "annotation {index} on page {page} is not the one to remove"
+            ),
         }
     }
 }
@@ -145,7 +183,7 @@ impl std::error::Error for WriteError {}
 
 /// `pdf` with `items` appended as an incremental update: the bytes of `pdf` unchanged,
 /// then the annotations with their appearance and the pages that list them. An empty list
-/// returns `pdf` as it is.
+/// returns `pdf` as it is. Nothing is replaced or marked; [`embed_update`] does that.
 ///
 /// # Errors
 ///
@@ -156,7 +194,16 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
     if items.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let mut doc: IncrementalDocument = pdf.try_into().map_err(|err| match err {
+    let mut doc = load(pdf)?;
+    let placed = place(&doc, items)?;
+    start_update(&mut doc);
+    append(&mut doc, placed)?;
+    save(&mut doc, pdf.len())
+}
+
+/// `pdf` read for an update; encrypted files are refused.
+fn load(pdf: &[u8]) -> Result<IncrementalDocument, WriteError> {
+    let doc: IncrementalDocument = pdf.try_into().map_err(|err| match err {
         lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => WriteError::Encrypted,
         err => WriteError::Parse(err.to_string()),
     })?;
@@ -164,6 +211,16 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
     if prev.is_encrypted() || prev.was_encrypted() {
         return Err(WriteError::Encrypted);
     }
+    Ok(doc)
+}
+
+/// Each of `items` with its page and the rotation of that page; checked before anything
+/// is built.
+fn place<'a>(
+    doc: &IncrementalDocument,
+    items: &'a [EmbedAnnotation],
+) -> Result<Vec<(&'a EmbedAnnotation, ObjectId, u16)>, WriteError> {
+    let prev = doc.get_prev_documents();
     let pages = prev.get_pages();
     let mut placed = Vec::with_capacity(items.len());
     for item in items {
@@ -175,16 +232,30 @@ pub fn append_annotations(pdf: &[u8], items: &[EmbedAnnotation]) -> Result<Vec<u
             .ok_or(WriteError::PageMissing(item.page))?;
         placed.push((item, page_id, page_rotation(prev, page_id)));
     }
-    doc.new_document.version = prev.version.clone();
+    Ok(placed)
+}
+
+fn start_update(doc: &mut IncrementalDocument) {
+    doc.new_document.version = doc.get_prev_documents().version.clone();
     // A hybrid file names its cross-reference stream in the trailer; the trailer of the
     // previous section still does, so the update names only its own table.
     doc.new_document.trailer.remove(b"XRefStm");
+}
+
+fn append(
+    doc: &mut IncrementalDocument,
+    placed: Vec<(&EmbedAnnotation, ObjectId, u16)>,
+) -> Result<(), WriteError> {
     for (item, page_id, rotation) in placed {
-        let annotation = annotation_object(&mut doc, item, page_id, rotation)?;
+        let annotation = annotation_object(doc, item, page_id, rotation)?;
         let id = doc.new_document.add_object(annotation);
-        push_annotation(&mut doc, page_id, id).map_err(|err| WriteError::Save(err.to_string()))?;
+        push_annotation(doc, page_id, id).map_err(|err| WriteError::Save(err.to_string()))?;
     }
-    let mut out = Vec::with_capacity(pdf.len() + 4096);
+    Ok(())
+}
+
+fn save(doc: &mut IncrementalDocument, len: usize) -> Result<Vec<u8>, WriteError> {
+    let mut out = Vec::with_capacity(len + 4096);
     doc.save_to(&mut out)
         .map_err(|err| WriteError::Save(err.to_string()))?;
     Ok(out)

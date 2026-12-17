@@ -4,11 +4,14 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use annotate_pdfwrite::{
-    EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, InkPen, TextMarkup, WriteError,
-    append_annotations,
+    BASE_KEY, DOC_ID_KEY, EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, EmbedUpdate,
+    InkPen, PREV_KEY, Removal, TextMarkup, WriteError, append_annotations, cut_last, embed_update,
+    inspect, remove_own,
 };
+use lopdf::IncrementalDocument;
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
+use sha2::{Digest, Sha256};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -476,5 +479,299 @@ fn broken_and_encrypted_pdfs_are_refused() -> TestResult {
             "user password {user_password:?}"
         );
     }
+    Ok(())
+}
+
+const DOC: &str = "urn:uuid:01937c1d-5b6a-7e8f-9a0b-1c2d3e4f5a6b";
+
+fn note(nm: &str, x: f64) -> EmbedAnnotation {
+    item(0, nm, EmbedShape::Note { x, y: 50.0 })
+}
+
+fn update(items: Vec<EmbedAnnotation>, remove: Vec<Removal>) -> EmbedUpdate {
+    EmbedUpdate {
+        items,
+        remove,
+        doc_id: DOC.into(),
+    }
+}
+
+/// `/NM` of every entry in `/Annots` of the first page, in order, with doubles.
+fn names(pdf: &[u8]) -> Result<Vec<String>, Box<dyn Error>> {
+    let doc = Document::load_mem(pdf)?;
+    let page = *doc.get_pages().get(&1).ok_or("no page")?;
+    Ok(doc
+        .get_page_annotations(page)?
+        .iter()
+        .map(|annotation| {
+            annotation
+                .get(b"NM")
+                .and_then(lopdf::decode_text_string)
+                .unwrap_or_default()
+        })
+        .collect())
+}
+
+fn info(pdf: &[u8], key: &str) -> Result<String, Box<dyn Error>> {
+    let doc = Document::load_mem(pdf)?;
+    let info = doc.trailer.get(b"Info")?.as_reference()?;
+    Ok(lopdf::decode_text_string(
+        doc.get_dictionary(info)?.get(key.as_bytes())?,
+    )?)
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `pdf` with an update of another program: a title in a new info dictionary.
+fn foreign_update(pdf: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut doc = IncrementalDocument::load_from(pdf)?;
+    let prev = doc.get_prev_documents();
+    let info = prev.trailer.get(b"Info")?.as_reference()?;
+    let mut copy = prev.get_dictionary(info)?.clone();
+    copy.set("Title", Object::string_literal("Anders"));
+    let id = doc.new_document.add_object(copy);
+    doc.new_document.trailer.set("Info", id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn a_second_embedding_replaces_and_removes_and_each_can_be_cut_off() -> TestResult {
+    let original = pdf(1, None, Annots::Direct)?;
+    let once = embed_update(
+        &original,
+        &update(vec![note("aa-1", 50.0), note("aa-2", 80.0)], vec![]),
+    )?;
+    assert!(once.starts_with(&original));
+    assert_eq!(names(&once)?, ["old", "aa-1", "aa-2"]);
+    assert_eq!(info(&once, DOC_ID_KEY)?, DOC);
+    assert_eq!(
+        info(&once, PREV_KEY)?,
+        format!("{}:{}", sha(&original), original.len())
+    );
+    assert_eq!(info(&once, BASE_KEY)?, sha(&original));
+    let found = inspect(&once)?;
+    assert_eq!(found.doc_id.as_deref(), Some(DOC));
+    assert_eq!(found.last_own, Some(original.len()));
+    assert!(!found.signed && !found.encrypted);
+    assert_eq!(cut_last(&once).as_deref(), Some(original.as_slice()));
+
+    // aa-1 changed, aa-2 deleted, the old one of the PDF removed by its index.
+    let removal = Removal {
+        page: 0,
+        index: 0,
+        nm: Some("old".into()),
+    };
+    let twice = embed_update(&once, &update(vec![note("aa-1", 60.0)], vec![removal]))?;
+    assert_eq!(names(&twice)?, ["aa-1"], "every /NM once");
+    assert_eq!(info(&twice, BASE_KEY)?, sha(&original), "the base stays");
+    assert_eq!(inspect(&twice)?.last_own, Some(once.len()));
+    assert_eq!(cut_last(&twice).as_deref(), Some(once.as_slice()));
+    assert!(inspect(&original)?.last_own.is_none());
+    assert!(cut_last(&original).is_none());
+    Ok(())
+}
+
+#[test]
+fn annotations_of_another_document_stay() -> TestResult {
+    let original = pdf(1, None, Annots::Reference)?;
+    let once = embed_update(&original, &update(vec![note("aa-1", 50.0)], vec![]))?;
+    let other = EmbedUpdate {
+        doc_id: "urn:uuid:01937c1d-0000-7e8f-9a0b-1c2d3e4f5a6b".into(),
+        ..update(vec![note("aa-2", 50.0)], vec![])
+    };
+    let twice = embed_update(&once, &other)?;
+    assert_eq!(names(&twice)?, ["old", "aa-1", "aa-2"]);
+    assert_eq!(
+        remove_own(&twice, DOC)?.1,
+        0,
+        "the file names the other one now"
+    );
+    Ok(())
+}
+
+#[test]
+fn nothing_to_do_writes_nothing() -> TestResult {
+    let original = pdf(1, None, Annots::Direct)?;
+    assert_eq!(embed_update(&original, &update(vec![], vec![]))?, original);
+    assert_eq!(remove_own(&original, DOC)?, (original.clone(), 0));
+    Ok(())
+}
+
+#[test]
+fn a_removal_must_name_its_annotation() -> TestResult {
+    let original = pdf(1, None, Annots::Direct)?;
+    let wrong = |page, index, nm: Option<&str>| {
+        embed_update(
+            &original,
+            &update(
+                vec![note("aa-1", 50.0)],
+                vec![Removal {
+                    page,
+                    index,
+                    nm: nm.map(str::to_owned),
+                }],
+            ),
+        )
+    };
+    assert_eq!(
+        wrong(0, 0, Some("anders")),
+        Err(WriteError::Mismatch { page: 0, index: 0 })
+    );
+    assert_eq!(
+        wrong(0, 0, None),
+        Err(WriteError::Mismatch { page: 0, index: 0 })
+    );
+    assert_eq!(
+        wrong(0, 5, Some("old")),
+        Err(WriteError::Mismatch { page: 0, index: 5 })
+    );
+    assert_eq!(wrong(4, 0, Some("old")), Err(WriteError::PageMissing(4)));
+    Ok(())
+}
+
+#[test]
+fn after_a_foreign_update_only_the_own_annotations_are_removed() -> TestResult {
+    let original = pdf(1, None, Annots::Direct)?;
+    let once = embed_update(
+        &original,
+        &update(vec![note("aa-1", 50.0), note("aa-2", 80.0)], vec![]),
+    )?;
+    let foreign = foreign_update(&once)?;
+    assert!(foreign.starts_with(&once));
+    let found = inspect(&foreign)?;
+    assert_eq!(
+        found.last_own, None,
+        "the file no longer ends with the own update"
+    );
+    assert_eq!(found.doc_id.as_deref(), Some(DOC));
+    assert!(cut_last(&foreign).is_none());
+    let (removed, count) = remove_own(&foreign, DOC)?;
+    assert_eq!(count, 2);
+    assert!(removed.starts_with(&foreign));
+    assert_eq!(names(&removed)?, ["old"]);
+    let after = inspect(&removed)?;
+    assert_eq!(after.doc_id.as_deref(), Some(DOC));
+    assert_eq!(after.last_own, None, "taking out is not cut off again");
+    assert_eq!(info(&removed, "Title")?, "Anders");
+    Ok(())
+}
+
+#[test]
+fn a_popup_goes_with_its_annotation() -> TestResult {
+    let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+    let page = *doc.get_pages().get(&1).ok_or("no page")?;
+    let parent = doc.new_object_id();
+    let popup = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Popup", "Parent" => parent,
+        "Rect" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+    });
+    doc.objects.insert(
+        parent,
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "NM" => Object::string_literal("weg"),
+            "Popup" => popup, "Rect" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+        }),
+    );
+    doc.get_dictionary_mut(page)?
+        .set("Annots", vec![Object::from(parent), Object::from(popup)]);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes)?;
+    let removal = Removal {
+        page: 0,
+        index: 0,
+        nm: Some("weg".into()),
+    };
+    let written = embed_update(&bytes, &update(vec![], vec![removal]))?;
+    assert!(names(&written)?.is_empty());
+    Ok(())
+}
+
+/// A one-page PDF whose catalog gets `extra`.
+fn with_catalog(extra: Dictionary) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+    let root = doc.trailer.get(b"Root")?.as_reference()?;
+    let catalog = doc.get_dictionary_mut(root)?;
+    for (key, value) in extra {
+        catalog.set(key, value);
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[test]
+fn signatures_are_found() -> TestResult {
+    let field = |value: Option<Object>| {
+        let mut field = dictionary! { "FT" => "Sig", "T" => Object::string_literal("s") };
+        if let Some(value) = value {
+            field.set("V", value);
+        }
+        dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(field)] } }
+    };
+    let kid = dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
+        "FT" => "Sig",
+        "Kids" => vec![Object::Dictionary(dictionary! { "V" => dictionary! { "Type" => "Sig" } })],
+    })] } };
+    for (extra, signed) in [
+        (Dictionary::new(), false),
+        (
+            dictionary! { "Perms" => dictionary! { "DocMDP" => dictionary! {} } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "SigFlags" => 3, "Fields" => vec![] } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "SigFlags" => 2, "Fields" => vec![] } },
+            false,
+        ),
+        (
+            field(Some(Object::Dictionary(dictionary! { "Type" => "Sig" }))),
+            true,
+        ),
+        (field(None), false),
+        (field(Some(Object::Null)), false),
+        (kid, true),
+    ] {
+        let label = format!("{extra:?}");
+        assert_eq!(inspect(&with_catalog(extra)?)?.signed, signed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn encrypted_and_broken_pdfs_are_inspected() -> TestResult {
+    assert!(matches!(inspect(b"kein PDF"), Err(WriteError::Parse(_))));
+    let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+    doc.trailer.set(
+        "ID",
+        vec![
+            Object::string_literal(b"0123456789abcdef".to_vec()),
+            Object::string_literal(b"0123456789abcdef".to_vec()),
+        ],
+    );
+    let state = EncryptionState::try_from(EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "besitzer",
+        user_password: "geheim",
+        key_length: 128,
+        permissions: Permissions::default(),
+    })?;
+    doc.encrypt(&state)?;
+    let mut encrypted = Vec::new();
+    doc.save_to(&mut encrypted)?;
+    assert!(inspect(&encrypted)?.encrypted);
+    assert_eq!(
+        embed_update(&encrypted, &update(vec![note("aa-1", 1.0)], vec![])),
+        Err(WriteError::Encrypted)
+    );
     Ok(())
 }
