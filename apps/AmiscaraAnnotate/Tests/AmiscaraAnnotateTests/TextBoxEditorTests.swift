@@ -166,6 +166,28 @@ final class TextBoxEditorTests: XCTestCase {
         XCTAssertEqual(model.markups.first?.note, "Alt neu!")
     }
 
+    /// Dasselbe für ein gerade neu angelegtes Textfeld, das seine Kennung erst mit dem ersten
+    /// Zeichen bekommen hat (#298).
+    func testReopeningANewFieldRightAfterClosingShowsTheLastTypedText() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .textbox
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 272, y: 160))
+        await model.endShapeDrag()
+        model.editText("Neu")
+        await eventually(model.markups.count == 1)
+        model.editText("Neu dazu")
+        model.closeTextBox()
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 100, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        XCTAssertEqual(model.textBox?.text, "Neu dazu")
+        model.editText("Neu dazu!")
+        model.closeTextBox()
+        guard let id = model.markups.first?.id else { return XCTFail("kein Textfeld angelegt") }
+        await eventually(libraries.store.calls.last?.hasPrefix("text \(id) Neu dazu! rect ") == true)
+    }
+
     /// Wird das Feld mit einem veralteten Stand des Modells neu gezeichnet, behält es den
     /// getippten Text, statt auf den Stand vom Öffnen zurückzuspringen (#207).
     func testRedrawingWithAStaleEditorKeepsTheTypedText() async {
