@@ -75,7 +75,8 @@ final class CanvasKeyTests: XCTestCase {
                         page: tap.page, point: tap.point, tolerance: tap.markupTolerance, location: tap.location,
                         zoom: tap.zoom)
                 },
-                onCopy: { Task { await model.copy() } }
+                onCopy: { Task { await model.copy() } },
+                canCopy: { model.canCopy }
             )
             .overlay { MarkupOverlay(model: model) }
         }
@@ -108,7 +109,8 @@ final class CanvasKeyTests: XCTestCase {
     }
 
     /// Ein Rechteck auf der ersten Seite bei 100, 100 mit 200 x 150 Punkten; Dokument geladen.
-    private func open(_ libraries: FakeLibraries) async -> MarkupModel {
+    /// `copyAllowed`: ob das PDF das Kopieren erlaubt (#284).
+    private func open(_ libraries: FakeLibraries, copyAllowed: Bool = true) async -> MarkupModel {
         libraries.exists = true
         libraries.store.add(
             MarkupItem(
@@ -117,8 +119,10 @@ final class CanvasKeyTests: XCTestCase {
                 geometry: .rect(CGRect(x: 100, y: 100, width: 200, height: 150)), lineWidth: 2))
         let model = MarkupModel(
             libraries: libraries, undo: MarkupUndo(), copyText: { [weak self] in self?.copied.append($0) })
-        model.setDocument(FakeRenderer(pages: 2), url: file)
-        await eventually(model.availability == .ready && model.markups.count == 1)
+        let document = FakeRenderer(pages: 2)
+        if !copyAllowed { await document.denyCopy() }
+        model.setDocument(document, url: file)
+        await eventually(model.availability == .ready && model.markups.count == 1 && model.canCopy == copyAllowed)
         return model
     }
 
@@ -264,12 +268,36 @@ final class CanvasKeyTests: XCTestCase {
                 window: window)
             await eventually(model.selection?.range == 2..<6 && model.menu != nil)
             assertCanvasHasFocus(window)
+            let item = NSMenuItem(title: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            XCTAssertTrue((window.firstResponder as? CanvasScrollView)?.validateMenuItem(item) == true)
             // So schickt das Menü Bearbeiten „Kopieren“: entlang der Kette ab dem Erstantworter.
             XCTAssertTrue(window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil) == true)
             await eventually(copied == ["Zeichen 2 bis 6"])
             press(53, "\u{1b}", in: window)
             XCTAssertNil(model.selection)
             XCTAssertNil(model.menu)
+        }
+    }
+
+    /// Verbietet das PDF das Kopieren, ist „Bearbeiten“ › „Kopieren“ grau und ⌘C kopiert
+    /// nichts (#284).
+    func testCopyIsLockedWhenThePDFDeniesIt() async {
+        let model = await open(FakeLibraries(), copyAllowed: false)
+        await withWindow(model) { window, canvas in
+            await mouse(
+                [CGPoint(x: 92, y: 400), CGPoint(x: 112, y: 401), CGPoint(x: 132, y: 402), CGPoint(x: 132, y: 402)],
+                in: canvas,
+                window: window)
+            await eventually(model.selection?.range == 2..<6 && model.menu != nil)
+            assertCanvasHasFocus(window)
+            guard let scroll = window.firstResponder as? CanvasScrollView else {
+                return XCTFail("kein Fokus in der Ansicht")
+            }
+            let item = NSMenuItem(title: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            XCTAssertFalse(scroll.validateMenuItem(item))
+            _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+            settle(window)
+            XCTAssertEqual(copied, [])
         }
     }
 

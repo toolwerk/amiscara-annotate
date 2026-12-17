@@ -936,6 +936,11 @@ extension CoreDocument: TextSelecting {
             }
         }.value
     }
+
+    func copyAllowed() async -> Bool {
+        let document = document
+        return await Task.detached(priority: .userInitiated) { document.copyAllowed() }.value
+    }
 }
 
 extension MarkupFailure {

@@ -15,6 +15,7 @@ Alle Dateien außer `annots.pdf` und `annots-locked.pdf` haben eine Seite von
 | `owner-only.pdf` | AES-128 (R4), nur Rechte eingeschränkt | leer | `besitzer` |
 | `ids.pdf` | keiner | - | - |
 | `annots-locked.pdf` | AES-128 (R4), Kopieren verboten | leer | `besitzer` |
+| `copy-locked.pdf` | AES-256 (R6), Kopieren verboten | `geheim` | `besitzer` |
 
 `ids.pdf` hat zusätzlich eine PDF-Dokument-ID (`/ID [<a1b2c3d400e5f6> <0f0e0d0c0b0a0908>]`,
 mit einem Null-Byte im ersten Teil) und ein Info-Wörterbuch mit `/AmiscaraDocID
@@ -33,6 +34,10 @@ eine Textmarkierung ohne Text darunter. Die Engine-Tests und die Tests des Einle
 `annots-locked.pdf` ist `annots.pdf` mit verbotenem Kopieren (Bit 5 von `/P` aus,
 Bit 10 für die Barrierefreiheit an). Die Engine-Tests prüfen damit `copy_allowed`, die
 Tests in `crates/annotate-core`, dass ein Export keine Zitate herausgibt.
+
+`copy-locked.pdf` ist `plain.pdf` mit beiden Passwörtern und verbotenem Kopieren. Die
+Engine-Tests prüfen damit, dass das Besitzerpasswort das Kopieren freigibt und das
+Benutzerpasswort nicht; von Hand prüft man damit „Kopieren“ in der App (#284).
 
 `rc4-128.pdf` prüft mit dem Umlaut, dass PDFium das Passwort selbst zwischen UTF-8
 und Latin-1 umwandelt.
@@ -53,4 +58,6 @@ qpdf --static-id plain.pdf --encrypt --user-password= --owner-password=besitzer 
   --bits=128 --use-aes=y --print=none --modify=none --extract=n -- owner-only.pdf
 qpdf --static-id annots.pdf --encrypt --user-password= --owner-password=besitzer \
   --bits=128 --use-aes=y --extract=n -- annots-locked.pdf
+qpdf --static-id plain.pdf --encrypt --user-password=geheim --owner-password=besitzer \
+  --bits=256 --extract=n -- copy-locked.pdf
 ```

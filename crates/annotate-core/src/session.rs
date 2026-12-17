@@ -389,6 +389,12 @@ impl Document {
         self.0.call(|engine, id| engine.copy_allowed(id))
     }
 
+    /// Whether text from the PDF may leave the app (exports, "Copy" in the app): the right
+    /// from [`Self::copy_allowed`], with a right that cannot be read counting as denied.
+    pub fn may_copy(&self) -> bool {
+        self.copy_allowed().unwrap_or(false)
+    }
+
     /// The outline (bookmarks) of the document, flat in reading order
     /// (see [`annotate_engine::PdfEngine::outline`]). Empty if the PDF has none.
     pub fn outline(&self) -> Result<Vec<OutlineEntry>, EngineError> {

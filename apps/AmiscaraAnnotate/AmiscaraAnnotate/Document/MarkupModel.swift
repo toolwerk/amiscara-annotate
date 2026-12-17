@@ -208,6 +208,12 @@ final class MarkupModel {
     @ObservationIgnored private var readingNowGeneration = -1
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection?
+    /// Ob das PDF das Kopieren seines Texts erlaubt (#284). Bis die Antwort des Kerns da ist
+    /// und wenn sie sich nicht lesen lässt, gilt es als verboten. Gesperrt ist nur Text aus
+    /// dem PDF (Auswahl, Zitat einer Markierung), nicht eigener Text in Notizen und Textfeldern.
+    private(set) var canCopy = false
+    /// Zählt die Abfragen von `canCopy`; eine ältere Antwort zählt nicht mehr.
+    @ObservationIgnored private var copyCheck = 0
     var menu: Menu?
     private(set) var note: NoteEditor?
     /// Meldung zur letzten gescheiterten Änderung.
@@ -402,6 +408,7 @@ final class MarkupModel {
         self.opensAtLocalPlace = opensAtLocalPlace
         self.document = document
         self.url = url
+        checkCopy(document)
         guard document != nil, let url else {
             place = nil
             availability = .none
@@ -421,6 +428,21 @@ final class MarkupModel {
         availability = .loading
         let generation = generation
         Task { await self.load(generation) }
+    }
+
+    /// Liest das Recht zum Kopieren des neuen Dokuments, unabhängig von Bibliothek und Ort;
+    /// bis dahin ist Kopieren gesperrt. Nicht in `forget()`, weil das auch bei einem anderen
+    /// Ort derselben Datei läuft und das Recht am PDF hängt.
+    private func checkCopy(_ document: (any OpenedDocument)?) {
+        canCopy = false
+        copyCheck += 1
+        guard let text = document as? TextSelecting else { return }
+        let check = copyCheck
+        Task {
+            let allowed = await text.copyAllowed()
+            guard check == self.copyCheck else { return }
+            self.canCopy = allowed
+        }
     }
 
     /// Vergisst alles zur offenen Datei außer Datei und Ort: eine offene Notiz wird
@@ -1154,8 +1176,10 @@ final class MarkupModel {
         note = NoteEditor(markup: id, text: item.note ?? "", location: location, editing: item.note == nil)
     }
 
-    /// „Kopieren“: der Text der Auswahl oder der Markierung.
+    /// „Kopieren“: der Text der Auswahl oder der Markierung. Verbietet das PDF das Kopieren,
+    /// geschieht nichts (auch per Tastenkürzel, #284).
     func copy() async {
+        guard canCopy else { return }
         if case .markup = menu?.target, let item = menuMarkup {
             copyText(item.quote)
             menu = nil

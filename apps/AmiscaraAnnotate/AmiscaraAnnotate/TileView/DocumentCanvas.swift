@@ -67,6 +67,10 @@ struct DocumentCanvas: NSViewRepresentable {
     var onScroll: () -> Void = {}
     /// Kopieren (⌘C) aus der Ansicht.
     var onCopy: () -> Void = {}
+    /// Ob Kopieren geht; false grau „Bearbeiten“ › „Kopieren“ aus und lässt ⌘C ins Leere
+    /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
+    /// Wert vergisst, kein Kopierverbot aufhebt.
+    var canCopy: () -> Bool = { false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -88,6 +92,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onSecondaryClick = onSecondaryClick
         view.onScroll = onScroll
         view.onCopy = onCopy
+        view.canCopy = canCopy
         view.claimsShapeDrag = claimsShapeDrag
         view.onShape = onShape
         view.onDeleteKey = onDeleteKey
@@ -146,6 +151,7 @@ final class CanvasScrollView: NSScrollView {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
+    var canCopy: () -> Bool = { false }
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
     var onDeleteKey: () -> Bool = { false }
@@ -398,6 +404,7 @@ final class CanvasScrollView: NSScrollView {
     }
 
     @objc func copy(_ sender: Any?) {
+        guard canCopy() else { return }
         onCopy()
     }
 
@@ -1044,6 +1051,10 @@ struct DocumentCanvas: UIViewRepresentable {
     var onScroll: () -> Void = {}
     /// Kopieren (⌘C) aus der Ansicht.
     var onCopy: () -> Void = {}
+    /// Ob Kopieren geht; false grau „Bearbeiten“ › „Kopieren“ aus und lässt ⌘C ins Leere
+    /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
+    /// Wert vergisst, kein Kopierverbot aufhebt.
+    var canCopy: () -> Bool = { false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -1065,6 +1076,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onSecondaryClick = onSecondaryClick
         view.onScroll = onScroll
         view.onCopy = onCopy
+        view.canCopy = canCopy
         view.claimsShapeDrag = claimsShapeDrag
         view.onShape = onShape
         view.onDeleteKey = onDeleteKey
@@ -1109,6 +1121,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
+    var canCopy: () -> Bool = { false }
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
     var onDeleteKey: () -> Bool = { false }
@@ -1412,7 +1425,14 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     override func copy(_ sender: Any?) {
+        guard canCopy() else { return }
         onCopy()
+    }
+
+    /// „Kopieren“ im Menü und per ⌘C nur, wenn das PDF es erlaubt (#284).
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)) { return canCopy() }
+        return super.canPerformAction(action, withSender: sender)
     }
 
     override func didMoveToWindow() {
@@ -1688,6 +1708,16 @@ private final class SwipeGate: NSObject, UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
     ) -> Bool {
         true
+    }
+}
+#endif
+
+#if os(macOS)
+extension CanvasScrollView: NSMenuItemValidation {
+    /// „Bearbeiten“ › „Kopieren“ grau, wenn das PDF das Kopieren verbietet (#284).
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(copy(_:)) { return canCopy() }
+        return true
     }
 }
 #endif
