@@ -20,7 +20,7 @@ extension FakeRenderer: TextSelecting {
         "Zeichen \(range.lowerBound) bis \(range.upperBound)"
     }
 
-    func copyAllowed() async -> Bool { allowsCopy }
+    func copyAllowed() async -> Bool { await answerCopy() }
 }
 
 /// Datei der Attrappe.
@@ -956,6 +956,44 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(copied, [])
 
         model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.canCopy)
+    }
+
+    /// Beim Wechsel von einem erlaubten zu einem gesperrten Dokument ist Kopieren sofort
+    /// gesperrt, und eine verspätete Antwort des alten Dokuments gibt es nicht wieder frei
+    /// (#284).
+    func testALateAnswerOfThePreviousDocumentDoesNotUnlockCopy() async {
+        let model = model(FakeLibraries())
+        let allowed = FakeRenderer(pages: 3)
+        await allowed.holdCopy()
+        model.setDocument(allowed, url: file)
+        var waiting = 0
+        for _ in 0..<500 where waiting == 0 {
+            waiting = await allowed.copyWaitingCount
+            if waiting == 0 { try? await Task.sleep(for: .milliseconds(2)) }
+        }
+        XCTAssertEqual(waiting, 1)
+
+        let locked = FakeRenderer(pages: 3)
+        await locked.denyCopy()
+        model.setDocument(locked, url: file)
+        XCTAssertFalse(model.canCopy)
+        // Die alte Antwort (erlaubt) kommt erst jetzt und zählt nicht mehr.
+        await allowed.releaseCopy()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(model.canCopy)
+        await select(model)
+        await model.copy()
+        XCTAssertEqual(copied, [])
+
+        // Erlaubt geladen, dann ein gesperrtes, dessen Antwort noch aussteht: schon gesperrt.
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.canCopy)
+        let pending = FakeRenderer(pages: 3)
+        await pending.holdCopy()
+        model.setDocument(pending, url: file)
+        XCTAssertFalse(model.canCopy)
+        await pending.releaseCopy()
         await eventually(model.canCopy)
     }
 
