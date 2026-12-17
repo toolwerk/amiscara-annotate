@@ -6115,6 +6115,14 @@ fn an_embedded_annotation_deleted_for_good_goes_with_the_next_embedding() -> Tes
 
 #[test]
 fn an_own_annotation_deleted_for_good_stays_in_a_file_naming_no_document() -> TestResult {
+    stays_after_purge(None)?;
+    // Nor one that names a document of another group.
+    stays_after_purge(Some("urn:uuid:0190a000-0000-7000-8000-000000000001"))
+}
+
+/// An own annotation deleted for good, in the file of its document whose
+/// `/AmiscaraDocID` is `named`, stays there when embedding again.
+fn stays_after_purge(named: Option<&str>) -> TestResult {
     let fixture = Fixture::new()?;
     let path = fixture.root.join("Skript.pdf");
     let device = fixture.device("a")?;
@@ -6127,14 +6135,15 @@ fn an_own_annotation_deleted_for_good_stays_in_a_file_naming_no_document() -> Te
     markups
         .store
         .purge(ObjectType::Annotation, gone.markup.id, Some(doc))?;
-    // The file carries its `/NM` without `/AmiscaraDocID`: which document it came from is
-    // not known, so it stays.
+    // The file carries its `/NM`, but not the id of this group: which document it came
+    // from is not known, so it stays.
     let stray = format!(
         "<< /Type /Annot /Subtype /Square /NM ({}) /Rect [20 20 80 60] /C [0 0 1] >>",
         pdf_nm(gone.markup.id)
     );
-    fs::write(&path, pdf_with_annots(&[&stray], None))?;
+    fs::write(&path, pdf_with_annots(&[&stray], named))?;
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle.status(), DocumentStatus::Document(doc));
     let document = fixture.document("Skript.pdf")?;
     let mine = markups.create_shape(
         &handle,

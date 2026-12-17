@@ -51,7 +51,8 @@ pub struct Embedded {
     /// a newer version), and those on a page whose annotations the engine could not list.
     pub skipped: usize,
     /// Annotations of the PDF taken out: those of the app embedded before, and originals
-    /// of annotations taken over that were changed or deleted.
+    /// of annotations taken over that were changed or deleted; pop-ups that went with
+    /// them included.
     pub removed: usize,
 }
 
@@ -72,7 +73,7 @@ pub enum Undone {
     /// byte for byte.
     Cut,
     /// The file was changed after embedding, so this many annotations of the app were
-    /// taken out in one more update. Originals the embedding had replaced or removed do
+    /// taken out in one more update, pop-ups that went with them included. Originals the embedding had replaced or removed do
     /// not come back.
     Removed(usize),
     /// The file holds nothing of the app to take back.
