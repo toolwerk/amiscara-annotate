@@ -105,10 +105,18 @@ enum LibraryFileWriter {
         }
         let target = parts.reduce(root) { $0.appendingPathComponent(String($1)) }
         let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
-        let expected = parts.dropLast().reduce(resolvedRoot) { $0.appendingPathComponent(String($1)) }
-        let folder = target.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-        if FileManager.default.fileExists(atPath: folder.path), folder.pathComponents != expected.pathComponents {
-            throw LibraryWriteError(description: "\(path) liegt hinter einem Link")
+        // Der tiefste Ordner auf dem Weg, den es schon gibt: Fehlt der Geräteordner, legt
+        // `createNew` ihn in diesem an, also darf auch er nicht hinter einem Link liegen.
+        let folders = parts.dropLast()
+        for depth in stride(from: folders.count, through: 1, by: -1) {
+            let prefix = folders.prefix(depth)
+            let folder = prefix.reduce(root) { $0.appendingPathComponent(String($1)) }
+            guard FileManager.default.fileExists(atPath: folder.path) else { continue }
+            let expected = prefix.reduce(resolvedRoot) { $0.appendingPathComponent(String($1)) }
+            if folder.standardizedFileURL.resolvingSymlinksInPath().pathComponents != expected.pathComponents {
+                throw LibraryWriteError(description: "\(path) liegt hinter einem Link")
+            }
+            break
         }
         return target
     }
