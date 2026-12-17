@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     EmbedAnnotation, EmbedUpdate, HASH_KEY, Removal, WriteError, append, item_hash, load, place,
-    save, start_update,
+    save, start_update, written_text,
 };
 
 /// Key of the document id in the info dictionary, `urn:uuid:<uuid>` (data concept 4).
@@ -101,7 +101,9 @@ pub struct Updated {
 ///
 /// # Errors
 ///
-/// As [`crate::append_annotations`], also [`WriteError::PageMissing`] for a removal on a
+/// As [`crate::append_annotations`], also [`WriteError::Damaged`] for a PDF whose
+/// cross-reference lopdf had to rebuild or with bytes before its header,
+/// [`WriteError::PageMissing`] for a removal on a
 /// page the PDF does not have, and [`WriteError::Mismatch`] if the entry a removal names
 /// has another `/NM` or `/Subtype`. Nothing is written then.
 pub fn embed_update(pdf: &[u8], update: &EmbedUpdate) -> Result<Updated, WriteError> {
@@ -134,6 +136,9 @@ fn write(
 ) -> Result<Updated, WriteError> {
     let mark = own.is_none();
     let mut doc = load(pdf)?;
+    if doc.get_prev_documents().xref_start == 0 || !pdf.starts_with(b"%PDF-") {
+        return Err(WriteError::Damaged);
+    }
     let mut placed = place(&doc, items)?;
     let prev = doc.get_prev_documents();
     let found = inspect_doc(prev, pdf);
@@ -206,8 +211,25 @@ fn standing(
     if named.next().is_some() {
         return None;
     }
-    let hash = text_of(doc, dict(doc, entry)?.get(HASH_KEY.as_bytes()).ok()?)?;
-    (hash == item_hash(item, rotation)).then_some(index)
+    let annotation = dict(doc, entry)?;
+    let hash = text_of(doc, annotation.get(HASH_KEY.as_bytes()).ok()?)?;
+    // Changed by another program since, which kept the hash: written anew.
+    let text = |key: &[u8]| {
+        annotation
+            .get(key)
+            .ok()
+            .and_then(|value| text_of(doc, value))
+    };
+    let (contents, time) = written_text(item);
+    let trimmed = |value: Option<String>| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    (hash == item_hash(item, rotation)
+        && text(b"Contents") == trimmed(contents)
+        && text(b"M") == trimmed(time))
+    .then_some(index)
 }
 
 fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {

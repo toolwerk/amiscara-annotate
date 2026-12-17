@@ -181,6 +181,9 @@ pub enum WriteError {
     PageMissing(u32),
     /// The update could not be written.
     Save(String),
+    /// The cross-reference of the PDF is broken, or bytes stand before its header: an
+    /// update appended to it would not be found by other readers.
+    Damaged,
     /// The entry at this index in `/Annots` of the page (from 0) is not the annotation to
     /// remove ([`Removal`]): another `/NM` or `/Subtype`, or no entry.
     Mismatch { page: u32, index: u32 },
@@ -193,6 +196,7 @@ impl fmt::Display for WriteError {
             Self::Encrypted => f.write_str("the PDF is encrypted"),
             Self::PageMissing(page) => write!(f, "the PDF has no page {page}"),
             Self::Save(detail) => write!(f, "the update cannot be written: {detail}"),
+            Self::Damaged => f.write_str("the PDF is damaged"),
             Self::Mismatch { page, index } => write!(
                 f,
                 "annotation {index} on page {page} is not the one to remove"
@@ -378,29 +382,39 @@ fn annotation_object(
     {
         annotation.set("T", text::text_string(author));
     }
-    if let Some(time) = item.modified.as_deref().and_then(text::pdf_date) {
+    let (contents, time) = written_text(item);
+    if let Some(time) = time {
         annotation.set("M", Object::string_literal(time));
     }
     if let Some(subject) = item.subject.as_deref().filter(|s| !s.is_empty()) {
         annotation.set("Subj", text::text_string(subject));
     }
-    match (&item.shape, item.contents.as_deref()) {
-        (EmbedShape::TextBox { .. }, Some(contents)) if !contents.trim().is_empty() => {
-            annotation.set("Contents", text::text_string(contents));
-        }
-        (EmbedShape::TextBox { .. }, _) | (_, None) => {}
-        (_, Some(markdown)) => {
-            let plain = markdown_plain(markdown);
-            if !plain.is_empty() {
-                annotation.set("Contents", text::text_string(&plain));
-                annotation.set("RC", text::text_string(&markdown_rich(markdown)));
-            }
+    if let Some(contents) = contents {
+        annotation.set("Contents", text::text_string(&contents));
+        if let (false, Some(markdown)) = (
+            matches!(item.shape, EmbedShape::TextBox { .. }),
+            item.contents.as_deref(),
+        ) {
+            annotation.set("RC", text::text_string(&markdown_rich(markdown)));
         }
     }
     for (key, value) in built.fields {
         annotation.set(key, value);
     }
     Ok(annotation)
+}
+
+/// `/Contents` and `/M` as [`annotation_object`] writes them for `item`: a text box its
+/// text, any other kind its note as plain text; `None` for none.
+pub(crate) fn written_text(item: &EmbedAnnotation) -> (Option<String>, Option<String>) {
+    let contents = match (&item.shape, item.contents.as_deref()) {
+        (EmbedShape::TextBox { .. }, Some(contents)) if !contents.trim().is_empty() => {
+            Some(contents.to_owned())
+        }
+        (EmbedShape::TextBox { .. }, _) | (_, None) => None,
+        (_, Some(markdown)) => Some(markdown_plain(markdown)).filter(|plain| !plain.is_empty()),
+    };
+    (contents, item.modified.as_deref().and_then(text::pdf_date))
 }
 
 /// Appends `annotation` to `/Annots` of the page: an array in the page, one it refers to,

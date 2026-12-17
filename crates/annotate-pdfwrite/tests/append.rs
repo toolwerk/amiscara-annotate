@@ -860,3 +860,48 @@ fn a_signature_field_with_an_indirect_kind_is_found() -> TestResult {
     assert!(inspect(&bytes)?.signed);
     Ok(())
 }
+
+#[test]
+fn a_damaged_pdf_gets_no_update() -> TestResult {
+    let original = pdf(1, None, Annots::None)?;
+    let mut junk = b"Vorspann\n".to_vec();
+    junk.extend_from_slice(&original);
+    let at = original
+        .windows(9)
+        .rposition(|part| part == b"startxref")
+        .ok_or("no startxref")?;
+    let mut broken = original[..at].to_vec();
+    broken.extend_from_slice(b"startxref\n999999\n%%EOF\n");
+    for bytes in [junk, broken] {
+        assert_eq!(
+            embed_update(&bytes, &update(vec![note("aa-1", 1.0)], vec![])),
+            Err(WriteError::Damaged)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_annotation_another_program_changed_is_written_anew() -> TestResult {
+    let original = pdf(1, None, Annots::None)?;
+    let once = embed_update(&original, &update(vec![note("aa-1", 50.0)], vec![]))?.pdf;
+    // Another program changes the text and keeps every other key.
+    let mut doc = IncrementalDocument::load_from(once.as_slice())?;
+    let prev = doc.get_prev_documents();
+    let page = *prev.get_pages().get(&1).ok_or("no page")?;
+    let id = prev.get_dictionary(page)?.get(b"Annots")?.as_array()?[0].as_reference()?;
+    let mut changed = prev.get_dictionary(id)?.clone();
+    changed.set("Contents", Object::string_literal("Anders"));
+    doc.new_document
+        .objects
+        .insert(id, Object::Dictionary(changed));
+    let mut foreign = Vec::new();
+    doc.save_to(&mut foreign)?;
+    let again = embed_update(
+        &foreign,
+        &update(vec![note("aa-1", 50.0)], vec![removal(0, "aa-1", "Text")]),
+    )?;
+    assert_eq!((again.written, again.removed), (1, 1));
+    assert_eq!(names(&again.pdf)?, ["aa-1"]);
+    Ok(())
+}
