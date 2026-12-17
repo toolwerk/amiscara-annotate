@@ -95,9 +95,9 @@ enum LibraryFileWriter {
         }
     }
 
-    /// Die Datei `path` (relativ, Teile mit `/`) unter `root`, wenn `remove` sie löschen darf:
-    /// kein leerer, absoluter oder zurückführender Pfad und kein Symlink auf einen Ordner
-    /// auf dem Weg, der aus der Bibliothek führen könnte (#186).
+    /// Die Datei `path` (relativ, Teile mit `/`) unter `root`, wenn `remove` sie löschen oder
+    /// `createNew` sie anlegen darf: kein leerer, absoluter oder zurückführender Pfad und kein
+    /// Symlink auf einen Ordner auf dem Weg, der aus der Bibliothek führen könnte (#186, #58).
     static func removableURL(root: URL, path: String) throws(LibraryWriteError) -> URL {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.isEmpty, !path.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {

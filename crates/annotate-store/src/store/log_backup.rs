@@ -24,8 +24,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 
+use annotate_model::DeviceId;
 use annotate_model::document::hex;
-use annotate_model::{DeviceId, ObjectType, Op};
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,11 @@ struct Header {
     ids: Vec<DeviceId>,
     /// Wall clock of the writer, milliseconds.
     written: u64,
+    /// Key of the local state the backup was written beside ([`LibraryStore::state_key`]):
+    /// two libraries with the same id on this device have their own local states, so the
+    /// daily pass brings lines back only into the library the backup is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<String>,
 }
 
 /// The line before the lines of one log.
@@ -85,9 +90,8 @@ pub struct RestoredLines {
     /// Logs of the own folders that were not on the device or could not be read: their
     /// download is asked for, and nothing was written into their folder.
     pub waiting: Vec<String>,
-    /// Own folders the backup does not match (another line with the same number, or in
-    /// the daily pass a document or annotation the local state does not know): nothing
-    /// was written into them.
+    /// Own folders that hold another line under a number of the backup: they are not the
+    /// logs the backup was taken of, and nothing was written into them.
     pub foreign: Vec<String>,
 }
 
@@ -104,6 +108,7 @@ type HeldFolder = (Held, HashMap<u64, Vec<u8>>);
 
 /// A backup read whole: the ids of its header and the lines per log.
 struct LogBackup {
+    cache: Option<String>,
     files: Vec<(DeviceId, String, Vec<Vec<u8>>)>,
 }
 
@@ -177,7 +182,10 @@ fn read_log_backup(bytes: &[u8]) -> Result<LogBackup, StoreError> {
     if header.v != LOG_BACKUP_FORMAT {
         return Err(unusable(format!("format version {}", header.v)));
     }
-    let mut backup = LogBackup { files: Vec::new() };
+    let mut backup = LogBackup {
+        cache: header.cache.clone(),
+        files: Vec::new(),
+    };
     let mut count = 0_u64;
     loop {
         let Some(line) = next_line(&mut reader, &mut buf)? else {
@@ -276,6 +284,7 @@ impl LibraryStore {
             device,
             ids,
             written: now,
+            cache: Some(self.state_key()?),
         };
         let mut text = json(&header)?.into_bytes();
         text.push(b'\n');
@@ -350,19 +359,22 @@ impl LibraryStore {
     }
 
     /// [`Self::restore_log_lines`] into `restored`, which keeps what was written when an
-    /// error stops it. With `known`, as in the daily pass, a folder also stays as it is
-    /// while a missing line puts a document or an annotation the local state does not know:
-    /// the lines were lost from this library only if its local state still shows them.
+    /// error stops it. With `same`, as in the daily pass, nothing is brought back from a
+    /// backup written beside another local state ([`Self::state_key`]): it is of another
+    /// library with the same id, as a copied one.
     fn bring_back(
         &self,
         bytes: &[u8],
-        known: bool,
+        same: bool,
         restored: &mut RestoredLines,
     ) -> Result<(), StoreError> {
         if let Some(newer) = self.newer_format() {
             return Err(StoreError::ReadOnly(newer));
         }
         let backup = read_log_backup(bytes)?;
+        if same && backup.cache.as_deref() != Some(self.state_key()?.as_str()) {
+            return Ok(());
+        }
         self.log.reachable()?;
         let own = self.own_ids()?;
         let mut devices: Vec<DeviceId> = Vec::new();
@@ -404,10 +416,6 @@ impl LibraryStore {
                         continue;
                     }
                     if let Ok(line) = &decoded {
-                        if known && !self.knows(line)? {
-                            foreign = true;
-                            break 'files;
-                        }
                         top = top.max(Some(line.seq));
                     }
                     taken.insert(raw, time);
@@ -423,23 +431,23 @@ impl LibraryStore {
             if missing.is_empty() {
                 continue;
             }
-            let path =
-                self.write_adopted(&prefix, &missing, &mut held, "the backup of the own logs")?;
-            restored.files.push((path, lines));
+            // Numbers of the current id above its last line: a new id first, so no append
+            // in between takes one of them.
             if device == self.log.device()? {
                 self.log.verify(device, top)?;
             }
+            let path =
+                self.write_adopted(&prefix, &missing, &mut held, "the backup of the own logs")?;
+            restored.files.push((path, lines));
         }
         Ok(())
     }
 
-    /// Whether the local state knows the object a `put` of a document or an annotation
-    /// creates; other lines count as known.
-    fn knows(&self, line: &annotate_model::LogLine) -> Result<bool, StoreError> {
-        if line.op != Op::Put || !matches!(line.t, ObjectType::Document | ObjectType::Annotation) {
-            return Ok(true);
-        }
-        Ok(self.object(&line.t, line.id)?.is_some())
+    /// Key of the local state of this store: the first 16 hex digits of the SHA-256 of
+    /// its path. The app gives every library it lists a cache folder of its own.
+    fn state_key(&self) -> Result<String, StoreError> {
+        let path = self.lock()?.path().to_string_lossy().into_owned();
+        Ok(hex(&Sha256::digest(path.as_bytes()))[..16].to_owned())
     }
 
     /// The lines every file in the log folder of `device` holds, conflict copies included,
@@ -497,13 +505,15 @@ impl LibraryStore {
     }
 
     /// Brings back lost own log lines from the latest usable backup of the own logs of
-    /// this library (#58), once a day in [`Self::refresh`] and only into folders whose
-    /// objects the local state still knows ([`Self::bring_back`]); then writes the backup
-    /// of today, so it holds them. An unusable backup is passed over for the one before
-    /// and named in the error, as is a folder that does not match; today's backup is
-    /// written anyway. While an own folder waits, nothing more happens and the next pass
-    /// tries again. Once the lines are back, the next passes of the day only try to write
-    /// the backup of today again, if that failed.
+    /// this library (#58), once a day in [`Self::refresh`] and only from a backup written
+    /// beside this local state ([`Self::bring_back`]); then writes the backup of today, so
+    /// it holds them. An unusable backup is passed over for the one before and named in
+    /// the error, as is a folder that holds other lines under the same numbers; today's
+    /// backup is written then anyway. While an own folder waits, or bringing back fails
+    /// otherwise (writing, reading), nothing more happens and the next pass tries again:
+    /// a backup of today without the lost lines would hide them, and without new backups
+    /// the older ones stay. Once the lines are back, the next passes of the day only try
+    /// to write the backup of today again, if that failed.
     pub(super) fn back_up_logs(&self) -> (RestoredLines, Option<StoreError>) {
         let mut restored = RestoredLines::default();
         let Some(dir) = self.backups.as_deref() else {

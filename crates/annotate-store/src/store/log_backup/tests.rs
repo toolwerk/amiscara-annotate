@@ -214,6 +214,8 @@ fn a_deleted_device_folder_comes_back() {
     for path in device.folder_of(old) {
         assert!(device.files.remove(&path).expect("remove"));
     }
+    // The cache goes as well: the local state at the same place counts.
+    std::fs::remove_dir_all(device.folder.path().join("cache")).expect("cache");
     device.clock.set(NOV + DAY);
     let store = device.open();
     let pass = store.take_opening_pass().expect("opening pass");
@@ -368,11 +370,11 @@ fn a_copied_library_with_the_same_id_gets_no_lines_of_the_other() {
 }
 
 #[test]
-fn the_daily_pass_brings_back_only_what_the_local_state_still_shows() {
-    let (device, _, _) = backed_up("log-backup-unknown");
+fn the_daily_pass_brings_back_only_into_the_library_the_backup_is_of() {
+    let (device, _, _) = backed_up("log-backup-other-state");
     let own = device.identity.id();
     // A library with the same id in which this device has not written yet: the lines of
-    // the backup are missing there, but its local state never knew their objects.
+    // the backup are missing there, but the backup was written beside another local state.
     let other = Arc::new(FakeFiles::default());
     let library = device.files.content(crate::library::LIBRARY_FILE);
     other.put(crate::library::LIBRARY_FILE, library.as_bytes());
@@ -380,10 +382,7 @@ fn the_daily_pass_brings_back_only_what_the_local_state_still_shows() {
     let store = device.open_on(&other, "other-cache");
     let pass = store.take_opening_pass().expect("opening pass");
     assert!(pass.restored.is_empty(), "{pass:?}");
-    assert!(
-        matches!(pass.backup_error, Some(StoreError::Backup(_))),
-        "{pass:?}"
-    );
+    assert!(pass.backup_error.is_none(), "{pass:?}");
     assert!(other.paths(&format!("{LOG_FOLDER}{own}/")).is_empty());
 }
 

@@ -763,10 +763,10 @@ Ordner, wie bei einer übernommenen Konfliktkopie (6.5). So überschreibt nichts
 neuere Änderung, die Fassungen einer Notiz kommen mit ihrer Zeit zurück, und jedes Gerät
 liest die Zeilen wie jedes Log. Liegt eine zurückgeholte Nummer über der letzten Zeile
 der aktuellen Kennung, nimmt das Gerät sofort eine neue Kennung, damit es keine Nummer
-doppelt vergibt. Das Fehlerprotokoll vermerkt das als Hinweis `restored`. Von selbst geschieht das nur,
-solange der lokale Stand die Dokumente und Annotationen dieser Zeilen noch kennt, und nie in
-einen Ordner, der eine andere Zeile mit derselben Nummer hält: So bekommt eine kopierte
-Bibliothek mit derselben Kennung keine Zeilen der anderen. Danach schreibt
+doppelt vergibt. Das Fehlerprotokoll vermerkt das als Hinweis `restored`. Von selbst geschieht das nur aus
+einer Sicherung, die neben dem lokalen Stand dieser Bibliothek entstand (Feld `cache` im Kopf),
+und nie in einen Ordner, der eine andere Zeile mit derselben Nummer hält: So bekommt eine
+kopierte Bibliothek mit derselben Kennung keine Zeilen der anderen. Danach schreibt
 es die Sicherung des Tages, die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur
 bis zur letzten Sicherung: Änderungen danach fehlen. Beim Zurückspielen in der Ansicht
 „Sync“ kommen die Zeilen aus der Sicherung der Logs desselben Tags zuerst zurück, danach
