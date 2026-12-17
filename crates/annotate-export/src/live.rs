@@ -106,6 +106,20 @@ pub enum Merge {
     Broken,
 }
 
+/// `text` with every line that would read as a marker ([`BEGIN`] or [`END`], also with
+/// white space around) escaped with a leading `\`, so a note or title that quotes a marker
+/// cannot end the region early or make it broken. Markdown shows the escaped line as text.
+fn neutralised(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if matches!(line.trim(), BEGIN | END) {
+            out.push('\\');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The managed region of `rendered` (front matter left out) for `device` and `doc`, with
 /// line breaks `eol`.
 fn region_body(rest: &str, device: Uuid, doc: Uuid, eol: &str) -> String {
@@ -147,7 +161,8 @@ pub fn merge(
     doc: Uuid,
     last_front_matter: Option<&str>,
 ) -> Merge {
-    let (front, rest) = split_front_matter(rendered);
+    let rendered = neutralised(rendered);
+    let (front, rest) = split_front_matter(&rendered);
     let Some(existing) = existing else {
         let mut text = front.to_owned();
         text.push_str(BEGIN);
@@ -197,18 +212,25 @@ pub fn merge(
     } else {
         "\n"
     };
-    let mut prefix = &existing[..begin.1];
+    // A byte order mark stays first; the front matter follows it.
+    let bom = if existing.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let mut prefix = &existing[bom..begin.1];
     let mut front_matter = last_front_matter.map(str::to_owned);
     let mut new_front = "";
-    if let Some(len) = front_matter_len(existing).filter(|&len| len <= begin.0) {
-        let current = &existing[..len];
+    if let Some(len) = front_matter_len(&existing[bom..]).filter(|&len| bom + len <= begin.0) {
+        let current = &existing[bom..bom + len];
         if !front.is_empty() && last_front_matter == Some(front_matter_hash(current).as_str()) {
             new_front = front;
-            prefix = &existing[len..begin.1];
+            prefix = &existing[bom + len..begin.1];
             front_matter = Some(front_matter_hash(front));
         }
     }
     let mut text = String::with_capacity(existing.len() + rendered.len());
+    text.push_str(&existing[..bom]);
     text.push_str(new_front);
     text.push_str(prefix);
     if !prefix.ends_with('\n') {
@@ -462,5 +484,37 @@ mod tests {
         );
         assert_eq!(split_front_matter("# Titel\n---\n"), ("", "# Titel\n---\n"));
         assert_eq!(split_front_matter("---\nnie zu\n"), ("", "---\nnie zu\n"));
+    }
+
+    #[test]
+    fn marker_lines_in_the_export_are_escaped() {
+        let rendered = format!("# A\n{END}\n  {BEGIN}\n> {END}\n");
+        let Merge::Write { text, .. } = merge(None, &rendered, uuid(1), &[uuid(1)], uuid(9), None)
+        else {
+            panic!("expected a write");
+        };
+        assert!(text.contains(&format!("\\{END}\n\\  {BEGIN}\n> {END}\n")));
+        // The file stays one region: the next run finds it unchanged.
+        assert_eq!(
+            merge(Some(&text), &rendered, uuid(1), &[uuid(1)], uuid(9), None),
+            Merge::Unchanged { front_matter: None }
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_stays_and_the_front_matter_is_still_found() {
+        let (text, hash) = new_file();
+        let with_bom = format!("\u{feff}{text}");
+        let Merge::Write { text: merged, .. } = merge(
+            Some(&with_bom),
+            "---\ntitle: \"B\"\n---\n# B\n",
+            uuid(1),
+            &[uuid(1)],
+            uuid(9),
+            Some(&hash),
+        ) else {
+            panic!("expected a write");
+        };
+        assert!(merged.starts_with("\u{feff}---\ntitle: \"B\"\n---\n<!--"));
     }
 }
