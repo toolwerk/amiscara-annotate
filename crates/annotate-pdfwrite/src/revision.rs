@@ -36,7 +36,10 @@ const MAX_FIELDS: usize = 10_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inspection {
     /// The PDF is signed: the catalog has `/Perms`, `/AcroForm /SigFlags` has bit 1, or a
-    /// field `/FT /Sig` has a value.
+    /// field `/FT /Sig` has a value (both inherited from a parent field as well). In doubt
+    /// it counts as signed: an entry of these that cannot be read, or a form with more
+    /// fields than can be looked through. A field that is missing from the file counts as
+    /// null, as the PDF standard reads it.
     pub signed: bool,
     /// The PDF is encrypted, also with an empty password. Then nothing else is read if
     /// it cannot be opened without a password.
@@ -343,17 +346,17 @@ fn signed(doc: &Document) -> bool {
             return true;
         }
     }
-    // Fields and their kids; a kid inherits `/FT`. An entry that cannot be read counts as
-    // signed, an absent or null one does not.
-    let mut stack: Vec<(&Object, bool)> = Vec::new();
+    // Fields and their kids; a kid inherits `/FT` and `/V`. An entry that cannot be read
+    // counts as signed, an absent or null one does not.
+    let mut stack: Vec<(&Object, bool, bool)> = Vec::new();
     match list(doc, form, b"Fields") {
         Listed::Absent => {}
         Listed::Unreadable => return true,
-        Listed::Items(fields) => stack.extend(fields.iter().map(|field| (field, false))),
+        Listed::Items(fields) => stack.extend(fields.iter().map(|field| (field, false, false))),
     }
     let mut seen = HashSet::new();
     let mut visits = 0;
-    while let Some((value, inherited)) = stack.pop() {
+    while let Some((value, inherited, inherited_value)) = stack.pop() {
         visits += 1;
         if visits > MAX_FIELDS {
             // Too many fields to look through: taken as signed, so nothing is written.
@@ -367,6 +370,8 @@ fn signed(doc: &Document) -> bool {
         let field = match doc.dereference(value) {
             Ok((_, Object::Null)) => continue,
             Ok((_, Object::Dictionary(field))) => field,
+            // A field missing from the file is null (PDF standard, 7.3.10).
+            Err(lopdf::Error::ObjectNotFound(_)) => continue,
             _ => return true,
         };
         let sig = match field.get(b"FT") {
@@ -377,18 +382,18 @@ fn signed(doc: &Document) -> bool {
                 _ => return true,
             },
         };
-        if sig
-            && field
-                .get(b"V")
-                // A value that cannot be resolved still counts.
-                .is_ok_and(|v| !matches!(doc.dereference(v), Ok((_, Object::Null))))
-        {
+        let valued = match field.get(b"V") {
+            // A value that cannot be resolved still counts.
+            Ok(v) => !matches!(doc.dereference(v), Ok((_, Object::Null))),
+            Err(_) => inherited_value,
+        };
+        if sig && valued {
             return true;
         }
         match list(doc, field, b"Kids") {
             Listed::Absent => {}
             Listed::Unreadable => return true,
-            Listed::Items(kids) => stack.extend(kids.iter().map(|kid| (kid, sig))),
+            Listed::Items(kids) => stack.extend(kids.iter().map(|kid| (kid, sig, valued))),
         }
     }
     false
@@ -396,9 +401,9 @@ fn signed(doc: &Document) -> bool {
 
 /// An array entry of a dictionary, as [`list`] reads it.
 enum Listed<'a> {
-    /// Not there, or null.
+    /// Not there, null, or a reference to an object missing from the file.
     Absent,
-    /// There, but no array, or a reference that cannot be resolved.
+    /// There, but no array, or a reference that cannot be resolved otherwise.
     Unreadable,
     Items(&'a [Object]),
 }
@@ -408,7 +413,7 @@ fn list<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Listed<'a> {
         return Listed::Absent;
     };
     match doc.dereference(value) {
-        Ok((_, Object::Null)) => Listed::Absent,
+        Ok((_, Object::Null)) | Err(lopdf::Error::ObjectNotFound(_)) => Listed::Absent,
         Ok((_, Object::Array(items))) => Listed::Items(items),
         _ => Listed::Unreadable,
     }

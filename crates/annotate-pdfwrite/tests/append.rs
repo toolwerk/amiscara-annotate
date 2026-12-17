@@ -821,13 +821,33 @@ fn signatures_are_found() -> TestResult {
         (dictionary! { "AcroForm" => 5 }, true),
         (dictionary! { "Perms" => Object::Reference((999, 0)) }, true),
         (dictionary! { "Perms" => dictionary! {} }, false),
+        // A field missing from the file is null.
         (
             dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Reference((999, 0))] } },
+            false,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => Object::Null } },
+            false,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
+                "FT" => "Sig",
+                "Kids" => Object::Null,
+            })] } },
+            false,
+        ),
+        // The value inherited from the parent.
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
+                "V" => dictionary! { "Type" => "Sig" },
+                "Kids" => vec![Object::Dictionary(dictionary! { "FT" => "Sig" })],
+            })] } },
             true,
         ),
         (
             dictionary! { "AcroForm" => dictionary! { "Fields" => Object::Reference((999, 0)) } },
-            true,
+            false,
         ),
         (
             dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
