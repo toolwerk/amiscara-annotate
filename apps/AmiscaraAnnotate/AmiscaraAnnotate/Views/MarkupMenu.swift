@@ -22,7 +22,9 @@ struct MarkupOverlay: View {
                         .modifier(Placed(at: note.location, in: proxy.size, above: false))
                 }
                 if let editor = model.textBox {
+                    // Ein anderes Feld bekommt eine neue Ansicht mit seinem Text (#207).
                     TextBoxEditorView(model: model, editor: editor, visible: proxy.size)
+                        .id(editor.key)
                 }
             }
         }
