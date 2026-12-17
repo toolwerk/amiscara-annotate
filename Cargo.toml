@@ -7,6 +7,7 @@ members = [
     "crates/annotate-index",
     "crates/annotate-anchor",
     "crates/annotate-export",
+    "crates/annotate-pdfwrite",
     "crates/annotate-core",
     "crates/annotate-ffi",
     "crates/uniffi-bindgen",
@@ -35,6 +36,7 @@ annotate-engine = { path = "crates/annotate-engine", version = "0.1.0" }
 annotate-index = { path = "crates/annotate-index", version = "0.1.0" }
 annotate-anchor = { path = "crates/annotate-anchor", version = "0.1.0" }
 annotate-export = { path = "crates/annotate-export", version = "0.1.0" }
+annotate-pdfwrite = { path = "crates/annotate-pdfwrite", version = "0.1.0" }
 annotate-core = { path = "crates/annotate-core", version = "0.1.0" }
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 uniffi = "0.32.2"
@@ -42,3 +44,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 toml = "1.2.2"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+lopdf = { version = "0.48", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }

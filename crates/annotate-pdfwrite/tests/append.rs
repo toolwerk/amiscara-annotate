@@ -1,0 +1,480 @@
+//! Appending annotations to PDFs built here with lopdf, then reading them again.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+
+use annotate_pdfwrite::{
+    EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, InkPen, TextMarkup, WriteError,
+    append_annotations,
+};
+use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// How the test PDF lists the annotations of its first page.
+#[derive(Clone, Copy)]
+enum Annots {
+    None,
+    Direct,
+    Reference,
+}
+
+/// A PDF with `pages` pages of 600 by 800 points, the first turned by `rotate`, with one
+/// annotation already on the first page listed as `annots`.
+fn pdf(pages: u32, rotate: Option<i64>, annots: Annots) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut doc = Document::with_version("1.7");
+    let tree = doc.new_object_id();
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 12 Tf 72 700 Td (Ein Wort hier) Tj ET".to_vec(),
+    ));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let existing = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Square",
+        "Rect" => vec![10.into(), 10.into(), 20.into(), 20.into()],
+        "NM" => Object::string_literal("old"),
+    });
+    let mut kids = Vec::new();
+    for index in 0..pages {
+        let mut page = dictionary! {
+            "Type" => "Page",
+            "Parent" => tree,
+            "Contents" => content,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        };
+        if index == 0 {
+            if let Some(rotate) = rotate {
+                page.set("Rotate", rotate);
+            }
+            match annots {
+                Annots::None => {}
+                Annots::Direct => page.set("Annots", vec![Object::from(existing)]),
+                Annots::Reference => {
+                    let array = doc.add_object(vec![Object::from(existing)]);
+                    page.set("Annots", array);
+                }
+            }
+        }
+        kids.push(Object::from(doc.add_object(page)));
+    }
+    doc.objects.insert(
+        tree,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => i64::from(pages),
+            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn item(page: u32, nm: &str, shape: EmbedShape) -> EmbedAnnotation {
+    EmbedAnnotation {
+        page,
+        nm: nm.into(),
+        author: Some("Jörg".into()),
+        modified: Some("2026-12-07T10:41:05Z".into()),
+        color: [1.0, 0.84, 0.04],
+        opacity: 1.0,
+        contents: Some("Hier **nachrechnen**.".into()),
+        subject: None,
+        shape,
+    }
+}
+
+fn point(x: f64, y: f64, pressure: f64) -> EmbedPoint {
+    EmbedPoint {
+        x,
+        y,
+        pressure,
+        azimuth: 0.5,
+    }
+}
+
+/// One annotation of every kind on page `page`.
+fn every_kind(page: u32) -> Vec<EmbedAnnotation> {
+    let quad = [72.0, 714.0, 150.0, 714.0, 72.0, 698.0, 150.0, 698.0];
+    let mut items = Vec::new();
+    for (nm, kind) in [
+        ("aa-highlight", TextMarkup::Highlight),
+        ("aa-underline", TextMarkup::Underline),
+        ("aa-strikeout", TextMarkup::StrikeOut),
+        ("aa-squiggly", TextMarkup::Squiggly),
+    ] {
+        items.push(item(
+            page,
+            nm,
+            EmbedShape::Markup {
+                kind,
+                quads: vec![quad],
+            },
+        ));
+    }
+    items.push(item(
+        page,
+        "aa-note",
+        EmbedShape::Note { x: 300.0, y: 600.0 },
+    ));
+    let mut textbox = item(
+        page,
+        "aa-textbox",
+        EmbedShape::TextBox {
+            rect: [72.0, 500.0, 252.0, 536.0],
+            font_size: 12.0,
+        },
+    );
+    textbox.contents = Some("Klausur (Kapitel 3) über Ränder".into());
+    items.push(textbox);
+    for (nm, ellipse) in [("aa-rect", false), ("aa-ellipse", true)] {
+        items.push(item(
+            page,
+            nm,
+            EmbedShape::Rect {
+                rect: [100.0, 300.0, 172.0, 348.0],
+                width: 2.0,
+                ellipse,
+            },
+        ));
+    }
+    for (nm, arrow) in [("aa-line", false), ("aa-arrow", true)] {
+        items.push(item(
+            page,
+            nm,
+            EmbedShape::Line {
+                line: [72.0, 200.0, 144.0, 230.0],
+                width: 2.0,
+                arrow,
+            },
+        ));
+    }
+    for (nm, pen) in [
+        ("aa-pen", InkPen::Pen),
+        ("aa-marker", InkPen::Marker),
+        ("aa-fountain", InkPen::Fountain),
+    ] {
+        let mut ink = item(
+            page,
+            nm,
+            EmbedShape::Ink {
+                strokes: vec![EmbedStroke {
+                    points: vec![
+                        point(300.0, 100.0, 1.0),
+                        point(320.0, 110.0, 0.6),
+                        point(340.0, 100.0, 0.8),
+                    ],
+                    width: 4.0,
+                    height: if pen == InkPen::Marker { 1.0 } else { 4.0 },
+                }],
+                pen,
+            },
+        );
+        ink.contents = None;
+        ink.opacity = if pen == InkPen::Marker { 0.4 } else { 1.0 };
+        items.push(ink);
+    }
+    items
+}
+
+/// The annotation dictionaries of the page `number` (from 1) of `doc`, by `/NM`.
+fn annotations(
+    doc: &Document,
+    number: u32,
+) -> Result<BTreeMap<String, Dictionary>, Box<dyn Error>> {
+    let page = *doc.get_pages().get(&number).ok_or("no page")?;
+    let mut out = BTreeMap::new();
+    for annotation in doc.get_page_annotations(page)? {
+        let nm = match annotation.get(b"NM")? {
+            Object::String(bytes, _) => String::from_utf8_lossy(bytes).into_owned(),
+            _ => String::new(),
+        };
+        out.insert(nm, annotation.clone());
+    }
+    Ok(out)
+}
+
+fn name(dict: &Dictionary, key: &[u8]) -> String {
+    dict.get(key)
+        .and_then(Object::as_name)
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .unwrap_or_default()
+}
+
+/// The appearance stream of `annotation`, decompressed.
+fn appearance(doc: &Document, annotation: &Dictionary) -> Result<Stream, Box<dyn Error>> {
+    let id: ObjectId = annotation
+        .get(b"AP")?
+        .as_dict()?
+        .get(b"N")?
+        .as_reference()?;
+    let mut stream = doc.get_object(id)?.as_stream()?.clone();
+    stream.decompress()?;
+    Ok(stream)
+}
+
+#[test]
+fn every_kind_is_appended_with_its_appearance() -> TestResult {
+    let original = pdf(2, None, Annots::Direct)?;
+    let items = every_kind(1);
+    let written = append_annotations(&original, &items)?;
+    assert!(
+        written.starts_with(&original),
+        "the original stays a prefix"
+    );
+    let doc = Document::load_mem(&written)?;
+    let found = annotations(&doc, 2)?;
+    assert_eq!(found.len(), items.len());
+    assert!(annotations(&doc, 1)?.contains_key("old"));
+    for (nm, subtype) in [
+        ("aa-highlight", "Highlight"),
+        ("aa-underline", "Underline"),
+        ("aa-strikeout", "StrikeOut"),
+        ("aa-squiggly", "Squiggly"),
+        ("aa-note", "Text"),
+        ("aa-textbox", "FreeText"),
+        ("aa-rect", "Square"),
+        ("aa-ellipse", "Circle"),
+        ("aa-line", "Line"),
+        ("aa-arrow", "Line"),
+        ("aa-pen", "Ink"),
+        ("aa-marker", "Ink"),
+        ("aa-fountain", "Ink"),
+    ] {
+        let annotation = found.get(nm).ok_or(nm)?;
+        assert_eq!(name(annotation, b"Subtype"), subtype, "{nm}");
+        let rect: Vec<f32> = annotation
+            .get(b"Rect")?
+            .as_array()?
+            .iter()
+            .map(Object::as_float)
+            .collect::<Result<_, _>>()?;
+        assert!(rect[0] < rect[2] && rect[1] < rect[3], "{nm}: {rect:?}");
+        let stream = appearance(&doc, annotation)?;
+        let bbox: Vec<f32> = stream
+            .dict
+            .get(b"BBox")?
+            .as_array()?
+            .iter()
+            .map(Object::as_float)
+            .collect::<Result<_, _>>()?;
+        if nm == "aa-textbox" || nm == "aa-note" {
+            // A note and a text box draw in a form of their own size, without a turn here.
+            assert_eq!(bbox, [0.0, 0.0, rect[2] - rect[0], rect[3] - rect[1]]);
+            assert!(stream.dict.get(b"Matrix").is_err());
+        } else {
+            assert_eq!(bbox, rect, "{nm}: an upright page draws in page space");
+        }
+        assert!(!stream.content.is_empty(), "{nm}");
+        assert_eq!(
+            annotation.get(b"F")?.as_i64()?,
+            if nm == "aa-note" { 28 } else { 4 }
+        );
+    }
+    // Text: author in UTF-16, the note as plain and rich text, the time.
+    let highlight = &found["aa-highlight"];
+    assert_eq!(highlight.get(b"Contents")?.as_str()?, b"Hier nachrechnen.");
+    assert!(
+        String::from_utf8_lossy(highlight.get(b"RC")?.as_str()?).contains("<b>nachrechnen</b>")
+    );
+    assert!(highlight.get(b"T")?.as_str()?.starts_with(&[0xFE, 0xFF]));
+    assert_eq!(highlight.get(b"M")?.as_str()?, b"D:20261207104105Z");
+    // The text box keeps its text as written, without rich text.
+    let textbox = &found["aa-textbox"];
+    assert!(textbox.get(b"RC").is_err());
+    assert!(textbox.get(b"DA").is_ok());
+    let text = String::from_utf8_lossy(&appearance(&doc, textbox)?.content).into_owned();
+    assert!(
+        text.contains("(Klausur \\(Kapitel 3\\) \\374ber R\\344nder) Tj"),
+        "{text}"
+    );
+    assert_eq!(name(&found["aa-arrow"], b"Subtype"), "Line");
+    assert_eq!(
+        found["aa-arrow"].get(b"LE")?.as_array()?.len(),
+        2,
+        "the arrow names its ends"
+    );
+    assert!(found["aa-line"].get(b"LE").is_err());
+    assert_eq!(found["aa-pen"].get(b"InkList")?.as_array()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn annots_as_a_reference_and_missing_both_take_the_new_ones() -> TestResult {
+    for annots in [Annots::Reference, Annots::None] {
+        let original = pdf(1, None, annots)?;
+        let written = append_annotations(
+            &original,
+            &[item(0, "aa-1", EmbedShape::Note { x: 50.0, y: 50.0 })],
+        )?;
+        let doc = Document::load_mem(&written)?;
+        let found = annotations(&doc, 1)?;
+        assert!(found.contains_key("aa-1"));
+        assert_eq!(
+            found.contains_key("old"),
+            matches!(annots, Annots::Reference)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_update_appends_again() -> TestResult {
+    let original = pdf(1, None, Annots::Direct)?;
+    let once = append_annotations(
+        &original,
+        &[item(0, "aa-1", EmbedShape::Note { x: 50.0, y: 50.0 })],
+    )?;
+    let twice = append_annotations(
+        &once,
+        &[item(0, "aa-2", EmbedShape::Note { x: 80.0, y: 50.0 })],
+    )?;
+    assert!(twice.starts_with(&once));
+    let found = annotations(&Document::load_mem(&twice)?, 1)?;
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["aa-1", "aa-2", "old"]);
+    Ok(())
+}
+
+#[test]
+fn a_text_box_stands_upright_on_a_turned_page_and_a_note_by_its_flags() -> TestResult {
+    for (rotate, matrix) in [
+        (90, [0.0, 1.0, -1.0, 0.0]),
+        (-90, [0.0, -1.0, 1.0, 0.0]),
+        (180, [-1.0, 0.0, 0.0, -1.0]),
+    ] {
+        let original = pdf(1, Some(rotate), Annots::None)?;
+        let written = append_annotations(
+            &original,
+            &[
+                item(
+                    0,
+                    "aa-box",
+                    EmbedShape::TextBox {
+                        rect: [100.0, 100.0, 136.0, 280.0],
+                        font_size: 12.0,
+                    },
+                ),
+                item(0, "aa-note", EmbedShape::Note { x: 300.0, y: 300.0 }),
+            ],
+        )?;
+        let doc = Document::load_mem(&written)?;
+        let found = annotations(&doc, 1)?;
+        let got: Vec<f32> = appearance(&doc, &found["aa-box"])?
+            .dict
+            .get(b"Matrix")?
+            .as_array()?
+            .iter()
+            .map(Object::as_float)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(&got[..4], matrix.map(|v: f64| v as f32), "{rotate}");
+        // The viewer keeps a note upright by itself (NoRotate).
+        assert!(
+            appearance(&doc, &found["aa-note"])?
+                .dict
+                .get(b"Matrix")
+                .is_err()
+        );
+        assert_eq!(found["aa-note"].get(b"F")?.as_i64()?, 28);
+        let stream = appearance(&doc, &found["aa-box"])?;
+        let bbox: Vec<f32> = stream
+            .dict
+            .get(b"BBox")?
+            .as_array()?
+            .iter()
+            .map(Object::as_float)
+            .collect::<Result<_, _>>()?;
+        let expected = if rotate == 180 {
+            [0.0, 0.0, 36.0, 180.0]
+        } else {
+            [0.0, 0.0, 180.0, 36.0]
+        };
+        assert_eq!(bbox, expected, "{rotate}: the box as the page shows it");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_rotation_is_inherited_from_the_page_tree() -> TestResult {
+    let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+    let tree = doc.catalog()?.get(b"Pages")?.as_reference()?;
+    doc.get_dictionary_mut(tree)?.set("Rotate", 270);
+    let mut original = Vec::new();
+    doc.save_to(&mut original)?;
+    let written = append_annotations(
+        &original,
+        &[item(
+            0,
+            "aa-box",
+            EmbedShape::TextBox {
+                rect: [100.0, 100.0, 136.0, 280.0],
+                font_size: 12.0,
+            },
+        )],
+    )?;
+    let doc = Document::load_mem(&written)?;
+    let stream = appearance(&doc, &annotations(&doc, 1)?["aa-box"])?;
+    assert_eq!(stream.dict.get(b"Matrix")?.as_array()?[1].as_float()?, -1.0);
+    Ok(())
+}
+
+#[test]
+fn nothing_to_write_returns_the_pdf_as_it_is() -> TestResult {
+    let original = pdf(1, None, Annots::None)?;
+    assert_eq!(append_annotations(&original, &[])?, original);
+    Ok(())
+}
+
+#[test]
+fn a_missing_page_writes_nothing() -> TestResult {
+    let original = pdf(1, None, Annots::None)?;
+    let items = [
+        item(0, "aa-1", EmbedShape::Note { x: 1.0, y: 1.0 }),
+        item(3, "aa-2", EmbedShape::Note { x: 1.0, y: 1.0 }),
+    ];
+    assert_eq!(
+        append_annotations(&original, &items),
+        Err(WriteError::PageMissing(3))
+    );
+    Ok(())
+}
+
+#[test]
+fn broken_and_encrypted_pdfs_are_refused() -> TestResult {
+    let note = [item(0, "aa-1", EmbedShape::Note { x: 1.0, y: 1.0 })];
+    assert!(matches!(
+        append_annotations(b"kein PDF", &note),
+        Err(WriteError::Parse(_))
+    ));
+    for user_password in ["geheim", ""] {
+        let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+        doc.trailer.set(
+            "ID",
+            vec![
+                Object::string_literal(b"0123456789abcdef".to_vec()),
+                Object::string_literal(b"0123456789abcdef".to_vec()),
+            ],
+        );
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "besitzer",
+            user_password,
+            key_length: 128,
+            permissions: Permissions::default(),
+        })?;
+        doc.encrypt(&state)?;
+        let mut encrypted = Vec::new();
+        doc.save_to(&mut encrypted)?;
+        assert_eq!(
+            append_annotations(&encrypted, &note),
+            Err(WriteError::Encrypted),
+            "user password {user_password:?}"
+        );
+    }
+    Ok(())
+}
