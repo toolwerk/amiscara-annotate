@@ -45,7 +45,8 @@ impl LibraryMarkups {
 
     /// Writes what is new in a pass into the error log: every line that went into
     /// quarantine (the rest of a write that broke off as a hint), every conflict copy of
-    /// the own log taken over and deleted (a hint, #186), a log that could not be read, a
+    /// the own log taken over and deleted (a hint, #186), every file of own log lines
+    /// brought back from the backup of the own logs (a hint, #58), a log that could not be read, a
     /// device entry that could not be written, a failure of taking over copies and a
     /// failure of the daily backup (#255), these four only when they were not so in the
     /// pass before.
@@ -83,6 +84,14 @@ impl LibraryMarkups {
                 "adopted",
                 path.clone(),
                 "conflict copy of the own log taken over and deleted".to_owned(),
+            ));
+        }
+        for (path, lines) in &refreshed.restored {
+            entries.push(entry(
+                ErrorLevel::Hint,
+                "restored",
+                path.clone(),
+                format!("{lines} lost lines of the own logs brought back from the daily backup"),
             ));
         }
         let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
@@ -503,6 +512,39 @@ mod tests {
                 .quarantine
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn own_log_lines_brought_back_from_the_backup_are_a_hint() {
+        let setup = Setup::new("markups-sync-restored");
+        let own = setup.markups.store.device().expect("device");
+        setup
+            .markups
+            .set_colors(&[crate::ColorMeaning {
+                color: "#123456".into(),
+                meaning: Some("Eigen".into()),
+                extra: Map::new(),
+            }])
+            .expect("colors");
+        setup.markups.refresh().expect("refresh");
+        let log = log_path(own, &month_of(NOV));
+        assert!(crate::LibraryFiles::remove(&*setup.files, &log).expect("remove"));
+        // The next day the first whole pass brings the lines back.
+        setup.clock.0.store(NOV + DAY_MS, Ordering::Relaxed);
+        setup.markups.refresh().expect("refresh");
+        let lines = setup.error_lines();
+        let restored: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line["kind"] == "restored")
+            .collect();
+        assert_eq!(restored.len(), 1, "{lines:?}");
+        assert_eq!(restored[0]["level"], "hint");
+        assert!(
+            restored[0]["path"]
+                .as_str()
+                .is_some_and(|path| path.contains("/adopted-")),
+            "{restored:?}"
         );
     }
 

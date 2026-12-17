@@ -280,7 +280,7 @@ fn an_evicted_log_in_the_folder_waits() {
     assert!(device.files.remove(&log).expect("remove"));
     let restored = store.restore_log_lines(&bytes).expect("restore");
     assert_eq!(restored.lines(), 0);
-    assert_eq!(restored.waiting, [older.clone()]);
+    assert_eq!(restored.waiting, std::slice::from_ref(&older));
     assert_eq!(device.folder_of(old), [older]);
 }
 

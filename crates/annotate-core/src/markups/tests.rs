@@ -4433,6 +4433,11 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
             .path
             .starts_with(fixture.dir.0.join("a").join(BACKUP_FOLDER))
     );
+    let note_time = markups
+        .store
+        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
+        .ok_or("no annotation")?
+        .put_time();
     drop(markups);
 
     // A device deletes the companion folder, and the sync service deletes it everywhere.
@@ -4442,7 +4447,14 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     assert_eq!(again.colors()?, defaults());
     let restored = again.restore_backup(&backups[0].path)?;
     assert!(restored.waiting.is_empty());
-    assert_eq!(restored.written, 3, "{restored:?}");
+    // The own log lines of that day come back first, unchanged (#58): every object is
+    // known then, and nothing is written anew.
+    assert_eq!((restored.lines, restored.written), (6, 0), "{restored:?}");
+    let back = again
+        .store
+        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
+        .ok_or("no annotation")?;
+    assert_eq!(back.put_time(), note_time);
     assert!(restored.colors);
     assert_eq!(again.colors()?, own);
     let handle = again.identify(&fixture.session, "Skript.pdf")?;
@@ -4456,7 +4468,7 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
     let newer = vec![color("#ABCDEF", Some("Neu"))];
     again.set_colors(&newer)?;
     let twice = again.restore_backup(&backups[0].path)?;
-    assert_eq!((twice.written, twice.colors), (0, false));
+    assert_eq!((twice.lines, twice.written, twice.colors), (0, 0, false));
     assert_eq!(again.colors()?, newer);
     Ok(())
 }
@@ -4498,7 +4510,7 @@ fn the_backups_of_a_library_include_those_of_its_id_before() -> TestResult {
         (old.library.clone(), true)
     );
     let restored = again.restore_backup(&listed[0].entry.path)?;
-    assert_eq!(restored.written, 3, "{restored:?}");
+    assert_eq!((restored.lines, restored.written), (4, 0), "{restored:?}");
     // After a pass the backup of the new id comes first, the earlier one stays.
     again.refresh()?;
     let listed = again.backups()?;
