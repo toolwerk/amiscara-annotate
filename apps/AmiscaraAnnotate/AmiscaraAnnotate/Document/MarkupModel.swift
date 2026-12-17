@@ -2250,8 +2250,18 @@ final class MarkupModel {
 
     /// „Text bearbeiten“ im Menü eines Textfelds: das Feld zum Tippen öffnet über ihm.
     func editTextBox() {
-        guard let item = menuMarkup, item.type == .textbox, case .rect(let rect) = item.geometry else { return }
+        guard let item = menuMarkup, item.type == .textbox, case .rect(var rect) = item.geometry else { return }
         if textBox != nil { closeTextBox() }
+        var text = item.note ?? ""
+        // Steht das Schreiben dieses Felds noch in der Reihe, gilt der zuletzt getippte Stand,
+        // nicht der in der Liste (#298).
+        if let pending = unwrittenText?.editor,
+            (pending.markup ?? createdTextBoxes[pending.key]) == item.id,
+            Self.noteText(pending.text) != nil
+        {
+            text = pending.text
+            rect = pending.rect
+        }
         let tap = menuTap
         menu = nil
         let zoom = tap?.zoom ?? 1
@@ -2261,7 +2271,7 @@ final class MarkupModel {
         selectedShape = nil
         nextDraft += 1
         textBox = TextBoxEditor(
-            key: nextDraft, markup: item.id, page: item.page, rect: rect, text: item.note ?? "", fontSize: item.fontSize ?? 12,
+            key: nextDraft, markup: item.id, page: item.page, rect: rect, text: text, fontSize: item.fontSize ?? 12,
             color: item.color, minHeight: rect.height, origin: origin, zoom: zoom)
     }
 

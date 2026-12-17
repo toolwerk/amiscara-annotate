@@ -141,6 +141,31 @@ final class TextBoxEditorTests: XCTestCase {
         }
     }
 
+    /// Geschlossen und sofort wieder geöffnet, bevor das Schreiben ankommt: Das Feld zeigt den
+    /// zuletzt getippten Text, und Weitertippen schreibt den vollständigen Text (#298).
+    func testReopeningRightAfterClosingShowsTheLastTypedText() async {
+        let libraries = FakeLibraries()
+        libraries.store.add(
+            MarkupItem(
+                id: "t1", type: .textbox, color: "#FF453A", opacity: 1, page: 1, corners: [], chars: 0..<0,
+                quote: "", note: "Alt", time: Date(), author: nil, own: true,
+                geometry: .rect(CGRect(x: 100, y: 100, width: 180, height: 36)), fontSize: 12))
+        let model = await ready(libraries)
+        await eventually(model.markups.count == 1)
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 150, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        model.editText("Alt neu")
+        model.closeTextBox()
+        // Ohne Warten: Das Schreiben beim Schließen steht noch in der Reihe.
+        XCTAssertTrue(model.openMenu(page: 1, point: CGPoint(x: 150, y: 110), tolerance: 1, location: .zero))
+        model.editTextBox()
+        XCTAssertEqual(model.textBox?.text, "Alt neu")
+        model.editText("Alt neu!")
+        model.closeTextBox()
+        await eventually(libraries.store.calls.last?.hasPrefix("text t1 Alt neu! rect ") == true)
+        XCTAssertEqual(model.markups.first?.note, "Alt neu!")
+    }
+
     /// Wird das Feld mit einem veralteten Stand des Modells neu gezeichnet, behält es den
     /// getippten Text, statt auf den Stand vom Öffnen zurückzuspringen (#207).
     func testRedrawingWithAStaleEditorKeepsTheTypedText() async {
