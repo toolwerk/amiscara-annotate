@@ -4464,7 +4464,8 @@ fn a_library_whose_companion_folder_is_gone_comes_back_from_the_backup() -> Test
 }
 
 /// Playing back a backup in "Sync" brings the lost own log lines of that day back first,
-/// unchanged with their time (#58); the objects are known then and not written anew.
+/// unchanged with their time (#58); the objects are known then and not written anew, and a
+/// local state built from the logs alone has every version of the note with its time.
 #[test]
 fn playing_back_brings_lost_own_log_lines_back_first() -> TestResult {
     let fixture = Fixture::new()?;
@@ -4474,6 +4475,7 @@ fn playing_back_brings_lost_own_log_lines_back_first() -> TestResult {
     let document = fixture.document("Skript.pdf")?;
     let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
     markups.set_note(created.markup.id, Some("Gilt hier."), &[])?;
+    markups.set_note(created.markup.id, Some("Gilt dort."), &[])?;
     markups.refresh()?;
     let backups = markups.backups()?;
     assert_eq!(backups.len(), 1);
@@ -4484,15 +4486,44 @@ fn playing_back_brings_lost_own_log_lines_back_first() -> TestResult {
     // The own log goes; the local state still shows the markup.
     let own = markups.store.device()?;
     let log = annotate_store::log_path(own, &annotate_store::month_of(SystemClock.now_ms()));
+    let lost = fs::read(fixture.root.join(&log))?;
     fs::remove_file(fixture.root.join(&log))?;
     let restored = markups.restore_backup(&backups[0].entry.path)?;
-    assert!(restored.lines > 0, "{restored:?}");
+    assert_eq!(
+        restored.lines,
+        lost.split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count()
+    );
     assert_eq!(restored.written, 0, "{restored:?}");
+    // Byte for byte in a file of taken over lines beside it.
+    let folder = fixture
+        .root
+        .join(log.rsplit_once('/').ok_or("no folder")?.0);
+    let adopted: Vec<_> = fs::read_dir(&folder)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("adopted-"))
+        .collect();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(fs::read(adopted[0].path())?, lost);
     let after = markups
         .store
         .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
         .ok_or("no annotation")?;
     assert_eq!(after.put_time(), before.put_time());
+    drop(markups);
+
+    // A local state from the logs alone: the latest note, at its old time.
+    let fresh = library(fixture.open(&device, "fresh-cache", false)?)?;
+    let rebuilt = fresh
+        .store
+        .object(&annotate_model::ObjectType::Annotation, created.markup.id)?
+        .ok_or("no annotation")?;
+    assert_eq!(rebuilt, before);
+    let handle = fresh.identify(&fixture.session, "Skript.pdf")?;
+    let shown = fresh.markups(&handle, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].note.as_deref(), Some("Gilt dort."));
     Ok(())
 }
 
