@@ -750,29 +750,30 @@ Standardfarben hat. Eine Sicherung mit anderer Version des lokalen Stands (`sche
 lässt sich nicht zurückspielen; nach einem Update schreibt die App am selben Tag eine
 neue.
 
-Die Sicherung des Stands hilft nicht, wenn nur ein Log dieses Geräts verloren geht
-(eine Monatsdatei oder der ganze Geräteordner unter `log/`): Jedes Gerät zeigt die
-Änderungen dann weiter aus seinem lokalen Stand an, aber keine Datei der Bibliothek
-enthält sie mehr, und mit dem nächsten Neuaufbau der lokalen Stände sind sie überall
-weg. Deshalb sichert jedes Gerät zusätzlich die Zeilen seiner eigenen Logs
-(`<bibliothek>.logs.jsonl.zst`, #58). Die Datei bleibt draußen: Beim ersten vollständigen
-Abgleich des Tages vergleicht das Gerät die jüngste brauchbare Sicherung seiner Logs mit
-den Dateien seiner Geräteordner (nur der Kennungen aus seiner `device.json`) und schreibt jede Zeile, die dort fehlt, unverändert,
-mit ihrer alten Nummer und Zeit, in eine neue Datei `adopted-<prüfsumme>.jsonl` im selben
-Ordner, wie bei einer übernommenen Konfliktkopie (6.5). So überschreibt nichts eine
-neuere Änderung, die Fassungen einer Notiz kommen mit ihrer Zeit zurück, und jedes Gerät
-liest die Zeilen wie jedes Log. Liegt eine zurückgeholte Nummer über der letzten Zeile
-der aktuellen Kennung, nimmt das Gerät sofort eine neue Kennung, damit es keine Nummer
-doppelt vergibt. Das Fehlerprotokoll vermerkt das als Hinweis `restored`. Von selbst geschieht das nur aus
-einer Sicherung, die neben dem lokalen Stand dieser Bibliothek entstand (Feld `cache` im Kopf),
-und nie in einen Ordner, der eine andere Zeile mit derselben Nummer hält: So bekommt eine
-kopierte Bibliothek mit derselben Kennung keine Zeilen der anderen. Danach schreibt
-es die Sicherung des Tages, die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur
-bis zur letzten Sicherung: Änderungen danach fehlen. Beim Zurückspielen in der Ansicht
-„Sync“ kommen die Zeilen aus der Sicherung der Logs desselben Tags zuerst zurück, danach
-nur noch, was sie nicht bringen, aus der Sicherung des Stands. Nach einem verlorenen
-Begleitordner bringt das meist nichts: Die neu angelegte Bibliothek hat unter derselben
-Kennung schon neue Zeilen mit denselben Nummern.
+Die Sicherung des Stands hilft nicht, wenn nur ein Log dieses Geräts verloren geht (eine
+Monatsdatei oder der ganze Geräteordner unter `log/`): Jedes Gerät zeigt die Änderungen
+dann weiter aus seinem lokalen Stand an, aber keine Datei der Bibliothek enthält sie mehr,
+und mit dem nächsten Neuaufbau der lokalen Stände sind sie überall weg. Deshalb sichert
+jedes Gerät zusätzlich die Zeilen seiner eigenen Logs (`<bibliothek>.logs.jsonl.zst`,
+#58). Die Datei bleibt draußen: Beim ersten vollständigen Abgleich des Tages vergleicht
+das Gerät die jüngste brauchbare Sicherung seiner Logs mit den Dateien seiner Geräteordner
+(nur der Kennungen aus seiner `device.json`) und schreibt jede Zeile, die dort fehlt,
+unverändert, mit ihrer alten Nummer und Zeit, in eine neue Datei
+`adopted-<prüfsumme>.jsonl` im selben Ordner, wie bei einer übernommenen Konfliktkopie
+(6.5). So überschreibt nichts eine neuere Änderung, die Fassungen einer Notiz kommen mit
+ihrer Zeit zurück, und jedes Gerät liest die Zeilen wie jedes Log. Liegt eine
+zurückgeholte Nummer über der letzten Zeile der aktuellen Kennung, nimmt das Gerät sofort
+eine neue Kennung, damit es keine Nummer doppelt vergibt. Das Fehlerprotokoll vermerkt das
+als Hinweis `restored`. Von selbst geschieht das nur aus einer Sicherung, die neben dem
+lokalen Stand dieser Bibliothek entstand (Feld `cache` im Kopf), und nie in einen Ordner,
+der eine andere Zeile mit derselben Nummer hält: So bekommt eine kopierte Bibliothek mit
+derselben Kennung keine Zeilen der anderen. Danach schreibt es die Sicherung des Tages,
+die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur bis zur letzten Sicherung:
+Änderungen danach fehlen. Beim Zurückspielen in der Ansicht „Sync“ kommen die Zeilen aus
+der Sicherung der Logs desselben Tags zuerst zurück, danach nur noch, was sie nicht
+bringen, aus der Sicherung des Stands. Nach einem verlorenen Begleitordner bringt das
+meist nichts: Die neu angelegte Bibliothek hat unter derselben Kennung schon neue Zeilen
+mit denselben Nummern.
 
 ## 11. Cache
 
