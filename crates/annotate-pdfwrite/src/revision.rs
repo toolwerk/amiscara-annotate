@@ -343,14 +343,14 @@ fn signed(doc: &Document) -> bool {
             return true;
         }
     }
-    // Fields and their kids; a kid inherits `/FT`.
-    let mut stack: Vec<(&Object, bool)> = form
-        .get(b"Fields")
-        .ok()
-        .and_then(|fields| doc.dereference(fields).ok())
-        .and_then(|(_, fields)| fields.as_array().ok())
-        .map(|fields| fields.iter().map(|field| (field, false)).collect())
-        .unwrap_or_default();
+    // Fields and their kids; a kid inherits `/FT`. An entry that cannot be read counts as
+    // signed, an absent or null one does not.
+    let mut stack: Vec<(&Object, bool)> = Vec::new();
+    match list(doc, form, b"Fields") {
+        Listed::Absent => {}
+        Listed::Unreadable => return true,
+        Listed::Items(fields) => stack.extend(fields.iter().map(|field| (field, false))),
+    }
     let mut seen = HashSet::new();
     let mut visits = 0;
     while let Some((value, inherited)) = stack.pop() {
@@ -364,16 +364,18 @@ fn signed(doc: &Document) -> bool {
         {
             continue;
         }
-        let Some(field) = dict(doc, value) else {
-            continue;
+        let field = match doc.dereference(value) {
+            Ok((_, Object::Null)) => continue,
+            Ok((_, Object::Dictionary(field))) => field,
+            _ => return true,
         };
-        let sig = match field
-            .get(b"FT")
-            .and_then(|kind| doc.dereference(kind))
-            .and_then(|(_, kind)| kind.as_name())
-        {
-            Ok(name) => name == b"Sig",
+        let sig = match field.get(b"FT") {
             Err(_) => inherited,
+            Ok(kind) => match doc.dereference(kind) {
+                Ok((_, Object::Name(name))) => name == b"Sig",
+                Ok((_, Object::Null)) => inherited,
+                _ => return true,
+            },
         };
         if sig
             && field
@@ -383,15 +385,33 @@ fn signed(doc: &Document) -> bool {
         {
             return true;
         }
-        if let Ok(kids) = field
-            .get(b"Kids")
-            .and_then(|kids| doc.dereference(kids))
-            .and_then(|(_, kids)| kids.as_array())
-        {
-            stack.extend(kids.iter().map(|kid| (kid, sig)));
+        match list(doc, field, b"Kids") {
+            Listed::Absent => {}
+            Listed::Unreadable => return true,
+            Listed::Items(kids) => stack.extend(kids.iter().map(|kid| (kid, sig))),
         }
     }
     false
+}
+
+/// An array entry of a dictionary, as [`list`] reads it.
+enum Listed<'a> {
+    /// Not there, or null.
+    Absent,
+    /// There, but no array, or a reference that cannot be resolved.
+    Unreadable,
+    Items(&'a [Object]),
+}
+
+fn list<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Listed<'a> {
+    let Ok(value) = dict.get(key) else {
+        return Listed::Absent;
+    };
+    match doc.dereference(value) {
+        Ok((_, Object::Null)) => Listed::Absent,
+        Ok((_, Object::Array(items))) => Listed::Items(items),
+        _ => Listed::Unreadable,
+    }
 }
 
 /// The entries of `/Annots` of the page `page_id`.

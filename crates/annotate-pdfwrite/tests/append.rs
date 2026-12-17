@@ -821,6 +821,35 @@ fn signatures_are_found() -> TestResult {
         (dictionary! { "AcroForm" => 5 }, true),
         (dictionary! { "Perms" => Object::Reference((999, 0)) }, true),
         (dictionary! { "Perms" => dictionary! {} }, false),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Reference((999, 0))] } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => Object::Reference((999, 0)) } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
+                "FT" => "Sig",
+                "Kids" => 7,
+            })] } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Dictionary(dictionary! {
+                "FT" => Object::Reference((999, 0)),
+                "V" => dictionary! { "Type" => "Sig" },
+            })] } },
+            true,
+        ),
+        (
+            dictionary! { "AcroForm" => dictionary! { "Fields" => vec![Object::Null, Object::Dictionary(dictionary! {
+                "FT" => "Tx",
+                "V" => Object::string_literal("Text"),
+            })] } },
+            false,
+        ),
     ] {
         let label = format!("{extra:?}");
         assert_eq!(inspect(&with_catalog(extra)?)?.signed, signed, "{label}");
