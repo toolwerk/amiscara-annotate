@@ -84,7 +84,7 @@ final class TextBoxEditorTests: XCTestCase {
         settle(window)
         guard let field = find(NSTextView.self, in: window.contentView) else { return XCTFail("kein Feld zum Tippen") }
         window.makeFirstResponder(field)
-        let sentence = "Dies ist ein langer Testsatz, der in diesem Textfeld ueber mehrere Zeilen umbrechen soll."
+        let sentence = "Dies ist ein langer Testsatz, der in diesem Textfeld ueber mehrere Zeilen umbrechen soll. abc def ghi jkl"
         for (index, character) in sentence.enumerated() {
             field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
             field.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
