@@ -288,7 +288,65 @@ fn an_evicted_log_in_the_folder_waits() {
     let restored = store.restore_log_lines(&bytes).expect("restore");
     assert_eq!(restored.lines(), 0);
     assert_eq!(restored.waiting, std::slice::from_ref(&older));
+    assert!(device.files.with(|fake| fake.downloads.contains(&older)));
     assert_eq!(device.folder_of(old), [older]);
+}
+
+#[test]
+fn an_evicted_own_log_holds_the_backup_back() {
+    let (device, _, _) = backed_up("log-backup-evicted-own");
+    let store = device.open();
+    device.clock.set(NOV + DAY);
+    let older = log_path(device.identity.id(), "2026-10");
+    device.files.put(&older, b"");
+    device.files.set_state(&older, FileState::NotDownloaded);
+    // A backup without the lines of that log would hide them: none today, and it is
+    // asked for.
+    assert!(!store.write_log_backup().expect("write"));
+    assert!(device.files.with(|fake| fake.downloads.contains(&older)));
+    let today = log_backup_path(&device.backups, "2026-11-21", &device.library());
+    assert!(!today.try_exists().expect("exists"));
+    // Once it is there, the backup of today follows.
+    device.files.set_state(&older, FileState::Local);
+    assert!(store.write_log_backup().expect("write"));
+    assert!(today.try_exists().expect("exists"));
+}
+
+#[test]
+fn the_daily_pass_writes_no_backup_while_a_folder_waits_or_bringing_back_fails() {
+    let (device, _, _) = backed_up("log-backup-daily-held");
+    let old = device.identity.id();
+    let log = device.own_log();
+    let original = device.files.content(&log);
+    let store = device.open();
+    // The next day an older month of the own id is evicted and the current one lost.
+    device.clock.set(NOV + DAY);
+    let older = log_path(old, "2026-10");
+    device.files.put(&older, b"");
+    device.files.set_state(&older, FileState::NotDownloaded);
+    assert!(device.files.remove(&log).expect("remove"));
+    let today = log_backup_path(&device.backups, "2026-11-21", &device.library());
+    // A folder that waits: nothing comes back, no backup of today, the day is not done.
+    let (restored, error) = store.back_up_logs();
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(restored.waiting, std::slice::from_ref(&older));
+    assert!(!today.try_exists().expect("exists"));
+    // Reading fails: the error, still nothing written.
+    device.files.set_state(&older, FileState::Local);
+    device.files.with(|fake| {
+        fake.read_errors
+            .insert(older.clone(), FileError::Io("disk".into()))
+    });
+    let (restored, error) = store.back_up_logs();
+    assert!(matches!(error, Some(StoreError::File(_))), "{error:?}");
+    assert!(restored.files.is_empty());
+    assert!(!today.try_exists().expect("exists"));
+    // Then the lines come back, and the backup of today is written beside them.
+    device.files.with(|fake| fake.read_errors.remove(&older));
+    let (restored, error) = store.back_up_logs();
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(restored.lines(), original.lines().count());
+    assert!(today.try_exists().expect("exists"));
 }
 
 #[test]
@@ -384,6 +442,49 @@ fn the_daily_pass_brings_back_only_into_the_library_the_backup_is_of() {
     assert!(pass.restored.is_empty(), "{pass:?}");
     assert!(pass.backup_error.is_none(), "{pass:?}");
     assert!(other.paths(&format!("{LOG_FOLDER}{own}/")).is_empty());
+}
+
+#[test]
+fn a_backup_beside_another_local_state_is_passed_over_for_the_one_before() {
+    let (device, _, _) = backed_up("log-backup-other-latest");
+    let old = device.identity.id();
+    let log = device.own_log();
+    let original = device.files.content(&log);
+    // The next day a copy of the library with the same id writes the backup of that day.
+    let copy = Arc::new(FakeFiles::default());
+    let library = device.files.content(crate::library::LIBRARY_FILE);
+    copy.put(crate::library::LIBRARY_FILE, library.as_bytes());
+    device.clock.set(NOV + DAY);
+    {
+        let store = device.open_on(&copy, "copy-cache");
+        let doc = store.register(&facts("b.pdf")).expect("doc");
+        annotate(&store, doc, 7);
+        store.refresh().expect("refresh");
+    }
+    assert_eq!(device.log_backups()[0].date, "2026-11-21");
+    // The own log of the first library is lost: its lines come from the day before.
+    assert!(device.files.remove(&log).expect("remove"));
+    device.clock.set(NOV + 2 * DAY);
+    let store = device.open();
+    let pass = store.take_opening_pass().expect("opening pass");
+    assert!(pass.backup_error.is_none(), "{pass:?}");
+    assert_eq!(pass.restored.len(), 1, "{pass:?}");
+    assert_eq!(device.files.content(&pass.restored[0].0), original);
+    assert!(
+        pass.restored[0]
+            .0
+            .starts_with(&format!("{LOG_FOLDER}{old}/"))
+    );
+}
+
+#[test]
+fn the_key_of_the_local_state_leaves_the_folders_above_out() {
+    let device = Device::new("log-backup-state-key");
+    let key = |cache: &str| device.open_cache(cache).state_key().expect("key");
+    // The container of the app moved after an update: the same key.
+    assert_eq!(key("before/cache"), key("after/cache"));
+    // Another library of the list: another key.
+    assert_ne!(key("before/cache"), key("before/other"));
 }
 
 #[test]

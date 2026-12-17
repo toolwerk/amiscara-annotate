@@ -23,24 +23,21 @@
 //! own ids, no conflict copies: their lines are taken over into such a file anyway.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 
 use annotate_model::DeviceId;
 use annotate_model::document::hex;
-use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::LibraryStore;
 use super::adopt::{Held, is_adopted};
-use crate::backup::{
-    MAX_BACKUP_BYTES, is_library_id, list_log_backups, log_backup_path, prune_logs, write_file,
-};
+use crate::backup::{MAX_BACKUP_BYTES, list_log_backups, log_backup_path, prune_logs, write_file};
 use crate::clock::date_of;
 use crate::files::{FileError, FileState, LOG_FOLDER};
 use crate::log::{LogKind, StoreError, log_file};
-use crate::snapshot::{MAX_STATE_LINE, MAX_WINDOW, UNPACK_BASE, UNPACK_RATIO};
+use crate::snapshot::{self, SnapshotError, Unpacked};
 use crate::state::{checked, decode};
 
 /// Format version of the backup of the own log lines, `v` in its header.
@@ -133,26 +130,17 @@ fn json(value: &impl Serialize) -> Result<String, StoreError> {
 }
 
 /// The next line without its line end, in `buf` with it; `None` at the end of the file.
-fn next_line<'a, R: Read>(
-    reader: &mut BufReader<std::io::Take<R>>,
+fn next_line<'a>(
+    reader: &mut Unpacked<'_>,
     buf: &'a mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, StoreError> {
-    buf.clear();
-    let read = reader
-        .by_ref()
-        .take(MAX_STATE_LINE + 1)
-        .read_until(b'\n', buf)
-        .map_err(|err| unusable(format!("zstd: {err}")))?;
-    if read == 0 {
-        if reader.get_ref().limit() == 0 {
-            return Err(unusable("unpacks to too many bytes"));
-        }
-        return Ok(None);
-    }
-    match buf.split_last() {
-        Some((b'\n', line)) => Ok(Some(line)),
-        _ if read as u64 > MAX_STATE_LINE => Err(unusable("line too long")),
-        _ => Err(unusable("last line without line end")),
+    snapshot::next_line(reader, buf).map_err(unpack_error)
+}
+
+fn unpack_error(err: SnapshotError) -> StoreError {
+    match err {
+        SnapshotError::Unusable(detail) => unusable(detail),
+        SnapshotError::Store(err) => err,
     }
 }
 
@@ -167,10 +155,8 @@ fn read_log_backup(bytes: &[u8]) -> Result<LogBackup, StoreError> {
             bytes.len()
         )));
     }
-    let decoder = StreamingDecoder::new_with_max_window_size(bytes, MAX_WINDOW)
-        .map_err(|err| unusable(format!("zstd: {err}")))?;
-    let limit = UNPACK_BASE.saturating_add((bytes.len() as u64).saturating_mul(UNPACK_RATIO));
-    let mut reader = BufReader::new(decoder.take(limit));
+    let mut reader =
+        snapshot::unpacked(bytes, snapshot::unpack_limit(bytes.len())).map_err(unpack_error)?;
     let mut hash = Sha256::new();
     let mut buf = Vec::new();
     let header: Header = match next_line(&mut reader, &mut buf)? {
@@ -362,19 +348,19 @@ impl LibraryStore {
     /// [`Self::restore_log_lines`] into `restored`, which keeps what was written when an
     /// error stops it. With `same`, as in the daily pass, nothing is brought back from a
     /// backup written beside another local state ([`Self::state_key`]): it is of another
-    /// library with the same id, as a copied one.
+    /// library with the same id, as a copied one. `false` for such a backup.
     fn bring_back(
         &self,
         bytes: &[u8],
         same: bool,
         restored: &mut RestoredLines,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if let Some(newer) = self.newer_format() {
             return Err(StoreError::ReadOnly(newer));
         }
         let backup = read_log_backup(bytes)?;
         if same && backup.cache.as_deref() != Some(self.state_key()?.as_str()) {
-            return Ok(());
+            return Ok(false);
         }
         self.log.reachable()?;
         let own = self.own_ids()?;
@@ -441,14 +427,26 @@ impl LibraryStore {
                 self.write_adopted(&prefix, &missing, &mut held, "the backup of the own logs")?;
             restored.files.push((path, lines));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Key of the local state of this store: the first 16 hex digits of the SHA-256 of
-    /// its path. The app gives every library it lists a cache folder of its own.
+    /// the name of its folder and its file. The app gives every library it lists a cache
+    /// folder of its own, named after it; the folders above may move (the container of
+    /// the app after an update), so they do not count.
     fn state_key(&self) -> Result<String, StoreError> {
-        let path = self.lock()?.path().to_string_lossy().into_owned();
-        Ok(hex(&Sha256::digest(path.as_bytes()))[..16].to_owned())
+        let state = self.lock()?;
+        let path = state.path();
+        let name = |part: Option<&std::ffi::OsStr>| {
+            part.map(|part| part.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let key = format!(
+            "{}/{}",
+            name(path.parent().and_then(std::path::Path::file_name)),
+            name(path.file_name())
+        );
+        Ok(hex(&Sha256::digest(key.as_bytes()))[..16].to_owned())
     }
 
     /// The lines every file in the log folder of `device` holds, conflict copies included,
@@ -507,8 +505,9 @@ impl LibraryStore {
 
     /// Brings back lost own log lines from the latest usable backup of the own logs of
     /// this library (#58), once a day in [`Self::refresh`] and only from a backup written
-    /// beside this local state ([`Self::bring_back`]); then writes the backup of today, so
-    /// it holds them. An unusable backup is passed over for the one before and named in
+    /// beside this local state ([`Self::bring_back`], one written beside another is passed
+    /// over for the one before); then writes the backup of today, so it holds them. An
+    /// unusable backup is passed over for the one before and named in
     /// the error, as is a folder that holds other lines under the same numbers; today's
     /// backup is written then anyway. While an own folder waits, or bringing back fails
     /// otherwise (writing, reading), nothing more happens and the next pass tries again:
@@ -545,7 +544,9 @@ impl LibraryStore {
                     }
                 };
                 match self.bring_back(&bytes, true, &mut restored) {
-                    Ok(()) => break,
+                    Ok(true) => break,
+                    // Written beside another local state: an older one may be of this one.
+                    Ok(false) => {}
                     Err(err @ StoreError::Backup(_)) if restored.files.is_empty() => {
                         error.get_or_insert(err);
                     }
@@ -576,26 +577,6 @@ impl LibraryStore {
         self.log_restore_day
             .lock()
             .is_ok_and(|known| known.as_deref() == Some(today))
-    }
-
-    /// The id of the library for a backup: `None` without an id, or with `logs` before a
-    /// log was read;
-    /// [`StoreError::Backup`] for an id that is no UUID (any device can write
-    /// `library.json`, and its text stays out of the error, #255).
-    fn backup_library(&self, logs: bool) -> Result<Option<String>, StoreError> {
-        let state = self.lock()?;
-        let Some(library) = state.library()? else {
-            return Ok(None);
-        };
-        if logs && !state.has_logs()? {
-            return Ok(None);
-        }
-        if !is_library_id(&library) {
-            return Err(StoreError::Backup(
-                "the library id in library.json is no UUID: no backup".into(),
-            ));
-        }
-        Ok(Some(library))
     }
 
     fn log_backup_done(&self, today: &str) -> bool {

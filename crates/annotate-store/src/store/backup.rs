@@ -60,6 +60,27 @@ fn rank(t: &ObjectType) -> u8 {
 }
 
 impl LibraryStore {
+    /// The id of the library for a backup (#39, #58): `None` without an id, or with `logs`
+    /// before a log was read; [`StoreError::Backup`] for an id that is no UUID. The id
+    /// comes from `library.json`, which any device can write: only a UUID names a file, so
+    /// the backup stays in its folder and is found again. The text of the id stays out of
+    /// the error, which the view "Sync" and the error log show (#255).
+    pub(super) fn backup_library(&self, logs: bool) -> Result<Option<String>, StoreError> {
+        let state = self.lock()?;
+        let Some(library) = state.library()? else {
+            return Ok(None);
+        };
+        if logs && !state.has_logs()? {
+            return Ok(None);
+        }
+        if !is_library_id(&library) {
+            return Err(StoreError::Backup(
+                "the library id in library.json is no UUID: no backup".into(),
+            ));
+        }
+        Ok(Some(library))
+    }
+
     /// Writes the backup of today into the folder of the backups, once a day: if the store
     /// has the folder, the library has an id, the local state has read a log, and the
     /// backup of today is missing or holds another [`STATE_SCHEMA`] (after an update of
@@ -85,23 +106,11 @@ impl LibraryStore {
         {
             return Ok(false);
         }
-        let (writer, path, library) = {
+        let Some(library) = self.backup_library(true)? else {
+            return Ok(false);
+        };
+        let (writer, path) = {
             let mut state = self.lock()?;
-            let Some(library) = state.library()? else {
-                return Ok(false);
-            };
-            if !state.has_logs()? {
-                return Ok(false);
-            }
-            // The id comes from `library.json`, which any device can write: only a UUID
-            // names a file, so the backup stays in its folder and is found again. The text
-            // of the id stays out of the error, which the view "Sync" and the error log
-            // show (#255).
-            if !is_library_id(&library) {
-                return Err(StoreError::Backup(
-                    "the library id in library.json is no UUID: no backup".into(),
-                ));
-            }
             let path = backup_path(dir, &today, &library);
             let current = std::fs::read(&path)
                 .ok()
@@ -117,7 +126,7 @@ impl LibraryStore {
                 Some(_) => None,
                 None => Some(state.export_snapshot(device, now)?),
             };
-            (writer, path, library)
+            (writer, path)
         };
         // Compressed without the lock, as the compacted state.
         let bytes = match (writer, snapshot) {
