@@ -47,8 +47,13 @@ impl Device {
 
     /// Opens with the local state in `cache`, a new one for a name not used before.
     fn open_cache(&self, cache: &str) -> LibraryStore {
+        self.open_on(&self.files, cache)
+    }
+
+    /// Opens the library behind `files` with the local state in `cache`.
+    fn open_on(&self, files: &Arc<FakeFiles>, cache: &str) -> LibraryStore {
         LibraryStore::open_with_backups(
-            Arc::clone(&self.files) as Arc<dyn LibraryFiles>,
+            Arc::clone(files) as Arc<dyn LibraryFiles>,
             Arc::clone(&self.identity),
             Arc::clone(&self.clock) as Arc<dyn WallClock>,
             &self.folder.path().join(cache),
@@ -334,6 +339,52 @@ fn a_log_of_another_id_or_a_cut_file_is_refused() {
     ));
     // Nothing was written.
     assert_eq!(device.folder_of(own), [device.own_log()]);
+    // A folder of an id this device never wrote under stays as it is, even if the header
+    // names it.
+    let elsewhere = build(&[own, other], &log_path(other, "2026-11"));
+    let restored = store.restore_log_lines(&pack(&elsewhere)).expect("usable");
+    assert_eq!(restored, RestoredLines::default());
+    assert!(device.folder_of(other).is_empty());
+}
+
+#[test]
+fn a_copied_library_with_the_same_id_gets_no_lines_of_the_other() {
+    let (device, _, _) = backed_up("log-backup-copy");
+    let bytes = device.latest_log_backup();
+    let own = device.identity.id();
+    // A second library with the same id in which this device wrote on its own.
+    let copy = Arc::new(FakeFiles::default());
+    let library = device.files.content(crate::library::LIBRARY_FILE);
+    copy.put(crate::library::LIBRARY_FILE, library.as_bytes());
+    let store = device.open_on(&copy, "copy-cache");
+    let doc = store.register(&facts("b.pdf")).expect("doc");
+    annotate(&store, doc, 7);
+    let before = copy.paths(&format!("{LOG_FOLDER}{own}/"));
+    // Played back by hand: the same numbers at other times, so not this log.
+    let restored = store.restore_log_lines(&bytes).expect("usable");
+    assert!(restored.files.is_empty(), "{restored:?}");
+    assert_eq!(restored.foreign, [format!("{LOG_FOLDER}{own}/")]);
+    assert_eq!(copy.paths(&format!("{LOG_FOLDER}{own}/")), before);
+}
+
+#[test]
+fn the_daily_pass_brings_back_only_what_the_local_state_still_shows() {
+    let (device, _, _) = backed_up("log-backup-unknown");
+    let own = device.identity.id();
+    // A library with the same id in which this device has not written yet: the lines of
+    // the backup are missing there, but its local state never knew their objects.
+    let other = Arc::new(FakeFiles::default());
+    let library = device.files.content(crate::library::LIBRARY_FILE);
+    other.put(crate::library::LIBRARY_FILE, library.as_bytes());
+    device.clock.set(NOV + DAY);
+    let store = device.open_on(&other, "other-cache");
+    let pass = store.take_opening_pass().expect("opening pass");
+    assert!(pass.restored.is_empty(), "{pass:?}");
+    assert!(
+        matches!(pass.backup_error, Some(StoreError::Backup(_))),
+        "{pass:?}"
+    );
+    assert!(other.paths(&format!("{LOG_FOLDER}{own}/")).is_empty());
 }
 
 #[test]

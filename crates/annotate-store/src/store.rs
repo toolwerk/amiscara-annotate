@@ -95,6 +95,8 @@ pub struct LibraryStore {
     /// The day whose backup of the own log lines is written or found in this process
     /// (#58): lost lines are brought back on the first whole pass of a day only.
     log_backup_day: Mutex<Option<String>>,
+    /// The day lost own log lines were last looked for in this process (#58).
+    log_restore_day: Mutex<Option<String>>,
 }
 
 impl LibraryStore {
@@ -166,6 +168,7 @@ impl LibraryStore {
             backup_day: Mutex::new(None),
             backup_failed: Mutex::new(None),
             log_backup_day: Mutex::new(None),
+            log_restore_day: Mutex::new(None),
         };
         let pass = store.refresh()?;
         if let Ok(mut opening) = store.opening.lock() {

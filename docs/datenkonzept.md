@@ -757,13 +757,16 @@ enthält sie mehr, und mit dem nächsten Neuaufbau der lokalen Stände sind sie 
 weg. Deshalb sichert jedes Gerät zusätzlich die Zeilen seiner eigenen Logs
 (`<bibliothek>.logs.jsonl.zst`, #58). Die Datei bleibt draußen: Beim ersten vollständigen
 Abgleich des Tages vergleicht das Gerät die jüngste brauchbare Sicherung seiner Logs mit
-den Dateien seiner Geräteordner und schreibt jede Zeile, die dort fehlt, unverändert,
+den Dateien seiner Geräteordner (nur der Kennungen aus seiner `device.json`) und schreibt jede Zeile, die dort fehlt, unverändert,
 mit ihrer alten Nummer und Zeit, in eine neue Datei `adopted-<prüfsumme>.jsonl` im selben
 Ordner, wie bei einer übernommenen Konfliktkopie (6.5). So überschreibt nichts eine
 neuere Änderung, die Fassungen einer Notiz kommen mit ihrer Zeit zurück, und jedes Gerät
 liest die Zeilen wie jedes Log. Liegt eine zurückgeholte Nummer über der letzten Zeile
 der aktuellen Kennung, nimmt das Gerät sofort eine neue Kennung, damit es keine Nummer
-doppelt vergibt. Das Fehlerprotokoll vermerkt das als Hinweis `restored`. Danach schreibt
+doppelt vergibt. Das Fehlerprotokoll vermerkt das als Hinweis `restored`. Von selbst geschieht das nur,
+solange der lokale Stand die Dokumente und Annotationen dieser Zeilen noch kennt, und nie in
+einen Ordner, der eine andere Zeile mit derselben Nummer hält: So bekommt eine kopierte
+Bibliothek mit derselben Kennung keine Zeilen der anderen. Danach schreibt
 es die Sicherung des Tages, die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur
 bis zur letzten Sicherung: Änderungen danach fehlen. Beim Zurückspielen in der Ansicht
 „Sync“ kommen die Zeilen aus der Sicherung der Logs desselben Tags zuerst zurück, danach

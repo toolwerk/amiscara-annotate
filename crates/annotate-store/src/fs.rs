@@ -42,6 +42,25 @@ impl FsFiles {
         Ok(self.root.join(relative))
     }
 
+    /// Errs if a folder on the way to `path` below the root is a symbolic link; `false`
+    /// if one of them is missing (nothing lies there yet), `true` otherwise.
+    fn check_no_link(&self, path: &str) -> Result<bool, FileError> {
+        let mut folder = self.root.clone();
+        let parts: Vec<_> = Path::new(path).components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            folder.push(part);
+            match fs::symlink_metadata(&folder) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(io_error(path)(err)),
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(FileError::Io(format!("{path}: a link on the way")));
+                }
+                Ok(_) => {}
+            }
+        }
+        Ok(true)
+    }
+
     fn walk(&self, folder: &Path, prefix: &str, out: &mut Vec<FileEntry>) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -183,8 +202,12 @@ impl LibraryFiles for FsFiles {
 
     /// Opens with `create_new` (`O_CREAT | O_EXCL`), so the file system decides which of
     /// two callers creates the file. Written and flushed like a new file in `append`.
+    /// Creates nothing behind a symbolic link to a folder on the way (#58), which could
+    /// point out of the library: files of taken over lines are written there when their
+    /// folder seems empty.
     fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
         let full = self.full(path)?;
+        self.check_no_link(path)?;
         let changed = new_entries(&full);
         create_folder(&full, path)?;
         let mut file = match fs::OpenOptions::new()
@@ -255,18 +278,8 @@ impl LibraryFiles for FsFiles {
     /// folder on the way, which could point out of the library.
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         let full = self.full(path)?;
-        let mut folder = self.root.clone();
-        let parts: Vec<_> = Path::new(path).components().collect();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
-            folder.push(part);
-            match fs::symlink_metadata(&folder) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(err) => return Err(io_error(path)(err)),
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(FileError::Io(format!("{path}: a link on the way")));
-                }
-                Ok(_) => {}
-            }
+        if !self.check_no_link(path)? {
+            return Ok(false);
         }
         match fs::symlink_metadata(&full) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -434,6 +447,20 @@ mod tests {
             assert!(outside.path().join("x.jsonl").exists());
             assert_eq!(files.remove("a/link"), Ok(true));
             assert!(outside.path().join("x.jsonl").exists());
+        }
+        // Nothing is created behind a link to a folder outside either (#58).
+        #[cfg(unix)]
+        {
+            let outside = Folder::new("fs-create-outside");
+            fs::create_dir_all(outside.path()).expect("outside");
+            std::os::unix::fs::symlink(outside.path(), folder.path().join("a/neu")).expect("link");
+            assert!(matches!(
+                files.create_new("a/neu/y.jsonl", b"eigen\n"),
+                Err(FileError::Io(_))
+            ));
+            assert!(!outside.path().join("y.jsonl").exists());
+            // Without a link the folders are created as before.
+            assert_eq!(files.create_new("a/frisch/y.jsonl", b"eigen\n"), Ok(true));
         }
         for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
             assert!(

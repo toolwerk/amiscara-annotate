@@ -21,10 +21,11 @@
 //! Backed up are the month files and the files of taken over lines in the folders of the
 //! own ids, no conflict copies: their lines are taken over into such a file anyway.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 
-use annotate_model::DeviceId;
 use annotate_model::document::hex;
+use annotate_model::{DeviceId, ObjectType, Op};
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,10 @@ pub struct RestoredLines {
     /// Logs of the own folders that were not on the device or could not be read: their
     /// download is asked for, and nothing was written into their folder.
     pub waiting: Vec<String>,
+    /// Own folders the backup does not match (another line with the same number, or in
+    /// the daily pass a document or annotation the local state does not know): nothing
+    /// was written into them.
+    pub foreign: Vec<String>,
 }
 
 impl RestoredLines {
@@ -93,6 +98,9 @@ impl RestoredLines {
         self.files.iter().map(|(_, lines)| lines).sum()
     }
 }
+
+/// What a device folder holds: its lines, and the bytes of each readable number.
+type HeldFolder = (Held, HashMap<u64, Vec<u8>>);
 
 /// A backup read whole: the ids of its header and the lines per log.
 struct LogBackup {
@@ -313,13 +321,18 @@ impl LibraryStore {
     }
 
     /// Brings the lines of the backup of the own logs `bytes` back that no file of their
-    /// device folder holds any more (by time, a line without a readable time by its
+    /// device folder holds any more (by number, a line this app cannot read by its
     /// bytes): unchanged, with their old number and time, in the order of the backup, as
     /// one new file of taken over lines per folder (`adopted-<checksum>.jsonl`, as in
-    /// #186). A folder in which a file is not on the device waits (its download is asked
-    /// for, [`RestoredLines::waiting`]). Lines of the current id with a number above the
-    /// last own line make the store take a new id at once ([`crate::log::LogStore::verify`]),
-    /// so it never writes such a number twice. A second call writes nothing.
+    /// #186). Only folders of ids this device writes or wrote under count
+    /// ([`Self::own_ids`], as its `device.json` names them), whatever the header names. A
+    /// folder in which a file is not on the device waits (its download is asked for,
+    /// [`RestoredLines::waiting`]); one that holds another line with the same number is no
+    /// log this backup was taken of (a copied library with the same id) and
+    /// stays as it is ([`RestoredLines::foreign`]). Lines of the current id with a number
+    /// above the last own line make the store take a new id at once
+    /// ([`crate::log::LogStore::verify`]), so it never writes such a number twice. A
+    /// second call writes nothing.
     ///
     /// The file is read and checked whole before anything is written. Which library it
     /// is of does not count: the caller chooses it.
@@ -331,42 +344,81 @@ impl LibraryStore {
     /// of the format, before anything is written; the errors of listing, reading and
     /// writing, which stop at the first one (what was written stays).
     pub fn restore_log_lines(&self, bytes: &[u8]) -> Result<RestoredLines, StoreError> {
+        let mut restored = RestoredLines::default();
+        self.bring_back(bytes, false, &mut restored)?;
+        Ok(restored)
+    }
+
+    /// [`Self::restore_log_lines`] into `restored`, which keeps what was written when an
+    /// error stops it. With `known`, as in the daily pass, a folder also stays as it is
+    /// while a missing line puts a document or an annotation the local state does not know:
+    /// the lines were lost from this library only if its local state still shows them.
+    fn bring_back(
+        &self,
+        bytes: &[u8],
+        known: bool,
+        restored: &mut RestoredLines,
+    ) -> Result<(), StoreError> {
         if let Some(newer) = self.newer_format() {
             return Err(StoreError::ReadOnly(newer));
         }
         let backup = read_log_backup(bytes)?;
         self.log.reachable()?;
+        let own = self.own_ids()?;
         let mut devices: Vec<DeviceId> = Vec::new();
         for (device, _, _) in &backup.files {
-            if !devices.contains(device) {
+            if own.contains(device) && !devices.contains(device) {
                 devices.push(*device);
             }
         }
-        let mut restored = RestoredLines::default();
         for device in devices {
             let prefix = format!("{LOG_FOLDER}{device}/");
-            let Some(mut held) = self.held_lines(device, &prefix, &mut restored.waiting)? else {
+            let Some((mut held, seqs)) = self.held_lines(device, &prefix, &mut restored.waiting)?
+            else {
                 continue;
             };
             let mut missing = Vec::new();
             let mut taken = Held::default();
             let mut lines = 0;
             let mut top: Option<u64> = None;
-            for (_, _, raws) in backup.files.iter().filter(|(id, _, _)| *id == device) {
+            let mut foreign = false;
+            'files: for (_, _, raws) in backup.files.iter().filter(|(id, _, _)| *id == device) {
                 for raw in raws {
                     let decoded = decode(raw);
                     let time = decoded.as_ref().ok().map(|line| line.hlc);
-                    if held.holds(raw, time) || taken.holds(raw, time) {
+                    if let Ok(line) = &decoded {
+                        // A number of one log stands for one line, byte for byte: the
+                        // same number with other bytes is another log.
+                        match seqs.get(&line.seq) {
+                            Some(bytes) if bytes.as_slice() == *raw => continue,
+                            Some(_) => {
+                                foreign = true;
+                                break 'files;
+                            }
+                            None => {}
+                        }
+                    } else if held.holds(raw, time) {
                         continue;
+                    }
+                    if taken.holds(raw, time) {
+                        continue;
+                    }
+                    if let Ok(line) = &decoded {
+                        if known && !self.knows(line)? {
+                            foreign = true;
+                            break 'files;
+                        }
+                        top = top.max(Some(line.seq));
                     }
                     taken.insert(raw, time);
                     missing.extend_from_slice(raw);
                     missing.push(b'\n');
                     lines += 1;
-                    if let Ok(line) = decoded {
-                        top = top.max(Some(line.seq));
-                    }
                 }
+            }
+            if foreign {
+                restored.foreign.push(prefix);
+                continue;
             }
             if missing.is_empty() {
                 continue;
@@ -378,18 +430,27 @@ impl LibraryStore {
                 self.log.verify(device, top)?;
             }
         }
-        Ok(restored)
+        Ok(())
     }
 
-    /// The lines every file in the log folder of `device` holds, conflict copies included;
-    /// `None` if a file is not on the device or went away since the listing (named in
-    /// `waiting`, a download asked for).
+    /// Whether the local state knows the object a `put` of a document or an annotation
+    /// creates; other lines count as known.
+    fn knows(&self, line: &annotate_model::LogLine) -> Result<bool, StoreError> {
+        if line.op != Op::Put || !matches!(line.t, ObjectType::Document | ObjectType::Annotation) {
+            return Ok(true);
+        }
+        Ok(self.object(&line.t, line.id)?.is_some())
+    }
+
+    /// The lines every file in the log folder of `device` holds, conflict copies included,
+    /// and the bytes of each readable number; `None` if a file is not on the device or went
+    /// away since the listing (named in `waiting`, a download asked for).
     fn held_lines(
         &self,
         device: DeviceId,
         prefix: &str,
         waiting: &mut Vec<String>,
-    ) -> Result<Option<Held>, StoreError> {
+    ) -> Result<Option<HeldFolder>, StoreError> {
         // The whole folder of the logs, as for conflict copies: no listing follows a
         // symbolic link to a folder there.
         let entries: Vec<_> = self
@@ -402,6 +463,7 @@ impl LibraryStore {
             })
             .collect();
         let mut held = Held::default();
+        let mut seqs = HashMap::new();
         let mut wait = false;
         for entry in entries {
             if entry.state != FileState::Local {
@@ -411,7 +473,14 @@ impl LibraryStore {
                 continue;
             }
             match self.files.read_from(&entry.path, 0) {
-                Ok(bytes) => held.add(&bytes),
+                Ok(bytes) => {
+                    held.add(&bytes);
+                    for (raw, _) in Held::checked_lines(&bytes) {
+                        if let Ok(line) = decode(raw) {
+                            seqs.insert(line.seq, raw.to_vec());
+                        }
+                    }
+                }
                 Err(FileError::NotFound) => {
                     waiting.push(entry.path);
                     wait = true;
@@ -424,14 +493,17 @@ impl LibraryStore {
                 Err(err) => return Err(err.into()),
             }
         }
-        Ok((!wait).then_some(held))
+        Ok((!wait).then_some((held, seqs)))
     }
 
     /// Brings back lost own log lines from the latest usable backup of the own logs of
-    /// this library (#58), once a day in [`Self::refresh`]; then writes the backup of
-    /// today, so it holds them. An unusable backup is passed over for the one before and
-    /// named in the error; today's backup is written anyway. While an own folder waits,
-    /// nothing more happens and the next pass tries again.
+    /// this library (#58), once a day in [`Self::refresh`] and only into folders whose
+    /// objects the local state still knows ([`Self::bring_back`]); then writes the backup
+    /// of today, so it holds them. An unusable backup is passed over for the one before
+    /// and named in the error, as is a folder that does not match; today's backup is
+    /// written anyway. While an own folder waits, nothing more happens and the next pass
+    /// tries again. Once the lines are back, the next passes of the day only try to write
+    /// the backup of today again, if that failed.
     pub(super) fn back_up_logs(&self) -> (RestoredLines, Option<StoreError>) {
         let mut restored = RestoredLines::default();
         let Some(dir) = self.backups.as_deref() else {
@@ -441,43 +513,58 @@ impl LibraryStore {
         if self.log_backup_done(&today) {
             return (restored, None);
         }
-        // Without the logs table: a library whose only log was lost has none left.
-        let library = match self.backup_library(false) {
-            Ok(Some(library)) => library,
-            Ok(None) => return (restored, None),
-            Err(err) => return (restored, Some(err)),
-        };
         let mut error = None;
-        let entries = match list_log_backups(dir) {
-            Ok(entries) => entries,
-            Err(err) => return (restored, Some(StoreError::Backup(err.to_string()))),
-        };
-        for entry in entries.into_iter().filter(|entry| entry.library == library) {
-            let bytes = match read_limited(&entry.path) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    error.get_or_insert(err);
-                    continue;
-                }
-            };
-            match self.restore_log_lines(&bytes) {
-                Ok(done) => {
-                    restored = done;
-                    break;
-                }
-                Err(err @ StoreError::Backup(_)) => {
-                    error.get_or_insert(err);
-                }
+        if !self.log_restore_done(&today) {
+            // Without the logs table: a library whose only log was lost has none left.
+            let library = match self.backup_library(false) {
+                Ok(Some(library)) => library,
+                Ok(None) => return (restored, None),
                 Err(err) => return (restored, Some(err)),
+            };
+            let entries = match list_log_backups(dir) {
+                Ok(entries) => entries,
+                Err(err) => return (restored, Some(StoreError::Backup(err.to_string()))),
+            };
+            for entry in entries.into_iter().filter(|entry| entry.library == library) {
+                let bytes = match read_limited(&entry.path) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        error.get_or_insert(err);
+                        continue;
+                    }
+                };
+                match self.bring_back(&bytes, true, &mut restored) {
+                    Ok(()) => break,
+                    Err(err @ StoreError::Backup(_)) if restored.files.is_empty() => {
+                        error.get_or_insert(err);
+                    }
+                    Err(err) => return (restored, Some(err)),
+                }
             }
-        }
-        if !restored.waiting.is_empty() {
-            return (restored, error);
+            if !restored.waiting.is_empty() {
+                return (restored, error);
+            }
+            if !restored.foreign.is_empty() {
+                error.get_or_insert(StoreError::Backup(
+                    "the backup of the own logs does not match the logs of this library: \
+                     nothing brought back"
+                        .into(),
+                ));
+            }
+            if let Ok(mut known) = self.log_restore_day.lock() {
+                *known = Some(today);
+            }
         }
         if let Err(err) = self.write_log_backup() {
             error.get_or_insert(err);
         }
         (restored, error)
+    }
+
+    fn log_restore_done(&self, today: &str) -> bool {
+        self.log_restore_day
+            .lock()
+            .is_ok_and(|known| known.as_deref() == Some(today))
     }
 
     /// The id of the library for a backup: `None` without an id, or with `logs` before a
