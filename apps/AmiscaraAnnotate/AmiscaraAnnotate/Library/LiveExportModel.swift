@@ -299,9 +299,11 @@ final class LiveExportModel {
             return
         }
         #if os(iOS)
-        // Ein Lauf, der beim Wechsel in den Hintergrund läuft, darf zu Ende schreiben.
-        let background = UIApplication.shared.beginBackgroundTask(withName: "live-export")
-        defer { UIApplication.shared.endBackgroundTask(background) }
+        // Ein Lauf, der beim Wechsel in den Hintergrund läuft, darf zu Ende schreiben. Läuft
+        // die Zeit ab, endet die Aufgabe trotzdem; jede Datei ist dann ganz oder gar nicht
+        // geschrieben, weil der Kern sie über eine temporäre Datei ersetzt.
+        let background = BackgroundTask(name: "live-export")
+        defer { background.end() }
         #endif
         do throws(LiveExportIssue) {
             let result = try await exporter.liveExport(
@@ -322,3 +324,24 @@ final class LiveExportModel {
         }
     }
 }
+
+#if os(iOS)
+/// Eine Aufgabe im Hintergrund, die genau einmal endet: am Ende des Laufs oder wenn das System
+/// die Zeit für abgelaufen erklärt.
+@MainActor
+private final class BackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+#endif
