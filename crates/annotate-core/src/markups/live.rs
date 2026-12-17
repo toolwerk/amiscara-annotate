@@ -4,7 +4,7 @@
 //! managed region ([`annotate_export::live`]).
 //!
 //! A run looks at every document with live annotations or an earlier export. What the export
-//! is made from (annotations, anchors, colors, file version, library id, template) goes into a
+//! is made from (annotations, anchors, colors, file version and path, library id, template) goes into a
 //! fingerprint; a document whose fingerprint is the one of the last run is skipped without
 //! reading its PDF. A file served by another device, a broken region and a file not on the
 //! device are reported and not written. Documents that need a password or lie only in the
@@ -226,9 +226,7 @@ impl LibraryMarkups {
                 }
             }
         }
-        report.files = exports.target(library).map_or(0, |t| {
-            t.documents.values().filter(|r| !r.file.is_empty()).count()
-        });
+        report.files = exports.target(library).map_or(0, |t| t.files());
         Ok(report)
     }
 
@@ -415,5 +413,21 @@ mod tests {
     #[test]
     fn second_names_count_up() {
         assert_eq!(numbered("Kap. 3.md", 2), "Kap. 3 2.md");
+    }
+
+    #[test]
+    fn evicted_and_protected_documents_are_named_as_such() {
+        let evicted = DocumentError::File(FileError::NotDownloaded);
+        assert_eq!(document_problem(&evicted), LiveProblemKind::NotDownloaded);
+        assert_eq!(
+            markup_problem(&MarkupError::Document(evicted)),
+            LiveProblemKind::NotDownloaded
+        );
+        let locked = DocumentError::Engine(JobError::Engine(EngineError::Password));
+        assert_eq!(document_problem(&locked), LiveProblemKind::Protected);
+        assert!(matches!(
+            file_problem(&FileError::Io("voll".into())),
+            LiveProblemKind::Io(_)
+        ));
     }
 }

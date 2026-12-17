@@ -116,7 +116,7 @@ struct LiveExportSheet: View {
         case .broken:
             return String(localized: "\(file): Bereich unvollständig, nicht geschrieben")
         case .notDownloaded:
-            return String(localized: "\(file): nicht auf dem Gerät, folgt")
+            return String(localized: "\(file): nicht auf dem Gerät, folgt nach dem Laden")
         case .protected:
             return String(localized: "\(pdf): braucht ein Passwort, nicht geschrieben")
         case .failed(let detail):

@@ -1253,7 +1253,26 @@
 
     },
     "%lld Dateien im Ziel" : {
-
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Datei im Ziel"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Dateien im Ziel"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "Live-Export: %@" : {
 
@@ -1267,7 +1286,7 @@
     "%@: Bereich unvollständig, nicht geschrieben" : {
 
     },
-    "%@: nicht auf dem Gerät, folgt" : {
+    "%@: nicht auf dem Gerät, folgt nach dem Laden" : {
 
     },
     "%@: braucht ein Passwort, nicht geschrieben" : {

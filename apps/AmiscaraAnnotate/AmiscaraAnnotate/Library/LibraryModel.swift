@@ -180,8 +180,9 @@ final class LibraryModel: MarkupLibraries {
     /// nil ohne Begleitordner. Läuft außerhalb des Main Actors.
     @ObservationIgnored private let openMarkups:
         @Sendable (String, URL, Bool) throws(MarkupFailure) -> (any MarkupStore)?
-    /// Nach einem Abgleich, der etwas gelesen haben kann, und nach einem Rückgängig, mit den
-    /// betroffenen Bibliotheken: Der Live-Export schreibt dann nach (#43).
+    /// Nach einem Abgleich, der etwas gelesen haben kann, nach einem Rückgängig, nach dem
+    /// Einlesen und nach dem Öffnen der Markierungen einer Bibliothek, mit den betroffenen
+    /// Bibliotheken: Der Live-Export schreibt dann nach (#43).
     @ObservationIgnored var onMarkupsUpdated: (([String]) -> Void)?
     /// Markierungen je Bibliothek, eine je Bibliothek und Prozess (docs/store.md).
     @ObservationIgnored private var markupStores: [String: any MarkupStore] = [:]

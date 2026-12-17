@@ -4000,14 +4000,7 @@ impl AnnotateLiveExports {
     /// The live export of the library `library`; `None` without one.
     pub fn target(&self, library: String) -> Option<LiveExportTarget> {
         self.inner.target(&library).map(|target| LiveExportTarget {
-            files: u32::try_from(
-                target
-                    .documents
-                    .values()
-                    .filter(|record| !record.file.is_empty())
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
+            files: u32::try_from(target.files()).unwrap_or(u32::MAX),
             bookmark: target.bookmark,
             path: target.path,
             template: target.template,

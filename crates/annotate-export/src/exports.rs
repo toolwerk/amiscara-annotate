@@ -56,6 +56,17 @@ pub struct LiveTarget {
     pub documents: BTreeMap<String, ExportRecord>,
 }
 
+impl LiveTarget {
+    /// Files in the target this device serves: documents with a written file.
+    #[must_use]
+    pub fn files(&self) -> usize {
+        self.documents
+            .values()
+            .filter(|r| !r.file.is_empty())
+            .count()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExportsFile {
     v: u64,
