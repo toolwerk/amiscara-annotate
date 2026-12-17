@@ -944,6 +944,9 @@
     "Von Hand setzen" : {
 
     },
+    "Als freie Notiz behalten" : {
+
+    },
     "Vorher S. %lld" : {
 
     },
@@ -1101,9 +1104,6 @@
     "Vorschau" : {
 
     },
-    "Als Markdown exportieren" : {
-
-    },
     "Exportieren…" : {
 
     },
@@ -1129,15 +1129,6 @@
 
     },
     "Vorlage bearbeiten" : {
-
-    },
-    "Annotationen als Markdown exportieren" : {
-
-    },
-    "Annotationen als Markdown exportieren (⇧⌘E)" : {
-
-    },
-    "Als Markdown exportieren…" : {
 
     },
     "Platzhalter: %@" : {
@@ -1233,6 +1224,27 @@
           }
         }
       }
+    },
+    "Exportieren" : {
+
+    },
+    "Format" : {
+
+    },
+    "Markdown" : {
+
+    },
+    "JSON (W3C)" : {
+
+    },
+    "Annotationen exportieren" : {
+
+    },
+    "Annotationen exportieren (⇧⌘E)" : {
+
+    },
+    "Dieses PDF erlaubt kein Kopieren von Text. Zitate fehlen im Export, Notizen sind dabei." : {
+
     }
   },
   "version" : "1.0"

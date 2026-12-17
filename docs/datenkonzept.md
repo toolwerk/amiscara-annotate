@@ -359,6 +359,24 @@ Annotation von Hand oder über einen Vorschlag neu, werden `TextQuoteSelector` u
 älterer Fassungen bleiben; ein Anker, den dieselbe Engine-Version für diese Fassung
 berechnet hat, gilt dort weiter, auch wenn das Zitat nun anders lautet.
 
+Behält der Nutzer eine verwaiste Markierung an Text als freie Notiz (#221), wird sie
+mit einem `patch` eine Notiz (Art `note`, Abschnitt 5.3): `motivation` wird
+`commenting`; `aa:style` bekommt `kind: note` und die Deckkraft einer Notiz, ohne
+`width`, `fontSize` und `tool`, Farbe und unbekannte Felder bleiben; `aa:geometry`
+bekommt einen Punkt rechts neben dem Ende der alten Stelle (oben links, wenn die
+Seite keinen Anker hat); `target` verliert den `TextQuoteSelector`, der
+`FragmentSelector` nennt die Seite, auf der sie lag (fehlt sie, die letzte), andere
+Selektoren bleiben; der erste Body mit Text wird das Zitat als Markdown-Zitatblock
+(`> …`), eine Leerzeile und die bisherige Notiz, ohne Notiz ein neuer `TextualBody`
+nur mit dem Zitat. Kennung, `aa:tags`, `creator`, `created`, `aa:pdf` und die Anker
+bleiben, Links auf die Annotation führen weiter zu ihr. Die Umwandlung gilt wie das
+Löschen in allen Fassungen: Ein Gerät mit der alten Fassung zeigt danach ebenfalls
+die Notiz. Färbt ein Gerät, das die Umwandlung noch nicht kennt, die Markierung um,
+setzt der Abgleich ihre Art zurück, weil Art und Farbe in `aa:style` ein Feld sind;
+eine Annotation mit `motivation: commenting`, einem Punkt und einer Art an Text
+zeigt die App deshalb weiter als Notiz, färbt sie als Notiz um (die Art wird
+wieder `note`) und verschiebt sie wie eine Notiz.
+
 ### 5.3 Arten
 
 | Art (`aa:style.kind`) | Motivation | Ziel | PDF-Gegenstück beim Einbetten |
@@ -799,7 +817,8 @@ Das Format beschreibt ein JSON-Schema (Draft 2020-12) in `schema/v1/`:
 `logline.schema.json` für die Zeile, `annotation.schema.json`,
 `anchor.schema.json`, `document.schema.json` und `library.schema.json` für den Inhalt
 von `put` (und `patch`, soweit das Schema es beschreibt), `device.schema.json` für den
-Geräteeintrag `devices/<geraet>.json`. Die Kennungen (`$id`) beginnen mit
+Geräteeintrag `devices/<geraet>.json`, `collection.schema.json` für den Export als JSON
+(Abschnitt 12, `docs/export.md`). Die Kennungen (`$id`) beginnen mit
 `https://staude.net/ns/amiscara-annotate/v1/`. Die App prüft Zeilen mit ihrem
 eigenen Leser (`annotate-model`), ohne Schema-Prüfer; Tests zeigen, dass Leser und
 Schema dieselben Zeilen annehmen und ablehnen. Nur der Leser kennt Länge,

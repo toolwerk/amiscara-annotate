@@ -112,6 +112,15 @@ pub trait PdfEngine: Send {
         Ok(None)
     }
 
+    /// Whether the PDF allows copying its text (rights flags, data concept 12). Without
+    /// encryption, or opened with the owner password, every right is granted. The core
+    /// leaves quotes out of every export when copying is denied. An engine that cannot read
+    /// the rights answers `true`.
+    fn copy_allowed(&self, document: DocumentId) -> Result<bool, EngineError> {
+        let _ = document;
+        Ok(true)
+    }
+
     /// The annotations that stand in the PDF on `page`, in the order of `/Annots`, at most
     /// 4096; places in PDF page space (see [`PdfAnnotation`]). Every kind is listed, also
     /// links, form fields and pop-ups. An engine that cannot read them answers none.

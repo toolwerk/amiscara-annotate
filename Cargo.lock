@@ -112,6 +112,8 @@ name = "annotate-export"
 version = "0.1.0"
 dependencies = [
  "annotate-model",
+ "jsonschema",
+ "serde_json",
 ]
 
 [[package]]

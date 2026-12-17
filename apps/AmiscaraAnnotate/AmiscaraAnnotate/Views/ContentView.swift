@@ -62,7 +62,7 @@ private struct WindowView: View {
     @State private var library = LibraryModel.shared
     @State private var showImporter = false
     @State private var importTarget = ImportTarget.window
-    /// Das offene Sheet „Als Markdown exportieren“ (#42).
+    /// Das offene Sheet „Exportieren“ (#42, #44).
     @State private var markdownExport: MarkdownExportModel?
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
@@ -236,7 +236,7 @@ private struct WindowView: View {
         }
     }
 
-    /// Öffnet „Als Markdown exportieren“ für die aktive Hälfte.
+    /// Öffnet „Exportieren“ für die aktive Hälfte.
     private func exportMarkdown() {
         guard let model else { return }
         Task { markdownExport = await model.markdownExport(templates: CoreExportTemplates.shared) }
@@ -365,9 +365,9 @@ private struct WindowView: View {
             Button {
                 exportMarkdown()
             } label: {
-                Label("Als Markdown exportieren", systemImage: "square.and.arrow.up")
+                Label("Exportieren…", systemImage: "square.and.arrow.up")
             }
-            .help("Annotationen als Markdown exportieren")
+            .help("Annotationen exportieren")
             .disabled(model?.canExportMarkdown != true)
         }
         ToolbarItem(placement: .primaryAction) {
@@ -514,9 +514,9 @@ extension WindowView {
             Button {
                 navigationActions?.exportMarkdown()
             } label: {
-                Label("Als Markdown exportieren", systemImage: "square.and.arrow.up")
+                Label("Exportieren…", systemImage: "square.and.arrow.up")
             }
-            .help("Annotationen als Markdown exportieren (⇧⌘E)")
+            .help("Annotationen exportieren (⇧⌘E)")
             .disabled(navigationActions?.canExport != true)
         }
         ToolbarItem(id: "split") {

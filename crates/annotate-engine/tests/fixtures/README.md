@@ -3,8 +3,9 @@
 Kleine PDFs für die Engine-Tests in `src/pdfium.rs`. Sie liegen im Repo statt im
 Testkorpus (`tests/corpus/`), damit die Tests ohne Netz und unter Linux laufen.
 
-Alle Dateien außer `annots.pdf` haben eine Seite von 200 x 100 pt, die linke Hälfte
-ist schwarz gefüllt (wie `sample_pdf` in `crates/annotate-core/src/session.rs`).
+Alle Dateien außer `annots.pdf` und `annots-locked.pdf` haben eine Seite von
+200 x 100 pt, die linke Hälfte ist schwarz gefüllt (wie `sample_pdf` in
+`crates/annotate-core/src/session.rs`).
 
 | Datei | Schutz | Benutzerpasswort | Besitzerpasswort |
 |---|---|---|---|
@@ -13,6 +14,7 @@ ist schwarz gefüllt (wie `sample_pdf` in `crates/annotate-core/src/session.rs`)
 | `rc4-128.pdf` | RC4 128 Bit (R3) | `Schlüssel` | `besitzer` |
 | `owner-only.pdf` | AES-128 (R4), nur Rechte eingeschränkt | leer | `besitzer` |
 | `ids.pdf` | keiner | - | - |
+| `annots-locked.pdf` | AES-128 (R4), Kopieren verboten | leer | `besitzer` |
 
 `ids.pdf` hat zusätzlich eine PDF-Dokument-ID (`/ID [<a1b2c3d400e5f6> <0f0e0d0c0b0a0908>]`,
 mit einem Null-Byte im ersten Teil) und ein Info-Wörterbuch mit `/AmiscaraDocID
@@ -27,6 +29,10 @@ mit Darstellung, blau gefüllt), eine Ellipse, Freihand, eine Linie, ein Vieleck
 Linienzug, ein Textfeld, ein Stempel, ein verstecktes Textfeld (`/F 2`), ein Link und
 eine Textmarkierung ohne Text darunter. Die Engine-Tests und die Tests des Einlesens in
 `crates/annotate-core` nutzen sie.
+
+`annots-locked.pdf` ist `annots.pdf` mit verbotenem Kopieren (Bit 5 von `/P` aus,
+Bit 10 für die Barrierefreiheit an). Die Engine-Tests prüfen damit `copy_allowed`, die
+Tests in `crates/annotate-core`, dass ein Export keine Zitate herausgibt.
 
 `rc4-128.pdf` prüft mit dem Umlaut, dass PDFium das Passwort selbst zwischen UTF-8
 und Latin-1 umwandelt.
@@ -45,4 +51,6 @@ qpdf --static-id --allow-weak-crypto plain.pdf --encrypt --user-password='Schlü
   --owner-password=besitzer --bits=128 --use-aes=n -- rc4-128.pdf
 qpdf --static-id plain.pdf --encrypt --user-password= --owner-password=besitzer \
   --bits=128 --use-aes=y --print=none --modify=none --extract=n -- owner-only.pdf
+qpdf --static-id annots.pdf --encrypt --user-password= --owner-password=besitzer \
+  --bits=128 --use-aes=y --extract=n -- annots-locked.pdf
 ```

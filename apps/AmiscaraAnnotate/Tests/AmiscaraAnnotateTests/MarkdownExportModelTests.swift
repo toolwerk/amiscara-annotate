@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 
-/// Das Sheet „Als Markdown exportieren“ mit Attrappen für Quelle und Vorlagen (#42, docs/app.md,
+/// Das Sheet „Exportieren“ mit Attrappen für Quelle und Vorlagen (#42, #44, docs/app.md,
 /// Abschnitt „Export“). Die Vorlagensprache und das Ablegen der Vorlagen prüfen die Tests
 /// von `annotate-export`.
 @MainActor
@@ -10,6 +10,12 @@ final class MarkdownExportModelTests: XCTestCase {
     private final class FakeSource: MarkdownSource, @unchecked Sendable {
         let fileName = "Skript.md"
         let count = 2
+        let json: String? = "{\"type\": \"AnnotationCollection\"}"
+        let quotesWithheld: Bool
+
+        init(quotesWithheld: Bool = false) {
+            self.quotesWithheld = quotesWithheld
+        }
 
         func render(template: String) -> Result<String, TemplateIssue> {
             if let issue = FakeTemplates.issue(template) { return .failure(issue) }
@@ -74,8 +80,8 @@ final class MarkdownExportModelTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    private func model() -> MarkdownExportModel {
-        MarkdownExportModel(source: FakeSource(), templates: templates, defaults: defaults)
+    private func model(quotesWithheld: Bool = false) -> MarkdownExportModel {
+        MarkdownExportModel(source: FakeSource(quotesWithheld: quotesWithheld), templates: templates, defaults: defaults)
     }
 
     func testStartsWithTheStandardTemplateAndItsPreview() {
@@ -195,6 +201,46 @@ final class MarkdownExportModelTests: XCTestCase {
         let model = model()
         model.startEdit()
         XCTAssertNil(model.editor)
+    }
+
+    func testJSONShowsAndWritesTheCollectionAndIsRemembered() {
+        let model = model()
+        XCTAssertEqual(model.format, .markdown)
+        XCTAssertEqual(model.shownText, "STANDARD|Skript")
+        model.choose(format: .json)
+        XCTAssertEqual(model.shownText, "{\"type\": \"AnnotationCollection\"}")
+        XCTAssertEqual(model.exportText, "{\"type\": \"AnnotationCollection\"}")
+        XCTAssertEqual(model.format.fileExtension, "json")
+        XCTAssertEqual(model.fileStem, "Skript")
+        XCTAssertEqual(defaults.string(forKey: MarkdownExportModel.formatKey), "json")
+
+        // Der nächste Export beginnt im selben Format; die Vorlage bleibt für Markdown gewählt.
+        let again = self.model()
+        XCTAssertEqual(again.format, .json)
+        again.choose(format: .markdown)
+        XCTAssertEqual(again.exportText, "STANDARD|Skript")
+        XCTAssertEqual(again.format.fileExtension, "md")
+    }
+
+    func testAnErrorInTheTemplateDoesNotBlockJSON() {
+        templates.stored["Kaputt"] = "{{titel}}"
+        let model = model()
+        model.choose(.own("Kaputt"))
+        XCTAssertNil(model.exportText)
+        model.choose(format: .json)
+        XCTAssertNotNil(model.exportText)
+    }
+
+    func testAPDFThatDeniesCopyingShowsTheHint() {
+        XCTAssertNil(model().rightsHint)
+        XCTAssertEqual(
+            model(quotesWithheld: true).rightsHint,
+            "Dieses PDF erlaubt kein Kopieren von Text. Zitate fehlen im Export, Notizen sind dabei.")
+    }
+
+    func testAnUnknownRememberedFormatFallsBackToMarkdown() {
+        defaults.set("xfdf", forKey: MarkdownExportModel.formatKey)
+        XCTAssertEqual(model().format, .markdown)
     }
 
     func testARememberedTemplateThatIsGoneFallsBackToTheStandard() {

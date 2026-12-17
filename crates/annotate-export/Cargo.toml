@@ -1,6 +1,6 @@
 [package]
 name = "annotate-export"
-description = "Export of Amiscara Annotate: annotations as Markdown with templates"
+description = "Export of Amiscara Annotate: annotations as Markdown with templates and as W3C JSON"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,3 +13,7 @@ workspace = true
 
 [dependencies]
 annotate-model.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.63", default-features = false }

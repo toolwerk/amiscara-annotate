@@ -6,9 +6,20 @@ extension UTType {
     static let markdownFile = UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
 }
 
-/// Die Datei, die „Exportieren…“ schreibt: der Text der Vorschau in UTF-8.
+extension MarkdownExportModel.Format {
+    /// Dateityp für den Dialog zum Sichern.
+    var contentType: UTType {
+        switch self {
+        case .markdown: .markdownFile
+        case .json: .json
+        }
+    }
+}
+
+/// Die Datei, die „Exportieren…“ schreibt: der Text der Vorschau in UTF-8, als Markdown
+/// oder JSON.
 struct MarkdownFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.markdownFile]
+    static let readableContentTypes: [UTType] = [.markdownFile, .json]
 
     var text: String
 
@@ -25,8 +36,8 @@ struct MarkdownFile: FileDocument {
     }
 }
 
-/// „Als Markdown exportieren“ (#42, docs/app.md, Abschnitt „Export“): Vorlage wählen, die
-/// Datei als Quelltext ansehen, dann an einen frei gewählten Ort sichern.
+/// „Exportieren“ (#42, #44, docs/app.md, Abschnitt „Export“): Format wählen, bei Markdown
+/// die Vorlage, die Datei als Quelltext ansehen, dann an einen frei gewählten Ort sichern.
 struct MarkdownExportSheet: View {
     @Bindable var model: MarkdownExportModel
     @Environment(\.dismiss) private var dismiss
@@ -36,9 +47,21 @@ struct MarkdownExportSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                templateRow
+                Picker(
+                    "Format",
+                    selection: Binding(get: { model.format }, set: { model.choose(format: $0) })
+                ) {
+                    Text("Markdown").tag(MarkdownExportModel.Format.markdown)
+                    Text("JSON (W3C)").tag(MarkdownExportModel.Format.json)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                if model.format == .markdown {
+                    templateRow
+                }
                 ScrollView {
-                    Text(verbatim: model.preview)
+                    Text(verbatim: model.shownText)
                         .font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -46,13 +69,17 @@ struct MarkdownExportSheet: View {
                 }
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel(Text("Vorschau"))
-                if let issue = model.issue {
+                if let hint = model.rightsHint {
+                    Label(hint, systemImage: "lock")
+                        .foregroundStyle(.secondary)
+                }
+                if model.format == .markdown, let issue = model.issue {
                     Label(issue.message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                 }
             }
             .padding()
-            .navigationTitle(Text("Als Markdown exportieren"))
+            .navigationTitle(Text("Exportieren"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -71,7 +98,7 @@ struct MarkdownExportSheet: View {
         #endif
         .fileExporter(
             isPresented: $exporting, document: MarkdownFile(text: model.exportText ?? ""),
-            contentType: .markdownFile, defaultFilename: model.fileStem
+            contentType: model.format.contentType, defaultFilename: model.fileStem
         ) { result in
             switch result {
             case .success: dismiss()

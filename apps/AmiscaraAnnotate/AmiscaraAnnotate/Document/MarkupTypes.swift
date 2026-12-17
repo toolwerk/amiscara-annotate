@@ -779,6 +779,12 @@ protocol MarkupStore: AnyObject, Sendable {
     func placeOrphan(
         _ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument, page: Int, range: Range<Int>
     ) async throws(MarkupFailure)
+    /// Behält die verwaiste Markierung `id` als freie Notiz auf der Seite, auf der sie lag, mit
+    /// Zitat und bisheriger Notiz als Text (#221); der Schritt nimmt das zurück, danach ist sie
+    /// wieder verwaist.
+    @discardableResult
+    func keepOrphanAsNote(_ id: String, of ref: any MarkupDocumentRef, in document: any OpenedDocument)
+        async throws(MarkupFailure) -> (any MarkupUndoStep)?
     /// Übernimmt die Annotationen, die schon im PDF stehen, und blendet ihre Originale in
     /// `document` aus, nur im Speicher (Datenkonzept 5.4, docs/app.md, Abschnitt „Annotationen
     /// aus dem PDF“). Eine unbekannte Datei wird nur angemeldet, wenn etwas übernommen wird; die
