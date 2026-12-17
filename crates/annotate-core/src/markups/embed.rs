@@ -118,6 +118,14 @@ fn own_id(nm: &str) -> Option<ObjectId> {
     Uuid::try_parse(hex).ok().map(ObjectId::from_uuid)
 }
 
+/// Drops the items on a page in `unread`, whose annotations the engine could not list:
+/// one of them could stand there already. Returns how many it dropped.
+pub(super) fn keep_read_pages(items: &mut Vec<EmbedAnnotation>, unread: &BTreeSet<u32>) -> usize {
+    let before = items.len();
+    items.retain(|item| !unread.contains(&item.page));
+    before - items.len()
+}
+
 /// The facts of `facts` for the bytes `bytes` the app wrote over the file.
 fn facts_after(facts: &DocumentFacts, bytes: &[u8]) -> DocumentFacts {
     DocumentFacts {
@@ -213,10 +221,11 @@ impl LibraryMarkups {
         if sha256_hex(&bytes) != handle.facts().sha256 {
             return Err(MarkupError::FileChanged);
         }
-        if inspect(&bytes).map_err(embed_error)?.signed && !allow_signed {
+        let found = inspect(&bytes).map_err(embed_error)?;
+        if found.signed && !allow_signed {
             return Err(MarkupError::Signed);
         }
-        let Some(prepared) = self.prepare(handle, document)? else {
+        let Some(prepared) = self.prepare(handle, document, found.doc_id.as_deref())? else {
             return Ok(Embedded::default());
         };
         let (copy, embedded) = embed(&bytes, &prepared)?;
@@ -251,7 +260,7 @@ impl LibraryMarkups {
         if found.signed {
             return Err(MarkupError::Signed);
         }
-        let Some(prepared) = self.prepare(handle, document)? else {
+        let Some(prepared) = self.prepare(handle, document, found.doc_id.as_deref())? else {
             return Err(MarkupError::Invalid("the file is no document".into()));
         };
         let (written, embedded) = embed(&bytes, &prepared)?;
@@ -303,7 +312,8 @@ impl LibraryMarkups {
             _ => {
                 // Only those the store knows for this document: an annotation of the app from
                 // another library or another document, whose id the file took over, stays.
-                let own = |nm: &str| self.own_of(nm, doc, true).unwrap_or(false);
+                // The file names this group, so one deleted for good counts as own.
+                let own = |nm: &str| self.own_of(nm, doc, true, true).unwrap_or(false);
                 let updated = remove_own(&bytes, &doc_id, &own).map_err(embed_error)?;
                 if updated.removed == 0 {
                     return Ok(Undone::Nothing);
@@ -382,16 +392,26 @@ impl LibraryMarkups {
 
     /// Whether `nm` names an annotation of the app that the store knows for the document
     /// group `canonical`; one whose `put` has not arrived yet only with `incomplete`. One of
-    /// another document, whose file was copied into this one, is an original here.
-    fn own_of(&self, nm: &str, canonical: ObjectId, incomplete: bool) -> Result<bool, MarkupError> {
+    /// another document, whose file was copied into this one, is an original here. One
+    /// deleted for good no longer names its document: it counts as own with `purged`, which
+    /// the caller sets if the file names this group (`/AmiscaraDocID`).
+    fn own_of(
+        &self,
+        nm: &str,
+        canonical: ObjectId,
+        incomplete: bool,
+        purged: bool,
+    ) -> Result<bool, MarkupError> {
         let Some(id) = own_id(nm) else {
             return Ok(false);
         };
         let Some(state) = self.store.object(&ObjectType::Annotation, id)? else {
             return Ok(false);
         };
-        if !incomplete && state.status() == ObjectStatus::Incomplete {
-            return Ok(false);
+        match state.status() {
+            ObjectStatus::Incomplete if !incomplete => return Ok(false),
+            ObjectStatus::Purged { .. } => return Ok(purged),
+            _ => {}
         }
         let Some(doc) = state
             .doc()
@@ -404,15 +424,22 @@ impl LibraryMarkups {
 
     /// The update of embedding for the document of `handle`; `None` for a file that is no
     /// document.
+    /// `file_doc_id` is the `/AmiscaraDocID` of the file.
     fn prepare(
         &self,
         handle: &DocumentHandle,
         document: &Document,
+        file_doc_id: Option<&str>,
     ) -> Result<Option<Prepared>, MarkupError> {
         let DocumentStatus::Document(doc) = handle.status() else {
             return Ok(None);
         };
         let canonical = self.store.canonical(doc)?;
+        // A file of this group: an own annotation deleted for good was embedded here.
+        let purged = match file_doc_id.and_then(|id| id.parse::<ObjectId>().ok()) {
+            Some(id) => self.store.canonical(id).ok() == Some(canonical),
+            None => false,
+        };
         let mut all: Vec<(u32, PdfAnnotation)> = Vec::new();
         let mut unread = BTreeSet::new();
         for page in 0..document.page_count() {
@@ -468,7 +495,7 @@ impl LibraryMarkups {
         for (page, pdf) in &all {
             // Not one whose `put` has not arrived yet: it is not written either.
             if let Some(nm) = pdf.nm.as_deref()
-                && self.own_of(nm, canonical, false)?
+                && self.own_of(nm, canonical, false, purged)?
             {
                 drop.insert((*page, pdf.index));
             }
@@ -484,9 +511,7 @@ impl LibraryMarkups {
             })
             .collect();
         let (mut items, mut skipped) = self.embeddable(handle, document, &present)?;
-        let before = items.len();
-        items.retain(|item| !unread.contains(&item.page));
-        skipped += before - items.len();
+        skipped += keep_read_pages(&mut items, &unread);
         Ok(Some(Prepared {
             update: EmbedUpdate {
                 items,

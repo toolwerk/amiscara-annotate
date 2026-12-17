@@ -5956,9 +5956,11 @@ fn embed_original_twice_writes_each_annotation_once() -> TestResult {
     assert_eq!(contents["fremd-b"], "Neu");
     assert_eq!(contents[&note_nm], "Zwei");
     // The one taken over and unchanged stands as it was, the same object: not written
-    // again.
-    assert_eq!(count_of(&once, b"/NM (fremd-a)"), 1);
-    assert_eq!(count_of(&twice, b"/NM (fremd-a)"), 1);
+    // again, in neither spelling.
+    let fremd_a =
+        |bytes: &[u8]| count_of(bytes, b"/NM (fremd-a)") + count_of(bytes, b"/NM(fremd-a)");
+    assert_eq!(fremd_a(&original), 1);
+    assert_eq!(fremd_a(&twice), 1);
 
     // Opened again, nothing is taken over and nothing shows twice.
     let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
@@ -6038,6 +6040,52 @@ fn undo_embedding_cuts_off_or_takes_out_the_own_annotations() -> TestResult {
 }
 
 #[test]
+fn nothing_is_embedded_onto_a_page_the_engine_could_not_list() {
+    let on = |page: u32| annotate_pdfwrite::EmbedAnnotation {
+        page,
+        nm: format!("aa-{page}"),
+        author: None,
+        modified: None,
+        color: [0.0, 0.0, 1.0],
+        opacity: 1.0,
+        contents: None,
+        subject: None,
+        shape: annotate_pdfwrite::EmbedShape::Note { x: 30.0, y: 30.0 },
+    };
+    let mut items = vec![on(0), on(1), on(1), on(2)];
+    let unread = std::collections::BTreeSet::from([1]);
+    assert_eq!(super::embed::keep_read_pages(&mut items, &unread), 2);
+    assert_eq!(
+        items.iter().map(|item| item.page).collect::<Vec<_>>(),
+        [0, 2]
+    );
+}
+
+#[test]
+fn an_embedded_annotation_deleted_for_good_goes_with_the_next_embedding() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let gone = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    markups.embed_original(&handle, &document)?;
+    assert_eq!(names_in(&fixture, &path)?.0, [pdf_nm(gone.markup.id)]);
+    markups.delete(gone.markup.id)?;
+    markups
+        .store
+        .purge(ObjectType::Annotation, gone.markup.id, Some(doc))?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let again = markups.embed_original(&handle, &document)?;
+    assert_eq!(again.embedded.removed, 1);
+    assert!(names_in(&fixture, &path)?.0.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_file_changed_since_it_was_identified_is_not_written() -> TestResult {
     let fixture = Fixture::new()?;
     let path = fixture.root.join("Skript.pdf");
@@ -6068,6 +6116,111 @@ fn a_file_changed_since_it_was_identified_is_not_written() -> TestResult {
     ));
     assert_eq!(fs::read(&path)?, changed);
     Ok(())
+}
+
+/// The files of the library on the disk, where another program appends to the file
+/// `armed` names right before it is read the second time after arming: between the read
+/// the embedding builds on and the one right before replacing.
+struct ChangedWhileWriting {
+    inner: FsFiles,
+    root: PathBuf,
+    armed: std::sync::Mutex<Option<String>>,
+    reads: AtomicUsize,
+}
+
+impl ChangedWhileWriting {
+    fn arm(&self, path: &str) {
+        self.reads.store(0, Ordering::SeqCst);
+        if let Ok(mut armed) = self.armed.lock() {
+            *armed = Some(path.to_owned());
+        }
+    }
+}
+
+impl LibraryFiles for ChangedWhileWriting {
+    fn list(&self) -> Result<Vec<annotate_store::FileEntry>, FileError> {
+        self.inner.list()
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        let armed = self
+            .armed
+            .lock()
+            .ok()
+            .is_some_and(|armed| armed.as_deref() == Some(path));
+        if armed && self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            let mut bytes =
+                fs::read(self.root.join(path)).map_err(|err| FileError::Io(err.to_string()))?;
+            bytes.extend_from_slice(b"\n% saved meanwhile\n");
+            fs::write(self.root.join(path), bytes).map_err(|err| FileError::Io(err.to_string()))?;
+        }
+        self.inner.read_from(path, offset)
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.inner.append(path, data)
+    }
+
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.inner.create_new(path, data)
+    }
+
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.inner.replace(path, data)
+    }
+
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        LibraryFiles::remove(&self.inner, path)
+    }
+
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        self.inner.start_download(path)
+    }
+}
+
+#[test]
+fn a_file_changed_while_embedding_is_not_replaced() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let files = Arc::new(ChangedWhileWriting {
+        inner: FsFiles::new(&fixture.root),
+        root: fixture.root.clone(),
+        armed: std::sync::Mutex::new(None),
+        reads: AtomicUsize::new(0),
+    });
+    let shared: Arc<dyn LibraryFiles> = files.clone();
+    let markups =
+        library(device.open_library(shared, &fixture.dir.0.join("a-cache"), true, &defaults())?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    files.arm("Skript.pdf");
+    assert!(matches!(
+        markups.embed_original(&handle, &document),
+        Err(MarkupError::FileChanged)
+    ));
+    let meanwhile = fs::read(&path)?;
+    assert!(meanwhile.ends_with(b"% saved meanwhile\n"));
+    assert!(!contains_nm(&meanwhile));
+
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.embed_original(&handle, &document)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    files.arm("Skript.pdf");
+    assert!(matches!(
+        markups.undo_embedding(&handle),
+        Err(MarkupError::FileChanged)
+    ));
+    assert!(fs::read(&path)?.ends_with(b"% saved meanwhile\n"));
+    assert!(contains_nm(&fs::read(&path)?));
+    Ok(())
+}
+
+/// Whether `bytes` hold an `/NM` of the app.
+fn contains_nm(bytes: &[u8]) -> bool {
+    count_of(bytes, b"/NM(aa-") + count_of(bytes, b"/NM (aa-") > 0
 }
 
 #[test]
