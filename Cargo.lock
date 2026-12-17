@@ -152,6 +152,7 @@ version = "0.1.0"
 dependencies = [
  "lopdf",
  "pulldown-cmark",
+ "sha2",
 ]
 
 [[package]]

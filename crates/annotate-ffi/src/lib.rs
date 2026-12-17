@@ -749,8 +749,9 @@ pub trait LibraryFiles: Send + Sync {
     /// Puts `data` as the whole content of the file, creating it and its folders if
     /// needed, also over an evicted file: first into a temporary file in the same folder,
     /// then in its place, so a reader never sees a piece. The bytes are on the disk when
-    /// the call returns. Only for the device entry (#36) and the files of the live export in
-    /// its target folder (#43).
+    /// the call returns. The file keeps its permissions; a read-only one is not replaced
+    /// (error). Only for the device entry (#36), the files of the live export in its target
+    /// folder (#43) and a PDF the embedding device embeds into (#47).
     fn replace(&self, path: String, data: Vec<u8>) -> Result<(), FileAccessError>;
 
     /// Deletes the file, an evicted file (iCloud placeholder) included; folders stay.
@@ -1006,6 +1007,8 @@ pub struct AnnotateRestoredBackup {
     pub waiting: Vec<String>,
     /// Whether the colors of the backup became the colors of the library.
     pub colors: bool,
+    /// Own log lines brought back from the backup of the own logs of the same day (#58).
+    pub lines: u64,
 }
 
 impl From<annotate_core::RestoredBackup> for AnnotateRestoredBackup {
@@ -1015,6 +1018,7 @@ impl From<annotate_core::RestoredBackup> for AnnotateRestoredBackup {
             skipped: restored.skipped as u64,
             waiting: restored.waiting,
             colors: restored.colors,
+            lines: restored.lines as u64,
         }
     }
 }

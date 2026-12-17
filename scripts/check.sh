@@ -68,23 +68,26 @@ qpdf_warnings() {
   printf '%s\n' "$out" | grep -c '^WARNING' || true
 }
 
-# Einbetten (docs/einbetten.md): alle Arten in eine Kopie und eine Hervorhebung in jede
-# Korpus-Datei, dann qpdf --check je Kopie. Eine Korpus-Kopie darf nicht mehr Warnungen
-# haben als ihr Original.
+# Einbetten (docs/einbetten.md): alle Arten in eine Kopie, zweimal ins Original und eine
+# Hervorhebung in jede Korpus-Datei, dann qpdf --check je Datei. Eine Korpus-Kopie darf
+# nicht mehr Warnungen haben als ihr Original.
 check_embedding() {
   local out="$PWD/target/einbetten" copy original want got bad=0
   rm -rf "$out"
   AMISCARA_EMBED_OUT="$out" cargo test -p annotate-pdfwrite --test corpus --locked -- --ignored || return 1
   AMISCARA_EMBED_OUT="$out" cargo test -p annotate-core --lib --locked embed_copy_writes_every_kind || return 1
-  if [ ! -f "$out/alle-arten.pdf" ]; then
-    echo "$out/alle-arten.pdf fehlt." >&2
-    return 1
-  fi
-  got=$(qpdf_warnings "$out/alle-arten.pdf") || return 1
-  if [ "$got" -ne 0 ]; then
-    qpdf --check "$out/alle-arten.pdf" >&2 || true
-    bad=1
-  fi
+  AMISCARA_EMBED_OUT="$out" cargo test -p annotate-core --lib --locked embed_original_twice || return 1
+  for copy in "$out/alle-arten.pdf" "$out/zweimal.pdf"; do
+    if [ ! -f "$copy" ]; then
+      echo "$copy fehlt." >&2
+      return 1
+    fi
+    got=$(qpdf_warnings "$copy") || return 1
+    if [ "$got" -ne 0 ]; then
+      qpdf --check "$copy" >&2 || true
+      bad=1
+    fi
+  done
   while IFS= read -r -d '' copy; do
     original="tests/corpus/pdf/${copy#"$out/corpus/"}"
     want=$(qpdf_warnings "$original") || return 1

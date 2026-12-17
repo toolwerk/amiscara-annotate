@@ -1085,14 +1085,19 @@ final class LibraryModel: MarkupLibraries {
 
     /// Meldung nach dem Zurückspielen einer Sicherung.
     static func restoredText(_ restored: RestoredBackup) -> String {
+        // Zuerst die Zeilen aus den Protokollen (#58), sie kommen auch, wenn Logs warten.
+        let lines =
+            restored.lines > 0
+            ? String(localized: "\(restored.lines) Änderungen aus den Protokollen zurückgeholt.") + " " : ""
         if restored.waiting > 0 {
-            return String(
-                localized:
-                    "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal."
-            )
+            return lines
+                + String(
+                    localized:
+                        "Noch nicht alle Änderungsdateien sind geladen, deshalb ist nichts zurückgespielt. Versuche es später noch einmal."
+                )
         }
         var text =
-            String(localized: "\(restored.written) Objekte zurückgespielt.") + " "
+            lines + String(localized: "\(restored.written) Objekte zurückgespielt.") + " "
             + String(localized: "\(restored.skipped) schon vorhanden oder übergangen.")
         if restored.colors {
             text += " " + String(localized: "Die Farbbedeutungen der Sicherung gelten wieder.")

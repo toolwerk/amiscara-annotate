@@ -61,10 +61,10 @@ pub struct PdfImport {
 }
 
 /// One annotation of the PDF to take over: its page and its key (`aa:pdf.nm`).
-struct Item<'a> {
-    page: u32,
-    pdf: &'a PdfAnnotation,
-    key: String,
+pub(super) struct Item<'a> {
+    pub(super) page: u32,
+    pub(super) pdf: &'a PdfAnnotation,
+    pub(super) key: String,
 }
 
 impl LibraryMarkups {
@@ -175,9 +175,20 @@ impl LibraryMarkups {
         let read_only = self.store.newer_format().is_some();
         for item in items {
             let id = ObjectId::of_pdf_annotation(canonical, &item.key);
+            // Also under the computed key, which it had while another annotation of the
+            // file shared its `/NM`: embedding removed that one since (#47).
+            let computed = fallback_key(item.page, item.pdf);
             let known = self.store.object(&ObjectType::Annotation, id)?.is_some()
                 || !self.store.find_by_pdf_nm(doc, &item.key)?.is_empty()
-                || (own_file && item.key.starts_with("aa-"));
+                || (own_file && item.key.starts_with("aa-"))
+                || (computed != item.key
+                    && self
+                        .store
+                        .object(
+                            &ObjectType::Annotation,
+                            ObjectId::of_pdf_annotation(canonical, &computed),
+                        )?
+                        .is_some());
             if known {
                 result.known += 1;
                 hide.push((item.page, item.pdf.index));
@@ -270,7 +281,7 @@ const fn takes_over(kind: AnnotationSubtype) -> bool {
 /// as skipped. The key is `/NM` if it is not empty and no other annotation of the file has
 /// it, else [`fallback_key`], from the second one with the same value on in the order of
 /// the pages with `-<n>` (`-2`, `-3`, ...).
-fn keyed<'a>(all: &'a [(u32, PdfAnnotation)], result: &mut PdfImport) -> Vec<Item<'a>> {
+pub(super) fn keyed<'a>(all: &'a [(u32, PdfAnnotation)], result: &mut PdfImport) -> Vec<Item<'a>> {
     let mut names: HashMap<&str, usize> = HashMap::new();
     for (_, pdf) in all {
         if let Some(nm) = pdf.nm.as_deref().filter(|nm| !nm.is_empty()) {

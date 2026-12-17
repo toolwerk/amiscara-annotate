@@ -42,6 +42,25 @@ impl FsFiles {
         Ok(self.root.join(relative))
     }
 
+    /// Errs if a folder on the way to `path` below the root is a symbolic link; `false`
+    /// if one of them is missing (nothing lies there yet), `true` otherwise.
+    fn check_no_link(&self, path: &str) -> Result<bool, FileError> {
+        let mut folder = self.root.clone();
+        let parts: Vec<_> = Path::new(path).components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            folder.push(part);
+            match fs::symlink_metadata(&folder) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(io_error(path)(err)),
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(FileError::Io(format!("{path}: a link on the way")));
+                }
+                Ok(_) => {}
+            }
+        }
+        Ok(true)
+    }
+
     fn walk(&self, folder: &Path, prefix: &str, out: &mut Vec<FileEntry>) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -183,8 +202,12 @@ impl LibraryFiles for FsFiles {
 
     /// Opens with `create_new` (`O_CREAT | O_EXCL`), so the file system decides which of
     /// two callers creates the file. Written and flushed like a new file in `append`.
+    /// Creates nothing behind a symbolic link to a folder on the way (#58), which could
+    /// point out of the library: files of taken over lines are written there when their
+    /// folder seems empty.
     fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
         let full = self.full(path)?;
+        self.check_no_link(path)?;
         let changed = new_entries(&full);
         create_folder(&full, path)?;
         let mut file = match fs::OpenOptions::new()
@@ -210,7 +233,9 @@ impl LibraryFiles for FsFiles {
     /// Writes `.<name>.tmp-<pid>` in the same folder, flushes it and renames it over the
     /// file, then flushes the folder (and every folder created for it the folder above),
     /// so the new name survives a power loss. A temporary file left by a crash is passed
-    /// over by every reader: its name starts with `.`.
+    /// over by every reader: its name starts with `.`. The new file gets the permissions of
+    /// the one it replaces, so a private file stays private; a read-only file is not
+    /// replaced.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let full = self.full(path)?;
         let mut changed = new_entries(&full);
@@ -223,10 +248,25 @@ impl LibraryFiles for FsFiles {
             .ok_or_else(|| FileError::Io(format!("{path}: no name")))?
             .to_string_lossy();
         let temporary = folder.join(format!(".{name}.tmp-{}", std::process::id()));
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()
-        });
+        let before = fs::metadata(&full).ok().map(|meta| meta.permissions());
+        // A file the user made read-only stays as it is.
+        if before.as_ref().is_some_and(fs::Permissions::readonly) {
+            return Err(FileError::Io(format!("{path}: read-only")));
+        }
+        // Never through what lies at the temporary name (a leftover, or a symbolic link
+        // someone put there): removed first, then created anew only.
+        let _ = fs::remove_file(&temporary);
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut file| {
+                if let Some(permissions) = before {
+                    file.set_permissions(permissions)?;
+                }
+                file.write_all(data)?;
+                file.sync_all()
+            });
         if let Err(err) = written.and_then(|()| fs::rename(&temporary, &full)) {
             let _ = fs::remove_file(&temporary);
             return Err(io_error(path)(err));
@@ -255,18 +295,8 @@ impl LibraryFiles for FsFiles {
     /// folder on the way, which could point out of the library.
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         let full = self.full(path)?;
-        let mut folder = self.root.clone();
-        let parts: Vec<_> = Path::new(path).components().collect();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
-            folder.push(part);
-            match fs::symlink_metadata(&folder) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(err) => return Err(io_error(path)(err)),
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(FileError::Io(format!("{path}: a link on the way")));
-                }
-                Ok(_) => {}
-            }
+        if !self.check_no_link(path)? {
+            return Ok(false);
         }
         match fs::symlink_metadata(&full) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -363,6 +393,35 @@ mod tests {
         );
         files.replace("a/b/c.json", b"x").expect("shorter");
         assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"x");
+        // A private file stays private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let full = folder.path().join("a/b/c.json");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("private");
+            files.replace("a/b/c.json", b"y").expect("again");
+            let mode = fs::metadata(&full).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o444)).expect("read-only");
+            assert!(matches!(
+                files.replace("a/b/c.json", b"z"),
+                Err(FileError::Io(_))
+            ));
+            assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"y");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("back");
+            // A symbolic link at the temporary name is not written through.
+            let outside = Folder::new("fs-replace-outside");
+            fs::create_dir_all(outside.path()).expect("outside folder");
+            let target = outside.path().join("fremd.txt");
+            fs::write(&target, b"fremd").expect("outside");
+            let temporary = folder
+                .path()
+                .join(format!("a/b/.c.json.tmp-{}", std::process::id()));
+            std::os::unix::fs::symlink(&target, &temporary).expect("link");
+            files.replace("a/b/c.json", b"w").expect("past the link");
+            assert_eq!(fs::read(&target).expect("outside"), b"fremd");
+            assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"w");
+        }
         // No temporary file stays behind.
         let listed: Vec<String> = files
             .list()
@@ -434,6 +493,20 @@ mod tests {
             assert!(outside.path().join("x.jsonl").exists());
             assert_eq!(files.remove("a/link"), Ok(true));
             assert!(outside.path().join("x.jsonl").exists());
+        }
+        // Nothing is created behind a link to a folder outside either (#58).
+        #[cfg(unix)]
+        {
+            let outside = Folder::new("fs-create-outside");
+            fs::create_dir_all(outside.path()).expect("outside");
+            std::os::unix::fs::symlink(outside.path(), folder.path().join("a/neu")).expect("link");
+            assert!(matches!(
+                files.create_new("a/neu/y.jsonl", b"eigen\n"),
+                Err(FileError::Io(_))
+            ));
+            assert!(!outside.path().join("y.jsonl").exists());
+            // Without a link the folders are created as before.
+            assert_eq!(files.create_new("a/frisch/y.jsonl", b"eigen\n"), Ok(true));
         }
         for path in ["", "../x", "a/../../x", "/etc/hosts", "./a"] {
             assert!(

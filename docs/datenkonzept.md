@@ -82,7 +82,7 @@ sich die App:
 | SHA-256 der Datei (`sha256`) | erkennt die exakte Fassung, auch nach Umbenennen |
 | Größe und Seitenzahl (`size`, `pages`) | Vorfilter |
 | Text-Fingerabdruck (`fingerprint`) | SHA-256 über den Text der ersten drei Seiten: je Seite in Unicode-Normalform C die ersten 2.000 Zeichen ohne Leerraum, Steuerzeichen und U+FFFD, die Seiten mit U+001E getrennt; nur gültig, wenn mindestens 500 Zeichen Text gefunden wurden (sonst fehlt er, etwa bei Scans ohne Texterkennung). Ohne Leerraum bleibt er gleich, wenn eine andere Engine Zeilen oder Abstände anders liest |
-| Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch als `urn:uuid:<uuid>`, nur nach dem Einbetten) | sicherste Zuordnung; die App übernimmt sie als Kennung, wenn sie die Datei zum ersten Mal erfasst und die Kennung in der Bibliothek noch frei ist |
+| Eingebettete Kennung (`/AmiscaraDocID` im Info-Wörterbuch als `urn:uuid:<uuid>`, nur nach dem Einbetten; daneben die Marke des Updates, `/AmiscaraPrev` mit `<sha256>:<länge>` der Datei davor und `/AmiscaraBase` mit dem SHA-256 der Datei ohne die eigenen Updates, 5.4) | sicherste Zuordnung; die App übernimmt sie als Kennung, wenn sie die Datei zum ersten Mal erfasst und die Kennung in der Bibliothek noch frei ist |
 | Bekannte Fassungen (`versions`) | SHA-256 der ersten Fassung, aller Fassungen, die die App selbst erzeugt hat (Einbetten, Formulare, Seiten), und aller Fassungen anderer Programme, in denen das Neu-Verankern eine Markierung wiedergefunden hat (#37); eine Menge wie die Tags einer Annotation (6.3) |
 
 Diese Felder stehen als `put` vom Typ `document` im Log, Kennung der Zeile ist die
@@ -431,9 +431,9 @@ zeichnen.
 
 - **Ein Einbett-Gerät je Bibliothek.** Nur ein Gerät bettet ein, festgelegt als Vorgabe der Bibliothek (Änderung `library.embed_device`). Standard ist das Gerät, das die Bibliothek angelegt hat. Andere Geräte bieten „Als Kopie exportieren“ an oder bitten das Einbett-Gerät per Änderung `embed.request`, es beim nächsten Mal zu tun.
 - **„Automatisch einbetten“** ist standardmäßig aus. Eingeschaltet bettet das Einbett-Gerät ein, wenn ein Dokument geschlossen wird und seit 30 Sekunden niemand daran arbeitet.
-- Beim Einbetten schreibt die App jede Annotation als PDF-Annotation mit eigenem Erscheinungsbild (`/AP`), `/NM` = `aa-` und ganze Kennung (5.1, bei neuen Annotationen gleich `aa:pdf.nm`), `/T` = Autor, `/M` = Änderungszeit, und hängt ein inkrementelles Update an. Bilder, Felder und Grenzen stehen in `docs/einbetten.md`; bis #47 schreibt die App nur in eine Kopie. Das Info-Wörterbuch bekommt `/AmiscaraDocID`. Danach schreibt sie eine Änderung `document.version` mit altem und neuem SHA-256, damit alle Geräte die neue Fassung als bekannt behandeln.
-- Erneutes Einbetten ersetzt Annotationen mit gleichem `/NM` im nächsten Update. Gelöschte Annotationen werden aus `/Annots` entfernt.
-- „Einbettung zurücknehmen“ schneidet die eigenen Updates ab, solange danach niemand die Datei geändert hat. Sonst entfernt es die eigenen Annotationen in einem weiteren Update.
+- Beim Einbetten schreibt die App jede Annotation als PDF-Annotation mit eigenem Erscheinungsbild (`/AP`), `/NM` = `aa-` und ganze Kennung (5.1, bei neuen Annotationen gleich `aa:pdf.nm`), `/T` = Autor, `/M` = Änderungszeit, und hängt ein inkrementelles Update an. Bilder, Felder und Grenzen stehen in `docs/einbetten.md`. Das Info-Wörterbuch bekommt `/AmiscaraDocID` und die Marke des Updates (`/AmiscaraPrev`, `/AmiscaraBase`, Abschnitt 4): Daran erkennt ein Gerät, dass seit dem Einbetten niemand die Datei geändert hat, auch wenn die Datei vor den Begleitdaten ankommt. Danach zeigt jedes Dokument der Gruppe auf die neue Fassung und kennt sie (`patch` mit SHA-256 und Größe, `add` des SHA-256 zu `versions`, wie bei einer Fassung, die das Neu-Verankern erkannt hat); eine eigene Art Änderung `document.version` braucht es nicht, weil alle Geräte diese Zeilen schon verstehen. Ein signiertes PDF schreibt die App nie ins Original und als Kopie nur nach ausdrücklicher Bestätigung.
+- Erneutes Einbetten ersetzt Annotationen mit gleichem `/NM` im nächsten Update, eine unveränderte bleibt stehen (`/AmiscaraHash`). Gelöschte Annotationen werden aus `/Annots` entfernt.
+- „Einbettung zurücknehmen“ schneidet das letzte eigene Update ab, solange danach niemand die Datei geändert hat und die Datei davor eine bekannte Fassung ist. Sonst entfernt es die eigenen Annotationen in einem weiteren Update; ersetzte oder entfernte Annotationen aus dem PDF kommen dann nicht zurück.
 - Ist die Datei gerade auf einem anderen Gerät geöffnet, merkt die App das am Austausch der Datei und lädt sie neu, ohne die Ansicht zu verlieren.
 - **Einlesen.** Beim Öffnen eines PDFs mit Annotationen übernimmt die App sie in die Begleitdaten (`aa:pdf.origin = "pdf"`), aber nur in einer Bibliothek, die schon Begleitdaten hat: Das Öffnen allein legt keinen Begleitordner an. Die Datei bleibt dabei unverändert. Die Regeln:
   - **Was übernommen wird:** Hervorheben, Unterstreichen, Wellenlinie und Durchstreichen über Text, Notizen (`/Text`), Textfelder (`/FreeText`), Freihand, Linien, Rechtecke und Ellipsen, Vielecke und Linienzüge als Freihand. `/Contents` wird die Notiz (beim Textfeld sein Text), `/T` der Name des Autors, `/M` die Zeit des Anlegens (nach UTC, ohne `/M` die Zeit des Einlesens), `/C` die Farbe (ohne `/C` wie gezeichnet: Markierungen an Text und Notizen in der Standardfarbe, sonst Schwarz), `/CA` die Deckkraft. Schreiber ist das Gerät, das einliest (`creator.aa:device`), Autor bleibt der aus dem PDF: Eine übernommene zählt nie als eigene Annotation des Geräts, das sie eingelesen hat (#242). Stempel, Einfügezeichen, Dateianhänge, Links, Formularfelder, Pop-ups, Arten ohne Gegenstück, vom PDF versteckte Annotationen (`Hidden`, `NoView`), Markierungen ohne Text darunter (etwa auf einem Scan) und Notizen oder Textfelder ohne Text bleiben als Teil des PDFs sichtbar und werden nicht übernommen.
@@ -442,7 +442,7 @@ zeichnen.
   - **Bekannt** ist eine Annotation, wenn es ihre Kennung schon gibt (auch im Papierkorb oder als Grabstein), eine Annotation der Gruppe ihren Schlüssel als `aa:pdf.nm` trägt oder ihr Schlüssel mit `aa-` beginnt und die Datei die eingebettete Kennung dieses Dokuments hat. Bekanntes wird nicht neu geschrieben.
   - Eine Datei, die noch kein Dokument ist, wird nur angemeldet, wenn etwas übernommen wird; eine nicht übernommene Kopie und eine mehrdeutige Datei lesen nichts.
   - **Anzeige:** Die App zeichnet übernommene Annotationen selbst. Die PDF-Engine blendet die Originale der übernommenen und bekannten nur im Speicher aus (`Hidden`), damit nichts doppelt erscheint; gelöschte bleiben so verschwunden.
-- **Einbetten übernommener Annotationen** (#46, #47): Eine übernommene Annotation, die der Nutzer nicht geändert hat, bleibt im PDF stehen, wie sie ist. Das Original findet das Einbetten über `aa:pdf.nm`: über `/NM`, beim berechneten Schlüssel über dieselbe Rechnung wie beim Einlesen. Ändert der Nutzer sie, gilt beim Einbetten die Fassung der App; löscht er sie, wird das Original entfernt.
+- **Einbetten übernommener Annotationen** (#46, #47): Eine übernommene Annotation, die der Nutzer nicht geändert hat, bleibt im PDF stehen, wie sie ist. Das Original findet das Einbetten über `aa:pdf.nm`: über `/NM`, beim berechneten Schlüssel über dieselbe Rechnung wie beim Einlesen. Ändert der Nutzer sie, gilt beim Einbetten die Fassung der App mit dem Schlüssel als `/NM`; löscht er sie, wird das Original entfernt. Fehlt das Original in der Datei (etwa nach dem Wiederherstellen aus dem Papierkorb), schreibt das Einbetten die Fassung der App.
 
 ## 6. Änderungen und Sync
 
@@ -709,9 +709,10 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `templates/` | eigene Vorlagen des Markdown-Exports, je Vorlage eine Datei `<Name>.md`, nur auf diesem Gerät; die Standardvorlage ist eingebaut (Abschnitt 12, `docs/export.md`) |
 | `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist der Pfad der Datei, nur auf diesem Gerät: der schnelle Ort beim Öffnen, bevor die Datei erkannt ist. Was die anderen Geräte sehen, steht als `readpos` im Log der Bibliothek (6.2); nach Umbenennen oder Verschieben bietet die App die Stelle von dort an |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
-| `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens, übernommene eigene Konfliktkopie), Art (`quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt`, `backup` für eine gescheiterte tägliche Sicherung, #255), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
+| `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens, übernommene eigene Konfliktkopie, zurückgeholte eigene Logzeilen), Art (`quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt`, `backup` für eine gescheiterte tägliche Sicherung, #255, `restored` für eigene Logzeilen, die aus der Sicherung zurückkamen, #58), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
 | `removed-devices.json` | in der Ansicht „Sync“ entfernte Geräte dieses Geräts (6.6): `{"v":1,"removed":[{"library","device","active"}]}`, das Gerät bleibt ausgeblendet, bis sein Eintrag einen späteren Tag als `active` nennt. Eigene Datei statt `settings.toml`, weil die Werkzeuge `settings.toml` ganz aus ihrem Stand beim Start zurückschreiben |
 | `backup/<jjjj-mm-tt>/<bibliothek>.jsonl.zst` | tägliche Sicherung des zusammengeführten Stands aller Geräte je Bibliothek (auch `single/`), in der Form des verdichteten Stands (7.1), geschrieben nach einem vollständigen Abgleich höchstens einmal am Tag in UTC; die App behält je Bibliothek die 14 jüngsten (#39, `docs/store.md`, Abschnitt „Sicherung“). Zurückgespielt wird in der Ansicht „Sync“, dort nur die Sicherungen dieser Bibliothek, auch die ihrer Kennung vor einem verlorenen Begleitordner; diese Kennung merkt sich nur der lokale Stand im Cache (`previous_library`, #255) |
+| `backup/<jjjj-mm-tt>/<bibliothek>.logs.jsonl.zst` | tägliche Sicherung der eigenen Logzeilen je Bibliothek (#58): die Zeilen der Monatsdateien und der Dateien `adopted-…` in den Ordnern aller eigenen Kennungen (6.5), Byte für Byte, ohne Konfliktkopien; geschrieben im selben Durchlauf wie die Sicherung des Stands, die App behält davon ebenfalls die 14 jüngsten (`docs/store.md`, Abschnitt „Sicherung der eigenen Logzeilen“) |
 
 `libraries.json`, `shelf.json`, `exports.json` und `removed-devices.json` schreibt die App atomar
 (temporäre Datei, umbenennen). Favoriten und „Zuletzt“ hängen am Pfad des Dokuments in seiner
@@ -748,6 +749,31 @@ eigenen) kommen nicht zurück, die Farbbedeutungen nur, solange die Bibliothek d
 Standardfarben hat. Eine Sicherung mit anderer Version des lokalen Stands (`schema`)
 lässt sich nicht zurückspielen; nach einem Update schreibt die App am selben Tag eine
 neue.
+
+Die Sicherung des Stands hilft nicht, wenn nur ein Log dieses Geräts verloren geht (eine
+Monatsdatei oder der ganze Geräteordner unter `log/`): Jedes Gerät zeigt die Änderungen
+dann weiter aus seinem lokalen Stand an, aber keine Datei der Bibliothek enthält sie mehr,
+und mit dem nächsten Neuaufbau der lokalen Stände sind sie überall weg. Deshalb sichert
+jedes Gerät zusätzlich die Zeilen seiner eigenen Logs (`<bibliothek>.logs.jsonl.zst`,
+#58). Die Datei bleibt draußen: Beim ersten vollständigen Abgleich des Tages vergleicht
+das Gerät die jüngste brauchbare Sicherung seiner Logs mit den Dateien seiner Geräteordner
+(nur der Kennungen aus seiner `device.json`) und schreibt jede Zeile, die dort fehlt,
+unverändert, mit ihrer alten Nummer und Zeit, in eine neue Datei
+`adopted-<prüfsumme>.jsonl` im selben Ordner, wie bei einer übernommenen Konfliktkopie
+(6.5). So überschreibt nichts eine neuere Änderung, die Fassungen einer Notiz kommen mit
+ihrer Zeit zurück, und jedes Gerät liest die Zeilen wie jedes Log. Liegt eine
+zurückgeholte Nummer über der letzten Zeile der aktuellen Kennung, nimmt das Gerät sofort
+eine neue Kennung, damit es keine Nummer doppelt vergibt. Das Fehlerprotokoll vermerkt das
+als Hinweis `restored`. Von selbst geschieht das nur aus einer Sicherung, die neben dem
+lokalen Stand dieser Bibliothek entstand (Feld `cache` im Kopf), und nie in einen Ordner,
+der eine andere Zeile mit derselben Nummer hält: So bekommt eine kopierte Bibliothek mit
+derselben Kennung keine Zeilen der anderen. Danach schreibt es die Sicherung des Tages,
+die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur bis zur letzten Sicherung:
+Änderungen danach fehlen. Beim Zurückspielen in der Ansicht „Sync“ kommen die Zeilen aus
+der Sicherung der Logs desselben Tags zuerst zurück, danach nur noch, was sie nicht
+bringen, aus der Sicherung des Stands. Nach einem verlorenen Begleitordner bringt das
+meist nichts: Die neu angelegte Bibliothek hat unter derselben Kennung schon neue Zeilen
+mit denselben Nummern.
 
 ## 11. Cache
 
