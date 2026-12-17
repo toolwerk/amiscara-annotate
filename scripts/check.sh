@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
 # XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
-# Testkorpus, Anker-Korpus, Index-Messtest, Praxistest-Skript, cargo deny.
+# Testkorpus, Einlesen und Einbetten (mit qpdf), Anker-Korpus, Index-Messtest,
+# Praxistest-Skript, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -23,6 +24,10 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 if ! command -v cargo-deny >/dev/null 2>&1; then
   echo "check.sh: cargo-deny fehlt. Installation: cargo install --locked cargo-deny" >&2
+  exit 1
+fi
+if ! command -v qpdf >/dev/null 2>&1; then
+  echo "check.sh: qpdf fehlt (Schritt \"Einbetten\"). Installation: brew install qpdf (Linux: apt install qpdf)" >&2
   exit 1
 fi
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -50,6 +55,49 @@ step() {
     echo "check.sh: Schritt \"$name\" fehlgeschlagen (Exit $rc)." >&2
     exit "$rc"
   fi
+}
+
+# Anzahl der Warnungen von qpdf --check für eine Datei; Exit 1, wenn qpdf Fehler findet.
+qpdf_warnings() {
+  local out rc=0
+  out=$(qpdf --check "$1" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+    echo "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -c '^WARNING' || true
+}
+
+# Einbetten (docs/einbetten.md): alle Arten in eine Kopie und eine Hervorhebung in jede
+# Korpus-Datei, dann qpdf --check je Kopie. Eine Korpus-Kopie darf nicht mehr Warnungen
+# haben als ihr Original.
+check_embedding() {
+  local out="$PWD/target/einbetten" copy original want got bad=0
+  rm -rf "$out"
+  AMISCARA_EMBED_OUT="$out" cargo test -p annotate-pdfwrite --test corpus --locked -- --ignored || return 1
+  AMISCARA_EMBED_OUT="$out" cargo test -p annotate-core --lib --locked embed_copy_writes_every_kind || return 1
+  if [ ! -f "$out/alle-arten.pdf" ]; then
+    echo "$out/alle-arten.pdf fehlt." >&2
+    return 1
+  fi
+  got=$(qpdf_warnings "$out/alle-arten.pdf") || return 1
+  if [ "$got" -ne 0 ]; then
+    qpdf --check "$out/alle-arten.pdf" >&2 || true
+    bad=1
+  fi
+  while IFS= read -r -d '' copy; do
+    original="tests/corpus/pdf/${copy#"$out/corpus/"}"
+    want=$(qpdf_warnings "$original") || return 1
+    if ! got=$(qpdf_warnings "$copy"); then
+      echo "qpdf: Fehler in $copy" >&2
+      bad=1
+    elif [ "$got" -gt "$want" ]; then
+      echo "qpdf: $copy hat $got Warnungen, das Original $want." >&2
+      qpdf --check "$copy" >&2 || true
+      bad=1
+    fi
+  done < <(find "$out/corpus" -name '*.pdf' -print0)
+  return "$bad"
 }
 
 # Kein Workflow darf bei Push oder PR starten: gebaut wird lokal.
@@ -99,6 +147,8 @@ step "Korpus laden" scripts/fetch-corpus.sh
 step "Korpus" cargo test -p annotate-engine --test corpus --locked -- --ignored
 # Einlesen der Annotationen der Korpus-PDFs (Datenkonzept 5.4, docs/store.md).
 step "Korpus einlesen" cargo test -p annotate-core --lib --locked corpus_annotations -- --ignored
+# Einbetten in Kopien, geprüft mit qpdf (docs/einbetten.md).
+step "Einbetten" check_embedding
 # Anker auf Korpusseiten gegen feste Werte (tests/corpus/anchors.json, docs/anker.md).
 step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ignored
 # Messtest des Index: 500 erzeugte Dokumente, jede Suche unter 200 ms (docs/index.md).

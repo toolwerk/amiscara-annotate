@@ -17,6 +17,7 @@ annotate-engine.workspace = true
 annotate-export.workspace = true
 annotate-index.workspace = true
 annotate-model.workspace = true
+annotate-pdfwrite.workspace = true
 annotate-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -10,7 +10,7 @@ use annotate_model::{AnchorSource, Hlc};
 use annotate_store::FsFiles;
 
 use super::*;
-use crate::testing::{pdfium_library, text_pdf_info, text_pdf_turned, text_pdf_with};
+use crate::testing::{pdfium_library, text_pdf, text_pdf_info, text_pdf_turned, text_pdf_with};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -5145,5 +5145,395 @@ fn an_orphan_is_exported_on_the_page_the_orphan_list_names() -> TestResult {
             .link
             .ends_with(&created.markup.id.as_uuid().hyphenated().to_string())
     );
+    Ok(())
+}
+
+/// One line of text whose words name the markups on them.
+const EMBED_TEXT: &str = "Hervorheben Unterstreichen Durchstreichen Wellenlinie";
+
+/// A wave of `count` points from `x`, `y` to the right, as drawn on the iPad.
+fn wave_stroke(x: f32, y: f32, width: f32, height: f32) -> InkStroke {
+    let points = (0..24)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss, reason = "few points")]
+            let step = index as f32;
+            InkPoint {
+                x: x + 5.0 * step,
+                y: y + 12.0 * (step / 3.0).sin(),
+                pressure: 0.5 + 0.5 * (step / 7.0).sin().abs(),
+                time_ms: 8.0 * f64::from(step),
+                azimuth: 0.6,
+                altitude: 0.9,
+            }
+        })
+        .collect();
+    InkStroke {
+        points,
+        width,
+        height,
+    }
+}
+
+/// The annotations PDFium reads on page 1 of `path`, by `/NM`.
+fn embedded_annotations(
+    fixture: &Fixture,
+    path: &Path,
+) -> Result<std::collections::BTreeMap<String, annotate_engine::PdfAnnotation>, Box<dyn Error>> {
+    let copy = fixture.session.open(path, None)?;
+    Ok(copy
+        .pdf_annotations(0)?
+        .into_iter()
+        .filter_map(|annotation| Some((annotation.nm.clone()?, annotation)))
+        .collect())
+}
+
+#[test]
+fn embed_copy_writes_every_kind_with_its_nm() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Alle.pdf"),
+        text_pdf_with(&[EMBED_TEXT], None, None),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Alle.pdf")?;
+    let document = fixture.document("Alle.pdf")?;
+    let mut expected = Vec::new();
+    for (kind, start, end, color) in [
+        (StyleKind::Highlight, 0, 11, "#FFD60A"),
+        (StyleKind::Underline, 12, 26, "#30D158"),
+        (StyleKind::Strikeout, 27, 41, "#FF453A"),
+        (StyleKind::Squiggly, 42, 53, "#0A84FF"),
+    ] {
+        let created = markups.create(
+            &handle,
+            &document,
+            Selection {
+                page: 0,
+                start,
+                end,
+            },
+            kind.clone(),
+            color,
+        )?;
+        expected.push((created.markup.id, kind));
+    }
+    markups.set_note(expected[0].0, Some("Hier **nachrechnen**."), &[])?;
+    let shapes: [(StyleKind, ShapeGeometry, Option<&str>); 6] = [
+        (
+            StyleKind::Note,
+            ShapeGeometry::Point { x: 570.0, y: 30.0 },
+            Some("Eine _Notiz_."),
+        ),
+        (
+            StyleKind::Textbox,
+            ShapeGeometry::Rect {
+                left: 20.0,
+                top: 20.0,
+                right: 200.0,
+                bottom: 56.0,
+            },
+            Some("Klausur: Kapitel 3 über Ränder, zweite Zeile"),
+        ),
+        (
+            StyleKind::Rect,
+            ShapeGeometry::Rect {
+                left: 220.0,
+                top: 20.0,
+                right: 290.0,
+                bottom: 70.0,
+            },
+            None,
+        ),
+        (
+            StyleKind::Ellipse,
+            ShapeGeometry::Rect {
+                left: 300.0,
+                top: 20.0,
+                right: 370.0,
+                bottom: 70.0,
+            },
+            None,
+        ),
+        (
+            StyleKind::Line,
+            ShapeGeometry::Line {
+                x1: 390.0,
+                y1: 30.0,
+                x2: 460.0,
+                y2: 60.0,
+            },
+            None,
+        ),
+        (
+            StyleKind::Arrow,
+            ShapeGeometry::Line {
+                x1: 470.0,
+                y1: 60.0,
+                x2: 540.0,
+                y2: 30.0,
+            },
+            None,
+        ),
+    ];
+    for (kind, geometry, text) in shapes {
+        let created = markups.create_shape(
+            &handle,
+            &document,
+            0,
+            kind.clone(),
+            geometry,
+            "#BF5AF2",
+            text,
+            None,
+        )?;
+        expected.push((created.markup.id, kind));
+    }
+    for (tool, x, color, height) in [
+        (InkTool::Pen, 40.0, "#1C1C1E", 3.0),
+        (InkTool::Marker, 220.0, "#FFD60A", 4.0),
+        (InkTool::Fountain, 400.0, "#0A84FF", 3.0),
+    ] {
+        let created = markups.create_ink(
+            &handle,
+            &document,
+            0,
+            tool,
+            color,
+            &[wave_stroke(
+                x,
+                150.0,
+                if height > 3.0 { 12.0 } else { 3.0 },
+                height,
+            )],
+        )?;
+        expected.push((created.markup.id, StyleKind::Ink));
+    }
+    markups.create_bookmark(&handle, 0, "Anfang")?;
+
+    let target = fixture.dir.0.join("Alle-eingebettet.pdf");
+    let embedded =
+        markups.embed_copy(&handle, &document, &fixture.root.join("Alle.pdf"), &target)?;
+    assert_eq!(
+        embedded,
+        Embedded {
+            written: 13,
+            skipped: 1
+        }
+    );
+    let original = fs::read(fixture.root.join("Alle.pdf"))?;
+    let copy = fs::read(&target)?;
+    assert!(copy.starts_with(&original) && copy.len() > original.len());
+    if let Some(out) = std::env::var_os("AMISCARA_EMBED_OUT") {
+        let out = PathBuf::from(out);
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("alle-arten.pdf"), &copy)?;
+    }
+
+    let found = embedded_annotations(&fixture, &target)?;
+    assert_eq!(found.len(), 13);
+    for (id, kind) in &expected {
+        let annotation = found
+            .get(&pdf_nm(*id))
+            .ok_or_else(|| format!("{} not in the copy", kind.as_str()))?;
+        let subtype = match kind {
+            StyleKind::Highlight => "Highlight",
+            StyleKind::Underline => "Underline",
+            StyleKind::Strikeout => "StrikeOut",
+            StyleKind::Squiggly => "Squiggly",
+            StyleKind::Note => "Text",
+            StyleKind::Textbox => "FreeText",
+            StyleKind::Rect => "Square",
+            StyleKind::Ellipse => "Circle",
+            StyleKind::Line | StyleKind::Arrow => "Line",
+            _ => "Ink",
+        };
+        assert_eq!(annotation.subtype.name(), subtype, "{}", kind.as_str());
+        assert!(!annotation.hidden && annotation.rect.is_some());
+    }
+    let highlight = &found[&pdf_nm(expected[0].0)];
+    assert_eq!(highlight.contents.as_deref(), Some("Hier nachrechnen."));
+    assert_eq!(highlight.quads.len(), 1);
+    let textbox = &found[&pdf_nm(expected[5].0)];
+    assert_eq!(
+        textbox.contents.as_deref(),
+        Some("Klausur: Kapitel 3 über Ränder, zweite Zeile")
+    );
+    assert_eq!(textbox.font_size, Some(12.0));
+    assert_eq!(found[&pdf_nm(expected[10].0)].strokes.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn embed_copy_gives_short_nms_the_whole_id() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let mut ids = Vec::new();
+    for selection in [
+        WORD,
+        Selection {
+            page: 0,
+            start: 0,
+            end: 3,
+        },
+    ] {
+        let created = markups.create(
+            &handle,
+            &document,
+            selection,
+            StyleKind::Highlight,
+            "#FFD60A",
+        )?;
+        ids.push(created.markup.id);
+    }
+    // Two annotations of a version before #167 in the same millisecond: the same short value.
+    let DocumentStatus::Document(doc) = handle.status() else {
+        return Err("no document".into());
+    };
+    for id in &ids {
+        let mut data = Map::new();
+        data.insert(
+            "aa:pdf".into(),
+            serde_json::json!({"nm": "aa-01937c1e7a2b", "origin": "app"}),
+        );
+        markups.store.write(Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id: *id,
+            doc: Some(doc),
+            base: None,
+            data: Some(data),
+        })?;
+    }
+    let target = fixture.dir.0.join("Kopie.pdf");
+    let embedded = markups.embed_copy(
+        &handle,
+        &document,
+        &fixture.root.join("Skript.pdf"),
+        &target,
+    )?;
+    assert_eq!(embedded.written, 2);
+    let found = embedded_annotations(&fixture, &target)?;
+    let names: Vec<&String> = found.keys().collect();
+    let mut expected: Vec<String> = ids.iter().map(|id| pdf_nm(*id)).collect();
+    expected.sort();
+    assert_eq!(names, expected.iter().collect::<Vec<_>>());
+    assert_ne!(expected[0], expected[1]);
+    Ok(())
+}
+
+#[test]
+fn embed_copy_refuses_a_changed_file_and_the_original_and_skips_an_empty_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let source = fixture.root.join("Skript.pdf");
+    let target = fixture.dir.0.join("Kopie.pdf");
+    // Nothing to write: no file.
+    assert_eq!(
+        markups.embed_copy(&handle, &document, &source, &target)?,
+        Embedded {
+            written: 0,
+            skipped: 0
+        }
+    );
+    assert!(!target.exists());
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert!(matches!(
+        markups.embed_copy(&handle, &document, &source, &source),
+        Err(MarkupError::Invalid(_))
+    ));
+    fs::write(&source, text_pdf(&["Ein Wort hier, geändert"]))?;
+    assert_eq!(
+        markups.embed_copy(&handle, &document, &source, &target),
+        Err(MarkupError::FileChanged)
+    );
+    assert!(!target.exists());
+    Ok(())
+}
+
+#[test]
+fn embed_copy_names_the_generator_skips_pdf_annotations_and_keeps_the_copy_private() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let suggested = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let taken_over = markups.create(
+        &handle,
+        &document,
+        Selection {
+            page: 0,
+            start: 0,
+            end: 3,
+        },
+        StyleKind::Underline,
+        "#30D158",
+    )?;
+    let DocumentStatus::Document(doc) = handle.status() else {
+        return Err("no document".into());
+    };
+    for (id, key, value) in [
+        (
+            suggested.markup.id,
+            "generator",
+            serde_json::json!({"name": "Testmodell"}),
+        ),
+        (
+            taken_over.markup.id,
+            "aa:pdf",
+            serde_json::json!({"nm": "fremd-1", "origin": "pdf"}),
+        ),
+    ] {
+        let mut data = Map::new();
+        data.insert(key.into(), value);
+        markups.store.write(Change {
+            op: Op::Patch,
+            t: ObjectType::Annotation,
+            id,
+            doc: Some(doc),
+            base: None,
+            data: Some(data),
+        })?;
+    }
+    let source = fixture.root.join("Skript.pdf");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600))?;
+    }
+    let target = fixture.dir.0.join("Kopie.pdf");
+    assert_eq!(
+        markups.embed_copy(&handle, &document, &source, &target)?,
+        Embedded {
+            written: 1,
+            skipped: 1
+        }
+    );
+    let found = embedded_annotations(&fixture, &target)?;
+    assert_eq!(found.len(), 1);
+    let annotation = &found[&pdf_nm(suggested.markup.id)];
+    assert_eq!(annotation.author.as_deref(), Some("Testmodell"));
+    let opacity = annotation.opacity.ok_or("no opacity")?;
+    assert!(
+        (f64::from(opacity) - HIGHLIGHT_OPACITY).abs() < 0.01,
+        "{opacity}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o600);
+    }
+    let left: Vec<String> = fs::read_dir(&fixture.dir.0)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".embedding"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     Ok(())
 }

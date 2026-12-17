@@ -49,6 +49,7 @@ use crate::session::{Document, Session};
 mod backup;
 mod bookmarks;
 mod choose;
+mod embed;
 mod export;
 mod import;
 mod ink;
@@ -63,6 +64,7 @@ mod undo;
 pub use backup::{LibraryBackup, RestoredBackup, library_key};
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
+pub use embed::Embedded;
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
@@ -105,8 +107,13 @@ pub enum MarkupError {
     NoLibraryId,
     /// The change breaks a rule of the format.
     Invalid(String),
-    /// A file of the app in its data folder could not be read or written.
+    /// A file of the app in its data folder, or a file to embed into, could not be read or
+    /// written.
     Io(String),
+    /// The file is no longer the version it was recognized as: changed since it was opened.
+    FileChanged,
+    /// The PDF cannot take the embedded annotations (encrypted, unreadable, ...).
+    Embed(String),
 }
 
 impl fmt::Display for MarkupError {
@@ -122,6 +129,8 @@ impl fmt::Display for MarkupError {
             Self::NoLibraryId => f.write_str("the library has no readable library.json"),
             Self::Invalid(detail) => write!(f, "invalid markup: {detail}"),
             Self::Io(detail) => f.write_str(detail),
+            Self::FileChanged => f.write_str("the file changed since it was opened"),
+            Self::Embed(detail) => write!(f, "cannot embed: {detail}"),
         }
     }
 }

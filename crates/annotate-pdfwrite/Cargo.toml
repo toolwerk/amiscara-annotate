@@ -1,0 +1,16 @@
+[package]
+name = "annotate-pdfwrite"
+description = "Embedding of Amiscara Annotate: annotations with their own appearance as an incremental update of a PDF"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lopdf.workspace = true
+pulldown-cmark.workspace = true
