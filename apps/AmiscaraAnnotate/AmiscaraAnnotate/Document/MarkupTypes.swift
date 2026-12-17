@@ -1030,4 +1030,7 @@ protocol TextSelecting: AnyObject, Sendable {
     func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int?
     /// Der Text der Zeichen `range` mit vereinheitlichtem Leerraum, zum Kopieren.
     func selectionText(page: Int, range: Range<Int>) async -> String
+    /// Ob das PDF das Kopieren seines Texts erlaubt; false, wenn sich das Recht nicht lesen
+    /// lässt (#284).
+    func copyAllowed() async -> Bool
 }

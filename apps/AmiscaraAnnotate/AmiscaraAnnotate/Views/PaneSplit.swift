@@ -246,7 +246,8 @@ private struct PaneView: View {
                         zoom: tap.zoom)
                 },
                 onScroll: { model.markups.viewMoved() },
-                onCopy: { Task { await model.markups.copy() } }
+                onCopy: { Task { await model.markups.copy() } },
+                canCopy: { model.markups.canCopy }
             )
             .ignoresSafeArea(edges: .bottom)
             // Erst danach: Die Überlagerung bleibt im sicheren Bereich und weicht so auf dem

@@ -304,7 +304,10 @@ struct MarkupMenu: View {
                     .foregroundStyle(.secondary)
             }
             if current?.type.isShape != true, current?.type != .ink {
+                // Verbietet das PDF das Kopieren, bleibt der Knopf sichtbar, aber grau (#284).
                 Button("Kopieren") { Task { await model.copy() } }
+                    .disabled(!model.canCopy)
+                    .help(model.canCopy ? "" : String(localized: "Dieses PDF erlaubt kein Kopieren."))
             }
             // Ein Strich, den der Kern noch schreibt, bekommt Tags erst mit seiner Kennung.
             if let markup = model.menuMarkup, model.canMark, !markup.id.hasPrefix(MarkupItem.inkDraftPrefix) {

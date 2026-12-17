@@ -34,6 +34,11 @@ actor FakeRenderer: TileRenderer {
 
     func holdText() { textHeld = true }
 
+    /// Ob das PDF der Attrappe das Kopieren erlaubt (`MarkupModelTests`, #284).
+    private(set) var allowsCopy = true
+
+    func denyCopy() { allowsCopy = false }
+
     func releaseText() {
         textHeld = false
         let continuations = textWaiting

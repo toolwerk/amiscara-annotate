@@ -19,6 +19,8 @@ extension FakeRenderer: TextSelecting {
     func selectionText(page: Int, range: Range<Int>) async -> String {
         "Zeichen \(range.lowerBound) bis \(range.upperBound)"
     }
+
+    func copyAllowed() async -> Bool { allowsCopy }
 }
 
 /// Datei der Attrappe.
@@ -919,7 +921,7 @@ final class MarkupModelTests: XCTestCase {
         let libraries = FakeLibraries()
         let model = model(libraries)
         model.setDocument(FakeRenderer(pages: 3), url: file)
-        await eventually(model.availability == .ready)
+        await eventually(model.availability == .ready && model.canCopy)
         await select(model)
         await model.copy()
         XCTAssertEqual(copied, ["Zeichen 2 bis 6"])
@@ -927,6 +929,34 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
         await model.copy()
         XCTAssertEqual(copied.last, "Wort")
+    }
+
+    /// Verbietet das PDF das Kopieren, kopieren weder Auswahl noch Markierung etwas; ein
+    /// anderes Dokument ohne Verbot gibt es wieder frei (#284).
+    func testCopyDeniedByThePDFCopiesNothing() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        let locked = FakeRenderer(pages: 3)
+        await locked.denyCopy()
+        model.setDocument(locked, url: file)
+        await eventually(model.availability == .ready)
+        // Die Antwort des Kerns abwarten: sie darf `canCopy` nicht freigeben.
+        let answered = await locked.copyAllowed()
+        XCTAssertFalse(answered)
+        await Task.yield()
+        XCTAssertFalse(model.canCopy)
+        await select(model)
+        XCTAssertNotNil(model.menu)
+        await model.copy()
+        XCTAssertEqual(copied, [])
+        await model.choose(color: MarkupColor.defaults[0])
+        XCTAssertTrue(model.tapped(page: 1, point: CGPoint(x: 100, y: 402), tolerance: 0, location: .zero))
+        XCTAssertNotNil(model.menuMarkup)
+        await model.copy()
+        XCTAssertEqual(copied, [])
+
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.canCopy)
     }
 
     /// An einer Markierung ändern Farbe und Art sie, Löschen entfernt sie.
@@ -1104,6 +1134,8 @@ final class MarkupModelTests: XCTestCase {
         let outside = MarkupModel(copyText: { [weak self] in self?.copied.append($0) })
         outside.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
         XCTAssertEqual(outside.availability, .outsideLibrary)
+        // Das Recht zum Kopieren gilt auch außerhalb einer Bibliothek (#284).
+        await eventually(outside.canCopy)
         await select(outside)
         XCTAssertNotNil(outside.menu)
         XCTAssertFalse(outside.canMark)
