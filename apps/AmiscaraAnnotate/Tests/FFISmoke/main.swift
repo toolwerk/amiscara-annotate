@@ -23,11 +23,13 @@ let version = coreVersion()
 if version.isEmpty { fail("leere Kern-Version") }
 
 /// One page of 200 x 100 points, the left half filled black (as in the core tests);
-/// with `password` protected by it.
-func writeSamplePDF(to url: URL, password: String? = nil) {
+/// with `password` protected by it (owner password `besitzer`), with `allowsCopying` false
+/// also with copying denied.
+func writeSamplePDF(to url: URL, password: String? = nil, allowsCopying: Bool = true) {
     var box = CGRect(x: 0, y: 0, width: 200, height: 100)
     let info: [CFString: Any]? = password.map {
-        [kCGPDFContextUserPassword: $0, kCGPDFContextOwnerPassword: "besitzer"]
+        [kCGPDFContextUserPassword: $0, kCGPDFContextOwnerPassword: "besitzer",
+         kCGPDFContextAllowsCopying: allowsCopying]
     }
     guard let context = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary?) else {
         fail("PDF lässt sich nicht anlegen")
@@ -140,6 +142,16 @@ do {
     let unlocked = try session.open(path: locked.path, password: "geheim")
     guard unlocked.pageCount() == 1 else {
         fail("geschütztes PDF: Seitenzahl \(unlocked.pageCount()) statt 1")
+    }
+
+    // Kopierverbot (#284): mit dem Benutzerpasswort gesperrt, mit dem Besitzerpasswort frei.
+    let copyLocked = dir.appendingPathComponent("kopierschutz.pdf")
+    writeSamplePDF(to: copyLocked, password: "geheim", allowsCopying: false)
+    guard try !session.open(path: copyLocked.path, password: "geheim").copyAllowed() else {
+        fail("Kopierverbot mit dem Benutzerpasswort nicht erkannt")
+    }
+    guard try session.open(path: copyLocked.path, password: "besitzer").copyAllowed() else {
+        fail("Besitzerpasswort gibt das Kopieren nicht frei")
     }
 } catch {
     fail("\(error)")
