@@ -89,9 +89,9 @@ pub struct Updated {
 /// - an item that stands in the file as it would be written stays where it is: one
 ///   annotation on its page with its `/NM` and the same `/AmiscaraHash`, a hash of
 ///   everything the item holds; it is neither taken out nor appended again;
-/// - out of `/Annots` of each page go the other annotations of the app embedded before
-///   (`/NM` starting with `aa-`), if `/AmiscaraDocID` of the file is `update.doc_id`, and
-///   those of `update.remove`, each with the pop-ups that belong to it;
+/// - out of `/Annots` go the annotations of `update.remove` (the caller names the
+///   annotations of the app embedded before as well), each with the pop-ups that belong
+///   to it;
 /// - then the other `update.items` are appended as [`crate::append_annotations`] does;
 /// - the trailer names a new info dictionary, a copy of the one before, with
 ///   `/AmiscaraDocID`, `/AmiscaraPrev` (`<sha256>:<length>` of `pdf`) and `/AmiscaraBase`
@@ -103,21 +103,26 @@ pub struct Updated {
 ///
 /// As [`crate::append_annotations`], also [`WriteError::PageMissing`] for a removal on a
 /// page the PDF does not have, and [`WriteError::Mismatch`] if the entry a removal names
-/// has another `/NM`. Nothing is written then.
+/// has another `/NM` or `/Subtype`. Nothing is written then.
 pub fn embed_update(pdf: &[u8], update: &EmbedUpdate) -> Result<Updated, WriteError> {
-    write(pdf, &update.items, &update.remove, &update.doc_id, true)
+    write(pdf, &update.items, &update.remove, &update.doc_id, None)
 }
 
-/// `pdf` without the annotations of the app, in one more update; only if
-/// `/AmiscaraDocID` of the file is `doc_id`. The update keeps the id but carries no mark,
-/// so it is no update that [`cut_last`] could take back. Without an annotation of the app
-/// `pdf` comes back as it is.
+/// `pdf` without the annotations of the app, in one more update: each whose `/NM` starts
+/// with `aa-` and that `own` takes as one of the document, only if `/AmiscaraDocID` of the
+/// file is `doc_id`. Annotations of the app from another library, whose id the file took
+/// over, stay. The update keeps the id but carries no mark, so it is no update that
+/// [`cut_last`] could take back. Without such an annotation `pdf` comes back as it is.
 ///
 /// # Errors
 ///
 /// As [`embed_update`].
-pub fn remove_own(pdf: &[u8], doc_id: &str) -> Result<Updated, WriteError> {
-    write(pdf, &[], &[], doc_id, false)
+pub fn remove_own(
+    pdf: &[u8],
+    doc_id: &str,
+    own: &dyn Fn(&str) -> bool,
+) -> Result<Updated, WriteError> {
+    write(pdf, &[], &[], doc_id, Some(own))
 }
 
 fn write(
@@ -125,21 +130,24 @@ fn write(
     items: &[EmbedAnnotation],
     remove: &[Removal],
     doc_id: &str,
-    mark: bool,
+    own: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Updated, WriteError> {
+    let mark = own.is_none();
     let mut doc = load(pdf)?;
     let mut placed = place(&doc, items)?;
     let prev = doc.get_prev_documents();
     let found = inspect_doc(prev, pdf);
-    let own = found.doc_id.as_deref() == Some(doc_id);
+    let own = own.filter(|_| found.doc_id.as_deref() == Some(doc_id));
     let mut kept = HashSet::new();
-    placed.retain(|(item, page_id, _)| match standing(prev, item, *page_id) {
-        Some(index) => {
-            kept.insert((*page_id, index));
-            false
-        }
-        None => true,
-    });
+    placed.retain(
+        |(item, page_id, rotation)| match standing(prev, item, *page_id, *rotation) {
+            Some(index) => {
+                kept.insert((holder(prev, *page_id), index));
+                false
+            }
+            None => true,
+        },
+    );
     let drops = dropped(prev, remove, own, &kept)?;
     let removed = drops.values().map(BTreeSet::len).sum();
     let written = placed.len();
@@ -152,8 +160,8 @@ fn write(
     }
     let base = info_text(prev, BASE_KEY);
     start_update(&mut doc);
-    for (page_id, indexes) in &drops {
-        take_out(&mut doc, *page_id, indexes).map_err(|err| WriteError::Save(err.to_string()))?;
+    for (holder, indexes) in &drops {
+        take_out(&mut doc, *holder, indexes).map_err(|err| WriteError::Save(err.to_string()))?;
     }
     append(&mut doc, placed)?;
     let mut info = info_dict(doc.get_prev_documents())
@@ -182,8 +190,13 @@ fn write(
 }
 
 /// Index in `/Annots` of the page of `item` as written before: the one annotation there
-/// with its `/NM`, carrying the hash of `item`.
-fn standing(doc: &Document, item: &EmbedAnnotation, page_id: ObjectId) -> Option<usize> {
+/// with its `/NM`, carrying the hash of `item` on a page turned by `rotation`.
+fn standing(
+    doc: &Document,
+    item: &EmbedAnnotation,
+    page_id: ObjectId,
+    rotation: u16,
+) -> Option<usize> {
     let entries = annots(doc, page_id);
     let mut named = entries
         .iter()
@@ -194,7 +207,7 @@ fn standing(doc: &Document, item: &EmbedAnnotation, page_id: ObjectId) -> Option
         return None;
     }
     let hash = text_of(doc, dict(doc, entry)?.get(HASH_KEY.as_bytes()).ok()?)?;
-    (hash == item_hash(item)).then_some(index)
+    (hash == item_hash(item, rotation)).then_some(index)
 }
 
 fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
@@ -202,25 +215,51 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
         signed: signed(doc),
         encrypted: doc.is_encrypted() || doc.was_encrypted(),
         doc_id: info_text(doc, DOC_ID_KEY),
-        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(pdf, &mark)),
+        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(doc, pdf, &mark)),
     }
 }
 
-/// The length `mark` names, if the bytes up to it have its SHA-256 and one section
-/// follows: an update appended after the one of the app has a `startxref` of its own.
-fn last_own(pdf: &[u8], mark: &str) -> Option<usize> {
+/// The length `mark` names, if the bytes up to it have its SHA-256 and the last section of
+/// the file follows right on them: its cross-reference section lies after that length and
+/// names the one of the bytes before as `/Prev`. An update appended after the one of the
+/// app names the section of the app instead. Only the section itself is read, never the
+/// objects of the update, whose texts could hold any word.
+fn last_own(doc: &Document, pdf: &[u8], mark: &str) -> Option<usize> {
     let (sha, len) = mark.trim().rsplit_once(':')?;
     let len: usize = len.parse().ok()?;
-    let (before, after) = (pdf.get(..len)?, pdf.get(len..)?);
-    (sha256_hex(before) == sha.to_ascii_lowercase() && count(after, b"startxref") == 1)
-        .then_some(len)
+    let before = pdf.get(..len)?;
+    if doc.xref_start < len || sha256_hex(before) != sha.to_ascii_lowercase() {
+        return None;
+    }
+    let prev = number_after(
+        before.get(before.len().saturating_sub(1024)..)?,
+        b"startxref",
+        true,
+    )?;
+    let section = pdf.get(doc.xref_start..)?;
+    (number_after(section, b"/Prev", false)? == prev).then_some(len)
 }
 
-fn count(bytes: &[u8], word: &[u8]) -> usize {
-    bytes
+/// The number after the last (`last`) or first `word` in `bytes`, past white space.
+fn number_after(bytes: &[u8], word: &[u8], last: bool) -> Option<usize> {
+    let mut found = bytes
         .windows(word.len())
-        .filter(|part| *part == word)
-        .count()
+        .enumerate()
+        .filter(|(_, part)| *part == word)
+        .map(|(at, _)| at);
+    let at = if last {
+        found.next_back()?
+    } else {
+        found.next()?
+    };
+    let digits: String = bytes
+        .get(at + word.len()..)?
+        .iter()
+        .skip_while(|byte| byte.is_ascii_whitespace())
+        .take_while(|byte| byte.is_ascii_digit())
+        .map(|byte| char::from(*byte))
+        .collect();
+    digits.parse().ok()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -294,7 +333,8 @@ fn signed(doc: &Document) -> bool {
     while let Some((value, inherited)) = stack.pop() {
         visits += 1;
         if visits > MAX_FIELDS {
-            break;
+            // Too many fields to look through: taken as signed, so nothing is written.
+            return true;
         }
         if let Object::Reference(id) = value
             && !seen.insert(*id)
@@ -304,7 +344,11 @@ fn signed(doc: &Document) -> bool {
         let Some(field) = dict(doc, value) else {
             continue;
         };
-        let sig = match field.get(b"FT").and_then(Object::as_name) {
+        let sig = match field
+            .get(b"FT")
+            .and_then(|kind| doc.dereference(kind))
+            .and_then(|(_, kind)| kind.as_name())
+        {
             Ok(name) => name == b"Sig",
             Err(_) => inherited,
         };
@@ -341,55 +385,79 @@ fn nm_of(doc: &Document, entry: &Object) -> Option<String> {
     text_of(doc, dict(doc, entry)?.get(b"NM").ok()?)
 }
 
-/// Indexes in `/Annots` to take out, by page: the removals, checked against their `/NM`,
-/// with `own` every annotation of the app, and the pop-ups of all of them.
+/// Where the `/Annots` of a page lie: in the page itself or in an array object, which
+/// several pages may share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Holder {
+    Page(ObjectId),
+    Array(ObjectId),
+}
+
+fn holder(doc: &Document, page_id: ObjectId) -> Holder {
+    match doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|page| page.get(b"Annots").ok())
+    {
+        Some(Object::Reference(array)) => Holder::Array(*array),
+        _ => Holder::Page(page_id),
+    }
+}
+
+/// Indexes in `/Annots` to take out, by where they lie: the removals, checked against
+/// their `/NM` and `/Subtype`, with `own` the annotations of the app it takes as its own,
+/// and the pop-ups of all of them; never one of `kept`.
 fn dropped(
     doc: &Document,
     remove: &[Removal],
-    own: bool,
-    kept: &HashSet<(ObjectId, usize)>,
-) -> Result<BTreeMap<ObjectId, BTreeSet<usize>>, WriteError> {
+    own: Option<&dyn Fn(&str) -> bool>,
+    kept: &HashSet<(Holder, usize)>,
+) -> Result<BTreeMap<Holder, BTreeSet<usize>>, WriteError> {
     let pages = doc.get_pages();
     let mut by_page: BTreeMap<u32, Vec<&Removal>> = BTreeMap::new();
     for removal in remove {
         by_page.entry(removal.page).or_default().push(removal);
     }
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<Holder, BTreeSet<usize>> = BTreeMap::new();
     for (number, page_id) in &pages {
         let page = number.saturating_sub(1);
         let removals = by_page.remove(&page).unwrap_or_default();
-        if removals.is_empty() && !own {
+        if removals.is_empty() && own.is_none() {
             continue;
         }
+        let at = holder(doc, *page_id);
         let entries = annots(doc, *page_id);
         let mut drop = BTreeSet::new();
         for removal in removals {
             let index = removal.index as usize;
-            let entry = entries.get(index).ok_or(WriteError::Mismatch {
+            let mismatch = WriteError::Mismatch {
                 page,
                 index: removal.index,
-            })?;
+            };
+            let entry = entries.get(index).ok_or_else(|| mismatch.clone())?;
             let wanted = removal
                 .nm
                 .as_deref()
                 .map(str::trim)
                 .filter(|nm| !nm.is_empty());
-            if nm_of(doc, entry).as_deref() != wanted {
-                return Err(WriteError::Mismatch {
-                    page,
-                    index: removal.index,
-                });
+            let subtype = dict(doc, entry)
+                .and_then(|annotation| annotation.get(b"Subtype").ok())
+                .and_then(|kind| doc.dereference(kind).ok())
+                .and_then(|(_, kind)| kind.as_name().ok());
+            if nm_of(doc, entry).as_deref() != wanted || subtype != Some(removal.subtype.as_bytes())
+            {
+                return Err(mismatch);
             }
             drop.insert(index);
         }
-        if own {
+        if let Some(own) = own {
             for (index, entry) in entries.iter().enumerate() {
-                if nm_of(doc, entry).is_some_and(|nm| nm.starts_with(OWN_PREFIX)) {
+                if nm_of(doc, entry).is_some_and(|nm| nm.starts_with(OWN_PREFIX) && own(&nm)) {
                     drop.insert(index);
                 }
             }
         }
-        drop.retain(|index| !kept.contains(&(*page_id, *index)));
+        drop.retain(|index| !kept.contains(&(at, *index)));
         if drop.is_empty() {
             continue;
         }
@@ -409,7 +477,8 @@ fn dropped(
                 drop.insert(index);
             }
         }
-        out.insert(*page_id, drop);
+        // Pages that share one array take out of it once.
+        out.entry(at).or_default().extend(drop);
     }
     if let Some(page) = by_page.into_keys().next() {
         return Err(WriteError::PageMissing(page));
@@ -417,11 +486,10 @@ fn dropped(
     Ok(out)
 }
 
-/// Takes the entries at `indexes` out of `/Annots` of the page, in the page or in the
-/// array it refers to.
+/// Takes the entries at `indexes` out of `/Annots` where they lie.
 fn take_out(
     doc: &mut IncrementalDocument,
-    page_id: ObjectId,
+    holder: Holder,
     indexes: &BTreeSet<usize>,
 ) -> lopdf::Result<()> {
     let keep = |array: &mut Vec<Object>| {
@@ -432,25 +500,21 @@ fn take_out(
             kept
         });
     };
-    doc.opt_clone_object_to_new_document(page_id)?;
-    let annots = doc
-        .new_document
-        .get_object(page_id)?
-        .as_dict()?
-        .get(b"Annots")?
-        .clone();
-    match annots {
-        Object::Reference(array) => {
+    match holder {
+        Holder::Array(array) => {
             doc.opt_clone_object_to_new_document(array)?;
             keep(doc.new_document.get_object_mut(array)?.as_array_mut()?);
         }
-        _ => keep(
-            doc.new_document
-                .get_object_mut(page_id)?
-                .as_dict_mut()?
-                .get_mut(b"Annots")?
-                .as_array_mut()?,
-        ),
+        Holder::Page(page_id) => {
+            doc.opt_clone_object_to_new_document(page_id)?;
+            keep(
+                doc.new_document
+                    .get_object_mut(page_id)?
+                    .as_dict_mut()?
+                    .get_mut(b"Annots")?
+                    .as_array_mut()?,
+            );
+        }
     }
     Ok(())
 }

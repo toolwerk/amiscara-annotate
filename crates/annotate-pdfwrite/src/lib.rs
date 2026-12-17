@@ -28,11 +28,15 @@ pub use revision::{
 /// dictionary: an embedding finds there whether it stands in the file as it would write it.
 pub const HASH_KEY: &str = "AmiscaraHash";
 
-/// The hash of `item` for [`HASH_KEY`]: the first 32 hex digits of the SHA-256 of all its
-/// fields.
-pub(crate) fn item_hash(item: &EmbedAnnotation) -> String {
+/// Version of the appearance streams; a change of them that should reach annotations
+/// embedded before raises it, so [`item_hash`] no longer fits.
+const APPEARANCE_VERSION: u32 = 1;
+
+/// The hash of `item` for [`HASH_KEY`] on a page turned by `rotation`: the first 32 hex
+/// digits of the SHA-256 of all its fields, the rotation and [`APPEARANCE_VERSION`].
+pub(crate) fn item_hash(item: &EmbedAnnotation, rotation: u16) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(format!("{item:?}").as_bytes())
+    Sha256::digest(format!("{APPEARANCE_VERSION}|{rotation}|{item:?}").as_bytes())
         .iter()
         .take(16)
         .map(|byte| format!("{byte:02x}"))
@@ -51,6 +55,8 @@ pub struct Removal {
     /// entry at `index` must carry the same, else nothing is written
     /// ([`WriteError::Mismatch`]).
     pub nm: Option<String>,
+    /// `/Subtype` as the engine read it, such as `Square`; checked as `nm`.
+    pub subtype: String,
 }
 
 /// What [`embed_update`] writes in one incremental update.
@@ -176,7 +182,7 @@ pub enum WriteError {
     /// The update could not be written.
     Save(String),
     /// The entry at this index in `/Annots` of the page (from 0) is not the annotation to
-    /// remove ([`Removal`]).
+    /// remove ([`Removal`]): another `/NM` or `/Subtype`, or no entry.
     Mismatch { page: u32, index: u32 },
 }
 
@@ -363,7 +369,7 @@ fn annotation_object(
         "C" => reals(&item.color.map(|c| c.clamp(0.0, 1.0))),
         "CA" => Object::Real(round(opacity)),
         "AP" => dictionary! { "N" => ap },
-        HASH_KEY => Object::string_literal(item_hash(item)),
+        HASH_KEY => Object::string_literal(item_hash(item, rotation)),
     };
     if let Some(author) = item
         .author
