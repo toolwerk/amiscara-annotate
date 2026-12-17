@@ -362,8 +362,9 @@ fn signed(doc: &Document) -> bool {
             // Too many fields to look through: taken as signed, so nothing is written.
             return true;
         }
+        // Once per field and what it inherits: a kid of two parents is read for each.
         if let Object::Reference(id) = value
-            && !seen.insert(*id)
+            && !seen.insert((*id, inherited, inherited_value))
         {
             continue;
         }
@@ -371,7 +372,7 @@ fn signed(doc: &Document) -> bool {
             Ok((_, Object::Null)) => continue,
             Ok((_, Object::Dictionary(field))) => field,
             // A field missing from the file is null (PDF standard, 7.3.10).
-            Err(lopdf::Error::ObjectNotFound(_)) => continue,
+            Err(err) if absent(doc, &err) => continue,
             _ => return true,
         };
         let sig = match field.get(b"FT") {
@@ -399,6 +400,19 @@ fn signed(doc: &Document) -> bool {
     false
 }
 
+/// Whether `err` is about an object the file does not have, which the PDF standard reads
+/// as null: no entry in the cross-reference table, or a free one. An object the table
+/// lists but lopdf could not read (it skips such objects when loading) is no such case.
+fn absent(doc: &Document, err: &lopdf::Error) -> bool {
+    let lopdf::Error::ObjectNotFound((number, _)) = err else {
+        return false;
+    };
+    matches!(
+        doc.reference_table.get(*number),
+        None | Some(lopdf::xref::XrefEntry::Free | lopdf::xref::XrefEntry::UnusableFree)
+    )
+}
+
 /// An array entry of a dictionary, as [`list`] reads it.
 enum Listed<'a> {
     /// Not there, null, or a reference to an object missing from the file.
@@ -413,7 +427,8 @@ fn list<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Listed<'a> {
         return Listed::Absent;
     };
     match doc.dereference(value) {
-        Ok((_, Object::Null)) | Err(lopdf::Error::ObjectNotFound(_)) => Listed::Absent,
+        Ok((_, Object::Null)) => Listed::Absent,
+        Err(err) if absent(doc, &err) => Listed::Absent,
         Ok((_, Object::Array(items))) => Listed::Items(items),
         _ => Listed::Unreadable,
     }

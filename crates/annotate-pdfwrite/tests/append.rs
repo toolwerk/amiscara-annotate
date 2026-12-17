@@ -774,6 +774,73 @@ fn with_catalog(extra: Dictionary) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(bytes)
 }
 
+/// A PDF whose form lists one field, `field`, as an object of its own; `kids` go in as
+/// further objects, each listed under `/Kids` of the fields named in `parents`.
+fn with_field_objects(
+    fields: &[Dictionary],
+    kid: Option<(Dictionary, &[usize])>,
+) -> Result<(Vec<u8>, Vec<ObjectId>), Box<dyn Error>> {
+    let mut doc = Document::load_mem(&pdf(1, None, Annots::None)?)?;
+    let ids: Vec<ObjectId> = fields
+        .iter()
+        .map(|field| doc.add_object(field.clone()))
+        .collect();
+    if let Some((kid, parents)) = kid {
+        let kid_id = doc.add_object(kid);
+        for &parent in parents {
+            let field = doc.get_dictionary_mut(ids[parent])?;
+            field.set("Kids", vec![Object::Reference(kid_id)]);
+        }
+    }
+    let root = doc.trailer.get(b"Root")?.as_reference()?;
+    let catalog = doc.get_dictionary_mut(root)?;
+    catalog.set(
+        "AcroForm",
+        dictionary! { "Fields" => ids.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>() },
+    );
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes)?;
+    Ok((bytes, ids))
+}
+
+#[test]
+fn a_signature_field_lopdf_cannot_read_counts_as_signed() -> TestResult {
+    let (mut bytes, ids) = with_field_objects(
+        &[dictionary! { "FT" => "Sig", "V" => dictionary! { "Type" => "Sig" } }],
+        None,
+    )?;
+    // The table lists the field, but its object is broken: lopdf skips it.
+    let head = format!("{} {} obj", ids[0].0, ids[0].1);
+    let at = bytes
+        .windows(head.len())
+        .position(|window| window == head.as_bytes())
+        .ok_or("no field object")?;
+    bytes[at + head.len() - 3..at + head.len()].copy_from_slice(b"xbj");
+    assert!(inspect(&bytes)?.signed);
+    Ok(())
+}
+
+#[test]
+fn a_kid_of_two_fields_is_read_for_each() -> TestResult {
+    // The same kid with a value under a text field and a signature field, in both orders.
+    for order in [[0, 1], [1, 0]] {
+        let parents = [
+            dictionary! { "FT" => "Tx", "T" => Object::string_literal("text") },
+            dictionary! { "FT" => "Sig", "T" => Object::string_literal("sig") },
+        ];
+        let fields = [parents[order[0]].clone(), parents[order[1]].clone()];
+        let (bytes, _) = with_field_objects(
+            &fields,
+            Some((
+                dictionary! { "V" => dictionary! { "Type" => "Sig" } },
+                &[0, 1],
+            )),
+        )?;
+        assert!(inspect(&bytes)?.signed, "{order:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn signatures_are_found() -> TestResult {
     let field = |value: Option<Object>| {
