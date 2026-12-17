@@ -5239,5 +5239,18 @@ fn the_live_export_writes_only_its_region_and_only_for_its_device() -> TestResul
         }]
     );
     assert_eq!(fs::read_to_string(&file)?, text);
+    // Unchanged, the next run names the other device again without reading the PDF.
+    let again = markups_b.live_export(
+        &fixture.session,
+        &target,
+        &exports_b,
+        "lib",
+        &template,
+        STANDARD_TEMPLATE,
+        "2026-12-17",
+        false,
+    )?;
+    assert_eq!(again.problems, report.problems);
+    assert_eq!(fs::read_to_string(&file)?, text);
     Ok(())
 }

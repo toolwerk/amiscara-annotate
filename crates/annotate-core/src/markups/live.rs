@@ -136,13 +136,14 @@ impl LibraryMarkups {
         today: &str,
         force: bool,
     ) -> Result<LiveReport, MarkupError> {
-        let _running = self
+        // Held for the whole run: one run at a time per library.
+        let mut remembered = self
             .live_exporting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if exports.target(library).is_none() {
+        let Some(target_path) = exports.target(library).map(|t| t.path) else {
             return Err(LiveExportsError::UnknownLibrary.into());
-        }
+        };
         let own: Vec<Uuid> = self.identity.ids().iter().map(|id| *id.as_uuid()).collect();
         let colors = serde_json::to_string(&self.colors()?)
             .map_err(|err| MarkupError::Invalid(err.to_string()))?;
@@ -162,7 +163,7 @@ impl LibraryMarkups {
             if annotations.is_empty() && record.is_none() {
                 continue;
             }
-            let mut source = format!("v1\n{lib}\n{}\n{colors}\n", row.sha256);
+            let mut source = format!("v1\n{lib}\n{}\n{}\n{colors}\n", row.sha256, row.path);
             for state in annotations.iter().chain(&self.store.anchors(row.id)?) {
                 source.push_str(&serde_json::to_string(state).unwrap_or_default());
                 source.push('\n');
@@ -175,6 +176,14 @@ impl LibraryMarkups {
                     .is_some_and(|r| r.fingerprint == fingerprint)
             {
                 report.unchanged += 1;
+                continue;
+            }
+            let memo = (target_path.clone(), row.id);
+            if !force
+                && let Some((seen, problem)) = remembered.get(&memo)
+                && *seen == fingerprint
+            {
+                report.problems.push(problem.clone());
                 continue;
             }
             let job = Job {
@@ -191,14 +200,30 @@ impl LibraryMarkups {
                 record,
                 fingerprint,
             };
+            let fingerprint = job.fingerprint.clone();
             match self.export_one(&job) {
-                Ok(Some(name)) => report.written.push(name),
-                Ok(None) => report.unchanged += 1,
-                Err(Stop(kind, file)) => report.problems.push(LiveProblem {
-                    document: row.path.clone(),
-                    file,
-                    kind,
-                }),
+                Ok(written) => {
+                    remembered.remove(&memo);
+                    match written {
+                        Some(name) => report.written.push(name),
+                        None => report.unchanged += 1,
+                    }
+                }
+                Err(Stop(kind, file)) => {
+                    let problem = LiveProblem {
+                        document: row.path.clone(),
+                        file,
+                        kind,
+                    };
+                    // Remembered until the document changes, so the next run does not read
+                    // its PDF again; a file still in the cloud is looked at every run.
+                    if problem.kind == LiveProblemKind::NotDownloaded {
+                        remembered.remove(&memo);
+                    } else {
+                        remembered.insert(memo, (fingerprint, problem.clone()));
+                    }
+                    report.problems.push(problem);
+                }
             }
         }
         report.files = exports.target(library).map_or(0, |t| {
@@ -293,14 +318,20 @@ impl LibraryMarkups {
         let stop = |kind: LiveProblemKind| Stop(kind, Some(name.to_owned()));
         let read = || -> Result<Option<String>, Stop> {
             match job.target.read_from(name, 0) {
-                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                // Not UTF-8: no file the app wrote; rewriting it would change its bytes.
+                Ok(bytes) => String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|_| stop(LiveProblemKind::Broken)),
                 Err(FileError::NotFound) => Ok(None),
                 Err(err) => Err(stop(file_problem(&err))),
             }
         };
         let device = *self.identity.id().as_uuid();
         let doc = *job.doc.as_uuid();
-        let mut existing = read()?;
+        let mut existing = match read() {
+            Err(Stop(LiveProblemKind::Broken, _)) => return Ok(Outcome::Foreign),
+            other => other?,
+        };
         // Once more if the file changed between reading and writing.
         for attempt in 0..2 {
             let (text, front) = match merge(
