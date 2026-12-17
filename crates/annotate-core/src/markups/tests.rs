@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use annotate_engine::TileRequest;
 use annotate_model::{AnchorSource, Hlc};
-use annotate_store::FsFiles;
+use annotate_store::{FileState, FsFiles};
 
 use super::*;
 use crate::testing::{pdfium_library, text_pdf_info, text_pdf_turned, text_pdf_with};
@@ -5239,7 +5239,10 @@ fn the_live_export_writes_only_its_region_and_only_for_its_device() -> TestResul
         }]
     );
     assert_eq!(fs::read_to_string(&file)?, text);
-    // Unchanged, the next run names the other device again without reading the PDF.
+    // Unchanged, the next run names the other device again without reading the PDF (gone
+    // meanwhile, it would be another problem).
+    let away = fixture.root.join("Skript.weg");
+    fs::rename(fixture.root.join("Skript.pdf"), &away)?;
     let again = markups_b.live_export(
         &fixture.session,
         &target,
@@ -5252,5 +5255,174 @@ fn the_live_export_writes_only_its_region_and_only_for_its_device() -> TestResul
     )?;
     assert_eq!(again.problems, report.problems);
     assert_eq!(fs::read_to_string(&file)?, text);
+    fs::rename(&away, fixture.root.join("Skript.pdf"))?;
+    Ok(())
+}
+
+/// A target in memory where another program (a note app) saves the file `edit` names while
+/// a run is between reading and writing it.
+#[derive(Default)]
+struct Racing {
+    inner: crate::testing::FakeFiles,
+    /// Reads of the export file in this run.
+    reads: AtomicUsize,
+    /// Text appended to the file right before its second read.
+    on_reread: std::sync::Mutex<Option<String>>,
+    /// Content put under a name right before the run creates it there.
+    on_create: std::sync::Mutex<Option<(String, String)>>,
+}
+
+impl LibraryFiles for Racing {
+    fn list(&self) -> Result<Vec<annotate_store::FileEntry>, FileError> {
+        self.inner.list()
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == 1
+            && let Some(line) = self.on_reread.lock().ok().and_then(|mut e| e.take())
+        {
+            let text = self.inner.content(path) + &line;
+            self.inner.put(path, &text, FileState::Local);
+        }
+        self.inner.read_from(path, offset)
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.inner.append(path, data)
+    }
+
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        let early = self.on_create.lock().ok().and_then(|mut e| e.take());
+        if let Some((name, text)) = early {
+            self.inner.put(&name, &text, FileState::Local);
+        }
+        self.inner.create_new(path, data)
+    }
+
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.inner.replace(path, data)
+    }
+
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        LibraryFiles::remove(&self.inner, path)
+    }
+
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        self.inner.start_download(path)
+    }
+}
+
+#[test]
+fn the_live_export_leaves_foreign_broken_and_busy_files_alone() -> TestResult {
+    use annotate_export::live::{BEGIN, END};
+    use annotate_export::{LiveExports, STANDARD_TEMPLATE, Template};
+
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let created = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    drop(document);
+
+    let target = Racing::default();
+    let exports = LiveExports::open(&fixture.dir.0.join("a"))?;
+    exports.set_target("lib", Vec::new(), "/Vault", "Standard", true)?;
+    let template = Template::parse(STANDARD_TEMPLATE)?;
+    let run = |today: &str, force: bool| {
+        target.reads.store(0, Ordering::SeqCst);
+        markups.live_export(
+            &fixture.session,
+            &target,
+            &exports,
+            "lib",
+            &template,
+            STANDARD_TEMPLATE,
+            today,
+            force,
+        )
+    };
+    let mut note = 0;
+    let mut change = || {
+        note += 1;
+        markups.set_note(created.markup.id, Some(&format!("Notiz {note}")), &[])
+    };
+
+    // A note of the user with the same name stays; the export takes the next name. Here it
+    // appears only between looking for the name and creating the file.
+    let foreign = "Meine eigene Notiz zum Skript\n";
+    *target.on_create.lock().map_err(|_| "lock")? = Some(("Skript.md".into(), foreign.into()));
+    let first = run("2026-12-16", false)?;
+    assert_eq!(first.written, vec!["Skript 2.md".to_owned()], "{first:?}");
+    assert_eq!(target.inner.content("Skript.md"), foreign);
+    assert!(
+        target
+            .inner
+            .content("Skript 2.md")
+            .contains("exported: 2026-12-16")
+    );
+
+    // Saved by a note app between reading and replacing: merged once more, nothing lost.
+    change()?;
+    *target.on_reread.lock().map_err(|_| "lock")? = Some("Gerade getippt\n".into());
+    let busy = run("2026-12-16", false)?;
+    assert_eq!(busy.written, vec!["Skript 2.md".to_owned()], "{busy:?}");
+    let text = target.inner.content("Skript 2.md");
+    assert!(
+        text.ends_with(&format!("{END}\nGerade getippt\n")),
+        "{text}"
+    );
+    assert!(text.contains("Notiz 1"));
+
+    // The front matter follows the export while untouched, and stays once the user added to it.
+    change()?;
+    run("2026-12-17", false)?;
+    let text = target.inner.content("Skript 2.md");
+    assert!(text.contains("exported: 2026-12-17"), "{text}");
+    let own = text.replacen("---\n", "---\nstatus: gelesen\n", 1);
+    target.inner.put("Skript 2.md", &own, FileState::Local);
+    change()?;
+    run("2026-12-18", false)?;
+    let text = target.inner.content("Skript 2.md");
+    assert!(text.contains("status: gelesen\n") && text.contains("exported: 2026-12-17"));
+    assert!(text.contains("Notiz 3"));
+
+    // Markers gone from the file of the last run: reported, not written, no second file.
+    let bare = text.replace(BEGIN, "").replace(END, "");
+    target.inner.put("Skript 2.md", &bare, FileState::Local);
+    change()?;
+    let broken = run("2026-12-18", false)?;
+    let expected = vec![LiveProblem {
+        document: "Skript.pdf".into(),
+        file: Some("Skript 2.md".into()),
+        kind: LiveProblemKind::Broken,
+    }];
+    assert_eq!(broken.problems, expected);
+    assert_eq!(target.inner.content("Skript 2.md"), bare);
+    assert!(target.inner.list()?.iter().all(|e| e.path != "Skript 3.md"));
+
+    // Not UTF-8: the same, its bytes stay.
+    let latin1 = b"Caf\xe9\n".to_vec();
+    target
+        .inner
+        .put_bytes("Skript 2.md", latin1.clone(), FileState::Local);
+    let odd = run("2026-12-18", true)?;
+    assert_eq!(odd.problems, expected);
+    assert_eq!(target.inner.read_from("Skript 2.md", 0)?, latin1);
+
+    // In the cloud only: named every run, also unchanged, and written once it is there.
+    LibraryFiles::remove(&target.inner, "Skript 2.md")?;
+    target.inner.with(|fake| {
+        fake.read_errors
+            .insert("Skript 2.md".into(), FileError::NotDownloaded);
+    });
+    let away = run("2026-12-18", true)?;
+    assert_eq!(away.problems[0].kind, LiveProblemKind::NotDownloaded);
+    let still = run("2026-12-18", false)?;
+    assert_eq!(still.problems, away.problems);
+    target.inner.with(|fake| fake.read_errors.clear());
+    let back = run("2026-12-18", false)?;
+    assert_eq!(back.written, vec!["Skript 2.md".to_owned()], "{back:?}");
+    assert!(target.inner.content("Skript 2.md").contains("Notiz 4"));
     Ok(())
 }

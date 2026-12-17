@@ -30,17 +30,23 @@ final class LiveExportModelTests: XCTestCase {
         func delete(_ name: String) throws(TemplateIssue) {}
     }
 
-    /// Merkt sich jeden Lauf: Vorlage und `force`.
+    /// Merkt sich jeden Lauf: Vorlage und `force`. Solange `holding` gilt, endet ein Lauf nicht.
     private final class FakeExporter: LiveExporter, @unchecked Sendable {
         private let lock = NSLock()
         private var _runs: [(template: String, force: Bool)] = []
+        private var _holding = false
         var runs: [(template: String, force: Bool)] { lock.withLock { _runs } }
+        var holding: Bool {
+            get { lock.withLock { _holding } }
+            set { lock.withLock { _holding = newValue } }
+        }
         var summary = LiveExportSummary(written: ["Skript.md"], files: 1)
 
         func liveExport(target: URL, library: String, template: String, today: String, force: Bool)
             async throws(LiveExportIssue) -> LiveExportSummary
         {
             lock.withLock { _runs.append((template, force)) }
+            while holding { try? await Task.sleep(for: .milliseconds(10)) }
             return summary
         }
     }
@@ -112,6 +118,24 @@ final class LiveExportModelTests: XCTestCase {
         model.writeAll("lib")
         try await wait { exporter.runs.count == 2 }
         XCTAssertEqual(exporter.runs.map(\.force), [true, true])
+    }
+
+    func testOneRunAtATimeAndOneMoreAfterIt() async throws {
+        settings.stored["lib"] = LiveExportSettings(
+            bookmark: Data(folder.path.utf8), path: folder.path, template: "Eigene", enabled: true)
+        exporter.holding = true
+        model.writeAll("lib")
+        try await wait { exporter.runs.count == 1 }
+        // Während des Laufs: kein zweiter daneben, aber einer danach, auch für mehrere Anlässe.
+        model.writeAll("lib")
+        model.markupsChanged(in: ["lib"])
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(exporter.runs.count, 1)
+        exporter.holding = false
+        try await wait { exporter.runs.count == 2 }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(exporter.runs.map(\.force), [true, true])
+        XCTAssertEqual(model.status["lib"]?.running, false)
     }
 
     func testAMissingTemplateStopsTheRunWithAMessage() async throws {
