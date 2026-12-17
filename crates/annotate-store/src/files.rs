@@ -131,9 +131,10 @@ pub trait LibraryFiles: Send + Sync {
     /// A reader sees the old content or the new one, never a piece: the bytes go to a
     /// temporary file in the same folder first, which then takes the place of the file.
     /// The new content is on the disk when the call returns, as after
-    /// [`LibraryFiles::append`]. Only for files that one device alone writes, such as its
-    /// entry in `devices/` or a file of the live export in its target folder (#43); a log is
-    /// never replaced.
+    /// [`LibraryFiles::append`]. The file keeps its permissions. Only for files that one
+    /// device alone writes, such as its entry in `devices/`, a file of the live export in its
+    /// target folder (#43) or a PDF the embedding device embeds into (#47); a log is never
+    /// replaced.
     ///
     /// There is no default: appending cannot replace a file.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError>;

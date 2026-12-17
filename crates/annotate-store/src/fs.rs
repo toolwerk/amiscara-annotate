@@ -210,7 +210,8 @@ impl LibraryFiles for FsFiles {
     /// Writes `.<name>.tmp-<pid>` in the same folder, flushes it and renames it over the
     /// file, then flushes the folder (and every folder created for it the folder above),
     /// so the new name survives a power loss. A temporary file left by a crash is passed
-    /// over by every reader: its name starts with `.`.
+    /// over by every reader: its name starts with `.`. The new file gets the permissions of
+    /// the one it replaces, so a private file stays private.
     fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
         let full = self.full(path)?;
         let mut changed = new_entries(&full);
@@ -223,7 +224,11 @@ impl LibraryFiles for FsFiles {
             .ok_or_else(|| FileError::Io(format!("{path}: no name")))?
             .to_string_lossy();
         let temporary = folder.join(format!(".{name}.tmp-{}", std::process::id()));
+        let before = fs::metadata(&full).ok().map(|meta| meta.permissions());
         let written = fs::File::create(&temporary).and_then(|mut file| {
+            if let Some(permissions) = before {
+                file.set_permissions(permissions)?;
+            }
             file.write_all(data)?;
             file.sync_all()
         });
@@ -363,6 +368,16 @@ mod tests {
         );
         files.replace("a/b/c.json", b"x").expect("shorter");
         assert_eq!(files.read_from("a/b/c.json", 0).expect("read"), b"x");
+        // A private file stays private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let full = folder.path().join("a/b/c.json");
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o600)).expect("private");
+            files.replace("a/b/c.json", b"y").expect("again");
+            let mode = fs::metadata(&full).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         // No temporary file stays behind.
         let listed: Vec<String> = files
             .list()
