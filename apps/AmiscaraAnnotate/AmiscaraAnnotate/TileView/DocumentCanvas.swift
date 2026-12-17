@@ -68,8 +68,9 @@ struct DocumentCanvas: NSViewRepresentable {
     /// Kopieren (⌘C) aus der Ansicht.
     var onCopy: () -> Void = {}
     /// Ob Kopieren geht; false grau „Bearbeiten“ › „Kopieren“ aus und lässt ⌘C ins Leere
-    /// gehen (PDF mit Kopierverbot, #284).
-    var canCopy: () -> Bool = { true }
+    /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
+    /// Wert vergisst, kein Kopierverbot aufhebt.
+    var canCopy: () -> Bool = { false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -150,7 +151,7 @@ final class CanvasScrollView: NSScrollView {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
-    var canCopy: () -> Bool = { true }
+    var canCopy: () -> Bool = { false }
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
     var onDeleteKey: () -> Bool = { false }
@@ -1051,8 +1052,9 @@ struct DocumentCanvas: UIViewRepresentable {
     /// Kopieren (⌘C) aus der Ansicht.
     var onCopy: () -> Void = {}
     /// Ob Kopieren geht; false grau „Bearbeiten“ › „Kopieren“ aus und lässt ⌘C ins Leere
-    /// gehen (PDF mit Kopierverbot, #284).
-    var canCopy: () -> Bool = { true }
+    /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
+    /// Wert vergisst, kein Kopierverbot aufhebt.
+    var canCopy: () -> Bool = { false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -1119,7 +1121,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
     var onScroll: () -> Void = {}
     var onCopy: () -> Void = {}
-    var canCopy: () -> Bool = { true }
+    var canCopy: () -> Bool = { false }
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
     var onDeleteKey: () -> Bool = { false }
