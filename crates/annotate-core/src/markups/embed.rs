@@ -301,13 +301,9 @@ impl LibraryMarkups {
                 (before.to_vec(), Undone::Cut)
             }
             _ => {
-                // Only those the store knows: an annotation of the app from another library,
-                // whose id the file took over, stays.
-                let own = |nm: &str| {
-                    own_id(nm).is_some_and(|id| {
-                        matches!(self.store.object(&ObjectType::Annotation, id), Ok(Some(_)))
-                    })
-                };
+                // Only those the store knows for this document: an annotation of the app from
+                // another library or another document, whose id the file took over, stays.
+                let own = |nm: &str| self.own_of(nm, doc, true).unwrap_or(false);
                 let updated = remove_own(&bytes, &doc_id, &own).map_err(embed_error)?;
                 if updated.removed == 0 {
                     return Ok(Undone::Nothing);
@@ -384,6 +380,28 @@ impl LibraryMarkups {
         Ok(false)
     }
 
+    /// Whether `nm` names an annotation of the app that the store knows for the document
+    /// group `canonical`; one whose `put` has not arrived yet only with `incomplete`. One of
+    /// another document, whose file was copied into this one, is an original here.
+    fn own_of(&self, nm: &str, canonical: ObjectId, incomplete: bool) -> Result<bool, MarkupError> {
+        let Some(id) = own_id(nm) else {
+            return Ok(false);
+        };
+        let Some(state) = self.store.object(&ObjectType::Annotation, id)? else {
+            return Ok(false);
+        };
+        if !incomplete && state.status() == ObjectStatus::Incomplete {
+            return Ok(false);
+        }
+        let Some(doc) = state
+            .doc()
+            .or_else(|| state.annotation().map(|a| a.target.source))
+        else {
+            return Ok(false);
+        };
+        Ok(self.store.canonical(doc)? == canonical)
+    }
+
     /// The update of embedding for the document of `handle`; `None` for a file that is no
     /// document.
     fn prepare(
@@ -396,10 +414,15 @@ impl LibraryMarkups {
         };
         let canonical = self.store.canonical(doc)?;
         let mut all: Vec<(u32, PdfAnnotation)> = Vec::new();
+        let mut unread = BTreeSet::new();
         for page in 0..document.page_count() {
-            // A page the engine cannot read keeps its annotations as they are.
-            if let Ok(list) = document.pdf_annotations(page) {
-                all.extend(list.into_iter().map(|pdf| (page, pdf)));
+            // A page the engine cannot read keeps its annotations as they are, and nothing
+            // is written onto it: an annotation there could stand twice.
+            match document.pdf_annotations(page) {
+                Ok(list) => all.extend(list.into_iter().map(|pdf| (page, pdf))),
+                Err(_) => {
+                    unread.insert(page);
+                }
             }
         }
         let mut drop: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -444,11 +467,8 @@ impl LibraryMarkups {
         // the file (a copy made before #47 laid over the original) and with a doubled `/NM`.
         for (page, pdf) in &all {
             // Not one whose `put` has not arrived yet: it is not written either.
-            if let Some(id) = pdf.nm.as_deref().and_then(own_id)
-                && self
-                    .store
-                    .object(&ObjectType::Annotation, id)?
-                    .is_some_and(|state| state.status() != ObjectStatus::Incomplete)
+            if let Some(nm) = pdf.nm.as_deref()
+                && self.own_of(nm, canonical, false)?
             {
                 drop.insert((*page, pdf.index));
             }
@@ -463,7 +483,10 @@ impl LibraryMarkups {
                 subtype: pdf.subtype.name().to_owned(),
             })
             .collect();
-        let (items, skipped) = self.embeddable(handle, document, &present)?;
+        let (mut items, mut skipped) = self.embeddable(handle, document, &present)?;
+        let before = items.len();
+        items.retain(|item| !unread.contains(&item.page));
+        skipped += before - items.len();
         Ok(Some(Prepared {
             update: EmbedUpdate {
                 items,

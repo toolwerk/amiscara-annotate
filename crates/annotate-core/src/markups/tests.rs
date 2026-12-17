@@ -5955,8 +5955,10 @@ fn embed_original_twice_writes_each_annotation_once() -> TestResult {
     assert_eq!(names, expected, "every /NM once");
     assert_eq!(contents["fremd-b"], "Neu");
     assert_eq!(contents[&note_nm], "Zwei");
-    // The one taken over and unchanged stands as it was, the same object.
-    assert!(contains(&twice, b"/NM (fremd-a)"));
+    // The one taken over and unchanged stands as it was, the same object: not written
+    // again.
+    assert_eq!(count_of(&once, b"/NM (fremd-a)"), 1);
+    assert_eq!(count_of(&twice, b"/NM (fremd-a)"), 1);
 
     // Opened again, nothing is taken over and nothing shows twice.
     let handle = markups.identify(&fixture.session, "Notizen.pdf")?;
@@ -5975,8 +5977,11 @@ fn embed_original_twice_writes_each_annotation_once() -> TestResult {
     Ok(())
 }
 
-fn contains(bytes: &[u8], part: &[u8]) -> bool {
-    bytes.windows(part.len()).any(|window| window == part)
+fn count_of(bytes: &[u8], part: &[u8]) -> usize {
+    bytes
+        .windows(part.len())
+        .filter(|window| *window == part)
+        .count()
 }
 
 #[test]
@@ -6029,6 +6034,97 @@ fn undo_embedding_cuts_off_or_takes_out_the_own_annotations() -> TestResult {
     let handle = markups.identify(&fixture.session, "Skript.pdf")?;
     assert_eq!(markups.undo_embedding(&handle)?, Undone::Nothing);
     assert_eq!(fs::read(&path)?, after);
+    Ok(())
+}
+
+#[test]
+fn a_file_changed_since_it_was_identified_is_not_written() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let mut other = fs::read(&path)?;
+    other.extend_from_slice(b"\n% another program\n");
+    fs::write(&path, &other)?;
+    assert!(matches!(
+        markups.embed_original(&handle, &document),
+        Err(MarkupError::FileChanged)
+    ));
+    assert_eq!(fs::read(&path)?, other);
+
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.embed_original(&handle, &document)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let mut changed = fs::read(&path)?;
+    changed.extend_from_slice(b"\n% again\n");
+    fs::write(&path, &changed)?;
+    assert!(matches!(
+        markups.undo_embedding(&handle),
+        Err(MarkupError::FileChanged)
+    ));
+    assert_eq!(fs::read(&path)?, changed);
+    Ok(())
+}
+
+#[test]
+fn an_annotation_of_another_document_stays_in_the_file_it_was_copied_into() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let theirs = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    // A file with the annotation of `Skript.pdf`, as if a copy of it became a document of
+    // its own.
+    let copied = format!(
+        "<< /Type /Annot /Subtype /Square /NM ({}) /Rect [20 20 80 60] /C [0 0 1] >>",
+        pdf_nm(theirs.markup.id)
+    );
+    let path = fixture.root.join("Kopie.pdf");
+    fs::write(&path, pdf_with_annots(&[&copied], None))?;
+    let handle = markups.identify(&fixture.session, "Kopie.pdf")?;
+    let document = fixture.document("Kopie.pdf")?;
+    assert_eq!(counts(&markups.import_pdf(&handle, &document)?).0, 1);
+    let mine = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 200.0, y: 50.0 },
+        "#BF5AF2",
+        Some("Eigen"),
+        None,
+    )?;
+    let first = markups.embed_original(&handle, &document)?;
+    assert_eq!(first.embedded.removed, 0);
+    let mut expected = vec![pdf_nm(theirs.markup.id), pdf_nm(mine.markup.id)];
+    expected.sort();
+    assert_eq!(names_in(&fixture, &path)?.0, expected);
+    // Taken out after a foreign change, only the own one goes.
+    let foreign = annotate_pdfwrite::append_annotations(
+        &fs::read(&path)?,
+        &[annotate_pdfwrite::EmbedAnnotation {
+            page: 0,
+            nm: "fremd-x".into(),
+            author: None,
+            modified: None,
+            color: [0.0, 0.0, 1.0],
+            opacity: 1.0,
+            contents: None,
+            subject: None,
+            shape: annotate_pdfwrite::EmbedShape::Note { x: 30.0, y: 30.0 },
+        }],
+    )?;
+    fs::write(&path, &foreign)?;
+    let handle = markups.identify(&fixture.session, "Kopie.pdf")?;
+    assert_eq!(markups.undo_embedding(&handle)?, Undone::Removed(1));
+    let mut expected = vec![pdf_nm(theirs.markup.id), "fremd-x".to_owned()];
+    expected.sort();
+    assert_eq!(names_in(&fixture, &path)?.0, expected);
     Ok(())
 }
 
