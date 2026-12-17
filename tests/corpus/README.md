@@ -40,3 +40,4 @@ Die Referenzen stammen vom Mac. Rendert ein anderes System Seiten mit nicht eing
 
 1. Neue Datei: Zeile in `corpus.lock` (Pfad, `shasum -a 256`, https-Quelle, fest und nicht "latest"), Zeilen in `expected.txt`, dann Referenzbild wie oben schreiben.
 2. Neue Version einer Quelle: neue sha256 und URL in `corpus.lock`, Erwartungen und Referenzen prüfen.
+3. Webarchiv-Quellen: den Zeitstempel eines exakten Schnappschusses mit Status 200 nehmen (Liste über `https://web.archive.org/cdx/search/cdx?url=<adresse>`). Ein Zeitstempel ohne eigenen Schnappschuss leitet auf den nächstgelegenen Abruf um, und der kann eine Fehlerseite sein. `curl -sSIL <url>` zeigt dann eine Umleitung statt direkt 200.
