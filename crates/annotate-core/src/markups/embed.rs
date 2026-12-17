@@ -443,8 +443,12 @@ impl LibraryMarkups {
         // Annotations of the app embedded before, also without the id of the document in
         // the file (a copy made before #47 laid over the original) and with a doubled `/NM`.
         for (page, pdf) in &all {
+            // Not one whose `put` has not arrived yet: it is not written either.
             if let Some(id) = pdf.nm.as_deref().and_then(own_id)
-                && self.store.object(&ObjectType::Annotation, id)?.is_some()
+                && self
+                    .store
+                    .object(&ObjectType::Annotation, id)?
+                    .is_some_and(|state| state.status() != ObjectStatus::Incomplete)
             {
                 drop.insert((*page, pdf.index));
             }
@@ -520,7 +524,8 @@ impl LibraryMarkups {
 }
 
 /// `pdf` with the update of `prepared`, and what it holds. An annotation that stands in
-/// the file as it would be written counts as written.
+/// the file as it would be written is not written again and counts neither as written nor
+/// as removed.
 fn embed(pdf: &[u8], prepared: &Prepared) -> Result<(Vec<u8>, Embedded), MarkupError> {
     let updated = embed_update(pdf, &prepared.update).map_err(embed_error)?;
     let embedded = if updated.pdf == pdf {

@@ -6126,5 +6126,27 @@ fn an_original_whose_double_nm_became_single_stays_known() -> TestResult {
     assert_eq!(again.embedded.written, 0);
     assert_eq!(fs::read(&path)?, bytes);
     assert_eq!(names_in(&fixture, &path)?.0, ["doppelt"]);
+    // A file the user made read-only stays as it is.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        markups.create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Note,
+            ShapeGeometry::Point { x: 150.0, y: 50.0 },
+            "#BF5AF2",
+            Some("Neu"),
+            None,
+        )?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        assert!(matches!(
+            markups.embed_original(&handle, &document),
+            Err(MarkupError::Document(_))
+        ));
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
