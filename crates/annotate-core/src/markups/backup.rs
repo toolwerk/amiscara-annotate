@@ -12,7 +12,7 @@ use std::path::Path;
 use annotate_model::{ColorMeaning, ObjectId};
 use annotate_store::{
     BackupEntry, FileError, LIBRARY_CHANGED, LIBRARY_FILE, LibraryFiles, MAX_BACKUP_BYTES,
-    StoreError, list_backups, read_library_id,
+    StoreError, list_backups, log_backup_path, read_library_id,
 };
 
 use super::{Annotator, LibraryMarkups, MarkupError};
@@ -48,6 +48,9 @@ pub struct RestoredBackup {
     pub waiting: Vec<String>,
     /// Whether the colors of the backup became the colors of the library.
     pub colors: bool,
+    /// Own log lines brought back unchanged from the backup of the own logs of the same
+    /// day (#58), before the objects.
+    pub lines: usize,
 }
 
 impl Annotator {
@@ -116,6 +119,13 @@ impl LibraryMarkups {
     /// Only a backup that [`Self::backups`] names is played back (#255), and no more than
     /// [`MAX_BACKUP_BYTES`] of it are read.
     ///
+    /// Lies the backup of the own log lines of the same day and library beside it (#58),
+    /// its lines that no file of the library holds any more come back first, unchanged
+    /// with their number and time ([`annotate_store::LibraryStore::restore_log_lines`],
+    /// [`RestoredBackup::lines`]); so the objects of the state come back with their
+    /// history, and only what the logs do not bring is written anew. An unusable backup
+    /// of the logs is passed over.
+    ///
     /// # Errors
     ///
     /// [`MarkupError::Io`] if the file cannot be read, [`MarkupError::Store`] with the
@@ -149,42 +159,40 @@ impl LibraryMarkups {
         if now != opened {
             return Err(StoreError::Backup(LIBRARY_CHANGED.into()).into());
         }
-        if !self
+        let Some(backup) = self
             .backups()?
-            .iter()
-            .any(|backup| backup.entry.path == path)
-        {
+            .into_iter()
+            .find(|backup| backup.entry.path == path)
+        else {
             return Err(StoreError::Backup(format!(
                 "{} is no backup of this library",
                 path.display()
             ))
             .into());
-        }
-        let io = |err: std::io::Error| MarkupError::Io(format!("backup {}: {err}", path.display()));
-        // By its size first, so a large file is refused before anything of it is read.
-        let size = std::fs::metadata(path).map_err(io)?.len();
-        if size > MAX_BACKUP_BYTES {
-            return Err(StoreError::Backup(format!(
-                "backup of {size} bytes, larger than {MAX_BACKUP_BYTES}"
-            ))
-            .into());
-        }
-        // Read with the limit as well: the file may grow after the look.
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_BACKUP_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(io)?;
-        if bytes.len() as u64 > MAX_BACKUP_BYTES {
-            return Err(
-                StoreError::Backup(format!("backup larger than {MAX_BACKUP_BYTES} bytes")).into(),
-            );
-        }
+        };
+        let bytes = read_backup_file(path)?;
+        // The own log lines of the same day first: the objects they bring count as known.
+        let logs = log_backup_path(&self.backups, &backup.entry.date, &backup.entry.library);
+        let lines = if logs.is_file() {
+            match read_backup_file(&logs) {
+                Ok(log_bytes) => match self.store.restore_log_lines(&log_bytes) {
+                    Ok(restored) => restored.lines(),
+                    Err(StoreError::Backup(_)) => 0,
+                    Err(err) => return Err(err.into()),
+                },
+                Err(MarkupError::Store(StoreError::Backup(_))) => 0,
+                Err(err) => return Err(err),
+            }
+        } else {
+            0
+        };
         let restored = self.store.restore_backup(&bytes)?;
         let mut result = RestoredBackup {
             written: restored.written,
             skipped: restored.skipped,
             waiting: restored.waiting,
             colors: false,
+            lines,
         };
         let colors = restored
             .colors
@@ -200,4 +208,28 @@ impl LibraryMarkups {
         }
         Ok(result)
     }
+}
+
+/// The bytes of the backup at `path`, at most [`MAX_BACKUP_BYTES`] of them.
+fn read_backup_file(path: &Path) -> Result<Vec<u8>, MarkupError> {
+    let io = |err: std::io::Error| MarkupError::Io(format!("backup {}: {err}", path.display()));
+    // By its size first, so a large file is refused before anything of it is read.
+    let size = std::fs::metadata(path).map_err(io)?.len();
+    if size > MAX_BACKUP_BYTES {
+        return Err(StoreError::Backup(format!(
+            "backup of {size} bytes, larger than {MAX_BACKUP_BYTES}"
+        ))
+        .into());
+    }
+    // Read with the limit as well: the file may grow after the look.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BACKUP_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(io)?;
+    if bytes.len() as u64 > MAX_BACKUP_BYTES {
+        return Err(
+            StoreError::Backup(format!("backup larger than {MAX_BACKUP_BYTES} bytes")).into(),
+        );
+    }
+    Ok(bytes)
 }

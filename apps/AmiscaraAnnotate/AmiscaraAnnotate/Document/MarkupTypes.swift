@@ -885,6 +885,9 @@ struct RestoredBackup: Equatable, Sendable {
     var waiting: Int
     /// Die Farbbedeutungen der Sicherung gelten jetzt für die Bibliothek.
     var colors: Bool
+    /// Eigene Logzeilen, die aus der Sicherung der Protokolle desselben Tags unverändert
+    /// zurückkamen (#58).
+    var lines: Int = 0
 }
 
 /// Was ein Abgleich der Markierungen gefunden hat (#35).

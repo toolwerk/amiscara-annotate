@@ -709,9 +709,10 @@ abgelehnt). Annehmen schreibt das eigentliche Objekt als neue Änderung mit
 | `templates/` | eigene Vorlagen des Markdown-Exports, je Vorlage eine Datei `<Name>.md`, nur auf diesem Gerät; die Standardvorlage ist eingebaut (Abschnitt 12, `docs/export.md`) |
 | `reading.json` | Lesestelle je Dokument: Seite, Stelle in der Seite, Ansicht, Deckblatt und Zoom, mit Zeitpunkt; höchstens 2000 Dokumente, das am längsten nicht gelesene fällt weg. Schlüssel ist der Pfad der Datei, nur auf diesem Gerät: der schnelle Ort beim Öffnen, bevor die Datei erkannt ist. Was die anderen Geräte sehen, steht als `readpos` im Log der Bibliothek (6.2); nach Umbenennen oder Verschieben bietet die App die Stelle von dort an |
 | `mcp-clients.json`, `mcp-log/` | MCP-Clients mit Hash ihres Tokens, Agenten-Protokoll (90 Tage) |
-| `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens, übernommene eigene Konfliktkopie), Art (`quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt`, `backup` für eine gescheiterte tägliche Sicherung, #255), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
+| `errors.jsonl` | Fehlerprotokoll der Sync-Prüfung (6.5, 6.6), je Ereignis eine Zeile `{"v":1,"time","library","level","kind","path","detail"}`: Zeit in UTC, Kennung der Bibliothek, `error` oder `hint` (Rest eines abgebrochenen Schreibens, übernommene eigene Konfliktkopie, zurückgeholte eigene Logzeilen), Art (`quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt`, `backup` für eine gescheiterte tägliche Sicherung, #255, `restored` für eigene Logzeilen, die aus der Sicherung zurückkamen, #58), Pfad der Datei in der Bibliothek und kurzer Grund, nie der Inhalt einer Zeile; 90 Tage, auf dem Mac aus der Ansicht „Sync“ im Finder erreichbar |
 | `removed-devices.json` | in der Ansicht „Sync“ entfernte Geräte dieses Geräts (6.6): `{"v":1,"removed":[{"library","device","active"}]}`, das Gerät bleibt ausgeblendet, bis sein Eintrag einen späteren Tag als `active` nennt. Eigene Datei statt `settings.toml`, weil die Werkzeuge `settings.toml` ganz aus ihrem Stand beim Start zurückschreiben |
 | `backup/<jjjj-mm-tt>/<bibliothek>.jsonl.zst` | tägliche Sicherung des zusammengeführten Stands aller Geräte je Bibliothek (auch `single/`), in der Form des verdichteten Stands (7.1), geschrieben nach einem vollständigen Abgleich höchstens einmal am Tag in UTC; die App behält je Bibliothek die 14 jüngsten (#39, `docs/store.md`, Abschnitt „Sicherung“). Zurückgespielt wird in der Ansicht „Sync“, dort nur die Sicherungen dieser Bibliothek, auch die ihrer Kennung vor einem verlorenen Begleitordner; diese Kennung merkt sich nur der lokale Stand im Cache (`previous_library`, #255) |
+| `backup/<jjjj-mm-tt>/<bibliothek>.logs.jsonl.zst` | tägliche Sicherung der eigenen Logzeilen je Bibliothek (#58): die Zeilen der Monatsdateien und der Dateien `adopted-…` in den Ordnern aller eigenen Kennungen (6.5), Byte für Byte, ohne Konfliktkopien; geschrieben im selben Durchlauf wie die Sicherung des Stands, die App behält davon ebenfalls die 14 jüngsten (`docs/store.md`, Abschnitt „Sicherung der eigenen Logzeilen“) |
 
 `libraries.json`, `shelf.json`, `exports.json` und `removed-devices.json` schreibt die App atomar
 (temporäre Datei, umbenennen). Favoriten und „Zuletzt“ hängen am Pfad des Dokuments in seiner
@@ -748,6 +749,31 @@ eigenen) kommen nicht zurück, die Farbbedeutungen nur, solange die Bibliothek d
 Standardfarben hat. Eine Sicherung mit anderer Version des lokalen Stands (`schema`)
 lässt sich nicht zurückspielen; nach einem Update schreibt die App am selben Tag eine
 neue.
+
+Die Sicherung des Stands hilft nicht, wenn nur ein Log dieses Geräts verloren geht (eine
+Monatsdatei oder der ganze Geräteordner unter `log/`): Jedes Gerät zeigt die Änderungen
+dann weiter aus seinem lokalen Stand an, aber keine Datei der Bibliothek enthält sie mehr,
+und mit dem nächsten Neuaufbau der lokalen Stände sind sie überall weg. Deshalb sichert
+jedes Gerät zusätzlich die Zeilen seiner eigenen Logs (`<bibliothek>.logs.jsonl.zst`,
+#58). Die Datei bleibt draußen: Beim ersten vollständigen Abgleich des Tages vergleicht
+das Gerät die jüngste brauchbare Sicherung seiner Logs mit den Dateien seiner Geräteordner
+(nur der Kennungen aus seiner `device.json`) und schreibt jede Zeile, die dort fehlt,
+unverändert, mit ihrer alten Nummer und Zeit, in eine neue Datei
+`adopted-<prüfsumme>.jsonl` im selben Ordner, wie bei einer übernommenen Konfliktkopie
+(6.5). So überschreibt nichts eine neuere Änderung, die Fassungen einer Notiz kommen mit
+ihrer Zeit zurück, und jedes Gerät liest die Zeilen wie jedes Log. Liegt eine
+zurückgeholte Nummer über der letzten Zeile der aktuellen Kennung, nimmt das Gerät sofort
+eine neue Kennung, damit es keine Nummer doppelt vergibt. Das Fehlerprotokoll vermerkt das
+als Hinweis `restored`. Von selbst geschieht das nur aus einer Sicherung, die neben dem
+lokalen Stand dieser Bibliothek entstand (Feld `cache` im Kopf), und nie in einen Ordner,
+der eine andere Zeile mit derselben Nummer hält: So bekommt eine kopierte Bibliothek mit
+derselben Kennung keine Zeilen der anderen. Danach schreibt es die Sicherung des Tages,
+die die zurückgeholten Zeilen enthält. Zurückgeholt wird nur bis zur letzten Sicherung:
+Änderungen danach fehlen. Beim Zurückspielen in der Ansicht „Sync“ kommen die Zeilen aus
+der Sicherung der Logs desselben Tags zuerst zurück, danach nur noch, was sie nicht
+bringen, aus der Sicherung des Stands. Nach einem verlorenen Begleitordner bringt das
+meist nichts: Die neu angelegte Bibliothek hat unter derselben Kennung schon neue Zeilen
+mit denselben Nummern.
 
 ## 11. Cache
 

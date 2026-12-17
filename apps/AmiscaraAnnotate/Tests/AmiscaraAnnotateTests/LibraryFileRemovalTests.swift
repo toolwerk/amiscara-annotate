@@ -77,6 +77,8 @@ final class LibraryFileRemovalTests: XCTestCase {
         try Data("fremd".utf8).write(to: outside.appendingPathComponent("x.jsonl"))
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
         XCTAssertThrowsError(try LibraryFileWriter.removableURL(root: root, path: "link/x.jsonl"))
+        // Auch ein Ordner, den es hinter dem Link noch nicht gibt, liegt dahinter (#58).
+        XCTAssertThrowsError(try LibraryFileWriter.removableURL(root: root, path: "link/neu/x.jsonl"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: outside.appendingPathComponent("x.jsonl").path))
         // Der Link selbst liegt in der Bibliothek.
         XCTAssertNoThrow(try LibraryFileWriter.removableURL(root: root, path: "link"))

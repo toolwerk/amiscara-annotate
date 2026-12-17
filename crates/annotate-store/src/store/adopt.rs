@@ -58,7 +58,7 @@ fn adopted_path(prefix: &str, lines: &[u8]) -> String {
 /// The lines a folder holds: times of the lines that can be read, bytes of every line
 /// with a right checksum (lines of a newer version have no time this app can read).
 #[derive(Default)]
-struct Held {
+pub(super) struct Held {
     times: HashSet<Hlc>,
     lines: HashSet<Vec<u8>>,
 }
@@ -66,7 +66,7 @@ struct Held {
 impl Held {
     /// The whole lines of `bytes` with a right checksum, each with its time if it can be
     /// read. A piece at the end without a line end is left out.
-    fn checked_lines(bytes: &[u8]) -> impl Iterator<Item = (&[u8], Option<Hlc>)> {
+    pub(super) fn checked_lines(bytes: &[u8]) -> impl Iterator<Item = (&[u8], Option<Hlc>)> {
         bytes
             .split_inclusive(|byte| *byte == b'\n')
             .filter_map(|line| line.strip_suffix(b"\n"))
@@ -76,13 +76,13 @@ impl Held {
             })
     }
 
-    fn add(&mut self, bytes: &[u8]) {
+    pub(super) fn add(&mut self, bytes: &[u8]) {
         for (raw, time) in Self::checked_lines(bytes) {
             self.insert(raw, time);
         }
     }
 
-    fn insert(&mut self, raw: &[u8], time: Option<Hlc>) {
+    pub(super) fn insert(&mut self, raw: &[u8], time: Option<Hlc>) {
         if let Some(time) = time {
             self.times.insert(time);
         }
@@ -90,7 +90,7 @@ impl Held {
     }
 
     /// Whether the folder holds the line: by its time, without one by its bytes.
-    fn holds(&self, raw: &[u8], time: Option<Hlc>) -> bool {
+    pub(super) fn holds(&self, raw: &[u8], time: Option<Hlc>) -> bool {
         time.map_or_else(
             || self.lines.contains(raw),
             |time| self.times.contains(&time),
@@ -215,24 +215,43 @@ impl LibraryStore {
             missing.push(b'\n');
         }
         if !missing.is_empty() {
-            let path = adopted_path(prefix, &missing);
-            self.files.create_new(&path, &missing)?;
-            let mut written = self.files.read_from(&path, 0)?;
-            if written.len() < missing.len() && missing.starts_with(&written) {
-                // An earlier pass was cut off before the first whole line, so this pass
-                // has the same lines and the same name: the file gets its rest. Cut off
-                // later, its whole lines count as held, and the rest has a name of its own.
-                self.files.append(&path, &missing[written.len()..])?;
-                written = self.files.read_from(&path, 0)?;
-            }
-            held.add(&written);
-            if written != missing {
-                return Err(StoreError::File(FileError::Io(format!(
-                    "{path} holds other lines than {copy}"
-                ))));
-            }
+            self.write_adopted(prefix, &missing, held, copy)?;
         }
         Ok(self.files.remove(copy)?)
+    }
+
+    /// Writes `missing`, whole lines each with its line end, into a new file of taken over
+    /// lines in the folder `prefix` and adds what that file holds to `held`. `source` names
+    /// where the lines come from, for the error. Returns the path of the file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing and reading the file; [`FileError::Io`] if it holds other
+    /// lines than `missing` afterwards.
+    pub(super) fn write_adopted(
+        &self,
+        prefix: &str,
+        missing: &[u8],
+        held: &mut Held,
+        source: &str,
+    ) -> Result<String, StoreError> {
+        let path = adopted_path(prefix, missing);
+        self.files.create_new(&path, missing)?;
+        let mut written = self.files.read_from(&path, 0)?;
+        if written.len() < missing.len() && missing.starts_with(&written) {
+            // An earlier pass was cut off before the first whole line, so this pass
+            // has the same lines and the same name: the file gets its rest. Cut off
+            // later, its whole lines count as held, and the rest has a name of its own.
+            self.files.append(&path, &missing[written.len()..])?;
+            written = self.files.read_from(&path, 0)?;
+        }
+        held.add(&written);
+        if written != missing {
+            return Err(StoreError::File(FileError::Io(format!(
+                "{path} holds other lines than {source}"
+            ))));
+        }
+        Ok(path)
     }
 
     /// Deletes the compacted states of the earlier ids in `ids` (the first is the current
