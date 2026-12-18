@@ -491,4 +491,20 @@ final class DocumentModelReadingTests: XCTestCase {
         model.positionChanged(page: 3, offset: 0.5, from: FakeRenderer(pages: 20))
         XCTAssertEqual(model.start?.page, 0)
     }
+
+    /// „Erste Seite scharf“ schreibt einmal je Öffnen, nur für das offene Dokument und nicht
+    /// nach dem Schließen (#52).
+    func testFirstPageSharpOnlyForTheOpenDocument() async {
+        let model = model(MemoryReadingStore())
+        await model.open(file)
+        guard let document = model.document else { return XCTFail("kein Dokument") }
+        XCTAssertFalse(model.firstPageSharp(from: FakeRenderer(pages: 1)), "Meldung eines anderen Dokuments")
+        XCTAssertTrue(model.firstPageSharp(from: document))
+        XCTAssertFalse(model.firstPageSharp(from: document), "nur einmal je Öffnen")
+
+        await model.open(file)
+        guard let again = model.document else { return XCTFail("kein Dokument") }
+        model.close()
+        XCTAssertFalse(model.firstPageSharp(from: again), "nach dem Schließen")
+    }
 }

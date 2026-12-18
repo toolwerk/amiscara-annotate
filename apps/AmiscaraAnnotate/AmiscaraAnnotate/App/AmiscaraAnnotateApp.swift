@@ -16,6 +16,8 @@ struct AmiscaraAnnotateApp: App {
         #endif
         // Der Live-Export hängt sich an die Bibliotheken, bevor sie eingelesen werden (#43).
         _ = LiveExportModel.shared
+        // Messfassung: Bibliothek aus dem Startargument (#52); sonst ohne Wirkung.
+        BenchLaunch.apply()
     }
 
     var body: some Scene {
