@@ -42,6 +42,7 @@ src=${AMISCARA_PDFIUM_SRC:-$HOME/Library/Caches/amiscara-pdfium}
 # --- Lock lesen: tag und version ---
 tag=$(awk '$1 == "tag" { print $2 }' "$lock")
 version=$(awk '$1 == "version" { print $2 }' "$lock")
+pin=$(awk '$1 == "commit" { print $2 }' "$lock")
 [ -n "$tag" ] || die "$lock: tag fehlt."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lock: version fehlt oder ist ungültig."
 [ "$(echo "$version" | cut -d. -f3)" = "${tag##*/}" ] || die "$lock: version $version passt nicht zu $tag."
@@ -81,6 +82,9 @@ reset_checkout
 gclient sync -r "origin/$tag" --no-history --shallow
 commit=$(git -C pdfium rev-parse HEAD)
 echo "PDFium: $tag ($commit)"
+# Der Branch kann nach dem Festhalten weiterlaufen: gebaut wird nur der Commit aus dem Lock.
+[ "$commit" = "$pin" ] \
+  || die "$tag steht auf $commit, der Lock nennt commit $pin. Bei einem gewollten neuen Stand commit im Lock nachziehen."
 
 # --- Patches ---
 # third_party/pdfium/patches/<ziel>/*.patch, <ziel> ist pdfium oder build (pdfium/build).

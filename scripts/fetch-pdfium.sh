@@ -79,6 +79,7 @@ die() {
 # Ein release gilt für alle folgenden asset-Zeilen.
 tag=""
 version=""
+commit=""
 release_repo=""
 release_tag=""
 assets=()
@@ -104,10 +105,16 @@ while IFS= read -r line || [ -n "$line" ]; do
       [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lock:$n: ungültige version '$2'."
       version=$2
       ;;
+    commit)
+      [ "$#" -eq 2 ] || die "$lock:$n: erwartet 'commit <sha1>'."
+      [[ "$2" =~ ^[0-9a-f]{40}$ ]] || die "$lock:$n: ungültiger commit '$2'."
+      commit=$2
+      ;;
     release)
       [ "$#" -eq 3 ] || die "$lock:$n: erwartet 'release <owner/repo> <release-tag>'."
       [[ "$2" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$lock:$n: ungültiges Repo '$2'."
       release_repo=$2
+      [[ "$3" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ ]] || die "$lock:$n: ungültiger Release-Tag '$3'."
       release_tag=$3
       ;;
     asset)
@@ -125,6 +132,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$lock"
 [ -n "$tag" ] || die "$lock: tag fehlt."
 [ -n "$version" ] || die "$lock: version fehlt."
+[ -n "$commit" ] || die "$lock: commit fehlt."
 [ "${#assets[@]}" -gt 0 ] || die "$lock: kein asset."
 
 build_no=${tag##*/}

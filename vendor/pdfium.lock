@@ -1,10 +1,12 @@
 # Festgehaltene PDFium-Version und Pakete.
-# Format: "tag <pdfium-branch>", "version <MAJOR.MINOR.BUILD.PATCH>", dann je Quelle
+# Format: "tag <pdfium-branch>", "version <MAJOR.MINOR.BUILD.PATCH>", "commit <sha1>"
+# (gebauter PDFium-Commit auf dem Branch), dann je Quelle
 # "release <owner/repo> <release-tag>" und darunter je Paket "asset <dateiname> <sha256>".
 # Mac und iPad: eigener Bau (scripts/build-pdfium.sh), Linux bis V2 aus fremdem Bau.
 # Update von Hand, siehe third_party/pdfium/README.md.
 tag chromium/8165
 version 160.0.8165.0
+commit 1f02bc7d908ab301fa2a2babd87226a19311ff38
 
 release toolwerk/amiscara-annotate pdfium-chromium-8165-1
 asset pdfium-mac-univ.tgz 9758f4287123749ed08259b97db379b1fbd01f380ee78c866e3a619987c1e0f5
