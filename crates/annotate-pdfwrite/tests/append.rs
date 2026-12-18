@@ -6,7 +6,7 @@ use std::error::Error;
 use annotate_pdfwrite::{
     BASE_KEY, DOC_ID_KEY, EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, EmbedUpdate,
     InkPen, PREV_KEY, Removal, TextMarkup, WriteError, append_annotations, cut_last, embed_update,
-    inspect, remove_own,
+    inspect, own_base, remove_own,
 };
 use lopdf::IncrementalDocument;
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
@@ -592,6 +592,19 @@ fn a_second_embedding_replaces_and_removes_and_each_can_be_cut_off() -> TestResu
     assert_eq!(info(&twice, BASE_KEY)?, sha(&original), "the base stays");
     assert_eq!(inspect(&twice)?.last_own, Some(once.len()));
     assert_eq!(cut_last(&twice).as_deref(), Some(once.as_slice()));
+    assert_eq!(
+        own_base(&twice, &info(&twice, PREV_KEY)?, &sha(&original)),
+        Some(sha(&original)),
+        "two own updates keep the base"
+    );
+    assert_eq!(
+        own_base(&twice, &info(&twice, PREV_KEY)?, "kein-hash"),
+        None
+    );
+    assert_eq!(
+        own_base(&original, &info(&twice, PREV_KEY)?, &sha(&original)),
+        None
+    );
     assert!(inspect(&original)?.last_own.is_none());
     assert!(cut_last(&original).is_none());
 
@@ -713,8 +726,23 @@ fn after_a_foreign_update_only_the_own_annotations_are_removed() -> TestResult {
         &update(vec![note("aa-1", 50.0), note("aa-2", 80.0)], vec![]),
     )?
     .pdf;
+    let base = info(&once, BASE_KEY)?;
+    assert_eq!(
+        own_base(&once, &info(&once, PREV_KEY)?, &base).as_deref(),
+        Some(base.as_str()),
+        "the file ends with the own update"
+    );
     let foreign = foreign_update(&once)?;
     assert!(foreign.starts_with(&once));
+    assert_eq!(
+        own_base(
+            &foreign,
+            &info(&foreign, PREV_KEY)?,
+            &info(&foreign, BASE_KEY)?
+        ),
+        None,
+        "another program appended after it"
+    );
     let found = inspect(&foreign)?;
     assert_eq!(
         found.last_own, None,

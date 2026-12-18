@@ -240,8 +240,25 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
         signed: signed(doc),
         encrypted: doc.is_encrypted() || doc.was_encrypted(),
         doc_id: info_text(doc, DOC_ID_KEY),
-        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(doc, pdf, &mark)),
+        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(doc.xref_start, pdf, &mark)),
     }
+}
+
+/// `base`, the value of `/AmiscaraBase`, if `pdf` still ends with the update of the app
+/// whose mark `/AmiscaraPrev` is `mark`, checked as for [`Inspection::last_own`] (#48): so
+/// the file is that base with nothing but embedded annotations appended. Without loading
+/// the file with lopdf: the last cross-reference section is the one the last `startxref`
+/// names. `None` if the mark does not hold or `base` is no SHA-256 in hex digits.
+#[must_use]
+pub fn own_base(pdf: &[u8], mark: &str, base: &str) -> Option<String> {
+    let base = base.trim().to_ascii_lowercase();
+    if base.len() != 64 || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let tail = pdf.get(pdf.len().saturating_sub(1024)..)?;
+    let start = number_after(tail, b"startxref", true)?;
+    last_own(start, pdf, mark)?;
+    Some(base)
 }
 
 /// The length `mark` names, if the bytes up to it have its SHA-256 and the last section of
@@ -249,11 +266,11 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
 /// names the one of the bytes before as `/Prev`. An update appended after the one of the
 /// app names the section of the app instead. Only the section itself is read, never the
 /// objects of the update, whose texts could hold any word.
-fn last_own(doc: &Document, pdf: &[u8], mark: &str) -> Option<usize> {
+fn last_own(xref_start: usize, pdf: &[u8], mark: &str) -> Option<usize> {
     let (sha, len) = mark.trim().rsplit_once(':')?;
     let len: usize = len.parse().ok()?;
     let before = pdf.get(..len)?;
-    if doc.xref_start < len || sha256_hex(before) != sha.to_ascii_lowercase() {
+    if xref_start < len || sha256_hex(before) != sha.to_ascii_lowercase() {
         return None;
     }
     let prev = number_after(
@@ -261,7 +278,7 @@ fn last_own(doc: &Document, pdf: &[u8], mark: &str) -> Option<usize> {
         b"startxref",
         true,
     )?;
-    let section = pdf.get(doc.xref_start..)?;
+    let section = pdf.get(xref_start..)?;
     (number_after(section, b"/Prev", false)? == prev).then_some(len)
 }
 
