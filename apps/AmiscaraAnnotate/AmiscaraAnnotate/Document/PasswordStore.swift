@@ -36,7 +36,12 @@ protocol PasswordStore: Sendable {
 /// Auf dem Mac im Anmelde-Schlüsselbund: Der Datenschutz-Schlüsselbund verlangt ein
 /// Entitlement, das die Fassung mit Developer ID ohne Provisioning-Profil nicht hat.
 struct KeychainPasswordStore: PasswordStore {
+    /// Die Messfassung (#52) liest und löscht nie die gemerkten Passwörter der installierten App.
+    #if BENCH
+    static let defaultService = "net.staude.amiscara.annotate.bench.pdf-password"
+    #else
     static let defaultService = "net.staude.amiscara.annotate.pdf-password"
+    #endif
 
     private static let logger = Logger(
         subsystem: "net.staude.amiscara.annotate", category: "keychain")

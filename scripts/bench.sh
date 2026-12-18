@@ -5,6 +5,9 @@
 # Datenordner), nie die installierte App. Läuft nicht in check.sh; ein Wert über dem Ziel
 # lässt Exit 0, eine Messung ohne Wert gibt Exit 1. Beschrieben in docs/messwerte.md.
 set -euo pipefail
+# Zahlen mit Punkt, auch unter deutscher Sprache (printf, awk).
+unset LC_ALL
+export LC_NUMERIC=C
 
 usage() {
   cat <<USAGE
@@ -67,10 +70,13 @@ reset_bench() {
 app_stamp() {
   local dir
   for dir in "$HOME/Library/Application Support/$APP_ID" "$HOME/Library/Caches/$APP_ID"; do
-    [ -d "$dir" ] && find "$dir" -maxdepth 2 -type f -exec stat -f '%m %z %N' {} + 2>/dev/null | LC_ALL=C sort
+    [ -d "$dir" ] && find "$dir" -type f -exec stat -f '%m %z %N' {} + 2>/dev/null | LC_ALL=C sort
   done
   stat -f '%m %z %N' "$HOME/Library/Preferences/$APP_ID.plist" 2>/dev/null || true
 }
+# Eine laufende installierte App schreibt selbst (Abgleich, Lesestelle): vorher beenden.
+pgrep -f "/Amiscara Annotate.app/Contents/MacOS/" >/dev/null \
+  && die "Amiscara Annotate läuft. Bitte beenden, die Prüfung ihrer Daten wäre sonst nicht verlässlich."
 app_before="$(app_stamp)"
 check_app_untouched() {
   [ "$(app_stamp)" = "$app_before" ] && return 0
@@ -82,6 +88,7 @@ BUILT="$XCODE_DATA/Build/Products/Bench/Amiscara Annotate Bench.app"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 cleanup() {
   local rc=$?
+  set +e
   [ -n "$log_pid" ] && kill "$log_pid" 2>/dev/null
   # Die Messfassung nicht für Links und PDFs angemeldet lassen.
   [ -d "$BUILT" ] && "$LSREGISTER" -u "$BUILT" >/dev/null 2>&1
@@ -104,18 +111,14 @@ echo "==> Kern als XCFramework (release)"
 scripts/build-ffi.sh release >/dev/null
 
 echo "==> Markierung bis Eintrag im Log (scripts/ffi-smoke.sh)"
-if smoke="$(scripts/ffi-smoke.sh 2>&1)"; then
-  VALUE_SMOKE="$(printf '%s\n' "$smoke" | sed -n 's/.*Markierung bis Eintrag im Log: Median \([0-9.]*\) ms.*/\1/p' | head -1)"
-else
-  printf '%s\n' "$smoke" >&2
-fi
+# Ein Wert über dem Ziel lässt die Prüfung scheitern, der Wert zählt trotzdem.
+smoke="$(scripts/ffi-smoke.sh 2>&1)" || printf '%s\n' "$smoke" | tail -5 >&2
+VALUE_SMOKE="$(printf '%s\n' "$smoke" | sed -n 's/.*Markierung bis Eintrag im Log: Median \([0-9.]*\) ms.*/\1/p' | head -1)"
 
 echo "==> Suche in 500 PDFs (Index-Messtest)"
-if index="$(cargo test -p annotate-index --release --test bench --locked -- --ignored --nocapture 2>&1)"; then
-  VALUE_INDEX="$(printf '%s\n' "$index" | sed -n 's/.*längste Suche: \([0-9.]*\) ms.*/\1/p' | head -1)"
-else
-  printf '%s\n' "$index" | tail -20 >&2
-fi
+index="$(cargo test -p annotate-index --release --test bench --locked -- --ignored --nocapture 2>&1)" \
+  || printf '%s\n' "$index" | tail -20 >&2
+VALUE_INDEX="$(printf '%s\n' "$index" | sed -n 's/.*längste Suche: \([0-9.]*\) ms.*/\1/p' | head -1)"
 
 echo "==> Änderung eines anderen Geräts (Kern, release)"
 if sync="$(cargo test -p annotate-core --release --lib --locked bench_other_device_visible -- --ignored --nocapture 2>&1)"; then
@@ -167,7 +170,9 @@ passed() {
 
 startup="" opening="" scroll="" launch="" hitch="" fps="" memory=""
 if passed test1ColdStart; then
-  startup="$(sed -n 's/.*Bibliothek sichtbar nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
+  # Der erste Start (leerer Datenordner, trägt die Bibliothek ein) zählt nicht, nur die
+  # fünf gemessenen danach.
+  startup="$(sed -n 's/.*Bibliothek sichtbar nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | sed -n '2,6p' | stats)"
   launch="$(measured "Duration (AppLaunch)")"
 fi
 passed test2Open && opening="$(sed -n 's/.*Erste Seite scharf nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
@@ -260,6 +265,7 @@ for line in "${rows[@]}"; do
 done
 
 if [ "$report" -eq 1 ]; then
+  [ "${#missing[@]}" -eq 0 ] || die "kein Bericht, ohne Wert: ${missing[*]}"
   version="$(sed -n 's/.*MARKETING_VERSION: "\(.*\)".*/\1/p' apps/AmiscaraAnnotate/project.yml | head -1)"
   title="$version"
   if [ -z "$(git tag -l 'v*')" ]; then

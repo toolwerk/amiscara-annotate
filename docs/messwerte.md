@@ -15,7 +15,7 @@ Voraussetzungen wie für `scripts/check.sh` (Xcode, xcodegen, PDFium, Testkorpus
 `scripts/fetch-corpus.sh`). Das Skript läuft nicht in `scripts/check.sh`, weil Zeiten auf
 einem beschäftigten Mac schwanken und die Messläufe die App steuern. Ein Wert über dem Ziel
 steht als „über Ziel“ in der Tabelle und lässt Exit 0; eine Messung ohne Wert gibt Exit 1
-mit ihrem Namen. Bis es ein Release-Skript gibt (#56), wird es vor jedem Release von Hand
+mit ihrem Namen, und `--bericht` schreibt dann keinen Abschnitt. Bis es ein Release-Skript gibt (#56), wird es vor jedem Release von Hand
 gestartet; das Release-Skript soll es mit `--bericht` aufrufen.
 
 Gemessen wird die **Messfassung „Amiscara Annotate Bench“**: die Konfiguration `Bench` aus
@@ -31,13 +31,14 @@ Einstellungen der normalen App während des Laufs geändert haben. Nur die Messf
 das Startargument `-benchLibrary <ordner>`, das den Ordner als Bibliothek einträgt
 (`App/BenchLaunch.swift`).
 
-Beim ersten Lauf fragt macOS, ob das Testprogramm die App steuern darf: erlauben. Während des
+Vorher die installierte App beenden: Sie schreibt sonst selbst in ihre Daten, und das Skript
+bricht ab. Beim ersten Lauf fragt macOS, ob das Testprogramm die App steuern darf: erlauben. Während des
 Laufs (rund 10 Minuten) Maus und Tastatur ruhen lassen, die Messläufe klicken und scrollen
 selbst.
 
 | Messung | Weg auf dem Mac |
 |---|---|
-| Kaltstart bis Bibliothek sichtbar | `test1ColdStart` (fünf Starts, dazu `XCTApplicationLaunchMetric`), Wert aus dem Protokoll: „Bibliothek sichtbar nach N ms“ (Median) |
+| Kaltstart bis Bibliothek sichtbar | `test1ColdStart` (fünf Starts, dazu `XCTApplicationLaunchMetric`), Wert aus dem Protokoll: „Bibliothek sichtbar nach N ms“ (Median der fünf, ohne den ersten Start, der die Bibliothek einträgt) |
 | Dokument öffnen bis erste Seite scharf | `test2Open`: `iso32000.pdf`, `scan_cu31924028972333.pdf`, `usgs_sf_north.pdf`, `columns/tracemonkey.pdf`, `f1040.pdf` je dreimal, Wert aus „Erste Seite scharf nach N ms“ (Median, dazu das Maximum) |
 | Blättern ohne leere Kachel | `test3Scroll` in `iso32000.pdf`: „Blättern: N von M Bildern mit leerer Kachel“, dazu Bildrate und Ruckeln aus `XCTOSSignpostMetric.scrollingAndDecelerationMetric`, wenn macOS sie liefert |
 | Stiftlatenz | nur iPad, von Hand |
@@ -70,7 +71,10 @@ jeder Fassung, damit auch das iPad messbar ist; am Verhalten ändern sie nichts:
 ## iPad: von Hand
 
 Auf einem iPad Pro mit der Testbibliothek (`scripts/make-test-library.sh`, per iCloud Drive
-oder Dateien-App ganz geladen) und einem Build der App aus Xcode:
+oder Dateien-App ganz geladen) und der Messfassung: in Xcode das Schema
+`AmiscaraAnnotateBench` auf dem iPad ausführen (Konfiguration `Bench`, eigene Kennung). Die
+installierte App und ihre Bibliotheken bleiben so unberührt; ein normaler Build aus Xcode
+würde sie ersetzen. In der Messfassung die Testbibliothek mit „Bibliothek wählen“ hinzufügen.
 
 1. Konsole.app auf dem Mac öffnen, das iPad wählen, Suche `subsystem:net.staude.amiscara.annotate`,
    Menü „Aktion“ › „Info-Meldungen einschließen“.
@@ -88,7 +92,7 @@ oder Dateien-App ganz geladen) und einem Build der App aus Xcode:
 7. **Suche:** Die Zeit misst der Index-Messtest im Kern, die App schreibt sie nicht ins
    Protokoll. Auf dem iPad in der Bibliothek ein seltenes und ein häufiges Wort suchen und
    prüfen, dass die Treffer ohne spürbare Wartezeit erscheinen; sonst „über Ziel“ vermerken.
-8. **Speicher:** die App aus Xcode starten, `usgs_sf_north.pdf` öffnen, auf 400 % zoomen und
+8. **Speicher:** die Messfassung aus Xcode starten, `usgs_sf_north.pdf` öffnen, auf 400 % zoomen und
    scrollen; den höchsten Wert der Speicheranzeige im Debug-Navigator eintragen (Ziel unter
    600 MB, ohne erweitertes Speicherlimit).
 9. **Stiftlatenz:** mit der Zeitlupe nach [`spikes/stift/README.md`](../spikes/stift/README.md)

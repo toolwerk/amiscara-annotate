@@ -76,6 +76,9 @@ struct DocumentCanvas: NSViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
+    /// Kennung der Kachelansicht für UI-Tests.
+    static let accessibilityID = "document-canvas"
+
     /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).
     static func dismantleNSView(_ view: CanvasScrollView, coordinator: CanvasController) {
         coordinator.tiled.reportScrolling()
@@ -83,6 +86,8 @@ struct DocumentCanvas: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
+        // Für die Messläufe (#52), die genau diese Ansicht scrollen.
+        view.setAccessibilityIdentifier(Self.accessibilityID)
         updateNSView(view, context: context)
         return view
     }
@@ -1068,6 +1073,9 @@ struct DocumentCanvas: UIViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
+    /// Kennung der Kachelansicht für UI-Tests.
+    static let accessibilityID = "document-canvas"
+
     /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).
     static func dismantleUIView(_ view: CanvasScrollView, coordinator: CanvasController) {
         coordinator.tiled.reportScrolling()
@@ -1075,6 +1083,8 @@ struct DocumentCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
+        // Für die Messläufe (#52), die genau diese Ansicht scrollen.
+        view.accessibilityIdentifier = Self.accessibilityID
         updateUIView(view, context: context)
         return view
     }

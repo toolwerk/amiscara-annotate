@@ -38,6 +38,11 @@ final class BenchTests: XCTestCase {
         Thread.sleep(forTimeInterval: settle)
     }
 
+    /// Die Kachelansicht, nicht Miniaturen oder Tableiste (`DocumentCanvas.accessibilityID`).
+    private func canvas(of app: XCUIApplication) -> XCUIElement {
+        app.scrollViews["document-canvas"].firstMatch
+    }
+
     /// Schließt den Tab (⌘W): Die Ansicht geht und schreibt ihren Bericht zum Blättern.
     private func closeTab(_ app: XCUIApplication) {
         app.typeKey("w", modifierFlags: .command)
@@ -81,7 +86,7 @@ final class BenchTests: XCTestCase {
         let app = makeApp()
         app.launch()
         open("iso32000.pdf", in: app)
-        let view = app.scrollViews.firstMatch
+        let view = canvas(of: app)
         XCTAssertTrue(view.waitForExistence(timeout: 10))
         let options = XCTMeasureOptions()
         options.iterationCount = 5
@@ -98,7 +103,7 @@ final class BenchTests: XCTestCase {
         let app = makeApp()
         app.launch()
         open("usgs_sf_north.pdf", in: app, settle: 5)
-        let view = app.scrollViews.firstMatch
+        let view = canvas(of: app)
         XCTAssertTrue(view.waitForExistence(timeout: 10))
         // Originalgröße (⌘0), dann fünf Stufen vergrößern (⌘+): 125, 150, 200, 300, 400 %.
         app.typeKey("0", modifierFlags: .command)
