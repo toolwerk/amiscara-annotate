@@ -1355,6 +1355,7 @@ impl LibraryMarkups {
                 .collect();
             let settings = LibrarySettings {
                 colors: Some(colors),
+                embed_device: None,
                 extra: Map::new(),
             };
             settings
@@ -1380,6 +1381,7 @@ impl LibraryMarkups {
     fn put_colors(&self, id: ObjectId, colors: &[ColorMeaning]) -> Result<(), MarkupError> {
         let settings = LibrarySettings {
             colors: Some(colors.to_vec()),
+            embed_device: None,
             extra: Map::new(),
         };
         settings

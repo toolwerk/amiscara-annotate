@@ -4,8 +4,8 @@
 //! The object has the id of the library, `urn:uuid:<id from library.json>`. Its fields are
 //! merged one by one like those of any other object ([`crate::merge`]): `colors` is one
 //! field, so changing the meanings on two devices at the same time keeps one list as a
-//! whole. Further settings (limit for AI, embedding device) come as new optional fields
-//! without a new format version.
+//! whole. Further settings (limit for AI) come as new optional fields without a new format
+//! version, as `embed_device` did (#48).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -17,6 +17,9 @@ use crate::serde_util::not_null;
 
 /// Field of the library settings with the colors and their meanings.
 pub const COLORS: &str = "colors";
+
+/// Field of the library settings with the embedding device (data concept 5.4, #48).
+pub const EMBED_DEVICE: &str = "embed_device";
 
 /// Most colors a library has.
 pub const MAX_COLORS: usize = 12;
@@ -35,6 +38,14 @@ pub struct LibrarySettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub colors: Option<Vec<ColorMeaning>>,
+    /// The device that embeds into the files of the library (data concept 5.4, #48): its
+    /// id as a hyphenated UUID in lower case. Missing: the device that created the library.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub embed_device: Option<String>,
     /// Fields of a newer version, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -80,6 +91,26 @@ pub fn is_color(text: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
+/// Whether `text` is a device id as the format writes it: a hyphenated UUID in lower case.
+#[must_use]
+pub fn is_device_id(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_digit() || ('a'..='f').contains(&c),
+        })
+}
+
+fn validate_embed_device(device: &str) -> Result<(), InvalidLibrary> {
+    if is_device_id(device) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{EMBED_DEVICE} {device:?} is no device id in lower case"
+        )))
+    }
+}
+
 /// 1 to [`MAX_COLORS`] colors as `#RRGGBB`, none twice (in any case), each meaning 1 to
 /// [`MAX_MEANING_CHARS`] characters.
 fn validate_colors(colors: &[ColorMeaning]) -> Result<(), InvalidLibrary> {
@@ -120,11 +151,14 @@ impl LibrarySettings {
         if let Some(colors) = &self.colors {
             validate_colors(colors)?;
         }
+        if let Some(device) = &self.embed_device {
+            validate_embed_device(device)?;
+        }
         Ok(())
     }
 
     /// Checks `data` of a `patch` of the library settings: `colors` as above or `null`
-    /// (removed). Unknown fields pass.
+    /// (removed), `embed_device` as above, never `null`. Unknown fields pass.
     ///
     /// # Errors
     ///
@@ -136,6 +170,13 @@ impl LibrarySettings {
             let colors = Vec::<ColorMeaning>::deserialize(value)
                 .map_err(|err| invalid(format!("{COLORS}: {err}")))?;
             validate_colors(&colors)?;
+        }
+        if let Some(value) = data.get(EMBED_DEVICE) {
+            // Never removed: the last switch counts.
+            let device = value
+                .as_str()
+                .ok_or_else(|| invalid(format!("{EMBED_DEVICE} is no text")))?;
+            validate_embed_device(device)?;
         }
         Ok(())
     }
@@ -158,6 +199,7 @@ mod tests {
         let ok = |colors: Vec<ColorMeaning>| {
             LibrarySettings {
                 colors: Some(colors),
+                embed_device: None,
                 extra: Map::new(),
             }
             .validate()
@@ -219,10 +261,39 @@ mod tests {
         assert!(patch(r#"{"colors":"rot"}"#).is_err());
     }
 
+    #[test]
+    fn the_embedding_device_is_a_device_id_in_lower_case() {
+        let patch = |text: &str| {
+            let data: Map<String, Value> = serde_json::from_str(text).expect("data");
+            LibrarySettings::validate_patch(&data)
+        };
+        let id = "01937b00-4a5e-7b1c-8d2e-3f4a5b6c7d8e";
+        assert!(patch(&format!(r#"{{"embed_device":"{id}"}}"#)).is_ok());
+        assert!(patch(r#"{"embed_device":null}"#).is_err(), "removed");
+        assert!(
+            patch(&format!(r#"{{"embed_device":"{}"}}"#, id.to_uppercase())).is_err(),
+            "upper case"
+        );
+        assert!(
+            patch(&format!(r#"{{"embed_device":"urn:uuid:{id}"}}"#)).is_err(),
+            "urn"
+        );
+        let settings: LibrarySettings =
+            serde_json::from_str(&format!(r#"{{"embed_device":"{id}"}}"#)).expect("settings");
+        assert!(settings.validate().is_ok());
+        assert!(serde_json::from_str::<LibrarySettings>(r#"{"embed_device":null}"#).is_err());
+        let wrong = LibrarySettings {
+            embed_device: Some("01937B00-4A5E-7B1C-8D2E-3F4A5B6C7D8E".into()),
+            ..LibrarySettings::default_empty()
+        };
+        assert!(wrong.validate().is_err());
+    }
+
     impl LibrarySettings {
         fn default_empty() -> Self {
             Self {
                 colors: None,
+                embed_device: None,
                 extra: Map::new(),
             }
         }
