@@ -44,6 +44,11 @@ pub struct DocumentFacts {
     pub fingerprint: Option<String>,
     /// Document id from `/AmiscaraDocID` in the info dictionary, if the app embedded one.
     pub embedded: Option<ObjectId>,
+    /// SHA-256 of the file without the updates of the app at its end (`/AmiscaraBase`), if
+    /// the file still ends with the last of them, so nothing but embedded annotations came
+    /// after that version (data concept 4 and 5.4, #48). A device that knows it takes the
+    /// file as known, also before the companion data of the embedding device arrive.
+    pub content_base: Option<String>,
 }
 
 /// What [`crate::LibraryStore::recognize`] found for a file. A document named here is

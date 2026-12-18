@@ -1,9 +1,18 @@
-# Festgehaltene PDFium-Version aus bblanchon/pdfium-binaries.
-# Format: "tag <release-tag>", dann je Paket "asset <dateiname> <sha256>".
+# Festgehaltene PDFium-Version und Pakete.
+# Format: "tag <pdfium-branch>", "version <MAJOR.MINOR.BUILD.PATCH>", "commit <sha1>"
+# (gebauter PDFium-Commit auf dem Branch), dann je Quelle
+# "release <owner/repo> <release-tag>" und darunter je Paket "asset <dateiname> <sha256>".
+# Mac und iPad: eigener Bau (scripts/build-pdfium.sh), Linux bis V2 aus fremdem Bau.
 # Update von Hand, siehe third_party/pdfium/README.md.
 tag chromium/8165
-asset pdfium-mac-univ.tgz 80d88c4bec1876e04448523b76d1a70ece00bbc33e15301419d4fb9d2f8cc895
-asset pdfium-ios-device-arm64.tgz 77329e61107846d7f3e68d458a28a65a92cf95fc449c86c9006f215e343800c8
-asset pdfium-ios-simulator-arm64.tgz 8bda624984d9e9b2e6a3aa83307b25807151aab1a2e801f11b35bef868986168
+version 160.0.8165.0
+commit 1f02bc7d908ab301fa2a2babd87226a19311ff38
+
+release toolwerk/amiscara-annotate pdfium-chromium-8165-1
+asset pdfium-mac-univ.tgz 9758f4287123749ed08259b97db379b1fbd01f380ee78c866e3a619987c1e0f5
+asset pdfium-ios-device-arm64.tgz 730340b9cd42adff7687fc45275af9d047c1197e0c7867a3622e54975c54ce45
+asset pdfium-ios-simulator-arm64.tgz 8e66bc7bb757c6573c2bd43ae28f3289554fe02f7ff93c1a3e5a6c16f4780e93
+
+release bblanchon/pdfium-binaries chromium/8165
 asset pdfium-linux-arm64.tgz 338f5dcc907a20331812ae8ab01b16ff18966f4a247d790c8ad8fb49029d768b
 asset pdfium-linux-x64.tgz ba7865e16c0271daab75256790be06c26272190afe6e2a70eae0bb39bb99089c

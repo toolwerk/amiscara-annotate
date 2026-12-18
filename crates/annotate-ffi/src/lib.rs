@@ -2107,6 +2107,13 @@ pub enum MarkupError {
     /// Playing back a backup found `library.json` missing or changed since opening (#255):
     /// open the library again and try once more.
     LibraryChanged { detail: String },
+    /// The PDF is signed: never written into the original, into a copy only with
+    /// `allow_signed` (#47, #48).
+    Signed { detail: String },
+    /// Another device is the embedding device of the library: nothing was written (#48).
+    NotEmbedDevice { detail: String },
+    /// The file changed since it was opened: nothing was written; open it again (#47).
+    FileChanged { detail: String },
     /// Any other failure (store, engine, device id, format).
     Failed { detail: String },
 }
@@ -2133,6 +2140,9 @@ impl From<annotate_core::MarkupError> for MarkupError {
             annotate_core::MarkupError::NotMarkable => Self::NotMarkable { detail },
             annotate_core::MarkupError::UnknownMarkup => Self::UnknownMarkup { detail },
             annotate_core::MarkupError::NoLibraryId => Self::NoLibraryId { detail },
+            annotate_core::MarkupError::Signed => Self::Signed { detail },
+            annotate_core::MarkupError::NotEmbedDevice => Self::NotEmbedDevice { detail },
+            annotate_core::MarkupError::FileChanged => Self::FileChanged { detail },
             _ => Self::Failed { detail },
         }
     }
@@ -2149,6 +2159,9 @@ impl std::fmt::Display for MarkupError {
             | Self::NoLibraryId { detail }
             | Self::Unreachable { detail }
             | Self::LibraryChanged { detail }
+            | Self::Signed { detail }
+            | Self::NotEmbedDevice { detail }
+            | Self::FileChanged { detail }
             | Self::Failed { detail } => f.write_str(detail),
         }
     }
@@ -3172,6 +3185,110 @@ impl From<annotate_core::Reanchoring> for Reanchoring {
     }
 }
 
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// What an embedding would write, by kind (`annotate_core::EmbedSummary`, #48).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct EmbedSummary {
+    /// Markups on text.
+    pub markups: u32,
+    /// Notes and text boxes.
+    pub notes: u32,
+    /// Shapes and ink.
+    pub drawings: u32,
+    /// Markups left out (taken over and unchanged, orphaned, kinds without an image).
+    pub skipped: u32,
+}
+
+impl From<annotate_core::EmbedSummary> for EmbedSummary {
+    fn from(summary: annotate_core::EmbedSummary) -> Self {
+        Self {
+            markups: count(summary.markups),
+            notes: count(summary.notes),
+            drawings: count(summary.drawings),
+            skipped: count(summary.skipped),
+        }
+    }
+}
+
+/// What the file of a document allows for embedding (`annotate_core::EmbedCheck`, #48).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct EmbedCheck {
+    /// Signed: never into the original, as a copy only once the user confirmed.
+    pub signed: bool,
+    /// Encrypted: no embedding at all.
+    pub encrypted: bool,
+    /// The original may be written, by this device as the embedding device.
+    pub writable: bool,
+    /// An embedding of this document can be taken back.
+    pub undoable: bool,
+}
+
+impl From<annotate_core::EmbedCheck> for EmbedCheck {
+    fn from(check: annotate_core::EmbedCheck) -> Self {
+        Self {
+            signed: check.signed,
+            encrypted: check.encrypted,
+            writable: check.writable,
+            undoable: check.undoable,
+        }
+    }
+}
+
+/// What an embedding wrote (`annotate_core::Embedded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Embedded {
+    /// Annotations written.
+    pub written: u32,
+    /// Markups left out.
+    pub skipped: u32,
+    /// Annotations taken out of the PDF.
+    pub removed: u32,
+}
+
+impl From<annotate_core::Embedded> for Embedded {
+    fn from(embedded: annotate_core::Embedded) -> Self {
+        Self {
+            written: count(embedded.written),
+            skipped: count(embedded.skipped),
+            removed: count(embedded.removed),
+        }
+    }
+}
+
+/// What taking the last embedding back did (`annotate_core::Undone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UndoneEmbedding {
+    /// The last update was cut off: the file is the version before it again.
+    Cut,
+    /// The file was changed after embedding: this many annotations of the app were taken
+    /// out in one more update.
+    Removed { count: u32 },
+    /// Nothing of the app to take back.
+    Nothing,
+}
+
+impl From<annotate_core::Undone> for UndoneEmbedding {
+    fn from(undone: annotate_core::Undone) -> Self {
+        match undone {
+            annotate_core::Undone::Cut => Self::Cut,
+            annotate_core::Undone::Removed(n) => Self::Removed { count: count(n) },
+            annotate_core::Undone::Nothing => Self::Nothing,
+        }
+    }
+}
+
+/// Which device embeds into the files of the library (`annotate_core::EmbedDevice`, #48).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EmbedDevice {
+    /// Its id; `None` while the library has no settings yet.
+    pub device: Option<String>,
+    /// Whether it is this device.
+    pub this_device: bool,
+}
+
 /// What taking over the annotations of a PDF did (`annotate_core::PdfImport`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct PdfImport {
@@ -3651,6 +3768,99 @@ impl AnnotateLibraryMarkups {
     pub fn set_colors(&self, colors: Vec<ColorMeaning>) -> Result<bool, MarkupError> {
         let colors: Vec<annotate_core::ColorMeaning> = colors.into_iter().map(Into::into).collect();
         Ok(self.inner.set_colors(&colors)?.device_changed)
+    }
+
+    /// What embedding the markups of `handle`, open as `document`, would write, by kind
+    /// (#48); nothing is written.
+    pub fn embed_summary(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> Result<EmbedSummary, MarkupError> {
+        Ok(self
+            .inner
+            .embed_summary(&handle.inner, &document.inner)?
+            .into())
+    }
+
+    /// What the file at `source` (full path) of `handle` allows for embedding (#48).
+    pub fn embed_check(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        source: String,
+    ) -> Result<EmbedCheck, MarkupError> {
+        Ok(self
+            .inner
+            .embed_check(&handle.inner, Path::new(&source))?
+            .into())
+    }
+
+    /// Writes a copy of `source` to `target` (full paths) with the markups embedded; a
+    /// signed PDF only with `allow_signed`, once the user confirmed (#48).
+    pub fn embed_copy(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+        source: String,
+        target: String,
+        allow_signed: bool,
+    ) -> Result<Embedded, MarkupError> {
+        Ok(self
+            .inner
+            .embed_copy(
+                &handle.inner,
+                &document.inner,
+                Path::new(&source),
+                Path::new(&target),
+                allow_signed,
+            )?
+            .into())
+    }
+
+    /// Embeds the markups into the file of the library itself, only on the embedding
+    /// device (#47, #48). Open the file again afterwards.
+    pub fn embed_original(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> Result<Embedded, MarkupError> {
+        Ok(self
+            .inner
+            .embed_original(&handle.inner, &document.inner)?
+            .embedded
+            .into())
+    }
+
+    /// Takes the last embedding into the file of `handle` back, only on the embedding
+    /// device (#47, #48). Open the file again afterwards.
+    pub fn undo_embedding(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+    ) -> Result<UndoneEmbedding, MarkupError> {
+        Ok(self.inner.undo_embedding(&handle.inner)?.into())
+    }
+
+    /// Whether taking an embedding back may find something, without reading the file (#48).
+    pub fn can_undo_embedding(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+    ) -> Result<bool, MarkupError> {
+        Ok(self.inner.can_undo_embedding(&handle.inner)?)
+    }
+
+    /// Which device embeds into the files of the library (#48).
+    pub fn embed_device(&self) -> Result<EmbedDevice, MarkupError> {
+        let device = self.inner.embed_device()?;
+        Ok(EmbedDevice {
+            device: device.device.map(|id| id.to_string()),
+            this_device: device.this_device,
+        })
+    }
+
+    /// Makes this device the embedding device of the library (#48); true if the device id
+    /// changed.
+    pub fn set_embed_device(&self) -> Result<bool, MarkupError> {
+        Ok(self.inner.set_embed_device()?.device_changed)
     }
 
     /// Takes over the annotations of the PDF of `document`, the open file of `handle`,

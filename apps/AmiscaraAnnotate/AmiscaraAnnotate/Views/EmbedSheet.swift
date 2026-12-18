@@ -1,0 +1,168 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Die Kopie, die „Als Kopie exportieren“ sichert: das PDF mit den eingebetteten Markierungen.
+struct EmbeddedPDF: FileDocument {
+    static let readableContentTypes: [UTType] = [.pdf]
+
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+/// „In PDF schreiben“ (#48, docs/app.md, Abschnitt „Einbetten“): Anzahl je Art, Original
+/// aktualisieren auf dem Einbett-Gerät oder Kopie exportieren, die Warnung bei signierten PDFs
+/// und das Umstellen des Einbett-Geräts.
+struct EmbedSheet: View {
+    @Bindable var model: EmbedModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmSigned = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(counts)
+                        .monospacedDigit()
+                    if model.info.skipped > 0 {
+                        Text("\(model.info.skipped) bleiben nur in den Begleitdaten: aus dem PDF übernommen und unverändert, verwaist oder ohne Bild im PDF.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Picker("Ziel", selection: $model.target) {
+                        VStack(alignment: .leading) {
+                            Text("Original aktualisieren")
+                            Text("Lässt sich zurücknehmen")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(EmbedModel.Target.original)
+                        .selectionDisabled(!model.canWriteOriginal)
+                        VStack(alignment: .leading) {
+                            Text("Als Kopie exportieren")
+                            Text(verbatim: "„\(model.copyName)“")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(EmbedModel.Target.copy)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                if model.canUndo {
+                    Section {
+                        Button("Einbettung zurücknehmen", role: .destructive) {
+                            Task { await model.undoEmbedding() }
+                        }
+                        .disabled(model.busy)
+                    }
+                }
+                Section {
+                    deviceHint
+                    if model.info.signed {
+                        Label(
+                            "Signiert: Das Original bleibt unverändert, die Kopie bricht die Signatur.",
+                            systemImage: "signature")
+                    }
+                    if model.info.encrypted {
+                        Label(
+                            "Das PDF ist verschlüsselt und nimmt keine Annotationen auf.",
+                            systemImage: "lock")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(Text("Annotationen in PDF schreiben"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("In PDF schreiben") { write() }
+                        .disabled(!model.canEmbed)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 380)
+        #endif
+        .onChange(of: model.done) { if model.done { dismiss() } }
+        .fileExporter(
+            isPresented: Binding(get: { model.copy != nil }, set: { if !$0 { model.copy = nil } }),
+            document: EmbeddedPDF(data: model.copy ?? Data()), contentType: .pdf,
+            defaultFilename: model.copyName
+        ) { result in
+            switch result {
+            case .success: dismiss()
+            case .failure(let error):
+                model.message = String(localized: "Die Datei ließ sich nicht sichern: \(error.localizedDescription)")
+            }
+        }
+        .alert("Signiertes PDF kopieren?", isPresented: $confirmSigned) {
+            Button("Abbrechen", role: .cancel) {}
+            Button("Kopie schreiben") { Task { await model.run(allowSigned: true) } }
+        } message: {
+            Text("In der Kopie gilt die Signatur als gebrochen. Das Original bleibt unverändert.")
+        }
+        .alert(
+            "In PDF schreiben",
+            isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } }),
+            presenting: model.message
+        ) { _ in
+            Button("OK") { model.message = nil }
+        } message: { message in
+            Text(message)
+        }
+    }
+
+    /// Anzahl je Art in einer Zeile.
+    private var counts: String {
+        let info = model.info
+        return String(
+            localized: "\(info.markups) Markierungen, \(info.notes) Notizen, \(info.drawings) Zeichnungen")
+    }
+
+    /// Wer ins Original schreibt, mit dem Knopf zum Umstellen.
+    @ViewBuilder private var deviceHint: some View {
+        if !model.info.inLibrary {
+            Text("Diese Datei liegt in keiner Bibliothek: Die App schreibt nur eine Kopie.")
+                .foregroundStyle(.secondary)
+        } else if model.info.thisDevice {
+            Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
+                .foregroundStyle(.secondary)
+        } else if !model.info.hasEmbedDevice {
+            Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat.")
+                .foregroundStyle(.secondary)
+            Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
+                .disabled(model.busy)
+        } else {
+            Text("Ins Original schreibt ein anderes Gerät dieser Bibliothek.")
+                .foregroundStyle(.secondary)
+            Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
+                .disabled(model.busy)
+        }
+    }
+
+    private func write() {
+        if model.needsSignedConfirmation {
+            confirmSigned = true
+        } else {
+            Task { await model.run() }
+        }
+    }
+}

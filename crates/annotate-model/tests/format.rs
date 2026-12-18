@@ -413,6 +413,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Schema::Rejects,
     ),
     (
+        "patch-library-embed-device-null",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
         "patch-annotation-other-doc",
         Error::Invalid,
         Schema::Accepts,

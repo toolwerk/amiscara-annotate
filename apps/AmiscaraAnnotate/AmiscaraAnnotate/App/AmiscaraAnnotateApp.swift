@@ -121,7 +121,8 @@ struct GoCommands: Commands {
     }
 }
 
-/// „Exportieren…“ (⇧⌘E) im Menü Ablage, für die aktive Hälfte (#42, #44).
+/// „Exportieren…“ (⇧⌘E), „In PDF schreiben…“ (⌥⌘E) und „Einbettung zurücknehmen“ im Menü
+/// Ablage, für die aktive Hälfte (#42, #44, #48).
 struct ExportCommands: Commands {
     @FocusedValue(\.navigationCommands) private var actions
 
@@ -130,6 +131,11 @@ struct ExportCommands: Commands {
             Button("Exportieren…") { actions?.exportMarkdown() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(actions?.canExport != true)
+            Button("In PDF schreiben…") { actions?.embed() }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+                .disabled(actions?.canEmbed != true)
+            Button("Einbettung zurücknehmen") { actions?.undoEmbedding() }
+                .disabled(actions?.canUndoEmbedding != true)
         }
     }
 }

@@ -70,6 +70,7 @@ fn facts(path: &str, sha256: &str) -> DocumentFacts {
         pdfid: None,
         fingerprint: None,
         embedded: None,
+        content_base: None,
     }
 }
 
@@ -753,6 +754,56 @@ fn the_embedded_id_finds_the_document_first() {
         store.recognize(&foreign, &listing(&["f.pdf", "b.pdf", "x.pdf"])),
         Ok(Recognition::Copy { .. })
     ));
+}
+
+#[test]
+fn an_embedded_version_of_a_known_one_is_known_before_its_lines_arrive() {
+    let setup = Setup::new("doc-embedded-base");
+    let store = setup.open();
+    let mut original = facts("a.pdf", SHA);
+    original.embedded = Some(id(EMBEDDED));
+    let doc = store.register(&original).expect("register");
+    let lines = setup.own_lines();
+    // Another device embedded: the file came first, its lines did not.
+    let mut embedded = original.clone();
+    embedded.sha256 = SHA2.into();
+    embedded.content_base = Some(SHA.into());
+    assert_eq!(
+        store
+            .recognize(&embedded, &listing(&["a.pdf"]))
+            .expect("known"),
+        Recognition::Known { doc }
+    );
+    // Moved as well: a move, no new version.
+    embedded.path = "b.pdf".into();
+    assert_eq!(
+        store
+            .recognize(&embedded, &listing(&["b.pdf"]))
+            .expect("moved"),
+        Recognition::Moved {
+            doc,
+            from: "a.pdf".into(),
+            new_version: false
+        }
+    );
+    assert_eq!(setup.own_lines(), lines + 1, "only the new path");
+    // A base no version had: a new version as before.
+    embedded.sha256 = SHA3.into();
+    embedded.content_base = Some(FINGERPRINT.into());
+    assert_eq!(
+        store
+            .recognize(&embedded, &listing(&["b.pdf"]))
+            .expect("new"),
+        Recognition::NewVersion { doc }
+    );
+    // Without the mark (another program appended after the embedding): a new version.
+    embedded.content_base = None;
+    assert_eq!(
+        store
+            .recognize(&embedded, &listing(&["b.pdf"]))
+            .expect("new"),
+        Recognition::NewVersion { doc }
+    );
 }
 
 #[test]

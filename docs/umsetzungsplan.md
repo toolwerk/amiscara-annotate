@@ -36,13 +36,13 @@ Ergebnis des Engine-Spikes (gemessen auf einem Mac mit Apple Silicon, Testkorpus
 
 Nicht gewählt: MuPDF (AGPL, zeigt ausgeschaltete Ebenen, Absturz bei einer JPX-Datei, Android-Build nicht gelungen), PDFKit (nur Apple, schreibt PDFs komplett neu und hat dabei ein Formular beschädigt, abweichende Textpositionen), Poppler (GPL, ohne Zeichenpositionen in Rust), pdf_oxide (Darstellungsfehler).
 
-PDFium kommt als vorübersetztes XCFramework aus `bblanchon/pdfium-binaries` (Version und Prüfsummen in `vendor/pdfium.lock`, Skript `scripts/fetch-pdfium.sh`). Slices: macOS universell (Apple Silicon und Intel, damit die Mac-App auch auf Intel-Macs mit macOS 15 läuft), iOS-Gerät und iOS-Simulator je nur arm64. Lizenztexte liegen in `third_party/pdfium/`.
+PDFium bauen wir selbst aus den Quellen (`scripts/build-pdfium.sh`, ohne V8 und XFA), die Pakete liegen als Release im eigenen Repo (Version und Prüfsummen in `vendor/pdfium.lock`, Skript `scripts/fetch-pdfium.sh` lädt sie und baut das XCFramework). Slices: macOS universell (Apple Silicon und Intel, damit die Mac-App auch auf Intel-Macs mit macOS 15 läuft), iOS-Gerät und iOS-Simulator je nur arm64. Lizenztexte liegen in `third_party/pdfium/`.
 
 Folgen für den Bau:
 
 - PDFium ist nicht threadsicher. Ein **Render-Worker** im Kern serialisiert alle Aufrufe: eine Warteschlange mit Vorrang (sichtbare Kacheln, dann Miniaturen, dann Text für Index und Neu-Verankerung), Abbruch veralteter Aufträge, Kacheln für große Seiten, Kachel-Cache.
 - Das Trait `PdfEngine` ist von Anfang an so geschnitten, dass es über eine Prozessgrenze passt (keine Zeiger, Kacheln als Bytes). So lässt sich das Rendern auf dem Mac später in einen XPC-Dienst verlegen.
-- **PDFium-Binärdateien** kommen anfangs aus `bblanchon/pdfium-binaries` mit festgehaltener Version und Prüfsumme (`vendor/pdfium.lock`). Vor der ersten Veröffentlichung (M6) bauen wir sie selbst in einem Skript (`scripts/build-pdfium.sh`), ohne V8 und XFA.
+- **PDFium-Binärdateien** für Mac und iPad bauen wir selbst (`scripts/build-pdfium.sh`, ohne V8 und XFA, mit festgehaltener Version und Prüfsumme in `vendor/pdfium.lock`). Die Linux-Pakete für die Tests in Docker kommen bis V2 noch aus einem fremden Bau, weil sie nicht ausgeliefert werden; der eigene Linux-Bau kommt mit der Desktop-Hülle.
 - `unsafe` gibt es nur in der Crate `annotate-engine` für die Funktion zum inkrementellen Speichern, begründet im Crate. Parallel ein Patch an `pdfium-render` vorschlagen, der das Flag durchreicht.
 
 ### 2.2 Lizenz
@@ -324,7 +324,7 @@ Die Risikomatrix steht im [Konzept](konzept.md), Abschnitt 9. Für die
 Umsetzung zusätzlich:
 
 - **`pdfium-render` ist ein Ein-Personen-Projekt.** Gegenmaßnahme: Engine hinter dem Trait, Version fest, bei Bedarf eigener Fork; die genutzte Fläche der API bleibt klein.
-- **PDFium-Binärdateien von Dritten.** Ab M6 selbst gebaut, bis dahin Prüfsumme fest.
+- **PDFium-Binärdateien von Dritten.** Für Mac und iPad selbst gebaut (#53), für die Linux-Tests bis V2 noch fremd, mit fester Prüfsumme.
 - **Nur auf dem Mac gemessen.** iPad, iPhone, Windows, Linux und Android wurden im Spike nur gebaut. M1 misst als Erstes auf dem iPad.
 - **Speicher bei großen Seiten** (0,4 bis 1,4 GB für eine Karte in dreifacher Größe). Gegenmaßnahme: nur Kacheln rendern, nie eine ganze Seite in voller Auflösung.
 - **XFA-Formulare** bräuchten einen deutlich größeren PDFium-Build. Bewusst nicht vorgesehen (Funktionsliste, Abschnitt 7).

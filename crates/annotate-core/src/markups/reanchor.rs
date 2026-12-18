@@ -393,7 +393,8 @@ impl LibraryMarkups {
             .reanchoring
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let sha256 = handle.facts.sha256.clone();
+        // Anchors of the version embedded into hold in this file (#48).
+        let sha256 = handle.anchor_sha().to_owned();
         let row = self.store.document(doc)?;
         let current = current_version(handle, row.as_ref().map(|row| row.sha256.clone()));
         let anchors = self.anchors_of(doc)?;
@@ -659,7 +660,7 @@ impl LibraryMarkups {
         }
         let Selection { page, start, end } = selection;
         let text = document.page_text(page)?;
-        let sha256 = &handle.facts.sha256;
+        let sha256 = handle.anchor_sha();
         let mut marked = mark(&text, page, start, end, id, sha256, PDFIUM_VERSION)?;
         marked.anchor.source = AnchorSource::Reanchored;
         let mut target = annotation.target.clone();
@@ -750,7 +751,7 @@ impl LibraryMarkups {
         // The page and version the list of orphans names: found before `reanchor` let the
         // document take this version, so the version it pointed to then counts, and its
         // anchor gives the place.
-        let (listed, version) = match self.reanchored_in(&handle.facts.sha256).remove(&id) {
+        let (listed, version) = match self.reanchored_in(handle.anchor_sha()).remove(&id) {
             Some(Placed::Orphan {
                 orphan, version, ..
             }) => (Some(orphan.page), version),
@@ -827,7 +828,7 @@ impl LibraryMarkups {
         data.insert("target".into(), value(serde_json::to_value(&kept.target))?);
         data.insert("body".into(), value(serde_json::to_value(&kept.body))?);
         let written = self.patch(id, doc, data, None, Some(&fields))?;
-        self.forget_orphan(&handle.facts.sha256, id);
+        self.forget_orphan(handle.anchor_sha(), id);
         Ok(written)
     }
 }
