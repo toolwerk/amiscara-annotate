@@ -25,8 +25,8 @@ Gerät, Index und Titelseiten, `AppFolders` in `Library/ThumbnailCache.swift`). 
 installierte App und ihre Bibliotheken bleiben unberührt: Das Skript prüft vor dem ersten
 Start die Kennung des gebauten Programms, löscht vor und nach dem Lauf nur Datenordner,
 Caches, Einstellungen und gespeicherte Fenster der Messfassung, verweigert jede andere
-Kennung, meldet die Messfassung danach bei Launch Services ab (Links und PDFs gehen weiter an
-die installierte App) und endet mit Exit 1 ohne Bericht, wenn sich Datenordner, Cache oder
+Kennung, meldet die Messfassung danach bei Launch Services ab und löscht das gebaute
+Programm (Links und PDFs gehen weiter an die installierte App) und endet mit Exit 1 ohne Bericht, wenn sich Datenordner, Cache oder
 Einstellungen der normalen App während des Laufs geändert haben. Nur die Messfassung kennt
 das Startargument `-benchLibrary <ordner>`, das den Ordner als Bibliothek einträgt
 (`App/BenchLaunch.swift`).
@@ -38,14 +38,14 @@ selbst.
 
 | Messung | Weg auf dem Mac |
 |---|---|
-| Kaltstart bis Bibliothek sichtbar | `test1ColdStart` (fünf Starts, dazu `XCTApplicationLaunchMetric`), Wert aus dem Protokoll: „Bibliothek sichtbar nach N ms“ (Median der fünf, ohne den ersten Start, der die Bibliothek einträgt) |
-| Dokument öffnen bis erste Seite scharf | `test2Open`: `iso32000.pdf`, `scan_cu31924028972333.pdf`, `usgs_sf_north.pdf`, `columns/tracemonkey.pdf`, `f1040.pdf` je dreimal, Wert aus „Erste Seite scharf nach N ms“ (Median, dazu das Maximum) |
+| Kaltstart bis Bibliothek sichtbar | `test1ColdStart` (fünf Starts, dazu `XCTApplicationLaunchMetric`), Wert aus dem Protokoll: „Bibliothek sichtbar nach N ms“ (Median der fünf Messstarts, ohne den Vorstart, der die Bibliothek einträgt, und ohne Aufwärmlauf) |
+| Dokument öffnen bis erste Seite scharf | `test2Open`: `iso32000.pdf`, `scan_cu31924028972333.pdf`, `usgs_sf_north.pdf`, `columns/tracemonkey.pdf`, `f1040.pdf` je dreimal, Wert aus den ersten 15 Einträgen „Erste Seite scharf nach N ms“ (Median, dazu das Maximum; weniger als 15 gelten als kein Wert) |
 | Blättern ohne leere Kachel | `test3Scroll` in `iso32000.pdf`: „Blättern: N von M Bildern mit leerer Kachel“, dazu Bildrate und Ruckeln aus `XCTOSSignpostMetric.scrollingAndDecelerationMetric`, wenn macOS sie liefert |
 | Stiftlatenz | nur iPad, von Hand |
 | Markierung bis Eintrag im Log | `scripts/ffi-smoke.sh` (50 Markierungen, Median) |
 | Änderung eines anderen Geräts sichtbar | `bench_other_device_visible` in `crates/annotate-core/src/markups/tests.rs` (Release, 20 Markierungen über einen echten Ordner, Median) plus 300 ms, die der Beobachter des Ordners wartet (`FolderWatcher.latency`) |
 | Suche in 500 PDFs | Index-Messtest `crates/annotate-index/tests/bench.rs` (längste von 20 Suchen; bleibt auch in `scripts/check.sh`) |
-| Speicher beim großen Plan | `test4LargePlanMemory`: `usgs_sf_north.pdf` auf 400 %, darin scrollen, höchster Wert „Memory Peak Physical“ aus `XCTMemoryMetric`; auf dem Mac nur ein Anhaltspunkt, das Ziel gilt für das iPad |
+| Speicher beim großen Plan | `test4LargePlanMemory`: `usgs_sf_north.pdf` auf 400 %, darin scrollen, höchster Wert „Memory Peak Physical“ der drei Durchgänge aus `XCTMemoryMetric`; auf dem Mac nur ein Anhaltspunkt, das Ziel gilt für das iPad |
 
 Die Messläufe stehen in `apps/AmiscaraAnnotate/Tests/AmiscaraAnnotateBenchTests/BenchTests.swift`
 (Schema `AmiscaraAnnotateBench`, in der Reihenfolge der Nummern); ein Wert zählt nur, wenn

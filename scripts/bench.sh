@@ -90,8 +90,12 @@ cleanup() {
   local rc=$?
   set +e
   [ -n "$log_pid" ] && kill "$log_pid" 2>/dev/null
-  # Die Messfassung nicht für Links und PDFs angemeldet lassen.
-  [ -d "$BUILT" ] && "$LSREGISTER" -u "$BUILT" >/dev/null 2>&1
+  # Die Messfassung nicht für Links und PDFs angemeldet lassen: abmelden und löschen, sonst
+  # trägt Launch Services das liegengebliebene Programm später wieder ein.
+  if [ -d "$BUILT" ]; then
+    "$LSREGISTER" -u "$BUILT" >/dev/null 2>&1
+    rm -rf "$BUILT"
+  fi
   check_app_untouched || rc=1
   exit "$rc"
 }
@@ -163,6 +167,11 @@ stats() {
 measured() {
   grep -F "measured [$1" "$XCODE_LOG" 2>/dev/null | sed -n 's/.*average: \(-\{0,1\}[0-9.]*\).*/\1/p' | head -1
 }
+# Höchster Wert einer `measured`-Zeile (`values: [a, b, c]`), nach dem Namen der Metrik.
+measured_max() {
+  grep -F "measured [$1" "$XCODE_LOG" 2>/dev/null | head -1 | sed -n 's/.*values: \[\([^]]*\)\].*/\1/p' \
+    | tr ',' '\n' | awk 'NF { v = $1 + 0; if (!n || v > m) m = v; n++ } END { if (n) printf "%.0f\n", m }'
+}
 # Ob ein Messlauf aus BenchTests bestanden hat; nur dann zählen seine Werte.
 passed() {
   grep -q "BenchTests $1\]' passed" "$XCODE_LOG" 2>/dev/null
@@ -170,12 +179,20 @@ passed() {
 
 startup="" opening="" scroll="" launch="" hitch="" fps="" memory=""
 if passed test1ColdStart; then
-  # Der erste Start (leerer Datenordner, trägt die Bibliothek ein) zählt nicht, nur die
-  # fünf gemessenen danach.
-  startup="$(sed -n 's/.*Bibliothek sichtbar nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | sed -n '2,6p' | stats)"
+  # Vor dem ersten Öffnen stehen der Vorstart (leerer Datenordner), ein möglicher
+  # Aufwärmlauf und die fünf Messstarts von test1ColdStart, zuletzt der Start von test2Open.
+  # Es zählen die fünf vor diesem letzten.
+  startup="$(awk '/Erste Seite scharf nach/ { exit } { if (match($0, /Bibliothek sichtbar nach [0-9]+ ms/)) {
+      v = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", v); print v } }' "$LOG_FILE" | sed '$d' | tail -5)"
+  [ "$(printf '%s\n' "$startup" | grep -c .)" -eq 5 ] && startup="$(printf '%s\n' "$startup" | stats)" || startup=""
   launch="$(measured "Duration (AppLaunch)")"
 fi
-passed test2Open && opening="$(sed -n 's/.*Erste Seite scharf nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
+if passed test2Open; then
+  # Die ersten 15 Einträge sind die fünf Dokumente je dreimal aus test2Open; test3Scroll und
+  # test4LargePlanMemory öffnen danach noch je eins.
+  opening="$(sed -n 's/.*Erste Seite scharf nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | head -15)"
+  [ "$(printf '%s\n' "$opening" | grep -c .)" -eq 15 ] && opening="$(printf '%s\n' "$opening" | stats)" || opening=""
+fi
 if passed test3Scroll; then
   # Nur test3Scroll blättert in großem Umfang und schließt danach den Tab: sein Bericht hat
   # die meisten Bilder (test2Open meldet höchstens das Ansteuern der Lesestelle).
@@ -184,8 +201,10 @@ if passed test3Scroll; then
   fps="$(measured "Frame Rate")"
 fi
 # Höchster belegter Speicher der App während des Messblocks (kB).
-passed test4LargePlanMemory && memory="$(measured "Memory Peak Physical")"
+passed test4LargePlanMemory && memory="$(measured_max "Memory Peak Physical")"
 
+# Ziele aus docs/umsetzungsplan.md, Abschnitt 7; bei einer Änderung dort hier nachziehen.
+# Die 300 ms beim Abgleich sind FolderWatcher.latency in der App.
 rows=()
 # Zeile: Messung|Ziel|Mac|Status. Ohne Wert kommt die Messung in `missing`.
 row() {

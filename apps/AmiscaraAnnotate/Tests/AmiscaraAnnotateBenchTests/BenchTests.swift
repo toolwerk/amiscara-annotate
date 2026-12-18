@@ -29,14 +29,16 @@ final class BenchTests: XCTestCase {
         URL(fileURLWithPath: Self.corpus ?? "/").appending(path: path)
     }
 
-    /// Öffnet `path` aus dem Korpus und wartet, bis das Dokument gerendert sein kann.
+    /// Öffnet `path` aus dem Korpus, wartet auf die Kachelansicht (das Fenster der
+    /// Bibliothek gibt es schon vorher) und lässt sie rendern.
     private func open(_ path: String, in app: XCUIApplication, settle: TimeInterval = 3) {
         app.open(file(path))
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(canvas(of: app).waitForExistence(timeout: 15), "\(path) nicht geöffnet")
         Thread.sleep(forTimeInterval: settle)
     }
 
-    /// Die Kachelansicht, nicht Miniaturen oder Tableiste (`DocumentCanvas.accessibilityID`).
+    /// Die Kachelansicht, nicht Miniaturen oder Tableiste; die Kennung ist
+    /// `DocumentCanvas.accessibilityID` in der App.
     private func canvas(of app: XCUIApplication) -> XCUIElement {
         app.scrollViews["document-canvas"].firstMatch
     }
