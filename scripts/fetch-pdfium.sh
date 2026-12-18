@@ -107,6 +107,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       ;;
     commit)
       [ "$#" -eq 2 ] || die "$lock:$n: erwartet 'commit <sha1>'."
+      [ -z "$commit" ] || die "$lock:$n: commit doppelt."
       [[ "$2" =~ ^[0-9a-f]{40}$ ]] || die "$lock:$n: ungültiger commit '$2'."
       commit=$2
       ;;

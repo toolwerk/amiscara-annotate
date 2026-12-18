@@ -43,6 +43,7 @@ src=${AMISCARA_PDFIUM_SRC:-$HOME/Library/Caches/amiscara-pdfium}
 tag=$(awk '$1 == "tag" { print $2 }' "$lock")
 version=$(awk '$1 == "version" { print $2 }' "$lock")
 pin=$(awk '$1 == "commit" { print $2 }' "$lock")
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "$lock: commit fehlt, ist doppelt oder ungültig."
 [ -n "$tag" ] || die "$lock: tag fehlt."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lock: version fehlt oder ist ungültig."
 [ "$(echo "$version" | cut -d. -f3)" = "${tag##*/}" ] || die "$lock: version $version passt nicht zu $tag."
@@ -79,12 +80,14 @@ reset_checkout() {
   done
 }
 reset_checkout
-gclient sync -r "origin/$tag" --no-history --shallow
+# Direkt auf den Commit aus dem Lock: Nur dessen DEPS und Hooks laufen, auch wenn der Branch weiterläuft.
+gclient sync -r "pdfium@$pin" --no-history --shallow
 commit=$(git -C pdfium rev-parse HEAD)
 echo "PDFium: $tag ($commit)"
-# Der Branch kann nach dem Festhalten weiterlaufen: gebaut wird nur der Commit aus dem Lock.
-[ "$commit" = "$pin" ] \
-  || die "$tag steht auf $commit, der Lock nennt commit $pin. Bei einem gewollten neuen Stand commit im Lock nachziehen."
+[ "$commit" = "$pin" ] || die "Checkout steht auf $commit, der Lock nennt commit $pin."
+git -C pdfium fetch -q --depth=1 origin "refs/heads/$tag" \
+  && git -C pdfium merge-base --is-ancestor "$pin" FETCH_HEAD 2>/dev/null \
+  || echo "Hinweis: commit $pin ist nicht als Vorfahr von $tag bestätigt (flacher Checkout oder anderer Branch)." >&2
 
 # --- Patches ---
 # third_party/pdfium/patches/<ziel>/*.patch, <ziel> ist pdfium oder build (pdfium/build).
@@ -269,7 +272,7 @@ pack() { # <paket>
   local dir=$out/$1 list
   list=$(mktemp)
   (cd "$dir" && LC_ALL=C find . -mindepth 1 | LC_ALL=C sort) >"$list"
-  find "$dir" -exec touch -h -t 202601010000 {} +
+  find "$dir" -exec env TZ=UTC touch -h -t 202512312300 {} +
   COPYFILE_DISABLE=1 tar -c -n --no-xattrs --no-mac-metadata --no-acls --uid 0 --gid 0 --uname '' --gname '' \
     -C "$dir" -T "$list" -f - | gzip -n -9 >"$out/pdfium-$1.tgz"
   rm -f "$list"
