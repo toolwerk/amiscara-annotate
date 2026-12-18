@@ -115,7 +115,7 @@ impl LibraryMarkups {
         if items.is_empty() {
             return Ok(result);
         }
-        let sha256 = handle.facts().sha256.clone();
+        let sha256 = handle.anchor_sha().to_owned();
         let before = self.identity.id();
         let doc = if let Some(doc) = existing {
             doc
@@ -171,7 +171,7 @@ impl LibraryMarkups {
             Some(embedded) => self.store.canonical(embedded)? == canonical,
             None => false,
         };
-        let sha256 = &handle.facts().sha256;
+        let sha256 = handle.anchor_sha();
         let read_only = self.store.newer_format().is_some();
         for item in items {
             let id = ObjectId::of_pdf_annotation(canonical, &item.key);

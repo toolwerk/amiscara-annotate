@@ -183,7 +183,7 @@ impl LibraryMarkups {
 
         // The page an orphan lay on as the list of orphans names it (the anchor of the version
         // the document pointed to first); without one its page selector.
-        let computed = self.reanchored_in(&handle.facts().sha256);
+        let computed = self.reanchored_in(handle.anchor_sha());
         let page_of = |annotation: &Annotation| match computed.get(&annotation.id) {
             Some(Placed::Orphan { orphan, .. }) => Some(orphan.page),
             _ => annotation_page(annotation),

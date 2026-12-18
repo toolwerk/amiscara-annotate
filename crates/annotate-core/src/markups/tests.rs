@@ -3944,6 +3944,7 @@ fn a_document_at_the_path_of_the_file_is_no_original_elsewhere() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     let two = markups.store.register(&version(&"2".repeat(64)))?;
@@ -4072,6 +4073,7 @@ fn a_choice_in_a_read_only_library_holds_for_the_handle_only() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     markups.store.register(&version(&"2".repeat(64)))?;
@@ -4131,6 +4133,7 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
         pdfid: Some("a107".into()),
         fingerprint: fingerprint.clone(),
         embedded: None,
+        content_base: None,
     };
     let first = markups
         .store
@@ -4255,6 +4258,7 @@ fn a_candidate_gone_in_the_meantime_cannot_be_chosen() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     let two = markups.store.register(&version(&"2".repeat(64)))?;

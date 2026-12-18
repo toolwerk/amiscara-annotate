@@ -7,6 +7,9 @@
 //! concept 5.4); its info dictionary names the document and the file before it, so the
 //! last embedding can be taken back ([`LibraryMarkups::undo_embedding`]). A signed PDF is
 //! never written into, and copied only once the user confirmed it.
+//!
+//! Only the embedding device of the library writes into its files (#48,
+//! [`LibraryMarkups::embed_device`]); every other device embeds into a copy.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -16,7 +19,8 @@ use std::path::Path;
 use annotate_anchor::{Resolution, resolve};
 use annotate_engine::{PDFIUM_VERSION, PdfAnnotation};
 use annotate_model::{
-    Anchor, Annotation, InkTool, Motivation, ObjectId, ObjectStatus, ObjectType, StyleKind,
+    Anchor, Annotation, DeviceId, InkTool, Motivation, ObjectId, ObjectStatus, ObjectType,
+    StyleKind,
 };
 use annotate_pdfwrite::{
     EmbedAnnotation, EmbedPoint, EmbedShape, EmbedStroke, EmbedUpdate, InkPen, Inspection, Removal,
@@ -78,6 +82,43 @@ pub enum Undone {
     Removed(usize),
     /// The file holds nothing of the app to take back.
     Nothing,
+}
+
+/// Which device embeds into the files of a library ([`LibraryMarkups::embed_device`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbedDevice {
+    /// The embedding device; `None` while the library has no settings yet.
+    pub device: Option<DeviceId>,
+    /// Whether it is this device (under its current id or one it wrote under before).
+    pub this_device: bool,
+}
+
+/// What an embedding would write, by kind ([`LibraryMarkups::embed_summary`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EmbedSummary {
+    /// Markups on text.
+    pub markups: usize,
+    /// Notes and text boxes.
+    pub notes: usize,
+    /// Shapes and ink.
+    pub drawings: usize,
+    /// Live annotations left out, as [`Embedded::skipped`] counts them.
+    pub skipped: usize,
+}
+
+/// What the file of a document allows for embedding ([`LibraryMarkups::embed_check`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EmbedCheck {
+    /// The PDF is signed: never into the original, as a copy only once confirmed.
+    pub signed: bool,
+    /// The PDF is encrypted: it takes no embedded annotations.
+    pub encrypted: bool,
+    /// The original may be written: a document of this library, not open read-only, not
+    /// signed or encrypted, and this device is the embedding device.
+    pub writable: bool,
+    /// The file holds an embedding of this document that [`LibraryMarkups::undo_embedding`]
+    /// can take back, and the original may be written.
+    pub undoable: bool,
 }
 
 /// `#RRGGBB` as red, green and blue from 0 to 1; `None` for any other text.
@@ -250,7 +291,9 @@ impl LibraryMarkups {
     /// `handle`, [`MarkupError::Signed`] for a signed PDF, always, [`MarkupError::Store`]
     /// with [`StoreError::ReadOnly`] in a library open read-only (nothing written),
     /// [`MarkupError::Document`] if the file cannot be read or written,
-    /// [`MarkupError::Embed`] if the PDF cannot take the annotations.
+    /// [`MarkupError::Embed`] if the PDF cannot take the annotations,
+    /// [`MarkupError::NotEmbedDevice`] if another device embeds into the files of the library
+    /// (nothing written).
     pub fn embed_original(
         &self,
         handle: &DocumentHandle,
@@ -283,7 +326,7 @@ impl LibraryMarkups {
     ///
     /// # Errors
     ///
-    /// As [`Self::embed_original`].
+    /// As [`Self::embed_original`], also [`MarkupError::NotEmbedDevice`].
     pub fn undo_embedding(&self, handle: &DocumentHandle) -> Result<Undone, MarkupError> {
         let doc = self.writable(handle)?;
         let (bytes, found) = self.current_file(handle)?;
@@ -326,8 +369,78 @@ impl LibraryMarkups {
         Ok(undone)
     }
 
+    /// What embedding the markups of the document of `handle`, open as `document`, would
+    /// write into its file, by kind; the same for a copy. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn embed_summary(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> Result<EmbedSummary, MarkupError> {
+        let file_doc_id = handle.facts().embedded.map(|id| id.to_string());
+        let Some(prepared) = self.prepare(handle, document, file_doc_id.as_deref())? else {
+            return Ok(EmbedSummary::default());
+        };
+        let mut summary = EmbedSummary {
+            skipped: prepared.skipped,
+            ..EmbedSummary::default()
+        };
+        for item in &prepared.update.items {
+            match item.shape {
+                EmbedShape::Markup { .. } => summary.markups += 1,
+                EmbedShape::Note { .. } | EmbedShape::TextBox { .. } => summary.notes += 1,
+                EmbedShape::Rect { .. } | EmbedShape::Line { .. } | EmbedShape::Ink { .. } => {
+                    summary.drawings += 1;
+                }
+            }
+        }
+        Ok(summary)
+    }
+
+    /// What the file `source` of `handle` allows: signed, encrypted, whether the original may
+    /// be written and whether an embedding can be taken back. Reads the file, writes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Io`] if `source` cannot be read, [`MarkupError::Embed`] if the PDF
+    /// cannot be read, [`MarkupError::Store`] if the local state fails.
+    pub fn embed_check(
+        &self,
+        handle: &DocumentHandle,
+        source: &Path,
+    ) -> Result<EmbedCheck, MarkupError> {
+        let bytes = fs::read(source).map_err(|err| io(source, &err))?;
+        let found = inspect(&bytes).map_err(embed_error)?;
+        let doc = match self.writable(handle) {
+            Ok(doc) if !found.signed && !found.encrypted => Some(doc),
+            Ok(_) | Err(MarkupError::Invalid(_) | MarkupError::NotEmbedDevice) => None,
+            Err(MarkupError::Store(StoreError::ReadOnly(_))) => None,
+            Err(err) => return Err(err),
+        };
+        // An id of this group, also after the group changed its id that counts.
+        let undoable = doc.is_some_and(|doc| {
+            found
+                .doc_id
+                .as_deref()
+                .and_then(|id| id.parse::<ObjectId>().ok())
+                .and_then(|id| self.store.canonical(id).ok())
+                == Some(doc)
+        });
+        Ok(EmbedCheck {
+            signed: found.signed,
+            encrypted: found.encrypted,
+            writable: doc.is_some(),
+            undoable,
+        })
+    }
+
     /// The document of `handle` (the id that counts) if its file may be written: a file of
-    /// this library, a document, the library not read-only.
+    /// this library, a document, the library not read-only, this device its embedding
+    /// device.
     fn writable(&self, handle: &DocumentHandle) -> Result<ObjectId, MarkupError> {
         if handle.single {
             return Err(MarkupError::Invalid(
@@ -339,6 +452,9 @@ impl LibraryMarkups {
         };
         if let Some(newer) = self.store.newer_format() {
             return Err(StoreError::ReadOnly(newer).into());
+        }
+        if !self.embed_device()?.this_device {
+            return Err(MarkupError::NotEmbedDevice);
         }
         Ok(self.store.canonical(doc)?)
     }
@@ -382,7 +498,7 @@ impl LibraryMarkups {
     }
 
     /// Whether `sha256` is a version some document of the group of `doc` knows.
-    fn known_version(&self, doc: ObjectId, sha256: &str) -> Result<bool, MarkupError> {
+    pub(super) fn known_version(&self, doc: ObjectId, sha256: &str) -> Result<bool, MarkupError> {
         for row in self.store.documents()? {
             if row.knows(sha256) && self.store.canonical(row.id)? == doc {
                 return Ok(true);
@@ -545,7 +661,7 @@ impl LibraryMarkups {
         let DocumentStatus::Document(doc) = handle.status() else {
             return Ok((Vec::new(), 0));
         };
-        let sha256 = &handle.facts().sha256;
+        let sha256 = handle.anchor_sha();
         let anchors: Vec<Anchor> = self
             .store
             .anchors(doc)?
@@ -554,7 +670,7 @@ impl LibraryMarkups {
                 let fields = state.fields()?;
                 serde_json::from_value::<Anchor>(Value::Object(fields)).ok()
             })
-            .filter(|anchor| anchor.sha256 == *sha256)
+            .filter(|anchor| anchor.sha256 == sha256)
             .collect();
         let computed = self.reanchored_in(sha256);
         let mut items = Vec::new();

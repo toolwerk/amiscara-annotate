@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use annotate_anchor::{AnchorError, Resolution, mark, resolve};
 use annotate_engine::{EngineError, PDFIUM_VERSION, PageText};
-use annotate_model::library::COLORS;
+use annotate_model::library::{COLORS, EMBED_DEVICE};
 use annotate_model::{
     Anchor, Annotation, Body, ColorMeaning, Creator, DeviceId, Hlc, InkTool, LibrarySettings,
     Motivation, ObjectId, ObjectStatus, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style,
@@ -65,7 +65,7 @@ mod undo;
 pub use backup::{LibraryBackup, RestoredBackup, library_key};
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
-pub use embed::{Embedded, EmbeddedOriginal, Undone};
+pub use embed::{EmbedCheck, EmbedDevice, EmbedSummary, Embedded, EmbeddedOriginal, Undone};
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
@@ -119,6 +119,9 @@ pub enum MarkupError {
     /// The PDF is signed: embedding writes it never into the original and into a copy only
     /// once the user confirmed it (#47).
     Signed,
+    /// This device is not the embedding device of the library: only that one writes into
+    /// the files of the library (data concept 5.4, #48).
+    NotEmbedDevice,
 }
 
 impl fmt::Display for MarkupError {
@@ -137,6 +140,9 @@ impl fmt::Display for MarkupError {
             Self::FileChanged => f.write_str("the file changed since it was opened"),
             Self::Embed(detail) => write!(f, "cannot embed: {detail}"),
             Self::Signed => f.write_str("the PDF is signed"),
+            Self::NotEmbedDevice => {
+                f.write_str("another device embeds into the files of this library")
+            }
         }
     }
 }
@@ -422,6 +428,9 @@ pub struct DocumentHandle {
     /// A single file outside every library ([`LibraryMarkups::identify_single`]): its PDF
     /// is not a file of the library the markups write to.
     single: bool,
+    /// [`DocumentFacts::content_base`] if the document knows that version (#48): its anchors
+    /// hold in this file, which only has embedded annotations appended.
+    anchor_base: Option<String>,
 }
 
 /// Pages and hash of a document before [`LibraryMarkups::choose`] pointed it to a file:
@@ -454,6 +463,15 @@ impl DocumentHandle {
         &self.facts
     }
 
+    /// The file version the anchors of this file are stored for (#48): the version the app
+    /// embedded into, if the file has only embedded annotations appended to a version the
+    /// document knows, else the SHA-256 of the file. Checking the file and taking its
+    /// version go by [`DocumentFacts::sha256`].
+    #[must_use]
+    pub fn anchor_sha(&self) -> &str {
+        self.anchor_base.as_deref().unwrap_or(&self.facts.sha256)
+    }
+
     /// The status is a plain value that a panic cannot leave half written.
     fn lock(&self) -> MutexGuard<'_, DocumentStatus> {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
@@ -482,6 +500,7 @@ impl DocumentHandle {
             new_version: AtomicBool::new(new_version),
             chosen: OnceLock::new(),
             single: false,
+            anchor_base: None,
         }
     }
 }
@@ -729,7 +748,24 @@ impl LibraryMarkups {
         let facts = session.document_facts(&*self.files, path)?;
         let listing = self.files.list().map_err(DocumentError::File)?;
         let recognition = self.store.recognize(&facts, &listing)?;
-        Ok(DocumentHandle::new(facts, recognition))
+        self.with_anchor_base(DocumentHandle::new(facts, recognition))
+    }
+
+    /// `handle` with its anchor version ([`DocumentHandle::anchor_sha`]).
+    fn with_anchor_base(&self, handle: DocumentHandle) -> Result<DocumentHandle, MarkupError> {
+        let (DocumentStatus::Document(doc), Some(base)) =
+            (handle.status(), handle.facts.content_base.as_deref())
+        else {
+            return Ok(handle);
+        };
+        let canonical = self.store.canonical(doc)?;
+        if !self.known_version(canonical, base)? {
+            return Ok(handle);
+        }
+        Ok(DocumentHandle {
+            anchor_base: Some(base.to_owned()),
+            ..handle
+        })
     }
 
     /// Which document the file `name` read through `file` is, for a file outside every
@@ -754,7 +790,7 @@ impl LibraryMarkups {
         }
         let facts = session.document_facts(file, name)?;
         let recognition = self.store.recognize_single(&facts)?;
-        Ok(DocumentHandle {
+        self.with_anchor_base(DocumentHandle {
             single: true,
             ..DocumentHandle::new(facts, recognition)
         })
@@ -783,7 +819,7 @@ impl LibraryMarkups {
         let DocumentStatus::Document(doc) = handle.status() else {
             return Ok(Vec::new());
         };
-        let sha256 = &handle.facts.sha256;
+        let sha256 = handle.anchor_sha();
         let anchors: Vec<Anchor> = self
             .store
             .anchors(doc)?
@@ -792,7 +828,7 @@ impl LibraryMarkups {
                 let fields = state.fields()?;
                 serde_json::from_value::<Anchor>(Value::Object(fields)).ok()
             })
-            .filter(|anchor| anchor.sha256 == *sha256)
+            .filter(|anchor| anchor.sha256 == sha256)
             .collect();
         let computed = self.reanchored_in(sha256);
         let device = self.identity.id().to_urn();
@@ -939,7 +975,7 @@ impl LibraryMarkups {
             start,
             end,
             id,
-            &handle.facts.sha256,
+            handle.anchor_sha(),
             PDFIUM_VERSION,
         )?;
         let before = self.identity.id();
@@ -1372,6 +1408,64 @@ impl LibraryMarkups {
         } else {
             self.put_colors(id, colors)?;
         }
+        Ok(Written {
+            device_changed: self.identity.id() != before,
+            undo: None,
+        })
+    }
+
+    /// Which device embeds into the files of the library (data concept 5.4, #48): the one
+    /// the settings name in `embed_device`, else the device whose `put` created them, as
+    /// every device reads it alike from the companion data. `None` while the library has no
+    /// settings yet (no `library.json`, or its creation broke off before the `put`).
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn embed_device(&self) -> Result<EmbedDevice, MarkupError> {
+        let state = match self.library_id() {
+            Some(id) => self.store.object(&ObjectType::Library, id)?,
+            None => None,
+        };
+        let device = state.and_then(|state| {
+            state
+                .fields()
+                .and_then(|fields| {
+                    fields
+                        .get(EMBED_DEVICE)
+                        .and_then(Value::as_str)
+                        .and_then(|text| text.parse::<DeviceId>().ok())
+                })
+                .or_else(|| state.put_time().map(|hlc| hlc.device))
+        });
+        let this_device = device.is_some_and(|device| self.identity.ids().contains(&device));
+        Ok(EmbedDevice {
+            device,
+            this_device,
+        })
+    }
+
+    /// Makes this device the embedding device of the library, for every device: a `patch`
+    /// of the settings with its id. The last switch counts.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::NoLibraryId`] without a readable `library.json`,
+    /// [`MarkupError::Store`] if writing fails ([`StoreError::ReadOnly`] in a library open
+    /// read-only).
+    pub fn set_embed_device(&self) -> Result<Written, MarkupError> {
+        let id = self.library_id().ok_or(MarkupError::NoLibraryId)?;
+        let before = self.identity.id();
+        let mut data = Map::new();
+        data.insert(EMBED_DEVICE.into(), Value::from(before.to_string()));
+        self.store.write(Change {
+            op: Op::Patch,
+            t: ObjectType::Library,
+            id,
+            doc: None,
+            base: None,
+            data: Some(data),
+        })?;
         Ok(Written {
             device_changed: self.identity.id() != before,
             undo: None,

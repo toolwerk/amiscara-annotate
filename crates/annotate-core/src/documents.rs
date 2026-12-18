@@ -14,6 +14,7 @@ use std::fmt;
 use annotate_engine::{JobError, Priority, RenderWorker};
 use annotate_model::document::hex;
 use annotate_model::{EMBEDDED_ID_KEY, MAX_PDF_ID_BYTES, ObjectId};
+use annotate_pdfwrite::{BASE_KEY, PREV_KEY, own_base};
 use annotate_store::{
     DocumentFacts, FINGERPRINT_PAGES, LibraryStore, Recognition, StoreError, sha256_hex,
     text_fingerprint,
@@ -76,7 +77,9 @@ impl From<StoreError> for DocumentError {
 /// the engine of `worker` at [`Priority::Background`].
 ///
 /// The embedded id counts only as `urn:uuid:` with a UUID; any other text in
-/// `/AmiscaraDocID` is ignored. A PDF id longer than [`MAX_PDF_ID_BYTES`] counts as
+/// `/AmiscaraDocID` is ignored. The content base (`/AmiscaraBase`) counts only while the
+/// file still ends with the last update of the app (`/AmiscaraPrev`, #48); checking that
+/// hashes the bytes before that update once more, only for a file with the mark. A PDF id longer than [`MAX_PDF_ID_BYTES`] counts as
 /// missing, as the format takes no longer one.
 ///
 /// # Errors
@@ -94,6 +97,12 @@ pub fn document_facts(
         return Err(DocumentError::TooLarge(size));
     }
     let sha256 = sha256_hex(&bytes);
+    // Kept for the content base, only if the mark can stand in the file: the update of the
+    // app writes its info dictionary uncompressed.
+    let kept = bytes
+        .windows(PREV_KEY.len())
+        .any(|part| part == PREV_KEY.as_bytes())
+        .then(|| bytes.clone());
     let doc = worker
         .open_bytes_with(bytes, None, Priority::Background)
         .wait()?;
@@ -117,6 +126,16 @@ pub fn document_facts(
             .info_text(doc, EMBEDDED_ID_KEY, Priority::Background)
             .wait()?
             .and_then(|text| text.trim().parse::<ObjectId>().ok());
+        let content_base = match (&kept, embedded) {
+            (Some(kept), Some(_)) => {
+                let info = |key| worker.info_text(doc, key, Priority::Background).wait();
+                match (info(PREV_KEY)?, info(BASE_KEY)?) {
+                    (Some(mark), Some(base)) => own_base(kept, &mark, &base),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         Ok(DocumentFacts {
             path: path.to_owned(),
             sha256,
@@ -125,6 +144,7 @@ pub fn document_facts(
             pdfid,
             fingerprint: text_fingerprint(&texts),
             embedded,
+            content_base,
         })
     })();
     // Closing runs before every waiting request; its result is of no use here.
