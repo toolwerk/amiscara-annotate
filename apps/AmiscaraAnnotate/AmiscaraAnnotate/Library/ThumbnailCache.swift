@@ -181,7 +181,13 @@ final class ThumbnailCache {
 
 /// Ordner der App außerhalb jeder Bibliothek (docs/datenkonzept.md, Abschnitt 2).
 enum AppFolders {
+    /// Kennung der Ordner; die Messfassung (#52, docs/messwerte.md) hat ihre eigenen, damit
+    /// sie Bibliotheken, Gerät, Index und Titelseiten der installierten App nie berührt.
+    #if BENCH
+    static let identifier = "net.staude.amiscara.annotate.bench"
+    #else
     static let identifier = "net.staude.amiscara.annotate"
+    #endif
 
     /// Datenordner: Liste der Bibliotheken, Favoriten, „Zuletzt“. Mac: `Application
     /// Support/<Bundle-ID>`, iPad: `Application Support` im Container, wie die Lesestellen.
