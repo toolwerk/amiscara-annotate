@@ -772,6 +772,19 @@ do {
         listed.colors.first?.value == "#FFD60A", listed.colors.first?.count == 49
     else { fail("Liste \(listed)") }
 
+    // Einbetten (#48): Einbett-Gerät, Anzahl je Art, Prüfung der Datei und eine Kopie.
+    guard try library.embedDevice().thisDevice else { fail("Anleger ist nicht Einbett-Gerät") }
+    let summary = try library.embedSummary(handle: handle, document: document)
+    guard summary.markups > 0, summary.drawings > 0 else { fail("Einbetten: \(summary)") }
+    let check = try library.embedCheck(handle: handle, source: pdf.path)
+    guard check.writable, !check.signed, !check.undoable else { fail("Prüfung \(check)") }
+    let copy = base.appendingPathComponent("Skript (annotiert).pdf")
+    let embedded = try library.embedCopy(
+        handle: handle, document: document, source: pdf.path, target: copy.path, allowSigned: false)
+    guard embedded.written > 0, FileManager.default.fileExists(atPath: copy.path) else {
+        fail("Kopie \(embedded)")
+    }
+
     // Links aus dem Export (#45): lesen, Bibliothek und Pfad des Dokuments.
     guard case .document(let docID) = handle.status(), let libID = library.libraryUuid() else {
         fail("Kennung von Bibliothek oder Dokument fehlt")

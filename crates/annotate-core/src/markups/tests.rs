@@ -3944,6 +3944,7 @@ fn a_document_at_the_path_of_the_file_is_no_original_elsewhere() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     let two = markups.store.register(&version(&"2".repeat(64)))?;
@@ -4072,6 +4073,7 @@ fn a_choice_in_a_read_only_library_holds_for_the_handle_only() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     markups.store.register(&version(&"2".repeat(64)))?;
@@ -4131,6 +4133,7 @@ fn an_ambiguous_single_file_takes_the_chosen_document_by_its_name() -> TestResul
         pdfid: Some("a107".into()),
         fingerprint: fingerprint.clone(),
         embedded: None,
+        content_base: None,
     };
     let first = markups
         .store
@@ -4255,6 +4258,7 @@ fn a_candidate_gone_in_the_meantime_cannot_be_chosen() -> TestResult {
         pdfid: Some("a107".into()),
         fingerprint: None,
         embedded: None,
+        content_base: None,
     };
     let one = markups.store.register(&version(&"1".repeat(64)))?;
     let two = markups.store.register(&version(&"2".repeat(64)))?;
@@ -6553,5 +6557,274 @@ fn an_original_whose_double_nm_became_single_stays_known() -> TestResult {
         assert_eq!(fs::read(&path)?, bytes);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     }
+    Ok(())
+}
+
+/// Every file below the log folder of `device` with its bytes.
+fn log_files(fixture: &Fixture, device: DeviceId) -> Vec<(PathBuf, Vec<u8>)> {
+    let folder = fixture.root.join(format!("Amiscara Annotate/log/{device}"));
+    let mut files: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), fs::read(entry.path()).ok()?)))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn the_embedding_device_is_the_creator_until_another_one_switches() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_eq!(
+        first.embed_device()?,
+        EmbedDevice {
+            device: Some(a.device()),
+            this_device: true
+        },
+        "the device that created the library"
+    );
+
+    // Another device reads the same, and writes nothing into the original.
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(
+        second.embed_device()?,
+        EmbedDevice {
+            device: Some(a.device()),
+            this_device: false
+        }
+    );
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    let original = fs::read(&path)?;
+    let lines = fixture.logs_of(b.device());
+    assert_eq!(
+        second.embed_original(&handle_b, &document),
+        Err(MarkupError::NotEmbedDevice)
+    );
+    assert_eq!(
+        second.undo_embedding(&handle_b),
+        Err(MarkupError::NotEmbedDevice)
+    );
+    let check = second.embed_check(&handle_b, &path)?;
+    assert!(!check.writable && !check.undoable && !check.signed);
+    assert!(!second.can_undo_embedding(&handle_b)?);
+    assert_eq!(fs::read(&path)?, original);
+    assert_eq!(fixture.logs_of(b.device()), lines);
+    // A copy it may write.
+    let copy = fixture.dir.0.join("Kopie.pdf");
+    assert_eq!(
+        second
+            .embed_copy(&handle_b, &document, &path, &copy, false)?
+            .written,
+        1
+    );
+    assert_eq!(
+        second.embed_summary(&handle_b, &document)?,
+        EmbedSummary {
+            markups: 1,
+            ..EmbedSummary::default()
+        }
+    );
+
+    // The last switch counts, on every device.
+    second.set_embed_device()?;
+    assert!(second.embed_device()?.this_device);
+    drop(first);
+    let first = library(fixture.open(&a, "a-cache", false)?)?;
+    assert_eq!(
+        first.embed_device()?,
+        EmbedDevice {
+            device: Some(b.device()),
+            this_device: false
+        }
+    );
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(
+        first.embed_original(&handle, &document),
+        Err(MarkupError::NotEmbedDevice)
+    );
+    assert!(!first.embed_check(&handle, &path)?.writable);
+    assert_eq!(fs::read(&path)?, original);
+    let check = second.embed_check(&handle_b, &path)?;
+    assert!(check.writable && !check.undoable);
+    second.embed_original(&handle_b, &document)?;
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    assert!(second.embed_check(&handle_b, &path)?.undoable);
+    assert!(second.can_undo_embedding(&handle_b)?);
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    assert!(
+        !first.can_undo_embedding(&handle)?,
+        "not the embedding device"
+    );
+    Ok(())
+}
+
+#[test]
+fn colors_set_before_the_settings_arrive_leave_the_creator_embedding() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    drop(first);
+    // `library.json` reaches B before the lines of A with the settings.
+    let folder = fixture
+        .root
+        .join(format!("Amiscara Annotate/log/{}", a.device()));
+    let aside = fixture.dir.0.join("log-a");
+    fs::rename(&folder, &aside)?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(second.embed_device()?.device, None, "no settings yet");
+    // Without settings no device writes into the original.
+    let path = fixture.root.join("Skript.pdf");
+    let original = fs::read(&path)?;
+    let handle = second.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    second.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_eq!(
+        second.embed_original(&handle, &document),
+        Err(MarkupError::NotEmbedDevice)
+    );
+    assert!(!second.embed_check(&handle, &path)?.writable);
+    assert_eq!(fs::read(&path)?, original);
+    let mut colors = second.colors()?;
+    colors[0].meaning = Some("Zentral".into());
+    second.set_colors(&colors)?;
+    drop(second);
+    fs::rename(&aside, &folder)?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(
+        second.embed_device()?,
+        EmbedDevice {
+            device: Some(a.device()),
+            this_device: false
+        },
+        "the colors of B are a patch: the put of A still names it"
+    );
+    assert_eq!(second.colors()?[0].meaning.as_deref(), Some("Zentral"));
+    Ok(())
+}
+
+#[test]
+fn settings_from_before_the_field_name_the_device_of_their_put() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    drop(first);
+    // A version before #48 on B wrote the settings anew, without `embed_device`.
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let id = second.library_id().ok_or("library id")?;
+    let colors = second.colors()?;
+    second.store.write(Change {
+        op: Op::Put,
+        t: ObjectType::Library,
+        id,
+        doc: None,
+        base: None,
+        data: Some(to_map(&LibrarySettings {
+            colors: Some(colors),
+            embed_device: None,
+            extra: Map::new(),
+        })?),
+    })?;
+    assert_eq!(
+        second.embed_device()?,
+        EmbedDevice {
+            device: Some(b.device()),
+            this_device: true
+        },
+        "the device of the latest put"
+    );
+    drop(second);
+    let first = library(fixture.open(&a, "a-cache", false)?)?;
+    assert_eq!(
+        first.embed_device()?,
+        EmbedDevice {
+            device: Some(b.device()),
+            this_device: false
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn another_device_takes_the_embedded_file_as_known_before_its_lines() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let doc = doc_of(&handle)?;
+    let before = handle.facts().sha256.clone();
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    let placed = second.markups(&handle_b, &document)?;
+    assert_eq!(placed.len(), 1);
+
+    // A embeds; the file arrives on B, its lines do not.
+    let logs = log_files(&fixture, a.device());
+    first.embed_original(&handle, &document)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    assert_ne!(handle.facts().sha256, before);
+    assert_eq!(handle.anchor_sha(), before, "A keeps the anchors as well");
+    // A new markup on the embedded file anchors in the version before as well.
+    let embedded = fixture.document("Skript.pdf")?;
+    let added = first.create(&handle, &embedded, WORD, StyleKind::Underline, "#30D158")?;
+    assert!(
+        anchors_in(&first, doc, &before)
+            .iter()
+            .any(|anchor| anchor.annotation == added.markup.id)
+    );
+    assert!(anchors_in(&first, doc, &handle.facts().sha256).is_empty());
+    for (file, bytes) in &logs {
+        fs::write(file, bytes)?;
+    }
+    drop(second);
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let lines = fixture.logs_of(b.device());
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(handle_b.status(), DocumentStatus::Document(doc));
+    assert!(!handle_b.is_new_version(), "no new version");
+    assert_eq!(handle_b.anchor_sha(), before);
+    let document = fixture.document("Skript.pdf")?;
+    let again = second.reanchor(&handle_b, &document)?;
+    assert_eq!((again.found, again.anchored), (1, 0));
+    assert!(!again.new_version);
+    let import = second.import_pdf(&handle_b, &document)?;
+    assert_eq!(import.added, 0, "the embedded one is its own");
+    let shown = second.markups(&handle_b, &document)?;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].quads, placed[0].quads, "in its place");
+    assert_eq!(fixture.logs_of(b.device()), lines, "no line written");
+
+    // Another program appends after the embedding: a new version as before.
+    let foreign = annotate_pdfwrite::append_annotations(
+        &fs::read(&path)?,
+        &[annotate_pdfwrite::EmbedAnnotation {
+            page: 0,
+            nm: "fremd-x".into(),
+            author: None,
+            modified: None,
+            color: [0.0, 0.0, 1.0],
+            opacity: 1.0,
+            contents: Some("Fremd".into()),
+            subject: None,
+            shape: annotate_pdfwrite::EmbedShape::Note { x: 30.0, y: 30.0 },
+        }],
+    )?;
+    fs::write(&path, &foreign)?;
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    assert!(handle_b.is_new_version());
+    assert_eq!(handle_b.anchor_sha(), handle_b.facts().sha256);
     Ok(())
 }

@@ -86,6 +86,7 @@ fn facts(path: &str) -> DocumentFacts {
         pdfid: None,
         fingerprint: None,
         embedded: None,
+        content_base: None,
     }
 }
 

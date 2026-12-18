@@ -20,7 +20,7 @@ mod revision;
 mod text;
 
 pub use revision::{
-    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, Updated, cut_last, embed_update, inspect,
+    BASE_KEY, DOC_ID_KEY, Inspection, PREV_KEY, Updated, cut_last, embed_update, inspect, own_base,
     remove_own,
 };
 
