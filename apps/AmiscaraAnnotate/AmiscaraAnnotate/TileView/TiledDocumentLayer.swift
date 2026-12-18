@@ -80,6 +80,15 @@ final class TiledDocumentLayer: TileJobSource {
     /// ändern (er steht in der Ebene oder ist gescheitert), läuft `then`.
     private var inkWaits: [Int: (markups: [MarkupItem], then: () -> Void)] = [:]
 
+    /// Die erste sichtbare Seite eines neuen Dokuments ist scharf: alle ihre sichtbaren
+    /// Kacheln sind in der Skala des Zooms da (#52, docs/messwerte.md). Einmal je Dokument.
+    var onFirstPageSharp: () -> Void = {}
+    private var awaitingSharp = false
+    /// Bilder beim Blättern seit dem letzten Bericht: jede Bewegung des Ausschnitts zählt,
+    /// `emptyFrames` die, in denen eine sichtbare Seite weder Kachel noch Vorschau zeigt.
+    private(set) var scrollFrames = 0
+    private(set) var emptyFrames = 0
+
     /// Ein Eintrag der Warteschlange: Vorschau einer Seite oder eine Kachel.
     private enum Wish {
         case preview(Int)
@@ -131,7 +140,9 @@ final class TiledDocumentLayer: TileJobSource {
 
     /// Zeigt ein anderes Dokument (oder keins) und verwirft alle Ebenen und Vorschauen.
     func setDocument(_ document: (any TileRenderer)?) {
+        reportScrolling()
         self.document = document
+        awaitingSharp = document != nil
         layout = nil
         tileScale = 0
         targetScale = 0
@@ -265,6 +276,7 @@ final class TiledDocumentLayer: TileJobSource {
         prefetch: [Int] = [], liveZoom: Bool = false
     ) {
         guard document != nil else { return }
+        let moved = self.layout != nil && visible.origin != self.visible.origin
         self.layout = layout
         self.visible = visible
         self.prefetch = prefetch
@@ -289,6 +301,7 @@ final class TiledDocumentLayer: TileJobSource {
             scheduleRescale()
         }
         apply()
+        if moved { countFrame() }
     }
 
     /// Die Zoom-Geste ist zu Ende: sofort in der neuen Skala rendern.
@@ -453,6 +466,7 @@ final class TiledDocumentLayer: TileJobSource {
                 for index in pages.keys { dropStaleIfCovered(index) }
             }
         }
+        checkFirstPageSharp()
         queue.kick()
         trimInkImages()
     }
@@ -628,6 +642,48 @@ final class TiledDocumentLayer: TileJobSource {
             )
             dropStaleIfCovered(key.page)
         }
+        checkFirstPageSharp()
+    }
+
+    // MARK: Messung (#52, docs/messwerte.md)
+
+    /// Meldet `onFirstPageSharp`, sobald für die erste sichtbare Seite alle sichtbaren
+    /// Kacheln in der Skala des Zooms da (oder gescheitert) sind.
+    private func checkFirstPageSharp() {
+        guard awaitingSharp, let layout, tileScale > 0, targetScale == tileScale,
+            let first = layout.pages(in: visible).min(), let page = pages[first]
+        else { return }
+        let shown = visibleKeys.filter { $0.page == first }
+        guard !shown.isEmpty, shown.subtracting(page.tileKeys).isSubset(of: failed) else { return }
+        awaitingSharp = false
+        onFirstPageSharp()
+    }
+
+    /// Ein Bild beim Blättern: leer, wenn eine sichtbare Seite weder ihre Vorschau noch
+    /// Kacheln der vorigen Skala noch alle sichtbaren Kacheln zeigt.
+    private func countFrame() {
+        guard let layout else { return }
+        scrollFrames += 1
+        let empty = layout.pages(in: visible).contains { index in
+            guard let page = pages[index] else { return true }
+            if page.preview.contents != nil || page.hasStale { return false }
+            let shown = visibleKeys.filter { $0.page == index }
+            if shown.isEmpty { return page.tileKeys.isEmpty }
+            return !shown.subtracting(page.tileKeys).isSubset(of: failed)
+        }
+        if empty { emptyFrames += 1 }
+    }
+
+    /// Schreibt „Blättern: N von M Bildern mit leerer Kachel“ ins Protokoll, wenn seit dem
+    /// letzten Bericht geblättert wurde, und beginnt neu; beim Wechsel des Dokuments und
+    /// wenn die Ansicht geht.
+    func reportScrolling() {
+        defer {
+            scrollFrames = 0
+            emptyFrames = 0
+        }
+        guard scrollFrames > 0 else { return }
+        TileRenderQueue.logger.info("Blättern: \(self.emptyFrames) von \(self.scrollFrames) Bildern mit leerer Kachel")
     }
 
     private func deliverPreview(_ result: Result<CGImage, CoreError>, for job: TileJob) {

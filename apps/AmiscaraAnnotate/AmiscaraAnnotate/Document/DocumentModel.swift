@@ -134,6 +134,9 @@ final class DocumentModel {
     @ObservationIgnored private var openBegan: ContinuousClock.Instant?
     /// Beginn des Öffnens des offenen Dokuments, bis die Kachelansicht die erste Stelle meldet.
     @ObservationIgnored private var openStarted: ContinuousClock.Instant?
+    /// Beginn des Öffnens des offenen Dokuments, bis die Kachelansicht die erste Seite
+    /// scharf zeigt (#52, docs/messwerte.md).
+    @ObservationIgnored private var sharpStarted: ContinuousClock.Instant?
 
     /// Pause nach der letzten Meldung, bevor die Stelle gespeichert wird.
     static let saveDelay: Duration = .seconds(1)
@@ -437,6 +440,7 @@ final class DocumentModel {
         resetNavigation()
         thumbnails.setDocument(document)
         openStarted = openBegan
+        sharpStarted = openBegan
         openBegan = nil
         let path = url.standardizedFileURL.path
         let stored = readingStore?.position(for: path)?.clamped(pageCount: document.pageSizes.count)
@@ -803,6 +807,17 @@ final class DocumentModel {
         jump(page: page, top: top)
     }
 
+    /// Meldung der Kachelansicht: Die erste sichtbare Seite ist scharf, alle ihre Kacheln
+    /// in der Skala des Zooms sind da. Einmal je Öffnen „Erste Seite scharf nach N ms“ ab
+    /// dem Beginn des Öffnens; eine Meldung eines vorigen Dokuments (`from`) zählt nicht.
+    func firstPageSharp(from document: any OpenedDocument) {
+        guard document === self.document, let started = sharpStarted else { return }
+        sharpStarted = nil
+        let elapsed = started.duration(to: .now).components
+        let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        Self.readingLogger.info("Erste Seite scharf nach \(milliseconds) ms")
+    }
+
     /// Eine Geste hat den Zoom gesetzt.
     func userZoomed(_ zoom: CGFloat) {
         settings.zoom = .free(zoom)
@@ -821,6 +836,7 @@ final class DocumentModel {
         missingReason = nil
         currentPage = 0
         openStarted = nil
+        sharpStarted = nil
         highlight = nil
         list.reset()
         markups.setDocument(nil, url: nil)

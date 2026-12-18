@@ -191,6 +191,7 @@ private struct PaneView: View {
                 onPositionChange: { page, offset in
                     model.positionChanged(page: page, offset: offset, from: document)
                 },
+                onFirstPageSharp: { model.firstPageSharp(from: document) },
                 markups: model.markups.displayed,
                 selection: model.markups.selection,
                 selectedShape: model.markups.selectionMark(zoom: model.zoom),

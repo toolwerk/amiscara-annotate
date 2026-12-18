@@ -32,6 +32,8 @@ struct DocumentCanvas: NSViewRepresentable {
     var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
+    /// Die erste sichtbare Seite eines neuen Dokuments ist scharf (#52, docs/messwerte.md).
+    var onFirstPageSharp: () -> Void = {}
     /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
     var markups: [MarkupItem] = []
     var selection: TextSelection? = nil
@@ -74,6 +76,11 @@ struct DocumentCanvas: NSViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
+    /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).
+    static func dismantleNSView(_ view: CanvasScrollView, coordinator: CanvasController) {
+        coordinator.tiled.reportScrolling()
+    }
+
     func makeNSView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
         updateNSView(view, context: context)
@@ -84,6 +91,7 @@ struct DocumentCanvas: NSViewRepresentable {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
         context.coordinator.onPositionChange = onPositionChange
+        context.coordinator.tiled.onFirstPageSharp = onFirstPageSharp
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange
@@ -1016,6 +1024,8 @@ struct DocumentCanvas: UIViewRepresentable {
     var highlight: PageHighlight? = nil
     /// Meldet die Lesestelle: Seite vorn im Ausschnitt und vordere Kante in ihr.
     var onPositionChange: (Int, CGFloat) -> Void = { _, _ in }
+    /// Die erste sichtbare Seite eines neuen Dokuments ist scharf (#52, docs/messwerte.md).
+    var onFirstPageSharp: () -> Void = {}
     /// Markierungen und Auswahl der Hälfte (docs/app.md, Abschnitt „Markierungen“).
     var markups: [MarkupItem] = []
     var selection: TextSelection? = nil
@@ -1058,6 +1068,11 @@ struct DocumentCanvas: UIViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
+    /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).
+    static func dismantleUIView(_ view: CanvasScrollView, coordinator: CanvasController) {
+        coordinator.tiled.reportScrolling()
+    }
+
     func makeUIView(context: Context) -> CanvasScrollView {
         let view = CanvasScrollView(controller: context.coordinator)
         updateUIView(view, context: context)
@@ -1068,6 +1083,7 @@ struct DocumentCanvas: UIViewRepresentable {
         context.coordinator.onViewChange = onViewChange
         context.coordinator.onUserZoom = onUserZoom
         context.coordinator.onPositionChange = onPositionChange
+        context.coordinator.tiled.onFirstPageSharp = onFirstPageSharp
         view.onActivate = onActivate
         view.isActive = isActive
         context.coordinator.onHistoryChange = onHistoryChange

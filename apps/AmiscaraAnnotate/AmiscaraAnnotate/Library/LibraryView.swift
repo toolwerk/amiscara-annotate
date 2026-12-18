@@ -66,6 +66,8 @@ struct LibraryView: View {
                 .simultaneousGesture(TapGesture().onEnded { actions.activate() })
         }
         .onAppear {
+            // Kaltstart bis Bibliothek sichtbar (#52, docs/messwerte.md).
+            BenchLaunch.libraryAppeared()
             if selection == nil {
                 let last = library.selection.flatMap {
                     isValid($0, ids: library.libraries.map(\.id)) ? $0 : nil
