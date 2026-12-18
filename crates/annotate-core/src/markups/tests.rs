@@ -6555,3 +6555,51 @@ fn an_original_whose_double_nm_became_single_stays_known() -> TestResult {
     }
     Ok(())
 }
+
+/// Timing for the target "change of another device visible after the sync service delivered
+/// the file" (#52, docs/messwerte.md): device A writes 20 markups into a real folder, device B
+/// reads after each one until it shows up. Prints median and maximum; the app adds the 300 ms
+/// its folder observer waits. Runs only from `scripts/bench.sh`, in release mode:
+///
+/// `cargo test -p annotate-core --release --lib --locked bench_other_device_visible -- --ignored --nocapture`
+#[test]
+#[ignore = "timing, run by scripts/bench.sh"]
+fn bench_other_device_visible() -> TestResult {
+    use std::time::{Duration, Instant};
+
+    const COUNT: usize = 20;
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    // One markup before the timing, so that device B knows the document.
+    first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let other = second.identify(&fixture.session, "Skript.pdf")?;
+    second.refresh()?;
+    let mut times = Vec::with_capacity(COUNT);
+    for round in 0..COUNT {
+        first.create(&handle, &document, WORD, StyleKind::Highlight, "#0A84FF")?;
+        let start = Instant::now();
+        loop {
+            second.refresh()?;
+            if second.markups(&other, &document)?.len() == round + 2 {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err(format!("markup {round} not visible on device B after 5 s").into());
+            }
+        }
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    let median = ms(times[COUNT / 2]);
+    let maximum = ms(times[COUNT - 1]);
+    println!(
+        "Änderung eines anderen Geräts gelesen: Median {median:.1} ms, Maximum {maximum:.1} ms ({COUNT} Markierungen)"
+    );
+    Ok(())
+}
