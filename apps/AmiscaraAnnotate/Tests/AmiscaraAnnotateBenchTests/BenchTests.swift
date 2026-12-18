@@ -2,6 +2,8 @@
 // Laufen nur über scripts/bench.sh (Schema AmiscaraAnnotateBench), nicht in check.sh.
 // Die Werte für Öffnen und Blättern stehen im Protokoll der App, scripts/bench.sh liest sie
 // mit `log show`; Kaltstart und Speicher misst XCTest.
+// XCTest führt die Läufe nach dem Namen aus; die Nummern halten die Reihenfolge, damit der
+// große Plan erst nach dem Öffnen auf 400 % steht (die Lesestelle merkt sich den Zoom).
 import XCTest
 
 final class BenchTests: XCTestCase {
@@ -44,7 +46,7 @@ final class BenchTests: XCTestCase {
 
     /// Kaltstart bis die App antwortet, fünf Läufe; „Bibliothek sichtbar“ steht je Lauf im
     /// Protokoll.
-    func testColdStart() {
+    func test1ColdStart() {
         let app = makeApp()
         // Einmal vorweg, damit die Bibliothek eingetragen ist.
         app.launch()
@@ -59,7 +61,7 @@ final class BenchTests: XCTestCase {
     }
 
     /// Öffnen bis erste Seite scharf: fünf Dokumente je dreimal; der Wert steht im Protokoll.
-    func testOpen() {
+    func test2Open() {
         let app = makeApp()
         app.launch()
         for path in [
@@ -75,7 +77,7 @@ final class BenchTests: XCTestCase {
 
     /// Blättern in einem langen Dokument in normalem Tempo; Bilder mit leerer Kachel stehen
     /// beim Schließen im Protokoll.
-    func testScroll() {
+    func test3Scroll() {
         let app = makeApp()
         app.launch()
         open("iso32000.pdf", in: app)
@@ -90,8 +92,9 @@ final class BenchTests: XCTestCase {
         app.terminate()
     }
 
-    /// Speicher beim großen Plan: auf 400 % zoomen und darin scrollen.
-    func testLargePlanMemory() {
+    /// Speicher beim großen Plan: auf 400 % zoomen und darin scrollen. Endet ohne Schließen
+    /// des Tabs, damit nur `test3Scroll` einen großen Bericht zum Blättern schreibt.
+    func test4LargePlanMemory() {
         let app = makeApp()
         app.launch()
         open("usgs_sf_north.pdf", in: app, settle: 5)
@@ -107,7 +110,6 @@ final class BenchTests: XCTestCase {
             for _ in 0..<10 { view.scroll(byDeltaX: -300, deltaY: -300) }
             Thread.sleep(forTimeInterval: 2)
         }
-        closeTab(app)
         app.terminate()
     }
 }

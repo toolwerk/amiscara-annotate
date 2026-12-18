@@ -62,10 +62,33 @@ reset_bench() {
   defaults delete "$id" >/dev/null 2>&1 || true
 }
 
-# Änderungsdatum der Bibliotheksliste der installierten App, vor und nach dem Lauf gleich.
-APP_SHELF="$HOME/Library/Application Support/$APP_ID/libraries.json"
-shelf_stamp() { stat -f %m "$APP_SHELF" 2>/dev/null || echo "fehlt"; }
-shelf_before="$(shelf_stamp)"
+# Stand der Daten der installierten App (Dateien in Datenordner und Cache, Einstellungen),
+# vor und nach dem Lauf gleich; geprüft vor dem Bericht und bei jedem Ende des Skripts.
+app_stamp() {
+  local dir
+  for dir in "$HOME/Library/Application Support/$APP_ID" "$HOME/Library/Caches/$APP_ID"; do
+    [ -d "$dir" ] && find "$dir" -maxdepth 2 -type f -exec stat -f '%m %z %N' {} + 2>/dev/null | LC_ALL=C sort
+  done
+  stat -f '%m %z %N' "$HOME/Library/Preferences/$APP_ID.plist" 2>/dev/null || true
+}
+app_before="$(app_stamp)"
+check_app_untouched() {
+  [ "$(app_stamp)" = "$app_before" ] && return 0
+  echo "bench.sh: Daten der installierten App ($APP_ID) haben sich während des Laufs geändert." >&2
+  return 1
+}
+log_pid=""
+BUILT="$XCODE_DATA/Build/Products/Bench/Amiscara Annotate Bench.app"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+cleanup() {
+  local rc=$?
+  [ -n "$log_pid" ] && kill "$log_pid" 2>/dev/null
+  # Die Messfassung nicht für Links und PDFs angemeldet lassen.
+  [ -d "$BUILT" ] && "$LSREGISTER" -u "$BUILT" >/dev/null 2>&1
+  check_app_untouched || rc=1
+  exit "$rc"
+}
+trap cleanup EXIT
 
 if [ ! -d "$LIBRARY" ] || [ -z "$(ls -A "$LIBRARY")" ]; then
   echo "==> Bibliothek mit 500 PDFs in $LIBRARY"
@@ -103,31 +126,30 @@ fi
 
 echo "==> Messfassung bauen und messen (rund 10 Minuten, Maus und Tastatur ruhen lassen)"
 xcodegen generate --quiet --spec apps/AmiscaraAnnotate/project.yml
-reset_bench "$BENCH_ID"
 LOG_FILE="$OUT/app.log"
 XCODE_LOG="$OUT/xcodebuild.log"
+XCODE_ARGS=(-project apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj -scheme AmiscaraAnnotateBench
+  -destination platform=macOS -derivedDataPath "$XCODE_DATA")
+xcodebuild build-for-testing "${XCODE_ARGS[@]}" >"$XCODE_LOG" 2>&1 \
+  || die "Messfassung nicht gebaut, Ausgabe in $XCODE_LOG"
+# Vor dem ersten Start: gebaut ist wirklich die Messfassung mit ihrer eigenen Kennung.
+[ -d "$BUILT" ] || die "$BUILT fehlt nach dem Bauen."
+built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUILT/Contents/Info.plist")"
+[ "$built_id" = "$BENCH_ID" ] || die "gebaut wurde $built_id statt $BENCH_ID."
+reset_bench "$BENCH_ID"
 # Info-Einträge stehen nur im Speicher des Systemprotokolls: mitschreiben, solange gemessen wird.
 log stream --style compact --level info \
   --predicate 'subsystem == "net.staude.amiscara.annotate" AND processImagePath CONTAINS "Amiscara Annotate Bench.app"' \
   >"$LOG_FILE" 2>/dev/null &
 log_pid=$!
-trap 'kill "$log_pid" 2>/dev/null || true' EXIT
 sleep 1
 ui_ok=1
 TEST_RUNNER_AMISCARA_BENCH_LIBRARY="$LIBRARY" TEST_RUNNER_AMISCARA_BENCH_CORPUS="$CORPUS" \
-  xcodebuild test -project apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj -scheme AmiscaraAnnotateBench \
-  -destination platform=macOS -derivedDataPath "$XCODE_DATA" >"$XCODE_LOG" 2>&1 || ui_ok=0
+  xcodebuild test-without-building "${XCODE_ARGS[@]}" >>"$XCODE_LOG" 2>&1 || ui_ok=0
 sleep 2
 kill "$log_pid" 2>/dev/null || true
-trap - EXIT
+log_pid=""
 [ "$ui_ok" -eq 1 ] || echo "bench.sh: xcodebuild test gescheitert, Ausgabe in $XCODE_LOG" >&2
-
-# Die Messfassung prüfen: Kennung des gebauten Programms.
-BUILT="$XCODE_DATA/Build/Products/Bench/Amiscara Annotate Bench.app"
-if [ -d "$BUILT" ]; then
-  built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUILT/Contents/Info.plist")"
-  [ "$built_id" = "$BENCH_ID" ] || die "gebaut wurde $built_id statt $BENCH_ID."
-fi
 reset_bench "$BENCH_ID"
 
 # Median und Maximum der Zahlen auf stdin; leer ohne Zahl.
@@ -136,17 +158,28 @@ stats() {
 }
 # Durchschnitt einer `measured`-Zeile von xcodebuild, nach dem Namen der Metrik.
 measured() {
-  grep -F "measured [$1" "$XCODE_LOG" 2>/dev/null | sed -n 's/.*average: \([0-9.]*\).*/\1/p' | head -1
+  grep -F "measured [$1" "$XCODE_LOG" 2>/dev/null | sed -n 's/.*average: \(-\{0,1\}[0-9.]*\).*/\1/p' | head -1
+}
+# Ob ein Messlauf aus BenchTests bestanden hat; nur dann zählen seine Werte.
+passed() {
+  grep -q "BenchTests $1\]' passed" "$XCODE_LOG" 2>/dev/null
 }
 
-startup="$(sed -n 's/.*Bibliothek sichtbar nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
-opening="$(sed -n 's/.*Erste Seite scharf nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
-# Der Bericht mit den meisten Bildern stammt vom Blättern in iso32000.pdf.
-scroll="$(sed -n 's/.*Blättern: \([0-9]*\) von \([0-9]*\) Bildern.*/\1 \2/p' "$LOG_FILE" | sort -k2 -n | tail -1)"
-launch="$(measured "Duration (AppLaunch)")"
-hitch="$(measured "Hitch Time Ratio")"
-fps="$(measured "Frame Rate")"
-memory="$(measured "Memory Physical")"
+startup="" opening="" scroll="" launch="" hitch="" fps="" memory=""
+if passed test1ColdStart; then
+  startup="$(sed -n 's/.*Bibliothek sichtbar nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
+  launch="$(measured "Duration (AppLaunch)")"
+fi
+passed test2Open && opening="$(sed -n 's/.*Erste Seite scharf nach \([0-9]*\) ms.*/\1/p' "$LOG_FILE" | stats)"
+if passed test3Scroll; then
+  # Nur test3Scroll blättert in großem Umfang und schließt danach den Tab: sein Bericht hat
+  # die meisten Bilder (test2Open meldet höchstens das Ansteuern der Lesestelle).
+  scroll="$(sed -n 's/.*Blättern: \([0-9]*\) von \([0-9]*\) Bildern.*/\1 \2/p' "$LOG_FILE" | sort -k2 -n | tail -1)"
+  hitch="$(measured "Hitch Time Ratio")"
+  fps="$(measured "Frame Rate")"
+fi
+# Höchster belegter Speicher der App während des Messblocks (kB).
+passed test4LargePlanMemory && memory="$(measured "Memory Peak Physical")"
 
 rows=()
 # Zeile: Messung|Ziel|Mac|Status. Ohne Wert kommt die Messung in `missing`.
@@ -229,7 +262,11 @@ done
 if [ "$report" -eq 1 ]; then
   version="$(sed -n 's/.*MARKETING_VERSION: "\(.*\)".*/\1/p' apps/AmiscaraAnnotate/project.yml | head -1)"
   title="$version"
-  git rev-parse -q --verify "refs/tags/v$version" >/dev/null || title="$version, vor dem Release"
+  if [ -z "$(git tag -l 'v*')" ]; then
+    title="$version, vor dem ersten Release"
+  elif ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+    title="$version, vor dem Release"
+  fi
   section="$OUT/abschnitt.md"
   {
     echo "### $title"
@@ -247,6 +284,7 @@ if [ "$report" -eq 1 ]; then
     done
     echo
   } >"$section"
+  check_app_untouched || die "kein Bericht geschrieben."
   doc="docs/messwerte.md"
   marker="<!-- bench.sh: neue Berichte unter dieser Zeile -->"
   grep -qF "$marker" "$doc" || die "$doc hat die Zeile \"$marker\" nicht."
@@ -257,9 +295,6 @@ if [ "$report" -eq 1 ]; then
   mv "$doc.neu" "$doc"
   echo "Bericht oben in $doc eingetragen."
 fi
-
-shelf_after="$(shelf_stamp)"
-[ "$shelf_before" = "$shelf_after" ] || die "die Bibliotheksliste der installierten App hat sich geändert ($APP_SHELF)."
 
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "bench.sh: ohne Wert: ${missing[*]}" >&2
