@@ -61,6 +61,14 @@ struct EmbedSheet: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+                if model.canUndo {
+                    Section {
+                        Button("Einbettung zurücknehmen", role: .destructive) {
+                            Task { await model.undoEmbedding() }
+                        }
+                        .disabled(model.busy)
+                    }
+                }
                 Section {
                     deviceHint
                     if model.info.signed {
@@ -137,6 +145,11 @@ struct EmbedSheet: View {
         } else if model.info.thisDevice {
             Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
                 .foregroundStyle(.secondary)
+        } else if !model.info.hasEmbedDevice {
+            Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht.")
+                .foregroundStyle(.secondary)
+            Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
+                .disabled(model.busy)
         } else {
             Text("Ins Original schreibt ein anderes Gerät dieser Bibliothek.")
                 .foregroundStyle(.secondary)

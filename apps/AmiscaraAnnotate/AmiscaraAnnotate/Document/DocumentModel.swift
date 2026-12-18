@@ -646,7 +646,12 @@ final class DocumentModel {
                         return try await Self.embeddedCopy(of: filePath, markups: markups, allowSigned: allowSigned)
                     }
                 },
-                switchDevice: { () throws(MarkupFailure) -> EmbedInfo in try await markups.becomeEmbedDevice() })
+                switchDevice: { () throws(MarkupFailure) -> EmbedInfo in try await markups.becomeEmbedDevice() },
+                undo: { [weak self] () throws(MarkupFailure) -> EmbedUndone in
+                    let undone = try await markups.undoEmbedding()
+                    if undone != .nothing { self?.announceRewrite() }
+                    return undone
+                })
         } catch {
             markups.message = error.message
             return nil

@@ -1428,6 +1428,9 @@
     "Dieses Gerät wird Einbett-Gerät" : {
 
     },
+    "Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht." : {
+
+    },
     "Das PDF ist signiert: Ins Original schreibt die App nicht, eine Kopie bricht die Signatur." : {
 
     },

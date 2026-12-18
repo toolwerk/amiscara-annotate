@@ -6667,6 +6667,39 @@ fn the_embedding_device_is_the_creator_until_another_one_switches() -> TestResul
 }
 
 #[test]
+fn colors_set_before_the_settings_arrive_leave_the_creator_embedding() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    drop(first);
+    // `library.json` reaches B before the lines of A with the settings.
+    let folder = fixture
+        .root
+        .join(format!("Amiscara Annotate/log/{}", a.device()));
+    let aside = fixture.dir.0.join("log-a");
+    fs::rename(&folder, &aside)?;
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(second.embed_device()?.device, None, "no settings yet");
+    let mut colors = second.colors()?;
+    colors[0].meaning = Some("Zentral".into());
+    second.set_colors(&colors)?;
+    drop(second);
+    fs::rename(&aside, &folder)?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert_eq!(
+        second.embed_device()?,
+        EmbedDevice {
+            device: Some(a.device()),
+            this_device: false
+        },
+        "the colors of B are a patch: the put of A still names it"
+    );
+    assert_eq!(second.colors()?[0].meaning.as_deref(), Some("Zentral"));
+    Ok(())
+}
+
+#[test]
 fn another_device_takes_the_embedded_file_as_known_before_its_lines() -> TestResult {
     let fixture = Fixture::new()?;
     let path = fixture.root.join("Skript.pdf");

@@ -75,14 +75,36 @@ final class EmbedModelTests: XCTestCase {
         XCTAssertEqual(calls.embedded.first?.1, true)
     }
 
-    func testNothingToWriteAndErrorsWriteNothing() async {
+    func testErrorsWriteNothing() async {
         let calls = Calls()
-        XCTAssertFalse(model(EmbedInfo(skipped: 3, writable: true), calls: calls).canEmbed)
+        // Ohne Neues bleibt es möglich: Das Einbetten nimmt gelöschte Originale heraus.
+        XCTAssertTrue(model(EmbedInfo(skipped: 3, writable: true), calls: calls).canEmbed)
         XCTAssertFalse(model(EmbedInfo(markups: 1, encrypted: true), calls: calls).canEmbed)
         let failing = model(EmbedInfo(markups: 1, writable: true), calls: calls, fail: .notEmbedDevice)
         await failing.run()
         XCTAssertEqual(failing.message, MarkupFailure.notEmbedDevice.message)
         XCTAssertFalse(failing.done)
         XCTAssertTrue(calls.embedded.isEmpty)
+    }
+
+    func testTheSheetTakesTheLastEmbeddingBack() async {
+        var results: [EmbedUndone] = [.nothing, .cut]
+        let info = EmbedInfo(markups: 1, writable: true, undoable: true, thisDevice: true, hasEmbedDevice: true)
+        let embed = EmbedModel(
+            info: info, fileName: "Skript.pdf",
+            embed: { _, _ throws(MarkupFailure) -> Data? in nil },
+            switchDevice: { () throws(MarkupFailure) -> EmbedInfo in info },
+            undo: { () throws(MarkupFailure) -> EmbedUndone in results.removeFirst() })
+        XCTAssertTrue(embed.canUndo)
+        await embed.undoEmbedding()
+        XCTAssertNotNil(embed.message, "nichts zurückzunehmen")
+        XCTAssertFalse(embed.done)
+        embed.message = nil
+        await embed.undoEmbedding()
+        XCTAssertTrue(embed.done)
+        // Ohne Einbettung oder auf einem anderen Gerät steht der Knopf nicht da.
+        var other = info
+        other.writable = false
+        XCTAssertFalse(model(other, calls: Calls()).canUndo)
     }
 }

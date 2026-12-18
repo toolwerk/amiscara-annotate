@@ -601,6 +601,13 @@ fn a_second_embedding_replaces_and_removes_and_each_can_be_cut_off() -> TestResu
         own_base(&twice, &info(&twice, PREV_KEY)?, "kein-hash"),
         None
     );
+    let other = pdf(2, None, Annots::Direct)?;
+    assert_ne!(sha(&other), sha(&original));
+    assert_eq!(
+        own_base(&twice, &info(&twice, PREV_KEY)?, &sha(&other)),
+        None,
+        "marks that only claim another base: the bytes before are not it"
+    );
     assert_eq!(
         own_base(&original, &info(&twice, PREV_KEY)?, &sha(&original)),
         None

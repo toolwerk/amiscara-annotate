@@ -1912,7 +1912,7 @@ extension CoreMarkupStore: PDFEmbedder {
                 markups: Int(summary.markups), notes: Int(summary.notes), drawings: Int(summary.drawings),
                 skipped: Int(summary.skipped), signed: check.signed, encrypted: check.encrypted,
                 writable: check.writable, undoable: check.undoable, thisDevice: device.thisDevice,
-                inLibrary: inLibrary)
+                hasEmbedDevice: device.device != nil, inLibrary: inLibrary)
         }
     }
 

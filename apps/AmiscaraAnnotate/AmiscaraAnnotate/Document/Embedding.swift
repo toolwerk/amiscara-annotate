@@ -22,6 +22,8 @@ struct EmbedInfo: Equatable, Sendable {
     var undoable = false
     /// Dieses Gerät ist das Einbett-Gerät der Bibliothek.
     var thisDevice = false
+    /// Die Bibliothek nennt ein Einbett-Gerät; ohne Vorgaben (noch unterwegs) keines.
+    var hasEmbedDevice = false
     /// Die Datei liegt in einer Bibliothek (keine Einzeldatei).
     var inLibrary = false
 
@@ -88,19 +90,23 @@ final class EmbedModel {
 
     @ObservationIgnored private let embed: @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?
     @ObservationIgnored private let switchDevice: @MainActor () async throws(MarkupFailure) -> EmbedInfo
+    @ObservationIgnored private let undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)?
 
     /// `embed` schreibt ins Ziel, mit Erlaubnis für signierte PDFs, und gibt bei der Kopie ihre
-    /// Bytes zurück; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu.
+    /// Bytes zurück; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu;
+    /// `undo` nimmt die letzte Einbettung ins Original zurück und öffnet die Datei neu.
     init(
         info: EmbedInfo, fileName: String,
         embed: @escaping @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?,
-        switchDevice: @escaping @MainActor () async throws(MarkupFailure) -> EmbedInfo
+        switchDevice: @escaping @MainActor () async throws(MarkupFailure) -> EmbedInfo,
+        undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)? = nil
     ) {
         self.info = info
         fileStem = (fileName as NSString).deletingPathExtension
         target = info.writable ? .original : .copy
         self.embed = embed
         self.switchDevice = switchDevice
+        self.undo = undo
     }
 
     /// Name der Kopie.
@@ -112,10 +118,14 @@ final class EmbedModel {
     /// Ob dieses Gerät Einbett-Gerät werden kann: Datei einer Bibliothek, ein anderes ist es.
     var canBecomeEmbedDevice: Bool { info.inLibrary && !info.thisDevice }
 
-    /// Ob „In PDF schreiben“ geht.
+    /// Ob „In PDF schreiben“ geht. Auch ohne etwas Neues: Das Einbetten nimmt dann noch
+    /// gelöschte oder geänderte Annotationen aus dem PDF und ändert sonst nichts.
     var canEmbed: Bool {
-        !busy && !info.encrypted && (target == .copy || canWriteOriginal) && info.total > 0
+        !busy && !info.encrypted && (target == .copy || canWriteOriginal)
     }
+
+    /// Ob „Einbettung zurücknehmen“ im Dialog steht, für das iPad ohne Menüleiste.
+    var canUndo: Bool { undo != nil && info.writable && info.undoable }
 
     /// Ob vor dem Schreiben bestätigt werden muss, dass die Kopie die Signatur bricht.
     var needsSignedConfirmation: Bool { target == .copy && info.signed }
@@ -130,6 +140,22 @@ final class EmbedModel {
             switch target {
             case .original: done = true
             case .copy: copy = data
+            }
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// Nimmt die letzte Einbettung ins Original zurück; danach schließt das Sheet.
+    func undoEmbedding() async {
+        guard canUndo, !busy, let undo else { return }
+        busy = true
+        defer { busy = false }
+        do throws(MarkupFailure) {
+            switch try await undo() {
+            case .cut, .removed: done = true
+            case .nothing:
+                message = String(localized: "In der Datei steht keine Einbettung, die sich zurücknehmen lässt.")
             }
         } catch {
             message = error.message

@@ -1406,7 +1406,10 @@ impl LibraryMarkups {
                 data: Some(to_map(&settings)?),
             })?;
         } else {
-            self.put_colors(id, colors)?;
+            // The settings of the creator are on their way (`library.json` came first): a
+            // `patch`, so its `put` still names the embedding device (#48) and the later
+            // colors win field by field.
+            self.write_colors(id, colors, Op::Patch)?;
         }
         Ok(Written {
             device_changed: self.identity.id() != before,
@@ -1472,17 +1475,30 @@ impl LibraryMarkups {
         })
     }
 
+    /// The settings of a library this device just created: `colors`, and this device as the
+    /// embedding device (#48), named so that no later `put` can move it.
     fn put_colors(&self, id: ObjectId, colors: &[ColorMeaning]) -> Result<(), MarkupError> {
+        self.write_colors(id, colors, Op::Put)
+    }
+
+    /// Writes `colors` as the settings of the library with `op`; a `put` names this device
+    /// as the embedding device.
+    fn write_colors(
+        &self,
+        id: ObjectId,
+        colors: &[ColorMeaning],
+        op: Op,
+    ) -> Result<(), MarkupError> {
         let settings = LibrarySettings {
             colors: Some(colors.to_vec()),
-            embed_device: None,
+            embed_device: matches!(op, Op::Put).then(|| self.identity.id().to_string()),
             extra: Map::new(),
         };
         settings
             .validate()
             .map_err(|err| MarkupError::Invalid(err.to_string()))?;
         self.store.write(Change {
-            op: Op::Put,
+            op,
             t: ObjectType::Library,
             id,
             doc: None,

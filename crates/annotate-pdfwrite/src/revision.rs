@@ -244,11 +244,18 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
     }
 }
 
-/// `base`, the value of `/AmiscaraBase`, if `pdf` still ends with the update of the app
-/// whose mark `/AmiscaraPrev` is `mark`, checked as for [`Inspection::last_own`] (#48): so
-/// the file is that base with nothing but embedded annotations appended. Without loading
-/// the file with lopdf: the last cross-reference section is the one the last `startxref`
-/// names. `None` if the mark does not hold or `base` is no SHA-256 in hex digits.
+/// Own updates [`own_base`] follows back at most to reach the base.
+const MAX_OWN_UPDATES: usize = 64;
+
+/// `base`, the value of `/AmiscaraBase`, if `pdf` is that base with nothing but updates of
+/// the app appended (#48): the file still ends with the update whose mark `/AmiscaraPrev`
+/// is `mark`, checked as for [`Inspection::last_own`], and following the marks back from
+/// update to update reaches bytes whose SHA-256 is `base`. The last update is checked
+/// without loading the file with lopdf (the last cross-reference section is the one the
+/// last `startxref` names); each update further back is loaded to read its mark. `None` if
+/// a mark does not hold, the chain ends before the base or runs longer than
+/// [`MAX_OWN_UPDATES`], or `base` is no SHA-256 in hex digits: a file whose marks only
+/// claim a known base is no own version of it.
 #[must_use]
 pub fn own_base(pdf: &[u8], mark: &str, base: &str) -> Option<String> {
     let base = base.trim().to_ascii_lowercase();
@@ -256,9 +263,22 @@ pub fn own_base(pdf: &[u8], mark: &str, base: &str) -> Option<String> {
         return None;
     }
     let tail = pdf.get(pdf.len().saturating_sub(1024)..)?;
-    let start = number_after(tail, b"startxref", true)?;
-    last_own(start, pdf, mark)?;
-    Some(base)
+    let mut start = number_after(tail, b"startxref", true)?;
+    let mut bytes = pdf;
+    let mut mark = mark.to_owned();
+    for _ in 0..MAX_OWN_UPDATES {
+        let len = last_own(start, bytes, &mark)?;
+        // `last_own` checked the SHA-256 of the bytes before against the mark.
+        let (sha, _) = mark.trim().rsplit_once(':')?;
+        if sha.eq_ignore_ascii_case(&base) {
+            return Some(base);
+        }
+        bytes = bytes.get(..len)?;
+        let doc = Document::load_mem(bytes).ok()?;
+        mark = info_text(&doc, PREV_KEY)?;
+        start = doc.xref_start;
+    }
+    None
 }
 
 /// The length `mark` names, if the bytes up to it have its SHA-256 and the last section of
