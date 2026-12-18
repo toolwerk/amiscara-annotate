@@ -76,7 +76,7 @@ struct DocumentCanvas: NSViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
-    /// Kennung der Kachelansicht für UI-Tests.
+    /// Kennung der Kachelansicht für die Messläufe (`BenchTests.canvas(of:)`).
     static let accessibilityID = "document-canvas"
 
     /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).
@@ -1073,7 +1073,7 @@ struct DocumentCanvas: UIViewRepresentable {
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
-    /// Kennung der Kachelansicht für UI-Tests.
+    /// Kennung der Kachelansicht für die Messläufe (`BenchTests.canvas(of:)`).
     static let accessibilityID = "document-canvas"
 
     /// Die Ansicht geht: das Blättern seit dem letzten Bericht ins Protokoll (#52).

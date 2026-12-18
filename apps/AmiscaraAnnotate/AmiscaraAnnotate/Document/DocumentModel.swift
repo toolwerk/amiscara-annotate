@@ -836,9 +836,7 @@ final class DocumentModel {
         guard document === self.document else { return }
         if let started = openStarted {
             openStarted = nil
-            let elapsed = started.duration(to: .now).components
-            let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
-            Self.readingLogger.info("Lesestelle nach \(milliseconds) ms")
+            Self.readingLogger.info("Lesestelle nach \(Self.milliseconds(since: started)) ms")
         }
         position = (page, offset)
         if awaitingFirstReport {
@@ -916,12 +914,19 @@ final class DocumentModel {
     /// Meldung der Kachelansicht: Die erste sichtbare Seite ist scharf, alle ihre Kacheln
     /// in der Skala des Zooms sind da. Einmal je Öffnen „Erste Seite scharf nach N ms“ ab
     /// dem Beginn des Öffnens; eine Meldung eines vorigen Dokuments (`from`) zählt nicht.
-    func firstPageSharp(from document: any OpenedDocument) {
-        guard document === self.document, let started = sharpStarted else { return }
+    /// true, wenn diese Meldung den Eintrag geschrieben hat.
+    @discardableResult
+    func firstPageSharp(from document: any OpenedDocument) -> Bool {
+        guard document === self.document, let started = sharpStarted else { return false }
         sharpStarted = nil
-        let elapsed = started.duration(to: .now).components
-        let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
-        Self.readingLogger.info("Erste Seite scharf nach \(milliseconds) ms")
+        Self.readingLogger.info("Erste Seite scharf nach \(Self.milliseconds(since: started)) ms")
+        return true
+    }
+
+    /// Ganze Millisekunden seit `start`, für die Einträge im Log `reading`.
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Int64 {
+        let elapsed = start.duration(to: .now).components
+        return elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
     }
 
     /// Eine Geste hat den Zoom gesetzt.

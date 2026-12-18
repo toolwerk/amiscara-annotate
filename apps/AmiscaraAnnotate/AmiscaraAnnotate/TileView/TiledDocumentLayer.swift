@@ -651,10 +651,9 @@ final class TiledDocumentLayer: TileJobSource {
     /// Kacheln in der Skala des Zooms da (oder gescheitert) sind.
     private func checkFirstPageSharp() {
         guard awaitingSharp, let layout, tileScale > 0, targetScale == tileScale,
-            let first = layout.pages(in: visible).min(), let page = pages[first]
+            let first = layout.pages(in: visible).min(), let page = pages[first],
+            showsAllVisibleTiles(first, page)
         else { return }
-        let shown = visibleKeys.filter { $0.page == first }
-        guard !shown.isEmpty, shown.subtracting(page.tileKeys).isSubset(of: failed) else { return }
         awaitingSharp = false
         onFirstPageSharp()
     }
@@ -666,12 +665,17 @@ final class TiledDocumentLayer: TileJobSource {
         scrollFrames += 1
         let empty = layout.pages(in: visible).contains { index in
             guard let page = pages[index] else { return true }
-            if page.preview.contents != nil || page.hasStale { return false }
-            let shown = visibleKeys.filter { $0.page == index }
-            if shown.isEmpty { return page.tileKeys.isEmpty }
-            return !shown.subtracting(page.tileKeys).isSubset(of: failed)
+            return page.preview.contents == nil && !page.hasStale && !showsAllVisibleTiles(index, page)
         }
         if empty { emptyFrames += 1 }
+    }
+
+    /// Ob die Seite alle ihre sichtbaren Kacheln in der aktuellen Skala zeigt (gescheiterte
+    /// zählen als da); ohne gewünschte sichtbare Kachel, ob sie überhaupt Kacheln hat.
+    private func showsAllVisibleTiles(_ index: Int, _ page: PageLayer) -> Bool {
+        let shown = visibleKeys.filter { $0.page == index }
+        if shown.isEmpty { return !page.tileKeys.isEmpty }
+        return shown.subtracting(page.tileKeys).isSubset(of: failed)
     }
 
     /// Schreibt „Blättern: N von M Bildern mit leerer Kachel“ ins Protokoll, wenn seit dem

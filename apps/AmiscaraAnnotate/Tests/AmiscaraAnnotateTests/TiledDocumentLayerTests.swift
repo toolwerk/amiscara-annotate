@@ -776,4 +776,64 @@ final class TiledDocumentLayerTests: XCTestCase {
         XCTAssertEqual(cancelled.map(\.page), [3])
         XCTAssertTrue(layer.cachedPreviews.isSuperset(of: [3, 4]))
     }
+
+    // MARK: Messung (#52)
+
+    /// „Erste Seite scharf“ kommt einmal je Dokument, erst wenn alle sichtbaren Kacheln
+    /// der ersten sichtbaren Seite da sind, und wieder nach einem neuen Dokument.
+    func testFirstPageSharpOncePerDocument() async {
+        let renderer = FakeRenderer(pages: 10)
+        await renderer.hold()
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
+        var reports = 0
+        layer.onFirstPageSharp = { reports += 1 }
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 1 }
+        XCTAssertEqual(reports, 0, "nur die Vorschau unterwegs")
+
+        await renderer.release()
+        await waitUntilIdle(layer)
+        XCTAssertEqual(reports, 1)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 200))
+        await waitUntilIdle(layer)
+        XCTAssertEqual(reports, 1, "Scrollen meldet nicht noch einmal")
+
+        let next = FakeRenderer(pages: 10)
+        layer.setDocument(next)
+        layer.update(layout: continuous(next), displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(reports, 2)
+    }
+
+    /// Ein Bild beim Blättern ist leer, solange eine sichtbare Seite weder Vorschau noch
+    /// Kacheln zeigt; der Bericht beginnt danach neu. Die erste Anordnung zählt nicht.
+    func testScrollingCountsEmptyFrames() async {
+        let renderer = FakeRenderer(pages: 10)
+        let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
+        layer.setDocument(renderer)
+        let layout = continuous(renderer)
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitUntilIdle(layer)
+        XCTAssertEqual(layer.scrollFrames, 0)
+
+        // Innerhalb der fertigen Seite: kein leeres Bild.
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 100))
+        XCTAssertEqual(layer.scrollFrames, 1)
+        XCTAssertEqual(layer.emptyFrames, 0)
+
+        // Weit weg, solange nichts gerendert ist: leer.
+        await renderer.hold()
+        layer.update(
+            layout: layout, displayScale: 1, zoom: 1, visible: CGRect(x: 0, y: 16 + 8 * 808, width: 644, height: 400))
+        XCTAssertEqual(layer.scrollFrames, 2)
+        XCTAssertEqual(layer.emptyFrames, 1)
+        await renderer.release()
+        await waitUntilIdle(layer)
+
+        layer.reportScrolling()
+        XCTAssertEqual(layer.scrollFrames, 0)
+        XCTAssertEqual(layer.emptyFrames, 0)
+    }
 }
