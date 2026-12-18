@@ -65,7 +65,7 @@ jeder Fassung, damit auch das iPad messbar ist; am Verhalten ändern sie nichts:
   hat.
 - Kategorie `tiles`: „Blättern: N von M Bildern mit leerer Kachel“, beim Wechsel des
   Dokuments und wenn die Ansicht geht (Tab schließen). Gezählt wird jede Bewegung des
-  Ausschnitts; leer ist ein Bild, in dem eine sichtbare Seite weder ihre Vorschau noch
+  Ausschnitts, sobald die erste Seite scharf ist (das Öffnen misst der Eintrag davor); leer ist ein Bild, in dem eine sichtbare Seite weder ihre Vorschau noch
   Kacheln der vorigen Skala noch alle sichtbaren Kacheln zeigt.
 
 ## iPad: von Hand

@@ -808,18 +808,23 @@ final class TiledDocumentLayerTests: XCTestCase {
     }
 
     /// Ein Bild beim Blättern ist leer, solange eine sichtbare Seite weder Vorschau noch
-    /// Kacheln zeigt; der Bericht beginnt danach neu. Die erste Anordnung zählt nicht.
+    /// Kacheln zeigt; der Bericht beginnt danach neu. Bewegungen vor „erste Seite scharf“
+    /// (Öffnen, Ansteuern der Lesestelle) zählen nicht.
     func testScrollingCountsEmptyFrames() async {
         let renderer = FakeRenderer(pages: 10)
         let layer = TiledDocumentLayer(queue: TileRenderQueue(maxInFlight: 1))
+        await renderer.hold()
         layer.setDocument(renderer)
         let layout = continuous(renderer)
         layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible)
+        await waitFor { await renderer.waitingCount == 1 }
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 50))
+        XCTAssertEqual(layer.scrollFrames, 0, "vor der ersten scharfen Seite")
+        await renderer.release()
         await waitUntilIdle(layer)
-        XCTAssertEqual(layer.scrollFrames, 0)
 
         // Innerhalb der fertigen Seite: kein leeres Bild.
-        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 100))
+        layer.update(layout: layout, displayScale: 1, zoom: 1, visible: visible.offsetBy(dx: 0, dy: 150))
         XCTAssertEqual(layer.scrollFrames, 1)
         XCTAssertEqual(layer.emptyFrames, 0)
 

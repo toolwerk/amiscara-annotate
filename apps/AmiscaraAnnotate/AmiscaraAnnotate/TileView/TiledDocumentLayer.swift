@@ -84,7 +84,8 @@ final class TiledDocumentLayer: TileJobSource {
     /// Kacheln sind in der Skala des Zooms da (#52, docs/messwerte.md). Einmal je Dokument.
     var onFirstPageSharp: () -> Void = {}
     private var awaitingSharp = false
-    /// Bilder beim Blättern seit dem letzten Bericht: jede Bewegung des Ausschnitts zählt,
+    /// Bilder beim Blättern seit dem letzten Bericht: jede Bewegung des Ausschnitts nach
+    /// `onFirstPageSharp` zählt,
     /// `emptyFrames` die, in denen eine sichtbare Seite weder Kachel noch Vorschau zeigt.
     private(set) var scrollFrames = 0
     private(set) var emptyFrames = 0
@@ -301,7 +302,8 @@ final class TiledDocumentLayer: TileJobSource {
             scheduleRescale()
         }
         apply()
-        if moved { countFrame() }
+        // Gezählt wird erst ab „erste Seite scharf“: Das Öffnen misst seine eigene Zeit.
+        if moved, !awaitingSharp { countFrame() }
     }
 
     /// Die Zoom-Geste ist zu Ende: sofort in der neuen Skala rendern.
