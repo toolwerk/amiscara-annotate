@@ -4,6 +4,8 @@
 # target/pdfium-build/ im Aufbau, den scripts/fetch-pdfium.sh erwartet, und je Paket
 # die fertige asset-Zeile für den Lock. Ablauf in third_party/pdfium/README.md.
 set -euo pipefail
+# Feste Rechte für alle erzeugten Dateien, sonst hängen die Prüfsummen der Pakete von der umask ab.
+umask 022
 
 usage() {
   cat <<USAGE
@@ -40,16 +42,27 @@ out=$root/target/pdfium-build
 src=${AMISCARA_PDFIUM_SRC:-$HOME/Library/Caches/amiscara-pdfium}
 
 # --- Lock lesen: tag und version ---
+# Jeder Schlüssel genau einmal, Prüfung der Werte wie in scripts/fetch-pdfium.sh.
+for key in tag version commit; do
+  [ "$(awk -v k="$key" '$1 == k' "$lock" | wc -l | tr -d ' ')" = 1 ] || die "$lock: $key fehlt oder ist doppelt."
+done
 tag=$(awk '$1 == "tag" { print $2 }' "$lock")
 version=$(awk '$1 == "version" { print $2 }' "$lock")
 pin=$(awk '$1 == "commit" { print $2 }' "$lock")
-[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "$lock: commit fehlt, ist doppelt oder ungültig."
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "$lock: commit ist ungültig."
 [ -n "$tag" ] || die "$lock: tag fehlt."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lock: version fehlt oder ist ungültig."
 [ "$(echo "$version" | cut -d. -f3)" = "${tag##*/}" ] || die "$lock: version $version passt nicht zu $tag."
 
 # --- Quellen holen ---
+# Der Ordner gehört diesem Skript: Es setzt die Checkouts darin hart zurück. Einen fremden,
+# nicht leeren Ordner fasst es nicht an.
+marker=.amiscara-pdfium-build
+if [ -d "$src" ] && [ ! -f "$src/$marker" ] && [ -n "$(ls -A "$src")" ]; then
+  die "$src ist nicht leer und nicht von build-pdfium.sh angelegt. Anderen Ordner in AMISCARA_PDFIUM_SRC wählen."
+fi
 mkdir -p "$src"
+touch "$src/$marker"
 cd "$src"
 if [ ! -d depot_tools ]; then
   git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git depot_tools
@@ -223,13 +236,13 @@ stage() { # <paket> <args-quelle>
 
 stage mac-univ mac-arm64
 lipo -create out/mac-arm64/libpdfium.dylib out/mac-x64/libpdfium.dylib -output "$out/mac-univ/lib/libpdfium.dylib"
-install_name_tool -id @rpath/libpdfium.dylib "$out/mac-univ/lib/libpdfium.dylib" 2>/dev/null
+install_name_tool -id @rpath/libpdfium.dylib "$out/mac-univ/lib/libpdfium.dylib"
 
 ios_framework() { # <paket> <out> <plattform>
   local fw=$out/$1/lib/pdfium.framework
   mkdir -p "$fw"
   cp "out/$2/libpdfium.dylib" "$fw/pdfium"
-  install_name_tool -id @rpath/pdfium.framework/pdfium "$fw/pdfium" 2>/dev/null
+  install_name_tool -id @rpath/pdfium.framework/pdfium "$fw/pdfium"
   cat >"$fw/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -271,6 +284,7 @@ ios_framework ios-simulator-arm64 ios-sim iPhoneSimulator
 pack() { # <paket>
   local dir=$out/$1 list
   list=$(mktemp)
+  chmod -R u=rwX,go=rX "$dir"
   (cd "$dir" && LC_ALL=C find . -mindepth 1 | LC_ALL=C sort) >"$list"
   find "$dir" -exec env TZ=UTC touch -h -t 202512312300 {} +
   COPYFILE_DISABLE=1 tar -c -n --no-xattrs --no-mac-metadata --no-acls --uid 0 --gid 0 --uname '' --gname '' \
@@ -284,4 +298,3 @@ for p in mac-univ ios-device-arm64 ios-simulator-arm64; do
   pack "$p"
   echo "asset pdfium-$p.tgz $(shasum -a 256 "$out/pdfium-$p.tgz" | cut -d' ' -f1)"
 done
-echo "$commit" >"$out/COMMIT"
