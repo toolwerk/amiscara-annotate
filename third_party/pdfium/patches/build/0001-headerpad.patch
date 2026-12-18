@@ -1,0 +1,14 @@
+diff --git a/toolchain/apple/toolchain.gni b/toolchain/apple/toolchain.gni
+index c6f9a52..7d4a5c2 100644
+--- a/toolchain/apple/toolchain.gni
++++ b/toolchain/apple/toolchain.gni
+@@ -634,6 +634,9 @@ template("single_apple_toolchain") {
+       nm = "${prefix}llvm-nm"
+       otool = "${prefix}llvm-otool"
+ 
++      # Room for a longer install name (set when packaging).
++      linker_driver_args += " -Wl,-headerpad_max_install_names"
++
+       link_command = "$linker_driver_env \"$python_path\" $linker_driver"
+       link_command += " -Wcrl,otoolpath,$otool -Wcrl,nmpath,$nm"
+       link_command += " -Wcrl,tocname,\"$tocname\""

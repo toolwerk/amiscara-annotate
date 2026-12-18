@@ -1,0 +1,29 @@
+diff --git a/core/fxge/BUILD.gn b/core/fxge/BUILD.gn
+index e8436791c..dc6d42991 100644
+--- a/core/fxge/BUILD.gn
++++ b/core/fxge/BUILD.gn
+@@ -138,7 +138,7 @@ source_set("fxge") {
+     sources += [ "linux/fx_linux_impl.cpp" ]
+   }
+ 
+-  if (is_mac) {
++  if (is_mac || is_ios) {
+     sources += [
+       "apple/capple_platform.cpp",
+       "apple/capple_platform.h",
+diff --git a/testing/test.gni b/testing/test.gni
+index fc7e15480..52569caf7 100644
+--- a/testing/test.gni
++++ b/testing/test.gni
+@@ -211,11 +211,6 @@ template("test") {
+       }
+ 
+       _bundle_id_suffix = target_name
+-      if (ios_automatically_manage_certs) {
+-        # Use the same bundle identifier for all unit tests when managing
+-        # certificates automatically as the number of free certs is limited.
+-        _bundle_id_suffix = "generic-unit-test"
+-      }
+       if (!defined(extra_substitutions)) {
+         extra_substitutions = []
+       }
