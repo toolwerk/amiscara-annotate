@@ -5,7 +5,8 @@
   "description": "Settings every device of a library shares, as in a put line of type library; the id of the line is urn:uuid: with the id from library.json (docs/datenkonzept.md, 3). Only the reader checks that no color stands twice in another case of its hex digits. Unknown fields are allowed and kept.",
   "type": "object",
   "properties": {
-    "colors": { "$ref": "#/$defs/colors" }
+    "colors": { "$ref": "#/$defs/colors" },
+    "embed_device": { "$ref": "#/$defs/embed_device" }
   },
   "$defs": {
     "colors": {
@@ -31,11 +32,17 @@
         }
       }
     },
+    "embed_device": {
+      "description": "The device that embeds into the files of the library (docs/datenkonzept.md, 5.4), as its id in devices/<device>.json. Missing: the device whose put created the settings. The last patch counts.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
     "patch": {
-      "description": "Fields of a patch: colors may be removed (null).",
+      "description": "Fields of a patch: colors may be removed (null), embed_device not.",
       "type": "object",
       "properties": {
-        "colors": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/colors" }] }
+        "colors": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/colors" }] },
+        "embed_device": { "$ref": "#/$defs/embed_device" }
       }
     }
   }

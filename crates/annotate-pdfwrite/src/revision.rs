@@ -240,8 +240,63 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
         signed: signed(doc),
         encrypted: doc.is_encrypted() || doc.was_encrypted(),
         doc_id: info_text(doc, DOC_ID_KEY),
-        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(doc, pdf, &mark)),
+        last_own: info_text(doc, PREV_KEY).and_then(|mark| last_own(doc.xref_start, pdf, &mark)),
     }
+}
+
+/// `base`, the value of `/AmiscaraBase`, if `pdf` is that base with nothing but updates of
+/// the app appended (#48): the file still ends with the update whose mark `/AmiscaraPrev`
+/// is `mark`, checked as for [`Inspection::last_own`], and the bytes up to a length one of
+/// the marks of the file names have exactly the SHA-256 `base`. So a file whose marks only
+/// claim a known base is no own version of it. Without loading the file with lopdf: the
+/// last cross-reference section is the one the last `startxref` names, the marks are read
+/// as the literal strings the app writes, and the file is hashed once. `None` if the mark
+/// does not hold, no length fits or `base` is no SHA-256 in hex digits.
+#[must_use]
+pub fn own_base(pdf: &[u8], mark: &str, base: &str) -> Option<String> {
+    let base = base.trim().to_ascii_lowercase();
+    if base.len() != 64 || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let tail = pdf.get(pdf.len().saturating_sub(1024)..)?;
+    let start = number_after(tail, b"startxref", true)?;
+    let last = last_own(start, pdf, mark)?;
+    // The lengths before each own update; the last one is checked above.
+    let mut lengths: Vec<usize> = marked_lengths(pdf)
+        .into_iter()
+        .filter(|&len| len <= last)
+        .collect();
+    lengths.push(last);
+    lengths.sort_unstable();
+    lengths.dedup();
+    let mut hasher = Sha256::new();
+    let mut hashed = 0;
+    for len in lengths {
+        hasher.update(pdf.get(hashed..len)?);
+        hashed = len;
+        if hex_of(&hasher.clone().finalize()) == base {
+            return Some(base);
+        }
+    }
+    None
+}
+
+/// The lengths the marks `/AmiscaraPrev (<sha256>:<length>)` anywhere in `pdf` name, as the
+/// app writes them: literal strings in an uncompressed info dictionary.
+fn marked_lengths(pdf: &[u8]) -> Vec<usize> {
+    let key = format!("/{PREV_KEY}");
+    pdf.windows(key.len())
+        .enumerate()
+        .filter(|(_, part)| *part == key.as_bytes())
+        .filter_map(|(at, _)| {
+            let rest = pdf.get(at + key.len()..)?;
+            let rest = rest.get(rest.iter().position(|byte| !byte.is_ascii_whitespace())?..)?;
+            let rest = rest.strip_prefix(b"(")?;
+            let value = rest.get(..rest.iter().take(100).position(|&byte| byte == b')')?)?;
+            let (_, len) = std::str::from_utf8(value).ok()?.rsplit_once(':')?;
+            len.parse().ok()
+        })
+        .collect()
 }
 
 /// The length `mark` names, if the bytes up to it have its SHA-256 and the last section of
@@ -249,11 +304,11 @@ fn inspect_doc(doc: &Document, pdf: &[u8]) -> Inspection {
 /// names the one of the bytes before as `/Prev`. An update appended after the one of the
 /// app names the section of the app instead. Only the section itself is read, never the
 /// objects of the update, whose texts could hold any word.
-fn last_own(doc: &Document, pdf: &[u8], mark: &str) -> Option<usize> {
+fn last_own(xref_start: usize, pdf: &[u8], mark: &str) -> Option<usize> {
     let (sha, len) = mark.trim().rsplit_once(':')?;
     let len: usize = len.parse().ok()?;
     let before = pdf.get(..len)?;
-    if doc.xref_start < len || sha256_hex(before) != sha.to_ascii_lowercase() {
+    if xref_start < len || sha256_hex(before) != sha.to_ascii_lowercase() {
         return None;
     }
     let prev = number_after(
@@ -261,7 +316,7 @@ fn last_own(doc: &Document, pdf: &[u8], mark: &str) -> Option<usize> {
         b"startxref",
         true,
     )?;
-    let section = pdf.get(doc.xref_start..)?;
+    let section = pdf.get(xref_start..)?;
     (number_after(section, b"/Prev", false)? == prev).then_some(len)
 }
 
@@ -288,10 +343,11 @@ fn number_after(bytes: &[u8], word: &[u8], last: bool) -> Option<usize> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_of(&Sha256::digest(bytes))
+}
+
+fn hex_of(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn info_dict(doc: &Document) -> Option<&Dictionary> {

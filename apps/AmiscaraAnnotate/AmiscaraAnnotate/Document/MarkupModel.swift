@@ -258,6 +258,12 @@ final class MarkupModel {
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
 
+    /// Ob die offene Datei ein Dokument ist, dessen Markierungen sich einbetten lassen (#48).
+    private(set) var canEmbed = false
+    /// Ob „Einbettung zurücknehmen“ etwas finden kann: Einbett-Gerät, und die Datei nennt das
+    /// Dokument (#48). Gelesen nach dem Laden, ohne die Datei zu lesen.
+    private(set) var canUndoEmbedding = false
+
     /// Ob die offene Datei außerhalb jeder Bibliothek liegt (Ablage für Einzeldateien, #164).
     var isSingleFile: Bool { place.map(Self.isSingle) ?? false }
 
@@ -477,6 +483,8 @@ final class MarkupModel {
         readingNews = nil
         dismissedReading = nil
         colors = MarkupColor.defaults
+        canEmbed = false
+        canUndoEmbedding = false
     }
 
     /// Nach jedem Einlesen der Bibliothek: Änderungen anderer Geräte zeigen, eine noch nicht
@@ -640,7 +648,13 @@ final class MarkupModel {
             }
             markups = shown
             bookmarks = marks
+            canEmbed = ref.state == .document && store is any PDFEmbedder
             if ref.state == .document {
+                if case .library = place, let embedder = store as? any PDFEmbedder {
+                    let undoable = await embedder.canUndoEmbedding(of: ref)
+                    guard generation == self.generation else { return }
+                    canUndoEmbedding = undoable
+                }
                 await reanchor(store: store, ref: ref, document: document, generation: generation)
                 // Die Lesestelle über alle Geräte gibt es nur in einer Bibliothek (#40).
                 if case .library = place {
@@ -1370,6 +1384,50 @@ final class MarkupModel {
     {
         guard let exporter = store as? any MarkdownExporter, let ref, let document else { return nil }
         return try await exporter.markdownSource(of: ref, in: document, file: file, today: today, now: now)
+    }
+
+    // MARK: Einbetten (#48)
+
+    /// Der Einbetter der offenen Datei samt Dokument; nil, wenn sie sich nicht einbetten lässt.
+    private var embedding: (embedder: any PDFEmbedder, ref: any MarkupDocumentRef, document: any OpenedDocument)? {
+        guard canEmbed, let embedder = store as? any PDFEmbedder, let ref, let document else { return nil }
+        return (embedder, ref, document)
+    }
+
+    /// Was das Einbetten der offenen Datei schreiben würde und was sie erlaubt.
+    func embedInfo() async throws(MarkupFailure) -> EmbedInfo {
+        guard let embedding, let url else { throw .notMarkable }
+        var inLibrary = false
+        if case .library = place { inLibrary = true }
+        return try await embedding.embedder.embedInfo(
+            of: embedding.ref, in: embedding.document, source: url.path, inLibrary: inLibrary)
+    }
+
+    /// Schreibt eine Kopie mit den Markierungen nach `target` (voller Pfad).
+    func embedCopy(to target: String, allowSigned: Bool) async throws(MarkupFailure) -> Int {
+        guard let embedding, let url else { throw .notMarkable }
+        return try await embedding.embedder.embedCopy(
+            of: embedding.ref, in: embedding.document, source: url.path, target: target, allowSigned: allowSigned)
+    }
+
+    /// Schreibt die Markierungen ins Original; danach wird die Datei neu geöffnet.
+    func embedOriginal() async throws(MarkupFailure) -> Int {
+        guard let embedding else { throw .notMarkable }
+        return try await embedding.embedder.embedOriginal(of: embedding.ref, in: embedding.document)
+    }
+
+    /// Nimmt die letzte Einbettung zurück; danach wird die Datei neu geöffnet.
+    func undoEmbedding() async throws(MarkupFailure) -> EmbedUndone {
+        guard let embedding else { throw .notMarkable }
+        return try await embedding.embedder.undoEmbedding(of: embedding.ref)
+    }
+
+    /// Macht dieses Gerät zum Einbett-Gerät der Bibliothek und liest den Stand neu.
+    func becomeEmbedDevice() async throws(MarkupFailure) -> EmbedInfo {
+        guard let embedding else { throw .notMarkable }
+        try await embedding.embedder.becomeEmbedDevice()
+        canUndoEmbedding = await embedding.embedder.canUndoEmbedding(of: embedding.ref)
+        return try await embedInfo()
     }
 
     // MARK: Tags und Lesezeichen

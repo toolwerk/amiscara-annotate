@@ -1364,6 +1364,90 @@
     },
     "Dieses PDF erlaubt kein Kopieren von Text. Zitate fehlen im Export, Notizen sind dabei." : {
 
+    },
+    "In PDF schreiben…" : {
+
+    },
+    "Einbettung zurücknehmen" : {
+
+    },
+    "Annotationen in das PDF schreiben" : {
+
+    },
+    "Annotationen in das PDF schreiben (⌥⌘E)" : {
+
+    },
+    "In PDF schreiben" : {
+
+    },
+    "Annotationen in PDF schreiben" : {
+
+    },
+    "Original aktualisieren" : {
+
+    },
+    "Lässt sich zurücknehmen" : {
+
+    },
+    "Als Kopie exportieren" : {
+
+    },
+    "%@ (annotiert).pdf" : {
+
+    },
+    "Signiert: Das Original bleibt unverändert, die Kopie bricht die Signatur." : {
+
+    },
+    "Das PDF ist verschlüsselt und nimmt keine Annotationen auf." : {
+
+    },
+    "Signiertes PDF kopieren?" : {
+
+    },
+    "Kopie schreiben" : {
+
+    },
+    "In der Kopie gilt die Signatur als gebrochen. Das Original bleibt unverändert." : {
+
+    },
+    "%lld Markierungen, %lld Notizen, %lld Zeichnungen" : {
+
+    },
+    "%lld bleiben nur in den Begleitdaten: aus dem PDF übernommen und unverändert, verwaist oder ohne Bild im PDF." : {
+
+    },
+    "Diese Datei liegt in keiner Bibliothek: Die App schreibt nur eine Kopie." : {
+
+    },
+    "Dieses Gerät ist das Einbett-Gerät der Bibliothek." : {
+
+    },
+    "Ins Original schreibt ein anderes Gerät dieser Bibliothek." : {
+
+    },
+    "Dieses Gerät wird Einbett-Gerät" : {
+
+    },
+    "Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat." : {
+
+    },
+    "Nichts zu schreiben: Das PDF enthält schon alle Annotationen." : {
+
+    },
+    "Das PDF ließ sich nicht schreiben: %@" : {
+
+    },
+    "Das PDF ist signiert: Ins Original schreibt die App nicht, eine Kopie bricht die Signatur." : {
+
+    },
+    "Ins Original schreibt ein anderes Gerät dieser Bibliothek. Exportiere eine Kopie." : {
+
+    },
+    "Die Datei hat sich seit dem Öffnen geändert. Öffne sie neu und versuche es noch einmal." : {
+
+    },
+    "In der Datei steht keine Einbettung, die sich zurücknehmen lässt." : {
+
     }
   },
   "version" : "1.0"

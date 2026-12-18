@@ -64,6 +64,8 @@ private struct WindowView: View {
     @State private var importTarget = ImportTarget.window
     /// Das offene Sheet „Exportieren“ (#42, #44).
     @State private var markdownExport: MarkdownExportModel?
+    /// Das offene Sheet „In PDF schreiben“ (#48).
+    @State private var embedding: EmbedModel?
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
     @State private var password = ""
@@ -234,6 +236,15 @@ private struct WindowView: View {
         ) {
             if let markdownExport { MarkdownExportSheet(model: markdownExport) }
         }
+        .sheet(isPresented: Binding(get: { embedding != nil }, set: { if !$0 { embedding = nil } })) {
+            if let embedding { EmbedSheet(model: embedding) }
+        }
+    }
+
+    /// Öffnet „In PDF schreiben“ für die aktive Hälfte (#48).
+    private func embedIntoPDF() {
+        guard let model else { return }
+        Task { embedding = await model.embedModel() }
     }
 
     /// Öffnet „Exportieren“ für die aktive Hälfte.
@@ -319,7 +330,9 @@ private struct WindowView: View {
             goBack: model.goBack, goForward: model.goForward, canBookmark: model.markups.canMark,
             hasBookmark: model.markups.bookmark(onPage: model.currentPage) != nil,
             toggleBookmark: { Task { await model.toggleBookmark() } },
-            canExport: model.canExportMarkdown, exportMarkdown: exportMarkdown)
+            canExport: model.canExportMarkdown, exportMarkdown: exportMarkdown,
+            canEmbed: model.canEmbed, embed: embedIntoPDF,
+            canUndoEmbedding: model.canUndoEmbedding, undoEmbedding: { Task { await model.undoEmbedding() } })
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -369,6 +382,15 @@ private struct WindowView: View {
             }
             .help("Annotationen exportieren")
             .disabled(model?.canExportMarkdown != true)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                embedIntoPDF()
+            } label: {
+                Label("In PDF schreiben…", systemImage: "arrow.down.doc")
+            }
+            .help("Annotationen in das PDF schreiben")
+            .disabled(model?.canEmbed != true)
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
@@ -519,6 +541,15 @@ extension WindowView {
             .help("Annotationen exportieren (⇧⌘E)")
             .disabled(navigationActions?.canExport != true)
         }
+        ToolbarItem(id: "embed") {
+            Button {
+                navigationActions?.embed()
+            } label: {
+                Label("In PDF schreiben…", systemImage: "arrow.down.doc")
+            }
+            .help("Annotationen in das PDF schreiben (⌥⌘E)")
+            .disabled(navigationActions?.canEmbed != true)
+        }
         ToolbarItem(id: "split") {
             Menu {
                 SplitMenuItems(actions: windowActions)
@@ -667,6 +698,12 @@ struct NavigationActions {
     /// Ob es etwas nach Markdown zu exportieren gibt (#42).
     let canExport: Bool
     let exportMarkdown: () -> Void
+    /// Ob sich die Markierungen ins PDF schreiben lassen (#48).
+    let canEmbed: Bool
+    let embed: () -> Void
+    /// Ob sich die letzte Einbettung zurücknehmen lässt: nur auf dem Einbett-Gerät (#48).
+    let canUndoEmbedding: Bool
+    let undoEmbedding: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der

@@ -8,8 +8,10 @@
 //! paths it moved, with the document still in place it is a copy. A hit by PDF id or
 //! fingerprint has an unknown hash: it is a new version, or a copy if the document still
 //! lies at its path. Of several documents found by PDF id or fingerprint, the one at the
-//! path of the file counts if exactly one lies there (#164). Every answer names the id that
-//! counts ([`LibraryStore::canonical`]).
+//! path of the file counts if exactly one lies there (#164). A hit by embedded id counts as
+//! known also when the file is a known version with only embedded annotations appended
+//! ([`DocumentFacts::content_base`], #48). Every answer names the id that counts
+//! ([`LibraryStore::canonical`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -131,6 +133,16 @@ impl LibraryStore {
         let present = listed(listing);
 
         let by_hash = state.documents_with_hash(&facts.sha256)?;
+        // A file the app embedded into, with nothing but its annotations appended since a
+        // known version (#48), counts as that version: no new version, nothing anchored
+        // again, also while the companion data of the embedding device are on their way.
+        let knows = |row: &DocumentRow| {
+            row.knows(&facts.sha256)
+                || facts
+                    .content_base
+                    .as_deref()
+                    .is_some_and(|base| row.knows(base))
+        };
         if let Some(embedded) = facts.embedded {
             let root = state.root(embedded)?;
             let mut rows = Vec::new();
@@ -138,7 +150,7 @@ impl LibraryStore {
                 rows.extend(state.document(id)?);
             }
             if !rows.is_empty() {
-                let known = rows.iter().any(|row| row.knows(&facts.sha256));
+                let known = rows.iter().any(knows);
                 if rows.iter().any(|row| row.path_nfc == here) {
                     return self.sure_hit(&mut state, facts, &here, &present, &rows, known);
                 }
@@ -153,9 +165,9 @@ impl LibraryStore {
                 } else {
                     Vec::new()
                 };
-                let here_knows = at_here.iter().any(|row| row.knows(&facts.sha256));
+                let here_knows = at_here.iter().any(knows);
                 if !at_here.is_empty() && (here_knows || !known) {
-                    let known = at_here.iter().any(|row| row.knows(&facts.sha256));
+                    let known = here_knows;
                     return self.sure_hit(&mut state, facts, &here, &present, &at_here, known);
                 }
                 // The embedded document gone from all its paths moved here.

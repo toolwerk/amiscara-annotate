@@ -115,6 +115,12 @@ final class DocumentModel {
     }
 
     @ObservationIgnored private var navigationCount = 0
+    /// Hört auf `fileRewritten`, damit jede Hälfte mit derselben Datei sie neu öffnet.
+    @ObservationIgnored nonisolated(unsafe) private var embedObserver: (any NSObjectProtocol)?
+
+    /// Die App hat eine Datei neu geschrieben (Einbetten ins Original, Zurücknehmen, #48);
+    /// `object` ist ihr Pfad. Jede Hälfte mit dieser Datei öffnet sie neu.
+    static let fileRewritten = Notification.Name("net.staude.amiscara.annotate.fileRewritten")
 
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
 
@@ -165,6 +171,19 @@ final class DocumentModel {
             sessionError = Self.message(for: error)
         }
         markups.onContinueReading = { [weak self] place in self?.continueReading(at: place) }
+        embedObserver = NotificationCenter.default.addObserver(
+            forName: Self.fileRewritten, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let path = note.object as? String else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.filePath == path else { return }
+                Task { await self.reopen() }
+            }
+        }
+    }
+
+    deinit {
+        if let embedObserver { NotificationCenter.default.removeObserver(embedObserver) }
     }
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
@@ -598,6 +617,93 @@ final class DocumentModel {
             markups.message = error.message
             return nil
         }
+    }
+
+    // MARK: Einbetten (#48)
+
+    /// Ob „In PDF schreiben…“ geht: ein Dokument, dessen Markierungen sich einbetten lassen.
+    var canEmbed: Bool { document != nil && markups.canEmbed }
+
+    /// Ob „Einbettung zurücknehmen“ geht: nur auf dem Einbett-Gerät mit einer Einbettung.
+    var canUndoEmbedding: Bool { canEmbed && markups.canUndoEmbedding }
+
+    /// Das Modell des Dialogs „In PDF schreiben“; nil, wenn es nichts einzubetten gibt. Ein
+    /// Fehler beim Lesen steht als Meldung der Markierungen da.
+    func embedModel() async -> EmbedModel? {
+        guard canEmbed, let fileName, filePath != nil else { return nil }
+        let markups = markups
+        do throws(MarkupFailure) {
+            let info = try await markups.embedInfo()
+            return EmbedModel(
+                info: info, fileName: fileName,
+                embed: { [weak self] target, allowSigned throws(MarkupFailure) -> EmbedResult in
+                    switch target {
+                    case .original:
+                        guard try await markups.embedOriginal() > 0 else { return .nothing }
+                        self?.announceRewrite()
+                        return .original
+                    case .copy:
+                        return try await Self.embeddedCopy(markups: markups, allowSigned: allowSigned)
+                    }
+                },
+                switchDevice: { () throws(MarkupFailure) -> EmbedInfo in try await markups.becomeEmbedDevice() },
+                undo: { [weak self] () throws(MarkupFailure) -> EmbedUndone in
+                    guard let self else { throw .notMarkable }
+                    return try await self.takeEmbeddingBack()
+                })
+        } catch {
+            markups.message = error.embedMessage
+            return nil
+        }
+    }
+
+    /// Die Bytes der Kopie mit den Markierungen, über eine Datei im temporären Ordner. Ohne
+    /// etwas zu ändern legt der Kern keine Datei an: dann `.nothing`.
+    private static func embeddedCopy(
+        markups: MarkupModel, allowSigned: Bool
+    ) async throws(MarkupFailure) -> EmbedResult {
+        let temp = FileManager.default.temporaryDirectory
+            .appending(path: "amiscara-annotate-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        guard try await markups.embedCopy(to: temp.path, allowSigned: allowSigned) > 0 else { return .nothing }
+        do {
+            return .copy(try Data(contentsOf: temp))
+        } catch {
+            throw .failed(error.localizedDescription)
+        }
+    }
+
+    /// Nimmt die letzte Einbettung ins Original zurück und öffnet die Datei neu; ein Fehler
+    /// steht als Meldung der Markierungen da.
+    func undoEmbedding() async {
+        guard canUndoEmbedding else { return }
+        do throws(MarkupFailure) {
+            if try await takeEmbeddingBack() == .nothing { markups.message = EmbedUndone.nothingMessage }
+        } catch {
+            markups.message = error.embedMessage
+        }
+    }
+
+    /// Nimmt die letzte Einbettung zurück und meldet jeder Hälfte mit der Datei, sie neu zu
+    /// öffnen, wenn sich die Datei geändert hat; für Menü und Sheet.
+    private func takeEmbeddingBack() async throws(MarkupFailure) -> EmbedUndone {
+        let undone = try await markups.undoEmbedding()
+        if undone != .nothing { announceRewrite() }
+        return undone
+    }
+
+    /// Meldet jeder Hälfte mit dieser Datei, auch dieser, dass sie neu zu öffnen ist.
+    private func announceRewrite() {
+        guard let filePath else { return }
+        NotificationCenter.default.post(name: Self.fileRewritten, object: filePath)
+    }
+
+    /// Öffnet die offene Datei neu, an derselben Seite in derselben Ansicht: nach dem
+    /// Einbetten oder Zurücknehmen ist sie eine neue Fassung.
+    func reopen() async {
+        guard document != nil, let filePath else { return }
+        let url = accessedURL ?? URL(fileURLWithPath: filePath)
+        await open(url, page: currentPage, settings: settings)
     }
 
     // MARK: Seitenleiste
