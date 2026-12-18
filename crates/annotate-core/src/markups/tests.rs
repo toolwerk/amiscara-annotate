@@ -6614,6 +6614,7 @@ fn the_embedding_device_is_the_creator_until_another_one_switches() -> TestResul
     );
     let check = second.embed_check(&handle_b, &path)?;
     assert!(!check.writable && !check.undoable && !check.signed);
+    assert!(!second.can_undo_embedding(&handle_b)?);
     assert_eq!(fs::read(&path)?, original);
     assert_eq!(fixture.logs_of(b.device()), lines);
     // A copy it may write.
@@ -6656,6 +6657,12 @@ fn the_embedding_device_is_the_creator_until_another_one_switches() -> TestResul
     second.embed_original(&handle_b, &document)?;
     let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
     assert!(second.embed_check(&handle_b, &path)?.undoable);
+    assert!(second.can_undo_embedding(&handle_b)?);
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    assert!(
+        !first.can_undo_embedding(&handle)?,
+        "not the embedding device"
+    );
     Ok(())
 }
 

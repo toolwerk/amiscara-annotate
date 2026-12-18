@@ -415,20 +415,17 @@ impl LibraryMarkups {
     ) -> Result<EmbedCheck, MarkupError> {
         let bytes = fs::read(source).map_err(|err| io(source, &err))?;
         let found = inspect(&bytes).map_err(embed_error)?;
-        let doc = match self.writable(handle) {
-            Ok(doc) if !found.signed && !found.encrypted => Some(doc),
-            Ok(_) | Err(MarkupError::Invalid(_) | MarkupError::NotEmbedDevice) => None,
-            Err(MarkupError::Store(StoreError::ReadOnly(_))) => None,
-            Err(err) => return Err(err),
-        };
-        // An id of this group, also after the group changed its id that counts.
+        let doc = self
+            .writable_or_none(handle)?
+            .filter(|_| !found.signed && !found.encrypted);
         let undoable = doc.is_some_and(|doc| {
-            found
-                .doc_id
-                .as_deref()
-                .and_then(|id| id.parse::<ObjectId>().ok())
-                .and_then(|id| self.store.canonical(id).ok())
-                == Some(doc)
+            self.names_group(
+                found
+                    .doc_id
+                    .as_deref()
+                    .and_then(|id| id.parse::<ObjectId>().ok()),
+                doc,
+            )
         });
         Ok(EmbedCheck {
             signed: found.signed,
@@ -436,6 +433,38 @@ impl LibraryMarkups {
             writable: doc.is_some(),
             undoable,
         })
+    }
+
+    /// Whether [`Self::undo_embedding`] may have something to take back, without reading the
+    /// file: this device may write it, and the id embedded in it when it was opened names
+    /// this document. For the menu; the call itself checks the file.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn can_undo_embedding(&self, handle: &DocumentHandle) -> Result<bool, MarkupError> {
+        Ok(self
+            .writable_or_none(handle)?
+            .is_some_and(|doc| self.names_group(handle.facts().embedded, doc)))
+    }
+
+    /// [`Self::writable`], `None` where it refuses.
+    fn writable_or_none(&self, handle: &DocumentHandle) -> Result<Option<ObjectId>, MarkupError> {
+        match self.writable(handle) {
+            Ok(doc) => Ok(Some(doc)),
+            Err(
+                MarkupError::Invalid(_)
+                | MarkupError::NotEmbedDevice
+                | MarkupError::Store(StoreError::ReadOnly(_)),
+            ) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Whether the id `embedded` of a file is one of the group of `doc`, also after the
+    /// group changed the id that counts.
+    fn names_group(&self, embedded: Option<ObjectId>, doc: ObjectId) -> bool {
+        embedded.and_then(|id| self.store.canonical(id).ok()) == Some(doc)
     }
 
     /// The document of `handle` (the id that counts) if its file may be written: a file of
