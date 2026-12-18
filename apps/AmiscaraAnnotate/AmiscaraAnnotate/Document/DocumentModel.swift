@@ -630,20 +630,20 @@ final class DocumentModel {
     /// Das Modell des Dialogs „In PDF schreiben“; nil, wenn es nichts einzubetten gibt. Ein
     /// Fehler beim Lesen steht als Meldung der Markierungen da.
     func embedModel() async -> EmbedModel? {
-        guard canEmbed, let fileName, let filePath else { return nil }
+        guard canEmbed, let fileName, filePath != nil else { return nil }
         let markups = markups
         do throws(MarkupFailure) {
             let info = try await markups.embedInfo()
             return EmbedModel(
                 info: info, fileName: fileName,
-                embed: { [weak self] target, allowSigned throws(MarkupFailure) -> Data? in
+                embed: { [weak self] target, allowSigned throws(MarkupFailure) -> EmbedResult in
                     switch target {
                     case .original:
-                        _ = try await markups.embedOriginal()
+                        guard try await markups.embedOriginal() > 0 else { return .nothing }
                         self?.announceRewrite()
-                        return nil
+                        return .original
                     case .copy:
-                        return try await Self.embeddedCopy(of: filePath, markups: markups, allowSigned: allowSigned)
+                        return try await Self.embeddedCopy(markups: markups, allowSigned: allowSigned)
                     }
                 },
                 switchDevice: { () throws(MarkupFailure) -> EmbedInfo in try await markups.becomeEmbedDevice() },
@@ -659,18 +659,16 @@ final class DocumentModel {
     }
 
     /// Die Bytes der Kopie mit den Markierungen, über eine Datei im temporären Ordner. Ohne
-    /// etwas einzubetten legt der Kern keine Datei an; dann ist die Kopie das Original.
+    /// etwas zu ändern legt der Kern keine Datei an: dann `.nothing`.
     private static func embeddedCopy(
-        of source: String, markups: MarkupModel, allowSigned: Bool
-    ) async throws(MarkupFailure) -> Data {
+        markups: MarkupModel, allowSigned: Bool
+    ) async throws(MarkupFailure) -> EmbedResult {
         let temp = FileManager.default.temporaryDirectory
             .appending(path: "amiscara-annotate-\(UUID().uuidString).pdf")
         defer { try? FileManager.default.removeItem(at: temp) }
-        let written = try await markups.embedCopy(to: temp.path, allowSigned: allowSigned)
-        let file = written > 0 || FileManager.default.fileExists(atPath: temp.path)
-            ? temp : URL(fileURLWithPath: source)
+        guard try await markups.embedCopy(to: temp.path, allowSigned: allowSigned) > 0 else { return .nothing }
         do {
-            return try Data(contentsOf: file)
+            return .copy(try Data(contentsOf: temp))
         } catch {
             throw .failed(error.localizedDescription)
         }

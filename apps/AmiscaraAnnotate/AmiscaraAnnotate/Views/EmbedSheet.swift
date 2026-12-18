@@ -146,7 +146,7 @@ struct EmbedSheet: View {
             Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
                 .foregroundStyle(.secondary)
         } else if !model.info.hasEmbedDevice {
-            Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht.")
+            Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat.")
                 .foregroundStyle(.secondary)
             Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
                 .disabled(model.busy)

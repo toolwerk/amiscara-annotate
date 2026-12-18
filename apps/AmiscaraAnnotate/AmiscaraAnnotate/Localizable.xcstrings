@@ -1428,7 +1428,10 @@
     "Dieses Gerät wird Einbett-Gerät" : {
 
     },
-    "Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht." : {
+    "Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat." : {
+
+    },
+    "Nichts zu schreiben: Das PDF enthält schon alle Annotationen." : {
 
     },
     "Das PDF ist signiert: Ins Original schreibt die App nicht, eine Kopie bricht die Signatur." : {

@@ -12,14 +12,16 @@ final class EmbedModelTests: XCTestCase {
     }
 
     private func model(
-        _ info: EmbedInfo, calls: Calls, fail: MarkupFailure? = nil, after: EmbedInfo? = nil
+        _ info: EmbedInfo, calls: Calls, fail: MarkupFailure? = nil, after: EmbedInfo? = nil,
+        nothing: Bool = false
     ) -> EmbedModel {
         EmbedModel(
             info: info, fileName: "Skript Kap. 3.pdf",
-            embed: { target, allowSigned throws(MarkupFailure) -> Data? in
+            embed: { target, allowSigned throws(MarkupFailure) -> EmbedResult in
                 if let fail { throw fail }
                 calls.embedded.append((target, allowSigned))
-                return target == .copy ? Data("%PDF".utf8) : nil
+                if nothing { return .nothing }
+                return target == .copy ? .copy(Data("%PDF".utf8)) : .original
             },
             switchDevice: { () throws(MarkupFailure) -> EmbedInfo in
                 calls.switched += 1
@@ -78,7 +80,13 @@ final class EmbedModelTests: XCTestCase {
     func testErrorsWriteNothing() async {
         let calls = Calls()
         // Ohne Neues bleibt es möglich: Das Einbetten nimmt gelöschte Originale heraus.
-        XCTAssertTrue(model(EmbedInfo(skipped: 3, writable: true), calls: calls).canEmbed)
+        let unchanged = model(EmbedInfo(skipped: 3, writable: true), calls: calls, nothing: true)
+        XCTAssertTrue(unchanged.canEmbed)
+        await unchanged.run()
+        XCTAssertNotNil(unchanged.message, "nichts zu schreiben")
+        XCTAssertFalse(unchanged.done)
+        XCTAssertNil(unchanged.copy)
+        calls.embedded.removeAll()
         XCTAssertFalse(model(EmbedInfo(markups: 1, encrypted: true), calls: calls).canEmbed)
         let failing = model(EmbedInfo(markups: 1, writable: true), calls: calls, fail: .notEmbedDevice)
         await failing.run()
@@ -92,7 +100,7 @@ final class EmbedModelTests: XCTestCase {
         let info = EmbedInfo(markups: 1, writable: true, undoable: true, thisDevice: true, hasEmbedDevice: true)
         let embed = EmbedModel(
             info: info, fileName: "Skript.pdf",
-            embed: { _, _ throws(MarkupFailure) -> Data? in nil },
+            embed: { _, _ throws(MarkupFailure) -> EmbedResult in .nothing },
             switchDevice: { () throws(MarkupFailure) -> EmbedInfo in info },
             undo: { () throws(MarkupFailure) -> EmbedUndone in results.removeFirst() })
         XCTAssertTrue(embed.canUndo)

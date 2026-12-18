@@ -1929,7 +1929,7 @@ extension CoreMarkupStore: PDFEmbedder {
             try $0.embedCopy(
                 handle: handle, document: opened, source: source, target: target, allowSigned: allowSigned)
         }
-        return Int(embedded.written)
+        return Int(embedded.written) + Int(embedded.removed)
     }
 
     func embedOriginal(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
@@ -1941,7 +1941,7 @@ extension CoreMarkupStore: PDFEmbedder {
         let handle = ref.handle
         let opened = document.document
         let embedded = try await run { try $0.embedOriginal(handle: handle, document: opened) }
-        return Int(embedded.written)
+        return Int(embedded.written) + Int(embedded.removed)
     }
 
     func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone {

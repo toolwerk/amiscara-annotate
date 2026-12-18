@@ -31,6 +31,16 @@ struct EmbedInfo: Equatable, Sendable {
     var total: Int { markups + notes + drawings }
 }
 
+/// Was „In PDF schreiben“ getan hat.
+enum EmbedResult: Equatable, Sendable {
+    /// Das Original ist neu geschrieben.
+    case original
+    /// Die Kopie, die auf den Dialog zum Sichern wartet.
+    case copy(Data)
+    /// Das PDF enthält schon alles: nichts geschrieben.
+    case nothing
+}
+
 /// Was „Einbettung zurücknehmen“ getan hat.
 enum EmbedUndone: Equatable, Sendable {
     /// Das letzte Update ist abgeschnitten: die Datei ist wieder die Fassung davor.
@@ -47,12 +57,14 @@ protocol PDFEmbedder: AnyObject, Sendable {
     func embedInfo(
         of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, inLibrary: Bool
     ) async throws(MarkupFailure) -> EmbedInfo
-    /// Schreibt eine Kopie nach `target`; die Zahl der geschriebenen Annotationen.
+    /// Schreibt eine Kopie nach `target`; die Zahl der geschriebenen und entfernten
+    /// Annotationen, ohne beide entsteht keine Datei.
     func embedCopy(
         of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, target: String,
         allowSigned: Bool
     ) async throws(MarkupFailure) -> Int
-    /// Schreibt ins Original; die Zahl der geschriebenen Annotationen.
+    /// Schreibt ins Original; die Zahl der geschriebenen und entfernten Annotationen, ohne
+    /// beide bleibt die Datei, wie sie ist.
     func embedOriginal(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> Int
     func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone
@@ -88,16 +100,16 @@ final class EmbedModel {
     /// Das Original ist geschrieben oder zurückgenommen: das Sheet schließt.
     private(set) var done = false
 
-    @ObservationIgnored private let embed: @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?
+    @ObservationIgnored private let embed: @MainActor (Target, Bool) async throws(MarkupFailure) -> EmbedResult
     @ObservationIgnored private let switchDevice: @MainActor () async throws(MarkupFailure) -> EmbedInfo
     @ObservationIgnored private let undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)?
 
     /// `embed` schreibt ins Ziel, mit Erlaubnis für signierte PDFs, und gibt bei der Kopie ihre
-    /// Bytes zurück; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu;
+    /// Bytes zurück, `.nothing`, wenn das PDF schon alles enthält; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu;
     /// `undo` nimmt die letzte Einbettung ins Original zurück und öffnet die Datei neu.
     init(
         info: EmbedInfo, fileName: String,
-        embed: @escaping @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?,
+        embed: @escaping @MainActor (Target, Bool) async throws(MarkupFailure) -> EmbedResult,
         switchDevice: @escaping @MainActor () async throws(MarkupFailure) -> EmbedInfo,
         undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)? = nil
     ) {
@@ -136,10 +148,11 @@ final class EmbedModel {
         busy = true
         defer { busy = false }
         do throws(MarkupFailure) {
-            let data = try await embed(target, allowSigned)
-            switch target {
+            switch try await embed(target, allowSigned) {
             case .original: done = true
-            case .copy: copy = data
+            case .copy(let data): copy = data
+            case .nothing:
+                message = String(localized: "Nichts zu schreiben: Das PDF enthält schon alle Annotationen.")
             }
         } catch {
             message = error.message
