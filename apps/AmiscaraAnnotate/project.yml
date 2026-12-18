@@ -1,6 +1,12 @@
 # Xcode-Projekt der App für Mac und iPad, erzeugt mit xcodegen (docs/app.md).
 # Das .xcodeproj bleibt aus Git: nach jeder Änderung hier `xcodegen generate`.
 name: AmiscaraAnnotate
+# Bench ist die Messfassung „Amiscara Annotate Bench“ (#52, docs/messwerte.md): Release mit
+# eigener Kennung und damit eigenem Datenordner, nur für scripts/bench.sh.
+configs:
+  Debug: debug
+  Release: release
+  Bench: release
 options:
   bundleIdPrefix: net.staude
   createIntermediateGroups: true
@@ -32,7 +38,10 @@ aggregateTargets:
             echo "error: vendor/pdfium.xcframework fehlt, zuerst scripts/fetch-pdfium.sh" >&2
             exit 1
           fi
-          if [ "$CONFIGURATION" = "Release" ]; then profile=release; else profile=debug; fi
+          case "$CONFIGURATION" in
+            Release | Bench) profile=release ;;
+            *) profile=debug ;;
+          esac
           "$SRCROOT/../../scripts/build-ffi.sh" "$profile"
         basedOnDependencyAnalysis: false
         outputFiles:
@@ -109,6 +118,28 @@ targets:
         # dem Mac App Store in V1.6.
         "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
         "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": AmiscaraAnnotate/AmiscaraAnnotate-macOS.entitlements
+      configs:
+        # Messfassung: eigene Kennung, eigener Name, eigener Datenordner; BENCH schaltet
+        # das Startargument -benchLibrary frei (App/BenchLaunch.swift).
+        Bench:
+          PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.bench
+          PRODUCT_NAME: Amiscara Annotate Bench
+          INFOPLIST_KEY_CFBundleDisplayName: Amiscara Annotate Bench
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: BENCH
+  # Messläufe der Messfassung auf dem Mac (#52): Kaltstart, Öffnen, Blättern, Speicher.
+  # Nur über das Schema AmiscaraAnnotateBench und scripts/bench.sh, nicht in check.sh.
+  AmiscaraAnnotateBenchTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Tests/AmiscaraAnnotateBenchTests
+    dependencies:
+      - target: AmiscaraAnnotate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate.benchtests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AmiscaraAnnotate
   AmiscaraAnnotateTests:
     type: bundle.unit-test
     platform: macOS
@@ -192,3 +223,13 @@ schemes:
         - AmiscaraAnnotateTests
     archive:
       config: Release
+  AmiscaraAnnotateBench:
+    build:
+      targets:
+        AmiscaraAnnotate: all
+    run:
+      config: Bench
+    test:
+      config: Bench
+      targets:
+        - AmiscaraAnnotateBenchTests
