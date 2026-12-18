@@ -648,12 +648,11 @@ final class DocumentModel {
                 },
                 switchDevice: { () throws(MarkupFailure) -> EmbedInfo in try await markups.becomeEmbedDevice() },
                 undo: { [weak self] () throws(MarkupFailure) -> EmbedUndone in
-                    let undone = try await markups.undoEmbedding()
-                    if undone != .nothing { self?.announceRewrite() }
-                    return undone
+                    guard let self else { throw .notMarkable }
+                    return try await self.takeEmbeddingBack()
                 })
         } catch {
-            markups.message = error.message
+            markups.message = error.embedMessage
             return nil
         }
     }
@@ -679,13 +678,18 @@ final class DocumentModel {
     func undoEmbedding() async {
         guard canUndoEmbedding else { return }
         do throws(MarkupFailure) {
-            switch try await markups.undoEmbedding() {
-            case .cut, .removed: announceRewrite()
-            case .nothing: markups.message = String(localized: "In der Datei steht keine Einbettung, die sich zurücknehmen lässt.")
-            }
+            if try await takeEmbeddingBack() == .nothing { markups.message = EmbedUndone.nothingMessage }
         } catch {
-            markups.message = error.message
+            markups.message = error.embedMessage
         }
+    }
+
+    /// Nimmt die letzte Einbettung zurück und meldet jeder Hälfte mit der Datei, sie neu zu
+    /// öffnen, wenn sich die Datei geändert hat; für Menü und Sheet.
+    private func takeEmbeddingBack() async throws(MarkupFailure) -> EmbedUndone {
+        let undone = try await markups.undoEmbedding()
+        if undone != .nothing { announceRewrite() }
+        return undone
     }
 
     /// Meldet jeder Hälfte mit dieser Datei, auch dieser, dass sie neu zu öffnen ist.

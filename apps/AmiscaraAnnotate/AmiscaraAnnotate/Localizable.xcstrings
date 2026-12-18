@@ -1434,6 +1434,9 @@
     "Nichts zu schreiben: Das PDF enthält schon alle Annotationen." : {
 
     },
+    "Das PDF ließ sich nicht schreiben: %@" : {
+
+    },
     "Das PDF ist signiert: Ins Original schreibt die App nicht, eine Kopie bricht die Signatur." : {
 
     },

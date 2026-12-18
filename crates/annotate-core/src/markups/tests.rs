@@ -6681,6 +6681,18 @@ fn colors_set_before_the_settings_arrive_leave_the_creator_embedding() -> TestRe
     let b = fixture.device("b")?;
     let second = library(fixture.open(&b, "b-cache", false)?)?;
     assert_eq!(second.embed_device()?.device, None, "no settings yet");
+    // Without settings no device writes into the original.
+    let path = fixture.root.join("Skript.pdf");
+    let original = fs::read(&path)?;
+    let handle = second.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    second.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_eq!(
+        second.embed_original(&handle, &document),
+        Err(MarkupError::NotEmbedDevice)
+    );
+    assert!(!second.embed_check(&handle, &path)?.writable);
+    assert_eq!(fs::read(&path)?, original);
     let mut colors = second.colors()?;
     colors[0].meaning = Some("Zentral".into());
     second.set_colors(&colors)?;
@@ -6696,6 +6708,49 @@ fn colors_set_before_the_settings_arrive_leave_the_creator_embedding() -> TestRe
         "the colors of B are a patch: the put of A still names it"
     );
     assert_eq!(second.colors()?[0].meaning.as_deref(), Some("Zentral"));
+    Ok(())
+}
+
+#[test]
+fn settings_from_before_the_field_name_the_device_of_their_put() -> TestResult {
+    let fixture = Fixture::new()?;
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    drop(first);
+    // A version before #48 on B wrote the settings anew, without `embed_device`.
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    let id = second.library_id().ok_or("library id")?;
+    let colors = second.colors()?;
+    second.store.write(Change {
+        op: Op::Put,
+        t: ObjectType::Library,
+        id,
+        doc: None,
+        base: None,
+        data: Some(to_map(&LibrarySettings {
+            colors: Some(colors),
+            embed_device: None,
+            extra: Map::new(),
+        })?),
+    })?;
+    assert_eq!(
+        second.embed_device()?,
+        EmbedDevice {
+            device: Some(b.device()),
+            this_device: true
+        },
+        "the device of the latest put"
+    );
+    drop(second);
+    let first = library(fixture.open(&a, "a-cache", false)?)?;
+    assert_eq!(
+        first.embed_device()?,
+        EmbedDevice {
+            device: Some(b.device()),
+            this_device: false
+        }
+    );
     Ok(())
 }
 
@@ -6722,6 +6777,15 @@ fn another_device_takes_the_embedded_file_as_known_before_its_lines() -> TestRes
     let handle = first.identify(&fixture.session, "Skript.pdf")?;
     assert_ne!(handle.facts().sha256, before);
     assert_eq!(handle.anchor_sha(), before, "A keeps the anchors as well");
+    // A new markup on the embedded file anchors in the version before as well.
+    let embedded = fixture.document("Skript.pdf")?;
+    let added = first.create(&handle, &embedded, WORD, StyleKind::Underline, "#30D158")?;
+    assert!(
+        anchors_in(&first, doc, &before)
+            .iter()
+            .any(|anchor| anchor.annotation == added.markup.id)
+    );
+    assert!(anchors_in(&first, doc, &handle.facts().sha256).is_empty());
     for (file, bytes) in &logs {
         fs::write(file, bytes)?;
     }

@@ -49,6 +49,22 @@ enum EmbedUndone: Equatable, Sendable {
     case removed(Int)
     /// Nichts zurückzunehmen.
     case nothing
+
+    /// Meldung, wenn es nichts zurückzunehmen gab.
+    static var nothingMessage: String {
+        String(localized: "In der Datei steht keine Einbettung, die sich zurücknehmen lässt.")
+    }
+}
+
+extension MarkupFailure {
+    /// Meldung zu einem Fehler beim Einbetten: Ein Fehler des Kerns betrifft das PDF, nicht
+    /// eine Markierung.
+    var embedMessage: String {
+        if case .failed(let detail) = self {
+            return String(localized: "Das PDF ließ sich nicht schreiben: \(detail)")
+        }
+        return message
+    }
 }
 
 /// Bettet die Markierungen einer Datei ins PDF ein; in der App `CoreMarkupStore`, in den Tests
@@ -142,9 +158,10 @@ final class EmbedModel {
     /// Ob vor dem Schreiben bestätigt werden muss, dass die Kopie die Signatur bricht.
     var needsSignedConfirmation: Bool { target == .copy && info.signed }
 
-    /// Schreibt; `allowSigned` nach der Bestätigung für ein signiertes PDF.
+    /// Schreibt; `allowSigned` nach der Bestätigung für ein signiertes PDF. Ohne sie schreibt
+    /// es für ein signiertes PDF nichts.
     func run(allowSigned: Bool = false) async {
-        guard canEmbed else { return }
+        guard canEmbed, allowSigned || !needsSignedConfirmation else { return }
         busy = true
         defer { busy = false }
         do throws(MarkupFailure) {
@@ -155,7 +172,7 @@ final class EmbedModel {
                 message = String(localized: "Nichts zu schreiben: Das PDF enthält schon alle Annotationen.")
             }
         } catch {
-            message = error.message
+            message = error.embedMessage
         }
     }
 
@@ -167,11 +184,10 @@ final class EmbedModel {
         do throws(MarkupFailure) {
             switch try await undo() {
             case .cut, .removed: done = true
-            case .nothing:
-                message = String(localized: "In der Datei steht keine Einbettung, die sich zurücknehmen lässt.")
+            case .nothing: message = EmbedUndone.nothingMessage
             }
         } catch {
-            message = error.message
+            message = error.embedMessage
         }
     }
 
@@ -183,7 +199,7 @@ final class EmbedModel {
             info = try await switchDevice()
             if info.writable { target = .original }
         } catch {
-            message = error.message
+            message = error.embedMessage
         }
     }
 }

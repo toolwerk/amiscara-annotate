@@ -92,8 +92,7 @@ pub fn is_color(text: &str) -> bool {
 }
 
 /// Whether `text` is a device id as the format writes it: a hyphenated UUID in lower case.
-#[must_use]
-pub fn is_device_id(text: &str) -> bool {
+fn is_device_id(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',

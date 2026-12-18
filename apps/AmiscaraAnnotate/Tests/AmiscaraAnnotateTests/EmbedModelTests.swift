@@ -73,8 +73,10 @@ final class EmbedModelTests: XCTestCase {
         let embed = model(EmbedInfo(markups: 1, signed: true, inLibrary: true), calls: calls)
         XCTAssertEqual(embed.target, .copy)
         XCTAssertTrue(embed.needsSignedConfirmation)
+        await embed.run()
+        XCTAssertTrue(calls.embedded.isEmpty, "ohne Bestätigung keine Kopie")
         await embed.run(allowSigned: true)
-        XCTAssertEqual(calls.embedded.first?.1, true)
+        XCTAssertEqual(calls.embedded.map(\.1), [true])
     }
 
     func testErrorsWriteNothing() async {
@@ -91,6 +93,10 @@ final class EmbedModelTests: XCTestCase {
         let failing = model(EmbedInfo(markups: 1, writable: true), calls: calls, fail: .notEmbedDevice)
         await failing.run()
         XCTAssertEqual(failing.message, MarkupFailure.notEmbedDevice.message)
+        let broken = model(EmbedInfo(markups: 1, writable: true), calls: calls, fail: .failed("kaputt"))
+        await broken.run()
+        XCTAssertEqual(broken.message, MarkupFailure.failed("kaputt").embedMessage)
+        XCTAssertNotEqual(broken.message, MarkupFailure.failed("kaputt").message, "kein Text über eine Markierung")
         XCTAssertFalse(failing.done)
         XCTAssertTrue(calls.embedded.isEmpty)
     }
@@ -105,14 +111,72 @@ final class EmbedModelTests: XCTestCase {
             undo: { () throws(MarkupFailure) -> EmbedUndone in results.removeFirst() })
         XCTAssertTrue(embed.canUndo)
         await embed.undoEmbedding()
-        XCTAssertNotNil(embed.message, "nichts zurückzunehmen")
+        XCTAssertEqual(embed.message, EmbedUndone.nothingMessage, "nichts zurückzunehmen")
         XCTAssertFalse(embed.done)
         embed.message = nil
         await embed.undoEmbedding()
         XCTAssertTrue(embed.done)
-        // Ohne Einbettung oder auf einem anderen Gerät steht der Knopf nicht da.
-        var other = info
-        other.writable = false
-        XCTAssertFalse(model(other, calls: Calls()).canUndo)
+        // Ohne Einbettung oder auf einem anderen Gerät steht der Knopf nicht da, auch mit
+        // einer Funktion zum Zurücknehmen.
+        func offered(_ info: EmbedInfo) -> Bool {
+            EmbedModel(
+                info: info, fileName: "Skript.pdf",
+                embed: { _, _ throws(MarkupFailure) -> EmbedResult in .nothing },
+                switchDevice: { () throws(MarkupFailure) -> EmbedInfo in info },
+                undo: { () throws(MarkupFailure) -> EmbedUndone in .cut }
+            ).canUndo
+        }
+        var notWritable = info
+        notWritable.writable = false
+        var notEmbedded = info
+        notEmbedded.undoable = false
+        XCTAssertFalse(offered(notWritable))
+        XCTAssertFalse(offered(notEmbedded))
+        XCTAssertTrue(offered(info))
+    }
+}
+
+/// Nach dem Schreiben ins Original oder dem Zurücknehmen öffnet jede Hälfte mit der Datei sie
+/// neu, an derselben Seite; eine Hälfte mit einer anderen Datei bleibt (#48).
+@MainActor
+final class EmbedReopenTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["a.pdf", "b.pdf"] {
+            try Data("%PDF".utf8).write(to: folder.appendingPathComponent(name))
+        }
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testARewrittenFileOpensAgainInEveryHalfShowingIt() async throws {
+        let opener = FakeOpener()
+        func half() -> DocumentModel {
+            DocumentModel(
+                session: .success(opener), passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore())
+        }
+        let left = half()
+        let right = half()
+        let other = half()
+        _ = await left.open(folder.appendingPathComponent("a.pdf"), page: 5)
+        _ = await right.open(folder.appendingPathComponent("a.pdf"), page: 2)
+        _ = await other.open(folder.appendingPathComponent("b.pdf"))
+        let before = await opener.opened
+        let path = try XCTUnwrap(left.filePath)
+
+        NotificationCenter.default.post(name: DocumentModel.fileRewritten, object: path)
+        for _ in 0..<200 where await opener.opened.count < before.count + 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let after = await opener.opened
+        XCTAssertEqual(Array(after.dropFirst(before.count)), ["a.pdf", "a.pdf"], "nur die Hälften mit a.pdf")
+        XCTAssertEqual(left.currentPage, 5)
+        XCTAssertEqual(right.currentPage, 2)
     }
 }
