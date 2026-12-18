@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Lädt PDFium (bblanchon/pdfium-binaries) in der Version aus vendor/pdfium.lock und prüft die Prüfsummen.
+# Lädt PDFium in der Version aus vendor/pdfium.lock und prüft die Prüfsummen.
+# Mac und iPad: eigener Bau (scripts/build-pdfium.sh) als Release im eigenen Repo, geladen mit gh.
+# Linux: Pakete für die Engine-Tests aus der Quelle im Lock, geladen mit curl.
 # macOS: alle Pakete, dazu vendor/pdfium.xcframework (macOS, iOS-Gerät, iOS-Simulator).
 # Linux: nur das Paket für die eigene Architektur, für die Tests der Engine.
 set -euo pipefail
@@ -74,9 +76,15 @@ die() {
 [ -f "$lock" ] || die "$lock fehlt."
 
 # --- Lock lesen ---
+# Ein release gilt für alle folgenden asset-Zeilen.
 tag=""
+version=""
+release_repo=""
+release_tag=""
 assets=()
 sums=()
+repos=()
+tags=()
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
@@ -90,20 +98,40 @@ while IFS= read -r line || [ -n "$line" ]; do
       [ -z "$tag" ] || die "$lock:$n: tag doppelt."
       tag=$2
       ;;
+    version)
+      [ "$#" -eq 2 ] || die "$lock:$n: erwartet 'version <MAJOR.MINOR.BUILD.PATCH>'."
+      [ -z "$version" ] || die "$lock:$n: version doppelt."
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lock:$n: ungültige version '$2'."
+      version=$2
+      ;;
+    release)
+      [ "$#" -eq 3 ] || die "$lock:$n: erwartet 'release <owner/repo> <release-tag>'."
+      [[ "$2" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$lock:$n: ungültiges Repo '$2'."
+      release_repo=$2
+      release_tag=$3
+      ;;
     asset)
       [ "$#" -eq 3 ] || die "$lock:$n: erwartet 'asset <name> <sha256>'."
+      [ -n "$release_repo" ] || die "$lock:$n: asset vor dem ersten release."
       [[ "$2" =~ ^pdfium-[a-z0-9-]+\.tgz$ ]] || die "$lock:$n: ungültiger Dateiname '$2'."
       [[ "$3" =~ ^[0-9a-f]{64}$ ]] || die "$lock:$n: ungültige sha256 für $2."
       assets+=("$2")
       sums+=("$3")
+      repos+=("$release_repo")
+      tags+=("$release_tag")
       ;;
     *) die "$lock:$n: unbekannter Eintrag '$1'." ;;
   esac
 done <"$lock"
 [ -n "$tag" ] || die "$lock: tag fehlt."
+[ -n "$version" ] || die "$lock: version fehlt."
 [ "${#assets[@]}" -gt 0 ] || die "$lock: kein asset."
 
 build_no=${tag##*/}
+[ "$(echo "$version" | cut -d. -f3)" = "$build_no" ] || die "$lock: version $version passt nicht zu $tag."
+
+# Eigene Pakete kommen aus dem eigenen Repo, alle anderen Quellen sind fremde Bauten.
+own_repo=toolwerk/amiscara-annotate
 
 # Auf Linux nur das eigene Paket.
 wanted() { # <asset>
@@ -122,12 +150,25 @@ for i in "${!assets[@]}"; do
     continue
   fi
   [ -f "$file" ] && echo "$name: Prüfsumme weicht ab, lade neu"
-  url="https://github.com/bblanchon/pdfium-binaries/releases/download/${tag//\//%2F}/$name"
-  echo "$name: lade $url"
+  repo=${repos[$i]}
+  rtag=${tags[$i]}
   tmp=$(mktemp "$download/.tmp.XXXXXX")
-  if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
-    rm -f "$tmp"
-    die "$name: Download fehlgeschlagen."
+  if [ "$repo" = "$own_repo" ]; then
+    # Das Repo ist privat: Download mit der Anmeldung von gh.
+    command -v gh >/dev/null 2>&1 || { rm -f "$tmp"; die "gh fehlt, für $name aus $repo nötig: brew install gh"; }
+    gh auth status >/dev/null 2>&1 || { rm -f "$tmp"; die "gh ist nicht angemeldet, für $name aus $repo nötig: gh auth login"; }
+    echo "$name: lade $repo, Release $rtag"
+    if ! gh release download "$rtag" -R "$repo" -p "$name" -O "$tmp" --clobber; then
+      rm -f "$tmp"
+      die "$name: Download fehlgeschlagen."
+    fi
+  else
+    url="https://github.com/$repo/releases/download/${rtag//\//%2F}/$name"
+    echo "$name: lade $url"
+    if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
+      rm -f "$tmp"
+      die "$name: Download fehlgeschlagen."
+    fi
   fi
   got=$(sha_of "$tmp")
   if [ "$got" != "$want" ]; then
@@ -153,7 +194,8 @@ same_licenses() { # <paket-dir>
     same_license_text "$dir/licenses/$f" "third_party/pdfium/licenses/$f" || return 1
   done < <(cd "$dir/licenses" && LC_ALL=C find . -type f | LC_ALL=C sort)
 }
-extract() { # <suffix> <asset>
+# Lizenztexte nur bei eigenen Paketen: third_party/pdfium beschreibt den eigenen Bau.
+extract() { # <suffix> <asset> <repo>
   local dir=$vendor/pdfium-$1
   rm -rf "$dir"
   mkdir -p "$dir"
@@ -161,6 +203,7 @@ extract() { # <suffix> <asset>
   grep -qx "BUILD=$build_no" "$dir/VERSION" || die "$2: BUILD in VERSION passt nicht zu $tag."
   grep -qx 'pdf_enable_v8 = false' "$dir/args.gn" || die "$2: V8 ist nicht aus."
   grep -qx 'pdf_enable_xfa = false' "$dir/args.gn" || die "$2: XFA ist nicht aus."
+  [ "$3" = "$own_repo" ] || return 0
   same_licenses "$dir" \
     || die "$2: Lizenztexte weichen von third_party/pdfium ab. Kopie nachziehen, siehe third_party/pdfium/README.md."
 }
@@ -168,11 +211,11 @@ mac= ; dev= ; sim= ; linux=
 for i in "${!assets[@]}"; do
   wanted "${assets[$i]}" || continue
   case "${assets[$i]}" in
-    pdfium-mac-univ.tgz) extract mac-univ "${assets[$i]}"; mac=$vendor/pdfium-mac-univ ;;
-    pdfium-ios-device-arm64.tgz) extract ios-device-arm64 "${assets[$i]}"; dev=$vendor/pdfium-ios-device-arm64 ;;
-    pdfium-ios-simulator-arm64.tgz) extract ios-simulator-arm64 "${assets[$i]}"; sim=$vendor/pdfium-ios-simulator-arm64 ;;
-    pdfium-linux-arm64.tgz) extract linux-arm64 "${assets[$i]}"; [ "$linux_pkg" = linux-arm64 ] && linux=$vendor/pdfium-linux-arm64 ;;
-    pdfium-linux-x64.tgz) extract linux-x64 "${assets[$i]}"; [ "$linux_pkg" = linux-x64 ] && linux=$vendor/pdfium-linux-x64 ;;
+    pdfium-mac-univ.tgz) extract mac-univ "${assets[$i]}" "${repos[$i]}"; mac=$vendor/pdfium-mac-univ ;;
+    pdfium-ios-device-arm64.tgz) extract ios-device-arm64 "${assets[$i]}" "${repos[$i]}"; dev=$vendor/pdfium-ios-device-arm64 ;;
+    pdfium-ios-simulator-arm64.tgz) extract ios-simulator-arm64 "${assets[$i]}" "${repos[$i]}"; sim=$vendor/pdfium-ios-simulator-arm64 ;;
+    pdfium-linux-arm64.tgz) extract linux-arm64 "${assets[$i]}" "${repos[$i]}"; [ "$linux_pkg" = linux-arm64 ] && linux=$vendor/pdfium-linux-arm64 ;;
+    pdfium-linux-x64.tgz) extract linux-x64 "${assets[$i]}" "${repos[$i]}"; [ "$linux_pkg" = linux-x64 ] && linux=$vendor/pdfium-linux-x64 ;;
     *) die "${assets[$i]}: unbekanntes Paket." ;;
   esac
 done
@@ -204,7 +247,7 @@ cat >"$fw/Versions/A/Resources/Info.plist" <<PLIST
   <key>CFBundleExecutable</key>
   <string>pdfium</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.bblanchon.pdfium</string>
+  <string>net.staude.amiscara.annotate.pdfium</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -216,7 +259,7 @@ cat >"$fw/Versions/A/Resources/Info.plist" <<PLIST
   <key>CFBundleVersion</key>
   <string>$version</string>
   <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
+  <string>15.0</string>
 </dict>
 </plist>
 PLIST
