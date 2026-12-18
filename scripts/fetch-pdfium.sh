@@ -165,7 +165,7 @@ for i in "${!assets[@]}"; do
   if [ "$repo" = "$own_repo" ]; then
     # Das Repo ist privat: Download mit der Anmeldung von gh.
     command -v gh >/dev/null 2>&1 || { rm -f "$tmp"; die "gh fehlt, für $name aus $repo nötig: brew install gh"; }
-    gh auth status >/dev/null 2>&1 || { rm -f "$tmp"; die "gh ist nicht angemeldet, für $name aus $repo nötig: gh auth login"; }
+    gh auth status --hostname github.com --active >/dev/null 2>&1 || { rm -f "$tmp"; die "gh ist nicht angemeldet, für $name aus $repo nötig: gh auth login"; }
     echo "$name: lade $repo, Release $rtag"
     if ! gh release download "$rtag" -R "$repo" -p "$name" -O "$tmp" --clobber; then
       rm -f "$tmp"
