@@ -1,34 +1,32 @@
 // Messläufe der Messfassung „Amiscara Annotate Bench“ auf dem Mac (#52, docs/messwerte.md).
 // Laufen nur über scripts/bench.sh (Schema AmiscaraAnnotateBench), nicht in check.sh.
 // Die Werte für Öffnen und Blättern stehen im Protokoll der App, scripts/bench.sh liest sie
-// mit `log show`; Kaltstart und Speicher misst XCTest.
+// mit `log stream`; Kaltstart und Speicher misst XCTest.
 // XCTest führt die Läufe nach dem Namen aus; die Nummern halten die Reihenfolge, damit der
 // große Plan erst nach dem Öffnen auf 400 % steht (die Lesestelle merkt sich den Zoom).
 import XCTest
 
+@MainActor
 final class BenchTests: XCTestCase {
-    /// Bibliothek mit 500 PDFs und Ordner des Testkorpus, aus scripts/bench.sh.
-    private var library = ""
-    private var corpus = ""
+    /// Bibliothek mit 500 PDFs aus scripts/bench.sh.
+    private static var library: String? { ProcessInfo.processInfo.environment["AMISCARA_BENCH_LIBRARY"] }
+    /// Ordner des Testkorpus (tests/corpus/pdf).
+    private static var corpus: String? { ProcessInfo.processInfo.environment["AMISCARA_BENCH_CORPUS"] }
 
-    override func setUpWithError() throws {
+    /// Die Messfassung mit der Bibliothek aus scripts/bench.sh, ohne gespeicherte Fenster;
+    /// ohne die Umgebung aus scripts/bench.sh wird der Lauf übersprungen.
+    private func makeApp() throws -> XCUIApplication {
         continueAfterFailure = false
-        let environment = ProcessInfo.processInfo.environment
-        guard let library = environment["AMISCARA_BENCH_LIBRARY"], let corpus = environment["AMISCARA_BENCH_CORPUS"]
-        else { throw XCTSkip("Nur über scripts/bench.sh: AMISCARA_BENCH_LIBRARY und AMISCARA_BENCH_CORPUS fehlen.") }
-        self.library = library
-        self.corpus = corpus
-    }
-
-    /// Die Messfassung mit der Bibliothek aus scripts/bench.sh, ohne gespeicherte Fenster.
-    private func makeApp() -> XCUIApplication {
+        guard let library = Self.library, Self.corpus != nil else {
+            throw XCTSkip("Nur über scripts/bench.sh: AMISCARA_BENCH_LIBRARY und AMISCARA_BENCH_CORPUS fehlen.")
+        }
         let app = XCUIApplication()
         app.launchArguments = ["-benchLibrary", library, "-ApplePersistenceIgnoreState", "YES"]
         return app
     }
 
     private func file(_ path: String) -> URL {
-        URL(fileURLWithPath: corpus).appending(path: path)
+        URL(fileURLWithPath: Self.corpus ?? "/").appending(path: path)
     }
 
     /// Öffnet `path` aus dem Korpus und wartet, bis das Dokument gerendert sein kann.
@@ -51,8 +49,8 @@ final class BenchTests: XCTestCase {
 
     /// Kaltstart bis die App antwortet, fünf Läufe; „Bibliothek sichtbar“ steht je Lauf im
     /// Protokoll.
-    func test1ColdStart() {
-        let app = makeApp()
+    func test1ColdStart() throws {
+        let app = try makeApp()
         // Einmal vorweg, damit die Bibliothek eingetragen ist.
         app.launch()
         app.terminate()
@@ -66,8 +64,8 @@ final class BenchTests: XCTestCase {
     }
 
     /// Öffnen bis erste Seite scharf: fünf Dokumente je dreimal; der Wert steht im Protokoll.
-    func test2Open() {
-        let app = makeApp()
+    func test2Open() throws {
+        let app = try makeApp()
         app.launch()
         for path in [
             "iso32000.pdf", "scan_cu31924028972333.pdf", "usgs_sf_north.pdf", "columns/tracemonkey.pdf", "f1040.pdf",
@@ -82,8 +80,8 @@ final class BenchTests: XCTestCase {
 
     /// Blättern in einem langen Dokument in normalem Tempo; Bilder mit leerer Kachel stehen
     /// beim Schließen im Protokoll.
-    func test3Scroll() {
-        let app = makeApp()
+    func test3Scroll() throws {
+        let app = try makeApp()
         app.launch()
         open("iso32000.pdf", in: app)
         let view = canvas(of: app)
@@ -99,8 +97,8 @@ final class BenchTests: XCTestCase {
 
     /// Speicher beim großen Plan: auf 400 % zoomen und darin scrollen. Endet ohne Schließen
     /// des Tabs, damit nur `test3Scroll` einen großen Bericht zum Blättern schreibt.
-    func test4LargePlanMemory() {
-        let app = makeApp()
+    func test4LargePlanMemory() throws {
+        let app = try makeApp()
         app.launch()
         open("usgs_sf_north.pdf", in: app, settle: 5)
         let view = canvas(of: app)
