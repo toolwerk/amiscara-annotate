@@ -1,0 +1,150 @@
+import Foundation
+import Observation
+
+/// Was das Einbetten einer offenen Datei schreiben würde und was die Datei erlaubt (#48,
+/// docs/einbetten.md).
+struct EmbedInfo: Equatable, Sendable {
+    /// Markierungen an Text.
+    var markups = 0
+    /// Notizen und Textfelder.
+    var notes = 0
+    /// Formen und Freihand.
+    var drawings = 0
+    /// Ausgelassene: aus dem PDF übernommen und unverändert, verwaist, ohne Bild.
+    var skipped = 0
+    /// Signiert: nie ins Original, als Kopie nur nach Bestätigung.
+    var signed = false
+    /// Verschlüsselt: kein Einbetten.
+    var encrypted = false
+    /// Dieses Gerät darf ins Original schreiben (Einbett-Gerät, Datei der Bibliothek).
+    var writable = false
+    /// Eine Einbettung lässt sich zurücknehmen.
+    var undoable = false
+    /// Dieses Gerät ist das Einbett-Gerät der Bibliothek.
+    var thisDevice = false
+    /// Die Datei liegt in einer Bibliothek (keine Einzeldatei).
+    var inLibrary = false
+
+    /// Alles, was geschrieben würde.
+    var total: Int { markups + notes + drawings }
+}
+
+/// Was „Einbettung zurücknehmen“ getan hat.
+enum EmbedUndone: Equatable, Sendable {
+    /// Das letzte Update ist abgeschnitten: die Datei ist wieder die Fassung davor.
+    case cut
+    /// Die Datei wurde danach geändert: so viele eigene Annotationen sind herausgenommen.
+    case removed(Int)
+    /// Nichts zurückzunehmen.
+    case nothing
+}
+
+/// Bettet die Markierungen einer Datei ins PDF ein; in der App `CoreMarkupStore`, in den Tests
+/// eine Attrappe. `source` ist der volle Pfad der offenen Datei.
+protocol PDFEmbedder: AnyObject, Sendable {
+    func embedInfo(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, inLibrary: Bool
+    ) async throws(MarkupFailure) -> EmbedInfo
+    /// Schreibt eine Kopie nach `target`; die Zahl der geschriebenen Annotationen.
+    func embedCopy(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, target: String,
+        allowSigned: Bool
+    ) async throws(MarkupFailure) -> Int
+    /// Schreibt ins Original; die Zahl der geschriebenen Annotationen.
+    func embedOriginal(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
+    func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone
+    /// Ob „Einbettung zurücknehmen“ etwas finden kann, ohne die Datei zu lesen.
+    func canUndoEmbedding(of ref: any MarkupDocumentRef) async -> Bool
+    /// Macht dieses Gerät zum Einbett-Gerät der Bibliothek.
+    func becomeEmbedDevice() async throws(MarkupFailure)
+}
+
+/// Der Dialog „In PDF schreiben“ (#48, docs/app.md, Abschnitt „Einbetten“): Anzahl je Art,
+/// Original aktualisieren (nur auf dem Einbett-Gerät) oder Kopie exportieren, die Warnung bei
+/// signierten PDFs und das Umstellen des Einbett-Geräts.
+@MainActor
+@Observable
+final class EmbedModel {
+    enum Target: Hashable {
+        case original
+        case copy
+    }
+
+    /// Stand der Datei; nach dem Umstellen des Einbett-Geräts neu gelesen.
+    private(set) var info: EmbedInfo
+    /// Gewähltes Ziel.
+    var target: Target
+    /// Name der Datei ohne Endung, für die Kopie „<Name> (annotiert).pdf“.
+    let fileStem: String
+    /// Läuft gerade ein Schreiben.
+    private(set) var busy = false
+    /// Meldung zum letzten gescheiterten Schritt; nichts wurde geschrieben.
+    var message: String?
+    /// Die fertige Kopie, die auf den Dialog zum Sichern wartet.
+    var copy: Data?
+    /// Das Original ist geschrieben oder zurückgenommen: das Sheet schließt.
+    private(set) var done = false
+
+    @ObservationIgnored private let embed: @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?
+    @ObservationIgnored private let switchDevice: @MainActor () async throws(MarkupFailure) -> EmbedInfo
+
+    /// `embed` schreibt ins Ziel, mit Erlaubnis für signierte PDFs, und gibt bei der Kopie ihre
+    /// Bytes zurück; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu.
+    init(
+        info: EmbedInfo, fileName: String,
+        embed: @escaping @MainActor (Target, Bool) async throws(MarkupFailure) -> Data?,
+        switchDevice: @escaping @MainActor () async throws(MarkupFailure) -> EmbedInfo
+    ) {
+        self.info = info
+        fileStem = (fileName as NSString).deletingPathExtension
+        target = info.writable ? .original : .copy
+        self.embed = embed
+        self.switchDevice = switchDevice
+    }
+
+    /// Name der Kopie.
+    var copyName: String { String(localized: "\(fileStem) (annotiert).pdf") }
+
+    /// Ob das Original wählbar ist.
+    var canWriteOriginal: Bool { info.writable }
+
+    /// Ob dieses Gerät Einbett-Gerät werden kann: Datei einer Bibliothek, ein anderes ist es.
+    var canBecomeEmbedDevice: Bool { info.inLibrary && !info.thisDevice }
+
+    /// Ob „In PDF schreiben“ geht.
+    var canEmbed: Bool {
+        !busy && !info.encrypted && (target == .copy || canWriteOriginal) && info.total > 0
+    }
+
+    /// Ob vor dem Schreiben bestätigt werden muss, dass die Kopie die Signatur bricht.
+    var needsSignedConfirmation: Bool { target == .copy && info.signed }
+
+    /// Schreibt; `allowSigned` nach der Bestätigung für ein signiertes PDF.
+    func run(allowSigned: Bool = false) async {
+        guard canEmbed else { return }
+        busy = true
+        defer { busy = false }
+        do throws(MarkupFailure) {
+            let data = try await embed(target, allowSigned)
+            switch target {
+            case .original: done = true
+            case .copy: copy = data
+            }
+        } catch {
+            message = error.message
+        }
+    }
+
+    /// Macht dieses Gerät zum Einbett-Gerät; danach ist das Original wählbar.
+    func becomeEmbedDevice() async {
+        busy = true
+        defer { busy = false }
+        do throws(MarkupFailure) {
+            info = try await switchDevice()
+            if info.writable { target = .original }
+        } catch {
+            message = error.message
+        }
+    }
+}

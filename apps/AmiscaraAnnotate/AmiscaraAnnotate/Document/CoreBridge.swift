@@ -962,6 +962,9 @@ extension MarkupFailure {
         case .NoLibraryId: self = .noLibraryId
         case .Unreachable: self = .unreachable
         case .LibraryChanged: self = .libraryChanged
+        case .Signed: self = .signed
+        case .NotEmbedDevice: self = .notEmbedDevice
+        case .FileChanged: self = .fileChanged
         case .Failed(let message): self = .failed(message)
         }
     }
@@ -1887,6 +1890,78 @@ enum CoreLinks {
     static func parse(_ url: URL) -> AnnotationLink? {
         guard let link = try? parseOpenLink(text: url.absoluteString) else { return nil }
         return AnnotationLink(lib: link.lib, doc: link.doc, page: link.page.map(Int.init), annot: link.annot)
+    }
+}
+
+// MARK: Einbetten (#48)
+
+extension CoreMarkupStore: PDFEmbedder {
+    func embedInfo(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, inLibrary: Bool
+    ) async throws(MarkupFailure) -> EmbedInfo {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        return try await run { markups in
+            let summary = try markups.embedSummary(handle: handle, document: opened)
+            let check = try markups.embedCheck(handle: handle, source: source)
+            let device = try markups.embedDevice()
+            return EmbedInfo(
+                markups: Int(summary.markups), notes: Int(summary.notes), drawings: Int(summary.drawings),
+                skipped: Int(summary.skipped), signed: check.signed, encrypted: check.encrypted,
+                writable: check.writable, undoable: check.undoable, thisDevice: device.thisDevice,
+                inLibrary: inLibrary)
+        }
+    }
+
+    func embedCopy(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, target: String,
+        allowSigned: Bool
+    ) async throws(MarkupFailure) -> Int {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let embedded = try await run {
+            try $0.embedCopy(
+                handle: handle, document: opened, source: source, target: target, allowSigned: allowSigned)
+        }
+        return Int(embedded.written)
+    }
+
+    func embedOriginal(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
+    {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else {
+            throw .notMarkable
+        }
+        let handle = ref.handle
+        let opened = document.document
+        let embedded = try await run { try $0.embedOriginal(handle: handle, document: opened) }
+        return Int(embedded.written)
+    }
+
+    func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone {
+        guard let ref = ref as? CoreMarkupDocument else { throw .notMarkable }
+        let handle = ref.handle
+        switch try await run({ try $0.undoEmbedding(handle: handle) }) {
+        case .cut: return .cut
+        case .removed(let count): return .removed(Int(count))
+        case .nothing: return .nothing
+        }
+    }
+
+    func canUndoEmbedding(of ref: any MarkupDocumentRef) async -> Bool {
+        guard let ref = ref as? CoreMarkupDocument else { return false }
+        let handle = ref.handle
+        return (try? await run { try $0.canUndoEmbedding(handle: handle) }) ?? false
+    }
+
+    func becomeEmbedDevice() async throws(MarkupFailure) {
+        _ = try await run { try $0.setEmbedDevice() }
     }
 }
 

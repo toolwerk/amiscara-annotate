@@ -619,6 +619,12 @@ enum MarkupFailure: Error, Equatable, Sendable {
     /// Beim Zurückspielen einer Sicherung fehlt `library.json` oder nennt eine andere Kennung
     /// als beim Öffnen (#255): Die Bibliothek muss neu geöffnet werden.
     case libraryChanged
+    /// Das PDF ist signiert: nie ins Original, als Kopie nur nach Bestätigung (#48).
+    case signed
+    /// Ins Original schreibt ein anderes Gerät der Bibliothek (#48); nichts wurde geschrieben.
+    case notEmbedDevice
+    /// Die Datei hat sich seit dem Öffnen geändert; nichts wurde geschrieben (#47).
+    case fileChanged
     /// Jeder andere Fehler, mit dem Text des Kerns.
     case failed(String)
 
@@ -645,6 +651,12 @@ enum MarkupFailure: Error, Equatable, Sendable {
                 localized:
                     "Die Kennung der Bibliothek hat sich seit dem Öffnen geändert. Starte die App neu und versuche es dann noch einmal."
             )
+        case .signed:
+            String(localized: "Das PDF ist signiert: Ins Original schreibt die App nicht, eine Kopie bricht die Signatur.")
+        case .notEmbedDevice:
+            String(localized: "Ins Original schreibt ein anderes Gerät dieser Bibliothek. Exportiere eine Kopie.")
+        case .fileChanged:
+            String(localized: "Die Datei hat sich seit dem Öffnen geändert. Öffne sie neu und versuche es noch einmal.")
         case .failed(let detail): String(localized: "Die Markierung ließ sich nicht speichern: \(detail)")
         }
     }
