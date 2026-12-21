@@ -14,7 +14,7 @@ struct AutoEmbedJob {
     let embedder: any PDFEmbedder
     let ref: any MarkupDocumentRef
     let document: any OpenedDocument
-    /// Notizen, Textfelder und Striche, die das Schließen noch schreibt; der Lauf wartet auf sie.
+    /// Was von Notizen, Textfeldern und Freihand noch geschrieben wird; der Lauf wartet auf sie.
     var pending: [Task<Void, Never>] = []
 }
 
@@ -34,21 +34,33 @@ final class AutoEmbedder {
     private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "embedding")
 
     private var running: Set<String> = []
+    /// Je Lauf, worauf er noch wartet, bevor er einbettet.
+    private var pending: [String: [Task<Void, Never>]] = [:]
     private var finished = false
 
     var isRunning: Bool { !running.isEmpty }
 
-    /// Bettet `job` in die Datei `path` ein. Läuft für sie schon einer, entfällt dieser: Was
-    /// ihm fehlt, kommt mit dem nächsten Schließen ins PDF. Der Lauf beginnt erst nach dem
-    /// laufenden Aufruf, beim Beenden also, wenn alle Hälften ihre Notizen geschrieben haben.
+    /// Bettet `job` in die Datei `path` ein. Läuft für sie schon einer, entfällt dieser: Der
+    /// laufende wartet dann auch auf dessen Schreiben, wenn er noch nicht einbettet (beim
+    /// Beenden reichen mehrere Hälften dieselbe Datei ein); sonst kommt es mit dem nächsten
+    /// Schließen ins PDF.
     func submit(_ job: AutoEmbedJob, path: String) {
-        guard !finished, running.insert(path).inserted else { return }
+        guard !finished else { return }
+        guard running.insert(path).inserted else {
+            pending[path]?.append(contentsOf: job.pending)
+            return
+        }
+        pending[path] = job.pending
         #if os(iOS)
         // Darf nach einem Wechsel in den Hintergrund zu Ende schreiben.
         let background = BackgroundTask(name: "embedding")
         #endif
         Task {
-            for write in job.pending { await write.value }
+            while let write = pending[path]?.first {
+                pending[path]?.removeFirst()
+                await write.value
+            }
+            pending[path] = nil
             let rewritten = await job.embedder.autoEmbed(of: job.ref, in: job.document)
             running.remove(path)
             #if os(iOS)

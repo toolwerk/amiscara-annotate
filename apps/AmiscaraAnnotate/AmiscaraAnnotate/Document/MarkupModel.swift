@@ -1446,7 +1446,8 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder und Striche, die noch auf dem Weg ins Log sind.
+    /// Notizen, Textfelder und der laufende Strich, die noch auf dem Weg ins Log sind. Striche,
+    /// die beim Schließen noch hinter ihm warten, verwirft `writeInk`.
     var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen
@@ -2406,9 +2407,10 @@ final class MarkupModel {
         let document = document
         let generation = generation
         unwrittenText = (editor, store, document)
-        textWrites = Task { [weak self] in
+        // Hält das Modell, bis geschrieben ist, wie bei der Notiz.
+        textWrites = Task {
             await previous?.value
-            await self?.writeText(editor, closing: closing, store: store, document: document, generation: generation)
+            await self.writeText(editor, closing: closing, store: store, document: document, generation: generation)
         }
     }
 

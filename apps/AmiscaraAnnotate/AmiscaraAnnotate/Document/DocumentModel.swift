@@ -559,14 +559,13 @@ final class DocumentModel {
 
     /// Die Hälfte gibt ihre Datei ab: was danach einzubetten ist, nil, wenn eine andere Hälfte
     /// sie noch zeigt (dann bettet erst das letzte Schließen ein) oder die Datei kein Dokument
-    /// einer Bibliothek ist. Getipptes steht danach im Log.
+    /// einer Bibliothek ist.
     private func leaveFile() -> (job: AutoEmbedJob, path: String)? {
         guard document != nil, let filePath, let job = markups.autoEmbedJob(),
             !Self.halves.allObjects.contains(where: {
                 $0 !== self && $0.document != nil && $0.filePath == filePath
             })
         else { return nil }
-        markups.flushNote(wait: true)
         return (job, filePath)
     }
 
@@ -578,10 +577,12 @@ final class DocumentModel {
     }
 
     /// Die App wird beendet: reicht das offene Dokument ein, ohne es zu schließen. Zeigen es
-    /// mehrere Hälften, schreibt jede ihre Notiz, und es läuft einmal.
+    /// mehrere Hälften, läuft es einmal, nach dem Schreiben aller. Notiz und Textfeld
+    /// schließen dabei über ihre Reihe, damit nichts Älteres ihren Text überholt.
     private func embedBeforeQuitting() {
         guard document != nil, let filePath, let job = markups.autoEmbedJob() else { return }
-        markups.flushNote(wait: true)
+        markups.closeNote()
+        markups.closeTextBox()
         embed((job, filePath))
     }
 

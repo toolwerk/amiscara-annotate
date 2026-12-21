@@ -221,6 +221,21 @@ final class AutoEmbedTests: XCTestCase {
         await settle()
         let before = try XCTUnwrap(store.autoEmbeds.first)
         XCTAssertTrue(before.contains("Kurz vor dem Schließen"), before)
+        XCTAssertFalse(before.contains("noteNow"), "über die Reihe, nicht an ihr vorbei: \(before)")
+    }
+
+    /// Beim Beenden wartet der eine Lauf je Datei auf die Notizen aller Hälften.
+    func testQuittingWritesTheNotesOfEveryHalfBefore() async throws {
+        let left = await half()
+        let right = try await halfWithNote()
+        right.markups.editNote("Kurz vor dem Beenden")
+        NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil)
+        await embedder.finishAll(timeout: .seconds(5))
+        XCTAssertEqual(store.autoEmbeds.count, 1)
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("Kurz vor dem Beenden"), before)
+        XCTAssertFalse(before.contains("noteNow"), "über die Reihe, nicht an ihr vorbei: \(before)")
+        withExtendedLifetime(left) {}
     }
 
     /// Geleert geht die Notiz erst beim Schließen in den Papierkorb: vor dem Einbetten.
