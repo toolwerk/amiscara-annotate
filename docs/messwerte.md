@@ -15,8 +15,9 @@ Voraussetzungen wie für `scripts/check.sh` (Xcode, xcodegen, PDFium, Testkorpus
 `scripts/fetch-corpus.sh`). Das Skript läuft nicht in `scripts/check.sh`, weil Zeiten auf
 einem beschäftigten Mac schwanken und die Messläufe die App steuern. Ein Wert über dem Ziel
 steht als „über Ziel“ in der Tabelle und lässt Exit 0; eine Messung ohne Wert gibt Exit 1
-mit ihrem Namen, und `--bericht` schreibt dann keinen Abschnitt. Bis es ein Release-Skript gibt (#56), wird es vor jedem Release von Hand
-gestartet; das Release-Skript soll es mit `--bericht` aufrufen.
+mit ihrem Namen, und `--bericht` schreibt dann keinen Abschnitt. Es gehört mit `--bericht` zur Vorbereitung jedes Releases ([`release.md`](release.md)):
+`scripts/release.sh` verlangt hier einen Abschnitt der Version, startet die Messung aber nicht
+selbst, weil der Bericht erst eingecheckt sein muss.
 
 Gemessen wird die **Messfassung „Amiscara Annotate Bench“**: die Konfiguration `Bench` aus
 `apps/AmiscaraAnnotate/project.yml` (Release mit der Kennung

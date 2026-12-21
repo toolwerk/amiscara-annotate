@@ -1,6 +1,27 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "Neue Versionen lädt die App im Hintergrund und installiert sie beim Beenden." : {
+
+    },
+    "In dieser Fassung gibt es keine Updates." : {
+
+    },
+    "Noch nie" : {
+
+    },
+    "Zuletzt gesucht" : {
+
+    },
+    "Automatisch nach Updates suchen" : {
+
+    },
+    "Updates" : {
+
+    },
+    "Nach Updates suchen…" : {
+
+    },
     "%@ · S. %lld" : {
 
     },

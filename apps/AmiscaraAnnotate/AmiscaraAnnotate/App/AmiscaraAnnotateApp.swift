@@ -37,6 +37,10 @@ struct AmiscaraAnnotateApp: App {
         _ = LiveExportModel.shared
         // Messfassung: Bibliothek aus dem Startargument (#52); sonst ohne Wirkung.
         BenchLaunch.apply()
+        #if os(macOS)
+        // Sucht ab jetzt einmal am Tag nach Updates (#56); ohne Schlüssel und im Debug-Bau nie.
+        _ = UpdaterController.shared
+        #endif
     }
 
     var body: some Scene {
@@ -55,6 +59,8 @@ struct AmiscaraAnnotateApp: App {
             ExportCommands()
             #if os(iOS)
             SettingsCommands()
+            #else
+            UpdateCommands()
             #endif
         }
         #if os(macOS)
