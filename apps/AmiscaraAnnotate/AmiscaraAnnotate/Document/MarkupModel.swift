@@ -1553,7 +1553,7 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder, Striche und Löschungen, die noch auf dem Weg ins Log sind.
+    /// Notizen, Textfelder, Formen, Striche und Löschungen, die noch auf dem Weg ins Log sind.
     var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, shapeWrites, inkWrites, deletions].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen

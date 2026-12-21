@@ -2035,6 +2035,9 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.tool == nil)
         // Eine andere Breite für die nächste Form gilt nicht für die wartende.
         model.toolBox.setWeight(.thick, for: .ellipse)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("shape") }.count, 1, "die zweite wartet auf die erste")
         libraries.store.releaseAnswers()
         await second.value
         XCTAssertEqual(
