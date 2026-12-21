@@ -150,6 +150,7 @@ impl LibraryMarkups {
         let id = new_id();
         let before = self.identity.id();
         let doc = self.document_for_writing(handle)?;
+        let author = self.settings.author();
         let annotation = Annotation {
             context: default_context(),
             id,
@@ -159,7 +160,7 @@ impl LibraryMarkups {
             modified: None,
             creator: Creator {
                 kind: Some("Person".into()),
-                name: None,
+                name: author.clone(),
                 device: self.identity.id().to_urn(),
                 extra: Map::new(),
             },
@@ -207,7 +208,7 @@ impl LibraryMarkups {
                 name: name.to_owned(),
                 created: annotation.created.clone(),
                 time: annotation.created,
-                author: None,
+                author,
                 own: true,
                 tags: Vec::new(),
             },

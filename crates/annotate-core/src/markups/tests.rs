@@ -451,6 +451,75 @@ fn create_change_and_delete_a_markup() -> TestResult {
     Ok(())
 }
 
+/// The author name of the settings is on every kind of annotation made after it is set, older
+/// ones stay without (#50).
+#[test]
+fn new_annotations_carry_the_author_of_the_settings() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let before = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_eq!(before.markup.author, None);
+
+    // Set by another store of the same folder, as the app does it.
+    let settings = crate::SettingsStore::open(&fixture.dir.0.join("a"));
+    settings.set_author(Some("Frank"))?;
+    let after = markups.create(&handle, &document, WORD, StyleKind::Underline, "#FFD60A")?;
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#FFD60A",
+        Some("Hinweis"),
+        None,
+    )?;
+    let ink = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Pen,
+        "#1C1C1E",
+        &[stroke(100.0, 80.0, 5, 0.0)],
+    )?;
+    let bookmark = markups.create_bookmark(&handle, 0, "Formelsammlung")?;
+    let name = Some("Frank".to_owned());
+    assert_eq!(after.markup.author, name);
+    assert_eq!(bookmark.bookmark.author, name);
+    let shown = markups.markups(&handle, &document)?;
+    for markup in &shown {
+        let expected = if markup.id == before.markup.id {
+            None
+        } else {
+            name.clone()
+        };
+        assert_eq!(markup.author, expected);
+        assert!(markup.own);
+    }
+    assert_eq!(shown.len(), 4);
+    assert!(
+        shown
+            .iter()
+            .any(|markup| markup.id == note.markup.id && markup.note.is_some())
+    );
+    assert!(shown.iter().any(|markup| markup.id == ink.markup.id));
+
+    // Without a name again, the next one has none and the others keep theirs.
+    settings.set_author(None)?;
+    let last = markups.create(&handle, &document, WORD, StyleKind::Strikeout, "#FFD60A")?;
+    assert_eq!(last.markup.author, None);
+    let kept = markups
+        .markups(&handle, &document)?
+        .into_iter()
+        .filter(|markup| markup.author == name)
+        .count();
+    assert_eq!(kept, 3);
+    Ok(())
+}
+
 #[test]
 fn an_empty_selection_writes_nothing() -> TestResult {
     let fixture = Fixture::new()?;
