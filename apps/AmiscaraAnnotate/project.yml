@@ -16,6 +16,12 @@ options:
     iOS: "18.0"
   # Baut den Kern einmal, wenn das XCFramework fehlt (frischer Checkout).
   postGenCommand: test -d Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
+packages:
+  # Updates der Mac-App (docs/release.md). Mit jeder neuen Version die Lizenz in
+  # third_party/swift/Sparkle/LICENSE abgleichen und scripts/licenses.sh starten.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.11.0"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -88,6 +94,16 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: net.staude.amiscara.annotate
             CFBundleURLSchemes: [amiscara-annotate]
+        # Updates mit Sparkle, nur auf dem Mac (#56, docs/release.md); das iPad übergeht die
+        # Schlüssel. Der Feed liegt fest im Release `updates` des Repos, nicht hinter „Latest“.
+        SUFeedURL: https://github.com/toolwerk/amiscara-annotate/releases/download/updates/appcast.xml
+        # Öffentlicher Teil des Schlüssels für die Updates. Solange hier der Platzhalter steht,
+        # sucht die App keine Updates und scripts/release.sh bricht ab (docs/release.md, Schritt 1).
+        SUPublicEDKey: __SPARKLE_PUBLIC_KEY__
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 86400
+        SUVerifyUpdateBeforeExtraction: true
     dependencies:
       - target: AnnotateFFI
       - framework: Generated/AnnotateFFI.xcframework
@@ -99,6 +115,10 @@ targets:
         link: false
         embed: true
         codeSign: true
+      # Nur der Mac; das iPad bekommt Updates aus TestFlight und dem App Store.
+      - package: Sparkle
+        product: Sparkle
+        destinationFilters: [macOS]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.staude.amiscara.annotate
@@ -165,7 +185,7 @@ targets:
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
     # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen und die
     # Steuerung des Live-Exports mit Attrappen, dazu der erste Start und die Einstellungen
-    # der Bibliothek, dazu die Liste der Lizenzen.
+    # der Bibliothek, dazu die Liste der Lizenzen und die Bedingung für Updates.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -205,6 +225,7 @@ targets:
       - path: AmiscaraAnnotate/Document/AppSettings.swift
       - path: AmiscaraAnnotate/App/WelcomeModel.swift
       - path: AmiscaraAnnotate/App/LicenseCatalog.swift
+      - path: AmiscaraAnnotate/Updates/UpdaterConfig.swift
       - path: AmiscaraAnnotate/Resources/licenses.json
         buildPhase: resources
       - path: AmiscaraAnnotate/Library/LibrarySettingsModel.swift

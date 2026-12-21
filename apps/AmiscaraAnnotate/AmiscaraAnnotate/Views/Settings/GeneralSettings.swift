@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// „Allgemein“: Autorname, Standardprogramm (Mac), Erscheinungsbild, gemerkte Passwörter.
+/// „Allgemein“: Autorname, Standardprogramm und Updates (Mac), Erscheinungsbild, gemerkte Passwörter.
 struct GeneralSettings: View {
     @Bindable var author: AuthorName
     let themes: ThemeStore
@@ -49,6 +49,7 @@ struct GeneralSettings: View {
                     }
                 }
             }
+            UpdateSettings(updater: .shared)
             #endif
             Section {
                 Picker(
