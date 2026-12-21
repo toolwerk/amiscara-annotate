@@ -27,7 +27,7 @@ Alle Befehle im Hauptordner des Repos. Schlüssel und Passwörter gehören nur i
    ```
 
    Gibt es auf dem Mac schon ein Profil desselben Teams, reicht `NOTARY_PROFILE=<name>` vor `scripts/release.sh`. Statt eines Profils gehen auch `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID` und `APPLE_API_ISSUER_ID`, immer alle drei.
-3. **Repo öffentlich schalten,** falls es das nicht ist (GitHub, „Settings“ › „General“ › „Danger Zone“). Aus einem privaten Repo lädt keine installierte App; `scripts/publish.sh` prüft das und bricht sonst ab. „Immutable releases“ muss in den Einstellungen des Repos aus bleiben, weil der Feed mit jeder Version ersetzt wird.
+3. **Repo öffentlich lassen.** Das ist es bereits. Aus einem privaten Repo lädt keine installierte App; `scripts/publish.sh` prüft das und bricht sonst ab. „Immutable releases“ muss in den Einstellungen des Repos aus bleiben, weil der Feed mit jeder Version ersetzt wird.
 
 Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-Schlüsselbund.
 
