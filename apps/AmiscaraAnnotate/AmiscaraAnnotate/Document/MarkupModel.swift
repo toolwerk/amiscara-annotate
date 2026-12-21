@@ -421,10 +421,12 @@ final class MarkupModel {
         let document: any OpenedDocument
     }
 
-    /// Geschriebene Striche nach der Kennung ihres Entwurfs. Bleibt über einen Wechsel des
-    /// Dokuments, damit Notiz, Änderungen und Löschen eines wartenden Strichs ihn danach noch
-    /// finden.
-    @ObservationIgnored private var writtenInk: [String: WrittenInk] = [:]
+    /// Geschriebene Striche nach der Kennung ihres Entwurfs, mit dem Store, in den sie kamen.
+    /// Bleibt über einen Wechsel des Dokuments, damit Notiz, Änderungen und Löschen eines
+    /// wartenden Strichs ihn danach noch finden. Ohne Dokument: Das nimmt, wer den Strich ändert,
+    /// beim Aufruf mit, damit kein geschlossenes PDF im Speicher bleibt. Die Stores hält die
+    /// Bibliothek ohnehin.
+    @ObservationIgnored private var writtenInk: [String: (id: String, store: any MarkupStore)] = [:]
 
     /// Änderungen an Strichen (Verschieben, Farbe, Stiftart, Tags), streng nacheinander, auch
     /// nach einem Wechsel des Dokuments: Eine Änderung an einem wartenden Strich kommt erst nach
@@ -1355,8 +1357,7 @@ final class MarkupModel {
                 register(step, String(localized: "Löschen"), store: store)
                 libraries?.markupsChanged()
             } catch {
-                Self.logger.error("Nach dem Schließen nicht gelöscht: \(error.message, privacy: .private)")
-                message = error.message
+                reportLate(error, "Löschen")
             }
             return
         }
@@ -1387,11 +1388,7 @@ final class MarkupModel {
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
         } catch {
-            guard generation == self.generation else {
-                Self.logger.error("Nach dem Schließen nicht gelöscht: \(error.message, privacy: .private)")
-                message = error.message
-                return
-            }
+            guard generation == self.generation else { return reportLate(error, "Löschen") }
             fail(error, store: store, since: returns)
         }
     }
@@ -1486,7 +1483,7 @@ final class MarkupModel {
             let name = type.map { $0 != item.type } == true ? String(localized: "Art ändern") : String(localized: "Farbe ändern")
             await changeInk(
                 id, name: name,
-                skip: { item in (type ?? item.type) == item.type && (color ?? item.color) == item.color },
+                skip: { item, _ in (type ?? item.type) == item.type && (color ?? item.color) == item.color },
                 write: { target, item throws(MarkupFailure) in
                     try await target.store.setStyle(target.id, type: type ?? item.type, color: color ?? item.color)
                 },
@@ -1681,7 +1678,7 @@ final class MarkupModel {
         if markups.first(where: { $0.id == id })?.type == .ink {
             await changeInk(
                 id, name: String(localized: "Tag entfernen"),
-                skip: { item in !item.tags.contains(tag) },
+                skip: { item, _ in !item.tags.contains(tag) },
                 write: { target, _ throws(MarkupFailure) in try await target.store.removeTag(target.id, tag: tag) },
                 applyTarget: { target in self.changeTags(of: target.id) { tags in tags.removeAll { $0 == tag } } })
             return
@@ -2399,7 +2396,7 @@ final class MarkupModel {
                 in: target.ref, document: target.document, page: draft.page, tool: tool, color: draft.color,
                 strokes: strokes)
             let item = created.item
-            writtenInk[draft.id] = WrittenInk(id: item.id, store: target.store, document: target.document)
+            writtenInk[draft.id] = (item.id, target.store)
             register(created.undo, String(localized: "Anlegen"), store: target.store)
             guard generation == self.generation else { return }
             updateCanEmbed()
@@ -2423,9 +2420,7 @@ final class MarkupModel {
             markups.removeAll { $0.id == draft.id }
             guard generation == self.generation else {
                 // Nur die Meldung: Das Dokument der Hälfte ist inzwischen ein anderes.
-                Self.logger.error("Strich nach dem Schließen nicht geschrieben: \(error.message, privacy: .private)")
-                message = error.message
-                return
+                return reportLate(error, "Strich")
             }
             if selectedShape == draft.id { selectedShape = nil }
             fail(error, since: returns)
@@ -2442,19 +2437,27 @@ final class MarkupModel {
         return writtenInk[id]?.id
     }
 
-    /// Wo der Strich `id` geschrieben steht, aufzurufen vor jedem Warten: Eine Kennung aus dem
-    /// Kern gilt im Store und Dokument von jetzt, ein Entwurf in denen, in die er geschrieben
-    /// wird. Die Funktion liefert nil, wenn der Strich nie geschrieben wurde.
+    /// Wo der Strich `id` geschrieben steht, aufzurufen vor jedem Warten, solange er im offenen
+    /// Dokument steht: Eine Kennung aus dem Kern gilt im Store von jetzt, ein Entwurf in dem, in
+    /// den er geschrieben wird. Die Funktion liefert nil, wenn der Strich nie geschrieben wurde.
     private func locateInk(_ id: String) -> @MainActor () async -> WrittenInk? {
+        guard let document else { return { nil } }
         guard id.hasPrefix(MarkupItem.inkDraftPrefix) else {
-            guard let store, let document else { return { nil } }
+            guard let store else { return { nil } }
             let found = WrittenInk(id: id, store: store, document: document)
             return { found }
         }
         return {
             await self.inkWrites?.value
-            return self.writtenInk[id]
+            return self.writtenInk[id].map { WrittenInk(id: $0.id, store: $0.store, document: document) }
         }
+    }
+
+    /// Ein Fehler, der erst nach einem Wechsel des Dokuments kommt: nur ins Log und als Meldung,
+    /// nie über `fail`, sonst sperrte er das neue Dokument derselben Bibliothek (#337).
+    private func reportLate(_ error: MarkupFailure, _ what: String) {
+        Self.logger.error("\(what, privacy: .public) nach dem Schließen gescheitert: \(error.message, privacy: .private)")
+        message = error.message
     }
 
     /// Schreibt eine Änderung am Strich `id` über die Reihe `inkChanges` (#337): nach dem
@@ -2506,11 +2509,7 @@ final class MarkupModel {
                     self.libraries?.markupsChanged()
                 }
             } catch {
-                guard generation == self.generation else {
-                    Self.logger.error("Strich nach dem Schließen nicht geändert: \(error.message, privacy: .private)")
-                    self.message = error.message
-                    return
-                }
+                guard generation == self.generation else { return self.reportLate(error, "Änderung am Strich") }
                 if let index = self.markups.firstIndex(where: { $0.id == target.id }) { revert(index) }
                 self.fail(error, store: target.store, since: returns)
             }
@@ -2519,25 +2518,12 @@ final class MarkupModel {
         await task.value
     }
 
-    private func changeInk(
-        _ id: String, name: String,
-        skip: @escaping @MainActor (MarkupItem) -> Bool,
-        write: @escaping @MainActor (WrittenInk, MarkupItem) async throws(MarkupFailure) -> (any MarkupUndoStep)?,
-        apply: @escaping @MainActor (Int) -> Void = { _ in },
-        applyTarget: @escaping @MainActor (WrittenInk) -> Void = { _ in },
-        revert: @escaping @MainActor (Int) -> Void = { _ in }
-    ) async {
-        await changeInk(
-            id, name: name, skip: { item, _ in skip(item) }, write: write, apply: apply, applyTarget: applyTarget,
-            revert: revert)
-    }
-
     /// Stiftart im Menü einer Freihand gewählt.
     func choose(inkTool: InkTool) async {
         guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
         await changeInk(
             item.id, name: String(localized: "Stiftart ändern"),
-            skip: { $0.inkTool == inkTool },
+            skip: { item, _ in item.inkTool == inkTool },
             write: { target, _ throws(MarkupFailure) in try await target.store.setInkTool(target.id, tool: inkTool) },
             apply: { index in
                 self.markups[index].inkTool = inkTool
@@ -2554,7 +2540,7 @@ final class MarkupModel {
         let generation = generation
         await changeInk(
             id, name: String(localized: "Verschieben"),
-            skip: { _ in false },
+            skip: { _, _ in false },
             write: { target, _ throws(MarkupFailure) in
                 // Der geschriebene Strich kam mit der alten Lage aus dem Kern.
                 if generation == self.generation, let index = self.markups.firstIndex(where: { $0.id == target.id }) {
@@ -2670,11 +2656,7 @@ final class MarkupModel {
             // Das Schreiben der Striche hat sie den anderen Ansichten schon gemeldet.
             if generation != self.generation { libraries?.markupsChanged() }
         } catch {
-            guard generation == self.generation else {
-                Self.logger.error("Striche nach dem Schließen nicht radiert: \(error.message, privacy: .private)")
-                message = error.message
-                return
-            }
+            guard generation == self.generation else { return reportLate(error, "Radieren") }
             // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
             // Stand des Logs, bis dahin stehen alle wieder da.
             for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }
