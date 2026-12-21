@@ -6366,6 +6366,140 @@ fn a_file_changed_while_embedding_is_not_replaced() -> TestResult {
     Ok(())
 }
 
+/// The files of the library on the disk, where the steps after replacing a file fail, as on
+/// a full disk: from then on no line is appended until `mend`, and with `late` the
+/// replacing itself reports an error after the new file stands there.
+struct FailsAfterReplacing {
+    inner: FsFiles,
+    late: bool,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl FailsAfterReplacing {
+    fn new(root: &Path, late: bool) -> Self {
+        Self {
+            inner: FsFiles::new(root),
+            late,
+            broken: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn mend(&self) {
+        self.broken.store(false, Ordering::SeqCst);
+    }
+}
+
+impl LibraryFiles for FailsAfterReplacing {
+    fn list(&self) -> Result<Vec<annotate_store::FileEntry>, FileError> {
+        self.inner.list()
+    }
+
+    fn read_from(&self, path: &str, offset: u64) -> Result<Vec<u8>, FileError> {
+        self.inner.read_from(path, offset)
+    }
+
+    fn append(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(FileError::Io("no space left".into()));
+        }
+        self.inner.append(path, data)
+    }
+
+    fn create_new(&self, path: &str, data: &[u8]) -> Result<bool, FileError> {
+        self.inner.create_new(path, data)
+    }
+
+    fn replace(&self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        self.inner.replace(path, data)?;
+        if path.ends_with(".pdf") {
+            self.broken.store(true, Ordering::SeqCst);
+            if self.late {
+                return Err(FileError::Io("folder not synced".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        LibraryFiles::remove(&self.inner, path)
+    }
+
+    fn start_download(&self, path: &str) -> Result<(), FileError> {
+        self.inner.start_download(path)
+    }
+}
+
+/// The file is replaced before its version goes into the log: what fails then is no failed
+/// embedding (#329).
+#[test]
+fn a_failure_after_replacing_the_file_is_no_failed_embedding() -> TestResult {
+    for late in [false, true] {
+        let fixture = Fixture::new()?;
+        let path = fixture.root.join("Skript.pdf");
+        let device = fixture.device("a")?;
+        let files = Arc::new(FailsAfterReplacing::new(&fixture.root, late));
+        let shared: Arc<dyn LibraryFiles> = files.clone();
+        let markups = library(device.open_library(
+            shared,
+            &fixture.dir.0.join("a-cache"),
+            true,
+            &defaults(),
+        )?)?;
+        markups.set_auto_embed(true)?;
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        let document = fixture.document("Skript.pdf")?;
+        markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+        let doc = doc_of(&handle)?;
+        let original = fs::read(&path)?;
+
+        // Closing the document: written, as the file says, with a hint on the version.
+        assert_eq!(
+            markups.auto_embed_original(&handle, &document),
+            AutoEmbedded::Written(1),
+            "late: {late}"
+        );
+        let embedded = fs::read(&path)?;
+        assert!(contains_nm(&embedded));
+        assert_eq!(embed_hints(&device), 1);
+        assert!(!markups.known_version(doc, &annotate_store::sha256_hex(&embedded))?);
+
+        // Opened again it is the same document, and once there is space its version is noted.
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        assert_eq!(doc_of(&handle)?, doc);
+        assert!(!handle.is_new_version());
+        let document = fixture.document("Skript.pdf")?;
+        markups.reanchor(&handle, &document)?;
+        assert!(!markups.known_version(doc, &annotate_store::sha256_hex(&embedded))?);
+        files.mend();
+        assert_eq!(markups.reanchor(&handle, &document)?.found, 1);
+        assert!(markups.known_version(doc, &annotate_store::sha256_hex(&embedded))?);
+
+        // The same by hand and when taking it back.
+        markups.create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Note,
+            ShapeGeometry::Point { x: 200.0, y: 50.0 },
+            "#BF5AF2",
+            Some("Notiz"),
+            None,
+        )?;
+        let again = markups.embed_original(&handle, &document)?;
+        assert_eq!(again.embedded.written, 1);
+        assert_eq!(again.sha256, annotate_store::sha256_hex(&fs::read(&path)?));
+        files.mend();
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        assert_eq!(markups.undo_embedding(&handle)?, Undone::Cut);
+        assert_eq!(fs::read(&path)?, embedded);
+        files.mend();
+        let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+        assert_eq!(markups.undo_embedding(&handle)?, Undone::Cut);
+        assert_eq!(fs::read(&path)?, original);
+    }
+    Ok(())
+}
+
 /// Whether `bytes` hold an `/NM` of the app.
 fn contains_nm(bytes: &[u8]) -> bool {
     count_of(bytes, b"/NM(aa-") + count_of(bytes, b"/NM (aa-") > 0

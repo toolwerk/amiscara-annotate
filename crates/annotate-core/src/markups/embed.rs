@@ -359,17 +359,22 @@ impl LibraryMarkups {
             // As lasting as a signature: a line at each closing would tell nothing new.
             Err(err) if err == embed_error(WriteError::Encrypted) => AutoEmbedded::Skipped,
             Err(err) => {
-                self.error_log.append(&[ErrorEntry {
-                    time_ms: self.clock.now_ms(),
-                    library: self.library_key(),
-                    level: ErrorLevel::Hint,
-                    kind: "embed",
-                    path: handle.facts().path.clone(),
-                    detail: err.to_string(),
-                }]);
+                self.embed_hint(&handle.facts().path, err.to_string());
                 AutoEmbedded::Failed
             }
         }
+    }
+
+    /// A hint of kind `embed` on the file `path` in the error log.
+    fn embed_hint(&self, path: &str, detail: String) {
+        self.error_log.append(&[ErrorEntry {
+            time_ms: self.clock.now_ms(),
+            library: self.library_key(),
+            level: ErrorLevel::Hint,
+            kind: "embed",
+            path: path.to_owned(),
+            detail,
+        }]);
     }
 
     fn try_auto_embed(
@@ -576,7 +581,9 @@ impl LibraryMarkups {
     }
 
     /// Replaces the file of `handle` with `bytes` and takes them as a version of `doc`;
-    /// the SHA-256 of the new version.
+    /// the SHA-256 of the new version. An error means the file is as it was: once it is
+    /// replaced, a version that could not be noted is a hint in the error log (#329), and
+    /// [`Self::reanchor`] notes it when the file is opened again.
     fn replace_file(
         &self,
         handle: &DocumentHandle,
@@ -593,10 +600,22 @@ impl LibraryMarkups {
         if sha256_hex(&now) != handle.facts().sha256 {
             return Err(MarkupError::FileChanged);
         }
-        self.files
-            .replace(&facts.path, bytes)
-            .map_err(DocumentError::File)?;
-        self.take_version_of(&facts, doc)?;
+        if let Err(err) = self.files.replace(&facts.path, bytes) {
+            // It may have failed after the new file took its place, while making that last.
+            let replaced = self
+                .files
+                .read_from(&facts.path, 0)
+                .is_ok_and(|now| sha256_hex(&now) == facts.sha256);
+            if !replaced {
+                return Err(DocumentError::File(err).into());
+            }
+        }
+        if let Err(err) = self.take_version_of(&facts, doc) {
+            self.embed_hint(
+                &facts.path,
+                format!("the file is written, its version is not noted: {err}"),
+            );
+        }
         Ok(facts.sha256)
     }
 

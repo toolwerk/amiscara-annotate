@@ -543,6 +543,14 @@ impl LibraryMarkups {
         } else if result.new_version {
             // Chosen for this file: the version is known since the choice (#164).
             result.pages_before = handle.chosen.get().and_then(|chosen| chosen.pages);
+        } else if !read_only
+            && handle.anchor_base.is_some()
+            && !self.known_version(doc, &handle.facts.sha256)?
+            && self.embed_device()?.this_device
+        {
+            // Embedded here, but the version could not be noted then (#329). Tried again with
+            // the next opening if it fails; the markups are in place without it.
+            let _ = self.take_version(handle, doc);
         }
         result.written.device_changed = self.identity.id() != before;
         Ok(result)
