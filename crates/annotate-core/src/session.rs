@@ -255,6 +255,29 @@ struct DocumentInner {
     texts: Mutex<VecDeque<(u32, Arc<PageText>)>>,
 }
 
+/// Longest text of a [`LinkEntry`], in characters.
+const MAX_LINK_TEXT: usize = 200;
+
+/// Characters whose middle lies in `rect`, with single spaces, at most `MAX_LINK_TEXT`.
+fn link_text(text: &PageText, rect: &Rect) -> String {
+    let part: String = text
+        .chars
+        .iter()
+        .filter(|c| {
+            c.bounds.is_some_and(|b| {
+                let (x, y) = (
+                    f32::midpoint(b.left, b.right),
+                    f32::midpoint(b.top, b.bottom),
+                );
+                distance(rect, x, y) == 0.0
+            })
+        })
+        .map(|c| c.ch)
+        .take(MAX_LINK_TEXT)
+        .collect();
+    part.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A link of a page with its text, see [`Document::links`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkEntry {
@@ -643,33 +666,21 @@ impl Document {
 
     /// Links of `page` the app opens, with their text, in the order of the page, to reach
     /// them without a pointer. Parts of one link that follow each other, as over a line
-    /// break, are one entry; a link without text has an empty one.
+    /// break, are one entry; a link without text has an empty one. A text ends after
+    /// `MAX_LINK_TEXT` characters, so a link over a whole page of text stays small.
     pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, EngineError> {
         let links = self.page_links(page)?;
         let text = self.page_text(page)?;
         let mut entries: Vec<LinkEntry> = Vec::new();
         for link in links.iter().filter(|link| opens(&link.target)) {
-            let part: String = text
-                .chars
-                .iter()
-                .filter(|c| {
-                    c.bounds.is_some_and(|b| {
-                        let (x, y) = (
-                            f32::midpoint(b.left, b.right),
-                            f32::midpoint(b.top, b.bottom),
-                        );
-                        distance(&link.rect, x, y) == 0.0
-                    })
-                })
-                .map(|c| c.ch)
-                .collect();
-            let part = part.split_whitespace().collect::<Vec<_>>().join(" ");
+            let part = link_text(&text, &link.rect);
             match entries.last_mut() {
                 Some(last) if last.target == link.target => {
-                    if !part.is_empty() && !last.text.is_empty() {
+                    let room = MAX_LINK_TEXT.saturating_sub(last.text.chars().count());
+                    if !part.is_empty() && !last.text.is_empty() && room > 0 {
                         last.text.push(' ');
                     }
-                    last.text.push_str(&part);
+                    last.text.extend(part.chars().take(room));
                 }
                 _ => entries.push(LinkEntry {
                     text: part,
@@ -788,6 +799,8 @@ mod tests {
     use std::error::Error;
     use std::path::PathBuf;
     use std::thread;
+
+    use annotate_engine::TextChar;
 
     use super::*;
     use crate::testing::pdfium_library;
@@ -976,6 +989,44 @@ mod tests {
             LinkTarget::Uri("HTTPS://example.org".into())
         );
         assert_eq!(document.links(1), Err(EngineError::PageOutOfRange));
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn a_link_text_is_what_lies_in_its_area_and_ends() -> TestResult {
+        let path = link_file("text")?;
+        let document = session()?.open(&path, None)?;
+        let mut text = document.page_text(0)?.as_ref().clone();
+        text.chars = "ab  cd"
+            .chars()
+            .chain(std::iter::repeat_n('x', 1000))
+            .zip(0u16..)
+            .map(|(ch, column)| {
+                let left = 10.0 * f32::from(column);
+                TextChar {
+                    ch,
+                    bounds: Some(Rect {
+                        left,
+                        top: 0.0,
+                        right: left + 10.0,
+                        bottom: 10.0,
+                    }),
+                    generated: false,
+                }
+            })
+            .collect();
+        let area = |right| Rect {
+            left: 9.0,
+            top: 0.0,
+            right,
+            bottom: 10.0,
+        };
+        assert_eq!(link_text(&text, &area(56.0)), "b cd");
+        assert_eq!(
+            link_text(&text, &area(20_000.0)).chars().count(),
+            MAX_LINK_TEXT - 1,
+            "two spaces are one"
+        );
         cleanup(document, path)
     }
 
