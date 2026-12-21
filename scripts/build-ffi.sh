@@ -55,10 +55,19 @@ MACOS_SDK="$(sdk_path macosx)"
 IOS_SDK="$(sdk_path iphoneos)"
 SIM_SDK="$(sdk_path iphonesimulator)"
 
+# Ein Release trägt keine Pfade dieses Rechners (Panik-Meldungen der Bibliotheken, #346): Der
+# Ordner des Benutzers steht darin als „~“. scripts/release.sh prüft die fertige App.
+REMAP=()
+if [[ "$PROFILE" == release ]]; then
+  REMAP=(
+    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=$ROOT=amiscara-annotate"
+  )
+fi
+
 # Ohne die Einstellungen eines Xcode-Builds, mit dem SDK des Ziels als SDKROOT.
 build_target() {
   local target="$1" sdk="$2"
-  env SDKROOT="$sdk" MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=18.0 \
+  env ${REMAP[@]+"${REMAP[@]}"} SDKROOT="$sdk" MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=18.0 \
     cargo build -q -p annotate-ffi --lib --locked --target "$target" \
     ${CARGO_PROFILE_FLAG[@]+"${CARGO_PROFILE_FLAG[@]}"}
 }

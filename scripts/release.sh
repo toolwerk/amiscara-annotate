@@ -92,6 +92,16 @@ xcodebuild -exportArchive -archivePath "$out/AmiscaraAnnotate.xcarchive" \
   -exportOptionsPlist scripts/ExportOptions.plist -exportPath "$out/export" -quiet
 app="$out/export/Amiscara Annotate.app"
 
+# --- Pfade dieses Macs ---
+# Sie verraten den Benutzernamen (#346). scripts/build-ffi.sh bildet die von Rust ab.
+rc=0
+found=$(LC_ALL=C grep -rlaF -- "$HOME/" "$app") || rc=$?
+case "$rc" in
+  0) die "Pfade unter $HOME stehen noch in:"$'\n'"$found" ;;
+  1) ;;
+  *) die "$app ließ sich nicht nach Pfaden durchsuchen." ;;
+esac
+
 # --- Signaturen ---
 step "Signaturen"
 codesign --verify --deep --strict "$app"
