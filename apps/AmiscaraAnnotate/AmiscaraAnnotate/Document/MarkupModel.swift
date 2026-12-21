@@ -2459,8 +2459,9 @@ final class MarkupModel {
 
     /// Schreibt eine Änderung am Strich `id` über die Reihe `inkChanges` (#337): nach dem
     /// Schreiben des Strichs und nach den Änderungen davor, in den Store, in den er kam, auch
-    /// wenn das Dokument inzwischen ein anderes ist. `skip` sagt, ob die Änderung schon gilt;
-    /// geprüft am Strich in `markups`, nach einem Wechsel an seinem Stand beim Aufruf. `write`
+    /// wenn das Dokument inzwischen ein anderes ist. `skip` sagt, ob die Änderung schon gilt,
+    /// geprüft am Strich in `markups`; nach einem Wechsel wird immer geschrieben, weil sein
+    /// Stand beim Aufruf die Änderungen davor in der Reihe nicht kennt. `write`
     /// schreibt, `apply` zieht die Ansicht nach und `revert` nimmt sie bei einem Fehler zurück,
     /// beide nur, solange das Dokument dasselbe ist. Scheitert die Änderung danach, bleibt das
     /// neue Dokument, wie es ist, und eine Meldung sagt es.
@@ -2490,7 +2491,7 @@ final class MarkupModel {
                 guard let before else { return }
                 item = before
             }
-            guard !skip(item, target) else { return }
+            guard !current || !skip(item, target) else { return }
             self.localChanges += 1
             let returns = self.returns
             do throws(MarkupFailure) {
@@ -2650,20 +2651,24 @@ final class MarkupModel {
     private func erase(_ current: Erasing, targets: [WrittenInk], generation: Int) async {
         // Ein Zug, der in der Zeit begann, läuft weiter; dieser löscht trotzdem.
         if erasing?.serial == current.serial { erasing = nil }
+        // Nach einem Wechsel bleibt die Ansicht des neuen Dokuments, wie sie ist.
+        let shown = generation == self.generation
         // Alle in einem Schritt, im Store des ersten; die Striche eines Zugs stehen in einem Dokument.
         guard let store = targets.first?.store else {
-            markups.removeAll { current.hits.contains($0.id) }
+            if shown { markups.removeAll { current.hits.contains($0.id) } }
             return
         }
         let ids = targets.filter { $0.store === store }.map(\.id)
-        let removed = markups.filter { ids.contains($0.id) || current.hits.contains($0.id) }
-        markups.removeAll { ids.contains($0.id) || current.hits.contains($0.id) }
+        let removed = shown ? markups.filter { ids.contains($0.id) || current.hits.contains($0.id) } : []
+        if shown { markups.removeAll { ids.contains($0.id) || current.hits.contains($0.id) } }
         localChanges += 1
         let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.deleteAll(ids)
             localChanges += 1
             register(step, String(localized: "Radieren"), store: store)
+            // Das Schreiben der Striche hat sie den anderen Ansichten schon gemeldet.
+            if generation != self.generation { libraries?.markupsChanged() }
         } catch {
             guard generation == self.generation else {
                 Self.logger.error("Striche nach dem Schließen nicht radiert: \(error.message, privacy: .private)")

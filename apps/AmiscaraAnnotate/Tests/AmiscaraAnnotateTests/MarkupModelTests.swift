@@ -2565,6 +2565,28 @@ final class MarkupModelTests: XCTestCase {
         await eventually(libraries.store.current.first?.tags == ["wichtig"])
     }
 
+    /// Rot und gleich wieder zurück, dann zu: Auch die Rückkehr kommt an, obwohl der Strich beim
+    /// Aufruf noch die alte Farbe zeigte.
+    func testAChangeBackOfAWaitingStrokeSurvivesClosing() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let original = MarkupColor.defaults[0]
+        XCTAssertEqual(model.markups.first?.color, original.hex)
+        let first = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        for _ in 0..<20 { await Task.yield() }
+        let second = Task { await model.choose(color: original) }
+        for _ in 0..<20 { await Task.yield() }
+        model.setDocument(nil, url: nil)
+        libraries.store.releaseInk()
+        await first.value
+        await second.value
+        XCTAssertEqual(libraries.store.current.first?.color, original.hex)
+    }
+
     /// Kommt danach eine Einzeldatei mit eigenem Store, geht die Änderung trotzdem in den alten.
     func testAChangeOfAWaitingStrokeGoesToItsOwnStore() async {
         let libraries = FakeLibraries()
@@ -2778,6 +2800,8 @@ final class MarkupModelTests: XCTestCase {
         await erased.value
         await eventually(libraries.store.calls.contains { $0.hasPrefix("deleteAll") })
         XCTAssertEqual(libraries.store.current, [])
+        // Nach dem Strich meldet auch das Radieren die Änderung, damit offene Ansichten neu laden.
+        await eventually(libraries.changes == 2)
     }
 
     /// Scheitert das Schreiben nach dem Wechsel, sagt es eine Meldung.
