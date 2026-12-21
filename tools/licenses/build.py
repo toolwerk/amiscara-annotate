@@ -36,7 +36,7 @@ def read(path):
 
 
 def clean(text):
-    lines = [line.rstrip() for line in text.lstrip("﻿").splitlines()]
+    lines = [line.rstrip() for line in text.lstrip("\ufeff").splitlines()]
     return "\n".join(lines).strip("\n")
 
 
@@ -182,6 +182,8 @@ def swift_packages(project):
         if not entry and (name is None or not line.startswith("    ")):
             raise Failure("project.yml: Einträge unter packages bitte mit zwei Leerzeichen einrücken.")
         if entry:
+            if not re.match(r"\s*(#.*)?$", line[entry.end():]):
+                raise Failure("project.yml: Angaben eines Pakets bitte auf eigene Zeilen schreiben.")
             name = entry.group(1).strip("\"'")
             packages[name] = {}
         field = re.match(r"\s{4,}(url|from|exactVersion|version|majorVersion|minorVersion):\s*[\"']?([^\s\"'#]+)", line)

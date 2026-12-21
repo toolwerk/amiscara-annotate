@@ -13,13 +13,27 @@ final class LicenseCatalogTests: XCTestCase {
         return url
     }
 
-    func testEveryLibraryOfPdfiumIsListed() throws {
+    /// Text ohne Leerraum, weil `build.py` Zeilenenden kürzt und die Liste Absätze trennt.
+    private func squeezed(_ text: String) -> String {
+        String(text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    }
+
+    func testEveryLibraryOfPdfiumIsListedWithItsText() throws {
         let folder = repo.appending(path: "third_party/pdfium/licenses")
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "txt" }
         XCTAssertFalse(files.isEmpty)
-        let names = Set(try catalog().components.filter { $0.group == .pdfium }.map { $0.name.lowercased() })
-        XCTAssertEqual(names, Set(files.map { $0.deletingPathExtension().lastPathComponent.lowercased() }))
+        let catalog = try catalog()
+        let libraries = catalog.components.filter { $0.group == .pdfium }
+        XCTAssertEqual(libraries.count, files.count)
+        for file in files {
+            let name = file.deletingPathExtension().lastPathComponent
+            let library = try XCTUnwrap(libraries.first { $0.name.lowercased() == name.lowercased() }, name)
+            let data = try Data(contentsOf: file)
+            let text = try XCTUnwrap(String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1))
+            let shown = catalog.paragraphs(of: library).flatMap { $0 }.joined()
+            XCTAssertEqual(squeezed(shown), squeezed(text), name)
+        }
     }
 
     func testRustAndItsStandardLibraryAreListed() throws {
