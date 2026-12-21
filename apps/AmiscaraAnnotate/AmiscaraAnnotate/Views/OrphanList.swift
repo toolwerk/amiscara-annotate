@@ -29,6 +29,7 @@ struct ReanchorNotice: View {
                             OrphanList(model: model)
                                 .frame(width: 380)
                                 .frame(maxHeight: 460)
+                                .opaquePopover()
                         }
                 }
             }
@@ -102,7 +103,7 @@ struct OrphanList: View {
             if titled {
                 Text("Verwaiste Annotationen bleiben erhalten, bis sie gelöscht werden.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.popoverSecondary)
                     .padding(12)
             }
         }
@@ -133,7 +134,7 @@ private struct OrphanRow: View {
                 }
                 Text(verbatim: details)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.popoverSecondary)
                 if let suggestion = orphan.suggestion {
                     let percent = "\(Int((suggestion.similarity * 100).rounded())) %"
                     Text("Ähnliche Stelle auf S. \(suggestion.page + 1): „\(suggestion.text)“, \(percent) Übereinstimmung")
