@@ -615,6 +615,24 @@ color = "red"
     }
 
     #[test]
+    fn a_failed_write_is_made_up_for_by_the_next() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new("pending");
+        let store = ToolStore::open(&dir.0);
+        let marker = favorite(Tool::Marker, "#30D158", ToolWidth::Thin);
+        // A folder in place of the file lets every write fail.
+        fs::create_dir_all(dir.file())?;
+        assert!(store.set_width(Tool::Pen, ToolWidth::Thick).is_err());
+        assert!(store.set_favorites(std::slice::from_ref(&marker)).is_err());
+        fs::remove_dir(dir.file())?;
+        store.set_width(Tool::Marker, ToolWidth::Thin)?;
+        let settings = ToolStore::open(&dir.0).settings();
+        assert_eq!(settings.width(Tool::Pen), ToolWidth::Thick);
+        assert_eq!(settings.width(Tool::Marker), ToolWidth::Thin);
+        assert_eq!(settings.favorites, vec![marker]);
+        Ok(())
+    }
+
+    #[test]
     fn a_newer_version_is_read_but_never_written() {
         let dir = TempDir::new("newer");
         let text = "[tools]\nversion = 2\n\n[tools.widths]\npen = \"thick\"\n";

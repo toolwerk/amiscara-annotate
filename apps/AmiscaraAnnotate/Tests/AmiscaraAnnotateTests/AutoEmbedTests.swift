@@ -17,7 +17,6 @@ extension FakeMarkupStore: PDFEmbedder {
     { throw .notMarkable }
     func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone { .nothing }
     func canUndoEmbedding(of ref: any MarkupDocumentRef) async -> Bool { false }
-    func becomeEmbedDevice() async throws(MarkupFailure) {}
 }
 
 /// Der Schalter „Beim Schließen automatisch einbetten“ im Dialog (#49).

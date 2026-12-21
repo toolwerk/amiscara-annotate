@@ -29,12 +29,18 @@ enum PaletteEdge: String, CaseIterable {
     }
 }
 
+extension PaletteEdge {
+    /// Lage und Einklappen der Palette in `UserDefaults`, auch für die Einstellungen.
+    static let storageKey = "toolPaletteEdge"
+    static let collapsedKey = "toolPaletteCollapsed"
+}
+
 struct ToolPalette: View {
     /// Markierungen der aktiven Hälfte; die Palette steht nur, wenn sie markieren kann.
     let markups: MarkupModel?
 
-    @AppStorage("toolPaletteEdge") private var edgeName = PaletteEdge.leading.rawValue
-    @AppStorage("toolPaletteCollapsed") private var collapsed = false
+    @AppStorage(PaletteEdge.storageKey) private var edgeName = PaletteEdge.leading.rawValue
+    @AppStorage(PaletteEdge.collapsedKey) private var collapsed = false
     @Environment(\.preferredPencilDoubleTapAction) private var doubleTapAction
     @Environment(\.preferredPencilSqueezeAction) private var squeezeAction
     /// Weg der Palette beim Ziehen am Griff.

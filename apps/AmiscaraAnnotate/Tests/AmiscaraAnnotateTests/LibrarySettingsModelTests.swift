@@ -3,7 +3,7 @@ import XCTest
 
 extension FakeMarkupStore: LibraryEmbeddingStore {
     func embedding() async throws(MarkupFailure) -> LibraryEmbedding {
-        LibraryEmbedding(thisDevice: true, hasEmbedDevice: true, autoEmbed: autoEmbedOn ?? false)
+        LibraryEmbedding(thisDevice: isEmbedDevice, hasEmbedDevice: true, autoEmbed: autoEmbedOn ?? false)
     }
 }
 
@@ -116,5 +116,30 @@ final class LibrarySettingsModelTests: XCTestCase {
         XCTAssertEqual(store.autoEmbedOn, true)
         XCTAssertEqual(model.embedding?.autoEmbed, true)
         XCTAssertFalse(model.busy)
+
+        store.failure = .failed("Platte voll")
+        await model.setAutoEmbed(false)
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(model.embedding?.autoEmbed, true)
+        XCTAssertFalse(model.busy)
+    }
+
+    /// Ein anderes Gerät schaltet nichts um, bis es das Einbett-Gerät ist.
+    func testBecomingTheEmbedDevice() async {
+        let store = FakeMarkupStore()
+        store.isEmbedDevice = false
+        let model = model(store)
+        await model.load()
+        XCTAssertEqual(model.embedding?.thisDevice, false)
+        await model.setAutoEmbed(true)
+        XCTAssertNil(store.autoEmbedOn)
+
+        await model.becomeEmbedDevice()
+        XCTAssertEqual(model.embedding?.thisDevice, true)
+        await model.setAutoEmbed(true)
+        XCTAssertEqual(store.autoEmbedOn, true)
+        // Schon das Einbett-Gerät: nichts zu schreiben.
+        await model.becomeEmbedDevice()
+        XCTAssertEqual(store.calls.filter { $0 == "embedDevice" }.count, 1)
     }
 }

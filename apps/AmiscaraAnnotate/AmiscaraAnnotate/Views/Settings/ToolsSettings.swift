@@ -5,8 +5,8 @@ import SwiftUI
 struct ToolsSettings: View {
     let toolBox: ToolBox
     #if os(iOS)
-    @AppStorage("toolPaletteEdge") private var paletteEdge = PaletteEdge.leading.rawValue
-    @AppStorage("toolPaletteCollapsed") private var paletteCollapsed = false
+    @AppStorage(PaletteEdge.storageKey) private var paletteEdge = PaletteEdge.leading.rawValue
+    @AppStorage(PaletteEdge.collapsedKey) private var paletteCollapsed = false
     #endif
 
     var body: some View {

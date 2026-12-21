@@ -75,6 +75,19 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var autoEmbedded: [String] = []
     private var autoEmbedPause: Duration = .zero
     private var autoEmbedSetting: Bool?
+    private var embedsHere = true
+
+    /// Ob dieses Gerät das Einbett-Gerät der Bibliothek ist.
+    var isEmbedDevice: Bool {
+        get { lock.withLock { embedsHere } }
+        set { lock.withLock { embedsHere = newValue } }
+    }
+
+    func becomeEmbedDevice() async throws(MarkupFailure) {
+        try record("embedDevice")
+        isEmbedDevice = true
+    }
+
     private var writePause: Duration = .zero
 
     /// So lange dauern Notiz, Text, Strich und Löschen, bevor sie in der Aufzeichnung stehen:
@@ -1593,6 +1606,13 @@ final class MarkupModelTests: XCTestCase {
         await model.setMeaning("  Prüfung ", for: MarkupColor.defaults[2])
         XCTAssertEqual(model.colors[2].meaning, "Prüfung")
         XCTAssertEqual(libraries.store.calls.last, "colors")
+        // Was inzwischen an einer anderen Farbe geändert wurde, bleibt.
+        var elsewhere = model.colors
+        elsewhere[0].meaning = "Klausur"
+        try? await libraries.store.setColors(elsewhere)
+        await model.setMeaning("Frage", for: MarkupColor.defaults[2])
+        XCTAssertEqual(model.colors[0].meaning, "Klausur")
+        XCTAssertEqual(model.colors[2].meaning, "Frage")
         await model.setMeaning("", for: MarkupColor.defaults[2])
         XCTAssertNil(model.colors[2].meaning)
     }

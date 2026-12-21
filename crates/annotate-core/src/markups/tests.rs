@@ -489,6 +489,12 @@ fn new_annotations_carry_the_author_of_the_settings() -> TestResult {
     let name = Some("Frank".to_owned());
     assert_eq!(after.markup.author, name);
     assert_eq!(bookmark.bookmark.author, name);
+    let stored: Vec<_> = markups
+        .bookmarks(&handle)?
+        .into_iter()
+        .map(|bookmark| bookmark.author)
+        .collect();
+    assert_eq!(stored, vec![name.clone()]);
     let shown = markups.markups(&handle, &document)?;
     for markup in &shown {
         let expected = if markup.id == before.markup.id {
@@ -506,6 +512,30 @@ fn new_annotations_carry_the_author_of_the_settings() -> TestResult {
             .any(|markup| markup.id == note.markup.id && markup.note.is_some())
     );
     assert!(shown.iter().any(|markup| markup.id == ink.markup.id));
+
+    // The export and the PDF name the author too, and none for the one made before.
+    let export = markups.export_document(&handle, &document, "Skript.pdf", "2026-12-21")?;
+    let mut authors: Vec<_> = export
+        .annotations
+        .iter()
+        .map(|entry| entry.author.as_str())
+        .collect();
+    authors.sort_unstable();
+    assert_eq!(authors, vec!["", "Frank", "Frank"], "ink has no text");
+    let copy = fixture.dir.0.join("Kopie.pdf");
+    markups.embed_copy(
+        &handle,
+        &document,
+        &fixture.root.join("Skript.pdf"),
+        &copy,
+        false,
+    )?;
+    let mut authors: Vec<_> = embedded_annotations(&fixture, &copy)?
+        .into_values()
+        .map(|annotation| annotation.author.unwrap_or_default())
+        .collect();
+    authors.sort_unstable();
+    assert_eq!(authors, vec!["", "Frank", "Frank", "Frank"]);
 
     // Without a name again, the next one has none and the others keep theirs.
     settings.set_author(None)?;

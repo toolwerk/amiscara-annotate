@@ -50,6 +50,23 @@ struct MeaningDraft: Equatable {
     }
 }
 
+extension MarkupStore {
+    /// Ändert die Bedeutung der Farbe `id` und gibt alle Farben danach zurück, nil ohne Änderung.
+    /// Geht vom Stand von jetzt aus: Eine andere Ansicht oder ein anderes Gerät kann eine andere
+    /// Farbe geändert haben. Lässt er sich nicht lesen, wird nichts geschrieben, die Vorgaben
+    /// ersetzten sonst alle.
+    func changeMeaning(_ meaning: String, of id: MarkupColor.ID) async throws(MarkupFailure) -> [MarkupColor]? {
+        let new = MeaningDraft.clean(meaning)
+        var current = try await storedColors()
+        guard let index = current.firstIndex(where: { $0.id == id }), current[index].meaning != new else {
+            return nil
+        }
+        current[index].meaning = new
+        try await setColors(current)
+        return current
+    }
+}
+
 /// Die Vorgaben zum Einbetten; in der App `CoreMarkupStore`, wie bei `PDFEmbedder`.
 protocol LibraryEmbeddingStore: AnyObject, Sendable {
     func embedding() async throws(MarkupFailure) -> LibraryEmbedding
@@ -127,16 +144,8 @@ final class LibrarySettingsModel {
 
     private func write(_ meaning: String, for id: MarkupColor.ID) async {
         guard let store else { return }
-        let new = MeaningDraft.clean(meaning)
-        // Der Stand von jetzt: Ein offenes Dokument kann eine andere Farbe geändert haben.
-        // Lässt er sich nicht lesen, wird nichts geschrieben: Die Vorgaben ersetzten sonst alle.
         do throws(MarkupFailure) {
-            var current = try await store.storedColors()
-            guard let index = current.firstIndex(where: { $0.id == id }), current[index].meaning != new else {
-                return
-            }
-            current[index].meaning = new
-            try await store.setColors(current)
+            guard let current = try await store.changeMeaning(meaning, of: id) else { return }
             colors = current
             changed()
         } catch {

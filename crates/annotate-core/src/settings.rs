@@ -291,6 +291,35 @@ mod tests {
         Ok(())
     }
 
+    /// The tools write on their own queue while the user types a name.
+    #[test]
+    fn writing_at_the_same_time_loses_nothing() {
+        let dir = TempDir::new("parallel");
+        let tools = ToolStore::open(&dir.0);
+        let store = SettingsStore::open(&dir.0);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for round in 0..200 {
+                    let width = [ToolWidth::Thin, ToolWidth::Thick][round % 2];
+                    assert_eq!(tools.set_width(Tool::Pen, width), Ok(()));
+                }
+            });
+            start.wait();
+            for round in 0..200 {
+                let name = format!("Name {round}");
+                assert_eq!(store.set_author(Some(&name)), Ok(()));
+                assert_eq!(store.author(), Some(name));
+            }
+        });
+        assert_eq!(
+            ToolStore::open(&dir.0).settings().width(Tool::Pen),
+            ToolWidth::Thick
+        );
+        assert_eq!(store.author().as_deref(), Some("Name 199"));
+    }
+
     #[test]
     fn a_broken_file_is_set_aside() -> Result<(), SettingsError> {
         for (name, bytes) in [
