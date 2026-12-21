@@ -47,7 +47,7 @@ class Texts(unittest.TestCase):
     def test_same_text_is_stored_once(self):
         listing = build.Listing()
         listing.add("rust", "b", "1", ["MIT"], None, ["Text  \r\nzwei\n"])
-        listing.add("rust", "a", "1", ["MIT"], None, ["﻿Text\nzwei"])
+        listing.add("rust", "a", "1", ["MIT"], None, ["\ufeffText\nzwei"])
         output = listing.output()
         self.assertEqual(output["texts"], ["Text\nzwei"])
         self.assertEqual([(c["name"], c["texts"]) for c in output["components"]], [("a", [0]), ("b", [0])])
