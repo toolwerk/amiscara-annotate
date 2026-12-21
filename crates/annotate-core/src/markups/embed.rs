@@ -582,8 +582,8 @@ impl LibraryMarkups {
 
     /// Replaces the file of `handle` with `bytes` and takes them as a version of `doc`;
     /// the SHA-256 of the new version. An error means the file is as it was: once it is
-    /// replaced, a version that could not be noted is a hint in the error log (#329), and
-    /// [`Self::reanchor`] notes it when the file is opened again.
+    /// replaced, a version that could not be noted is a hint in the error log (#329);
+    /// [`Self::reanchor`] notes one embedded when the file is opened again.
     fn replace_file(
         &self,
         handle: &DocumentHandle,

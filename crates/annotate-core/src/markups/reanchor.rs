@@ -350,7 +350,8 @@ impl LibraryMarkups {
     /// hash, size, pages, PDF id and fingerprint become those of the file, and the hash
     /// joins its known versions (data concept, section 4): so another file with the same
     /// PDF id cannot take over a document none of whose markups it holds. A document
-    /// without a markup on text never takes a new version.
+    /// without a markup on text never takes a new version, except one this device embedded
+    /// and could not note then (#329).
     ///
     /// An anchor for this version that another engine version computed counts only while
     /// it or the quote still finds the place on its page ([`resolve`]); else the markup is
@@ -576,9 +577,9 @@ impl LibraryMarkups {
     }
 
     /// Points the document `doc` (the id that counts) and every live document of its group
-    /// to the file of `handle` and counts its version as known: `patch` of each with hash,
-    /// size, pages, the path if it differs (in normalization form C) and the PDF id and
-    /// fingerprint if the file has them, then `add` of the hash to `doc`. A library open
+    /// to the file of `handle` and counts its version as known: `add` of the hash to `doc`,
+    /// then `patch` of each with hash, size, pages, the path if it differs (in normalization
+    /// form C) and the PDF id and fingerprint if the file has them. A library open
     /// read-only writes nothing. Also for a document the user chose for the file
     /// ([`LibraryMarkups::choose`], #164).
     pub(super) fn take_version(
@@ -599,7 +600,10 @@ impl LibraryMarkups {
         let here = annotate_store::normalize_path(&facts.path);
         // Every live document of the group gets the facts, as a move in `recognize` gives
         // each the new path: no member keeps an old path or hash to be taken for a file later.
-        let mut changes = Vec::new();
+        // The version goes first: if a later line fails, the file is still known.
+        let mut added = Map::new();
+        added.insert("value".into(), Value::from(facts.sha256.clone()));
+        let mut changes = vec![(Op::Add, doc, added)];
         for row in self.store.documents()? {
             if self.store.canonical(row.id)? != doc {
                 continue;
@@ -619,9 +623,6 @@ impl LibraryMarkups {
             }
             changes.push((Op::Patch, row.id, data));
         }
-        let mut added = Map::new();
-        added.insert("value".into(), Value::from(facts.sha256.clone()));
-        changes.push((Op::Add, doc, added));
         for (op, id, data) in changes {
             match self.store.write(Change {
                 op,
