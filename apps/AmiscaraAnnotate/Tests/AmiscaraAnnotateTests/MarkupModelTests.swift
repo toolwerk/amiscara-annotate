@@ -218,6 +218,33 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         if let failure { throw failure }
     }
 
+    /// Mit `holdAnswers` steht ein Aufruf von `setNote`, `setGeometry` oder `createShape` schon in
+    /// der Aufzeichnung, seine Antwort, auch ein Fehler, kommt aber erst mit `releaseAnswers` (#353).
+    private var answersHeld = false
+    private var answersWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdAnswers() { lock.withLock { answersHeld = true } }
+
+    var answersWaitingCount: Int { lock.withLock { answersWaiting.count } }
+
+    func releaseAnswers() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            answersHeld = false
+            defer { answersWaiting = [] }
+            return answersWaiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    private func recordAndWait(_ call: String) async throws(MarkupFailure) {
+        var failed: MarkupFailure?
+        do throws(MarkupFailure) { try record(call) } catch { failed = error }
+        if lock.withLock({ answersHeld }) {
+            await withCheckedContinuation { continuation in lock.withLock { answersWaiting.append(continuation) } }
+        }
+        if let failed { throw failed }
+    }
+
     var notes: [String: String?] { lock.withLock { Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.note) }) } }
 
     /// Was der Store gerade hält.
@@ -405,7 +432,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
 
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
         await waitForWrite()
-        try record("note \(id) \(text ?? "-") \(dropping)")
+        try await recordAndWait("note \(id) \(text ?? "-") \(dropping)")
         lock.withLock {
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
             items[index].note = text
@@ -451,7 +478,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         in ref: any MarkupDocumentRef, document: any OpenedDocument, page: Int, type: MarkupType,
         geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?
     ) async throws(MarkupFailure) -> NewMarkup {
-        try record(
+        try await recordAndWait(
             "shape \(page) \(type) \(Self.describe(geometry)) \(color) \(text ?? "-")"
                 + (width.map { $0 == 2 ? "" : " width \($0)" } ?? ""))
         let item = lock.withLock { () -> MarkupItem in
@@ -471,7 +498,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func setGeometry(_ id: String, document: any OpenedDocument, geometry: ShapeGeometry) async throws(MarkupFailure)
         -> (any MarkupUndoStep)?
     {
-        try record("geometry \(id) \(Self.describe(geometry))")
+        try await recordAndWait("geometry \(id) \(Self.describe(geometry))")
         return lock.withLock {
             let step = snapshot([id])
             guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
@@ -1259,6 +1286,69 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.availability == .ready)
     }
 
+    /// Trifft der Fehler eines Schreibens erst ein, wenn die Bibliothek schon zurück ist, bleibt das
+    /// Dokument bereit, und der Text der offenen Notiz wird geschrieben (#353).
+    func testLateFailureAfterTheReturnKeepsTheDocumentReady() async {
+        let libraries = FakeLibraries()
+        let model = model(libraries)
+        model.setDocument(FakeRenderer(pages: 3), url: file)
+        await eventually(model.availability == .ready)
+        await select(model)
+        await model.openNote()
+        guard let id = model.markups.first?.id else { return XCTFail("keine Markierung") }
+        libraries.unreachable = true
+        libraries.store.failure = .unreachable
+        model.reload()
+        libraries.store.holdAnswers()
+        model.editNote("Während der Trennung")
+        await eventually(libraries.store.answersWaitingCount == 1)
+
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.availability == .ready)
+        libraries.store.releaseAnswers()
+        await eventually(libraries.store.notes[id] == "Während der Trennung")
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertEqual(model.note?.text, "Während der Trennung")
+
+        // Fällt die Bibliothek danach wieder weg, gilt der Fehler wie zuvor.
+        libraries.store.failure = .unreachable
+        model.editNote("Noch einmal weg")
+        model.setNoteEditing(false)
+        await eventually(model.availability == .unreachable)
+    }
+
+    /// Dasselbe ohne offene Notiz: Die Datei lädt nach der Rückkehr neu, der verspätete Fehler
+    /// eines Verschiebens zeigt nur seine Meldung (#353).
+    func testLateFailureOfAMoveAfterTheReturnOnlyShowsItsMessage() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .shape(.rect)
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 200, y: 160))
+        await model.endShapeDrag()
+        libraries.store.failure = .unreachable
+        libraries.store.holdAnswers()
+        model.beginShapeDrag(page: 1, point: CGPoint(x: 100, y: 130), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 120, y: 140))
+        let move = Task { await model.endShapeDrag() }
+        await eventually(libraries.store.answersWaitingCount == 1)
+
+        libraries.unreachable = true
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        libraries.unreachable = false
+        libraries.store.failure = nil
+        model.reload()
+        await eventually(model.availability == .ready)
+        libraries.store.releaseAnswers()
+        await move.value
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(model.markups.count, 1)
+    }
+
     /// Andere Fassungen: Übernehmen setzt ihren Text, Verwerfen behält den eigenen; beide
     /// nennen die Fassung.
     func testOtherVersionsAreTakenOrDropped() async {
@@ -1926,6 +2016,30 @@ final class MarkupModelTests: XCTestCase {
         model.moveShapeDrag(to: CGPoint(x: 11, y: 10))
         await model.endShapeDrag()
         XCTAssertEqual(libraries.store.calls.last, "shape 0 ellipse rect 10,10 72x48 #FFD60A -")
+    }
+
+    /// Eine zweite Form, die beginnt, während die erste noch geschrieben wird, entsteht danach
+    /// statt zu entfallen (#353).
+    func testAShapeDrawnWhileAnotherIsWrittenIsKept() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        libraries.store.holdAnswers()
+        model.tool = .shape(.arrow)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 580, y: 50), tolerance: 1, location: .zero))
+        await eventually(libraries.store.answersWaitingCount == 1)
+
+        model.tool = .shape(.ellipse)
+        model.beginShapeDrag(page: 0, point: CGPoint(x: 10, y: 10), tolerance: 1, location: .zero, zoom: 1)
+        model.moveShapeDrag(to: CGPoint(x: 110, y: 60))
+        let second = Task { await model.endShapeDrag() }
+        await eventually(model.tool == nil)
+        libraries.store.releaseAnswers()
+        await second.value
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("shape") },
+            ["shape 0 arrow line 540,50-612,50 #FFD60A -", "shape 0 ellipse rect 10,10 100x50 #FFD60A -"])
+        XCTAssertEqual(Set(model.markups.map(\.type)), [.arrow, .ellipse])
+        XCTAssertEqual(model.selectedShape, model.markups.first { $0.type == .ellipse }?.id)
     }
 
     /// Verschieben und Größe ändern schreiben je eine Änderung beim Loslassen; ohne
