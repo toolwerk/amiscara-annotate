@@ -3,6 +3,7 @@
 //!
 //! One JSON line per event the sync check finds: a line in quarantine, a log that cannot
 //! be read, a device entry that cannot be written, changes missing between two log files.
+//! An embedding at closing that failed (#49) leaves one too.
 //! A line names the time, the library, how serious it is, the kind, the path of the file
 //! and a short detail, never the content of a line of a log. Lines older than
 //! [`ERROR_LOG_DAYS`] go when the app starts ([`crate::Annotator::open`]). On the Mac the
@@ -51,8 +52,8 @@ pub struct ErrorEntry {
     /// Id of the library, empty if it has none.
     pub library: String,
     pub level: ErrorLevel,
-    /// `quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt` (#186) or
-    /// `backup` (#255).
+    /// `quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt` (#186),
+    /// `backup` (#255), `restored` or `embed` (#49).
     pub kind: &'static str,
     /// The file or folder, relative to the root of the library.
     pub path: String,

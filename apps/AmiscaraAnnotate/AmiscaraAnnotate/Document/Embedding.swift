@@ -26,6 +26,8 @@ struct EmbedInfo: Equatable, Sendable {
     var hasEmbedDevice = false
     /// Die Datei liegt in einer Bibliothek (keine Einzeldatei).
     var inLibrary = false
+    /// Die Bibliothek bettet beim Schließen eines Dokuments ein (#49).
+    var autoEmbed = false
 
     /// Alles, was geschrieben würde.
     var total: Int { markups + notes + drawings }
@@ -65,6 +67,14 @@ extension MarkupFailure {
         }
         return message
     }
+
+    /// Meldung zu einem Fehler beim Umschalten einer Einstellung der Bibliothek.
+    var settingMessage: String {
+        if case .failed(let detail) = self {
+            return String(localized: "Die Einstellung ließ sich nicht sichern: \(detail)")
+        }
+        return message
+    }
 }
 
 /// Bettet die Markierungen einer Datei ins PDF ein; in der App `CoreMarkupStore`, in den Tests
@@ -88,6 +98,12 @@ protocol PDFEmbedder: AnyObject, Sendable {
     func canUndoEmbedding(of ref: any MarkupDocumentRef) async -> Bool
     /// Macht dieses Gerät zum Einbett-Gerät der Bibliothek.
     func becomeEmbedDevice() async throws(MarkupFailure)
+    /// Schaltet das Einbetten beim Schließen für die ganze Bibliothek ein oder aus (#49).
+    func setAutoEmbed(_ on: Bool) async throws(MarkupFailure)
+    /// Das Dokument ist geschlossen: bettet ein, wenn die Bibliothek es verlangt und dieses
+    /// Gerät ihr Einbett-Gerät ist (#49). true, wenn die Datei neu geschrieben ist; ein Fehler
+    /// steht im Fehlerprotokoll.
+    func autoEmbed(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async -> Bool
 }
 
 /// Der Dialog „In PDF schreiben“ (#48, docs/app.md, Abschnitt „Einbetten“): Anzahl je Art,
@@ -119,15 +135,18 @@ final class EmbedModel {
     @ObservationIgnored private let embed: @MainActor (Target, Bool) async throws(MarkupFailure) -> EmbedResult
     @ObservationIgnored private let switchDevice: @MainActor () async throws(MarkupFailure) -> EmbedInfo
     @ObservationIgnored private let undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)?
+    @ObservationIgnored private let switchAutoEmbed: (@MainActor (Bool) async throws(MarkupFailure) -> Void)?
 
     /// `embed` schreibt ins Ziel, mit Erlaubnis für signierte PDFs, und gibt bei der Kopie ihre
     /// Bytes zurück, `.nothing`, wenn das PDF schon alles enthält; `switchDevice` stellt das Einbett-Gerät um und liest den Stand neu;
-    /// `undo` nimmt die letzte Einbettung ins Original zurück und öffnet die Datei neu.
+    /// `undo` nimmt die letzte Einbettung ins Original zurück und öffnet die Datei neu;
+    /// `switchAutoEmbed` schaltet das Einbetten beim Schließen für die Bibliothek um.
     init(
         info: EmbedInfo, fileName: String,
         embed: @escaping @MainActor (Target, Bool) async throws(MarkupFailure) -> EmbedResult,
         switchDevice: @escaping @MainActor () async throws(MarkupFailure) -> EmbedInfo,
-        undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)? = nil
+        undo: (@MainActor () async throws(MarkupFailure) -> EmbedUndone)? = nil,
+        switchAutoEmbed: (@MainActor (Bool) async throws(MarkupFailure) -> Void)? = nil
     ) {
         self.info = info
         fileStem = (fileName as NSString).deletingPathExtension
@@ -135,6 +154,7 @@ final class EmbedModel {
         self.embed = embed
         self.switchDevice = switchDevice
         self.undo = undo
+        self.switchAutoEmbed = switchAutoEmbed
     }
 
     /// Name der Kopie.
@@ -145,6 +165,10 @@ final class EmbedModel {
 
     /// Ob dieses Gerät Einbett-Gerät werden kann: Datei einer Bibliothek, ein anderes ist es.
     var canBecomeEmbedDevice: Bool { info.inLibrary && !info.thisDevice }
+
+    /// Ob der Schalter „Beim Schließen automatisch einbetten“ im Dialog steht: nur auf dem
+    /// Einbett-Gerät der Bibliothek (#49).
+    var canSetAutoEmbed: Bool { switchAutoEmbed != nil && info.inLibrary && info.thisDevice }
 
     /// Ob „In PDF schreiben“ geht. Auch ohne etwas Neues: Das Einbetten nimmt dann noch
     /// gelöschte oder geänderte Annotationen aus dem PDF und ändert sonst nichts.
@@ -188,6 +212,19 @@ final class EmbedModel {
             }
         } catch {
             message = error.embedMessage
+        }
+    }
+
+    /// Schaltet das Einbetten beim Schließen um; scheitert es, bleibt der alte Wert.
+    func setAutoEmbed(_ on: Bool) async {
+        guard canSetAutoEmbed, !busy, on != info.autoEmbed, let switchAutoEmbed else { return }
+        busy = true
+        defer { busy = false }
+        do throws(MarkupFailure) {
+            try await switchAutoEmbed(on)
+            info.autoEmbed = on
+        } catch {
+            message = error.settingMessage
         }
     }
 

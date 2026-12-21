@@ -3280,6 +3280,36 @@ impl From<annotate_core::Undone> for UndoneEmbedding {
     }
 }
 
+/// What embedding when a document was closed did (`annotate_core::AutoEmbedded`, #49).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AutoEmbedOutcome {
+    /// The library does not embed on close.
+    Off,
+    /// Another device embeds into the files of the library.
+    Elsewhere,
+    /// The file takes no embedding (signed, encrypted, read-only).
+    Skipped,
+    /// The file holds everything already.
+    Nothing,
+    /// The file was written anew, with this many annotations written or taken out.
+    Written { count: u32 },
+    /// Nothing written; the reason stands in the error log.
+    Failed,
+}
+
+impl From<annotate_core::AutoEmbedded> for AutoEmbedOutcome {
+    fn from(done: annotate_core::AutoEmbedded) -> Self {
+        match done {
+            annotate_core::AutoEmbedded::Off => Self::Off,
+            annotate_core::AutoEmbedded::Elsewhere => Self::Elsewhere,
+            annotate_core::AutoEmbedded::Skipped => Self::Skipped,
+            annotate_core::AutoEmbedded::Nothing => Self::Nothing,
+            annotate_core::AutoEmbedded::Written(n) => Self::Written { count: count(n) },
+            annotate_core::AutoEmbedded::Failed => Self::Failed,
+        }
+    }
+}
+
 /// Which device embeds into the files of the library (`annotate_core::EmbedDevice`, #48).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EmbedDevice {
@@ -3861,6 +3891,30 @@ impl AnnotateLibraryMarkups {
     /// changed.
     pub fn set_embed_device(&self) -> Result<bool, MarkupError> {
         Ok(self.inner.set_embed_device()?.device_changed)
+    }
+
+    /// Whether the embedding device embeds when a document of the library is closed (#49).
+    pub fn auto_embed(&self) -> Result<bool, MarkupError> {
+        Ok(self.inner.auto_embed()?)
+    }
+
+    /// Switches embedding on close on or off for the library (#49); true if the device id
+    /// changed.
+    pub fn set_auto_embed(&self, on: bool) -> Result<bool, MarkupError> {
+        Ok(self.inner.set_auto_embed(on)?.device_changed)
+    }
+
+    /// Embeds into the file of the library when its document was closed, if the library
+    /// asks for it and this device is its embedding device (#49). A failure stands in the
+    /// error log.
+    pub fn auto_embed_original(
+        &self,
+        handle: Arc<AnnotateDocumentHandle>,
+        document: Arc<AnnotateDocument>,
+    ) -> AutoEmbedOutcome {
+        self.inner
+            .auto_embed_original(&handle.inner, &document.inner)
+            .into()
     }
 
     /// Takes over the annotations of the PDF of `document`, the open file of `handle`,

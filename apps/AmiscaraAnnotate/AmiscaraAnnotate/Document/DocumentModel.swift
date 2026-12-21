@@ -122,6 +122,15 @@ final class DocumentModel {
     /// `object` ist ihr Pfad. Jede Hälfte mit dieser Datei öffnet sie neu.
     static let fileRewritten = Notification.Name("net.staude.amiscara.annotate.fileRewritten")
 
+    // Einbetten beim Schließen (#49, docs/app.md, Abschnitt „Einbetten“).
+    @ObservationIgnored private let autoEmbedder: AutoEmbedder
+    @ObservationIgnored nonisolated(unsafe) private var quitObserver: (any NSObjectProtocol)?
+    /// Alle Hälften der App, um zu sehen, ob eine andere dieselbe Datei zeigt.
+    private static let halves = NSHashTable<DocumentModel>.weakObjects()
+    /// Pfad, der gerade öffnet, und ob die App die Datei währenddessen neu geschrieben hat.
+    @ObservationIgnored private var openingPath: String?
+    @ObservationIgnored private var rewrittenWhileOpening = false
+
     static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "documents")
 
     // Lesestelle (docs/app.md, Abschnitt „Lesestelle“).
@@ -154,9 +163,11 @@ final class DocumentModel {
         passwordStore: any PasswordStore = KeychainPasswordStore(),
         readingStore: (any ReadingPlaceStore)? = nil,
         markupLibraries: (any MarkupLibraries)? = nil,
-        toolBox: ToolBox? = nil
+        toolBox: ToolBox? = nil,
+        autoEmbedder: AutoEmbedder? = nil
     ) {
         self.settings = settings
+        self.autoEmbedder = autoEmbedder ?? .shared
         let markups = MarkupModel(libraries: markupLibraries, toolBox: toolBox ?? ToolBox(store: nil))
         self.markups = markups
         list = MarkupListModel(markups: markups)
@@ -179,14 +190,23 @@ final class DocumentModel {
         ) { [weak self] note in
             guard let path = note.object as? String else { return }
             MainActor.assumeIsolated {
-                guard let self, self.filePath == path else { return }
+                guard let self else { return }
+                if self.openingPath == path { self.rewrittenWhileOpening = true }
+                guard self.filePath == path else { return }
                 Task { await self.reopen() }
             }
         }
+        quitObserver = NotificationCenter.default.addObserver(
+            forName: AutoEmbedder.appWillQuit, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.embedBeforeQuitting() }
+        }
+        Self.halves.add(self)
     }
 
     deinit {
         if let embedObserver { NotificationCenter.default.removeObserver(embedObserver) }
+        if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
     }
 
     var pageCount: Int { document?.pageSizes.count ?? 0 }
@@ -209,6 +229,7 @@ final class DocumentModel {
         openBegan = ContinuousClock.now
         opening += 1
         let attempt = opening
+        beginOpening(url)
         releasePending()
         let accessing = url.startAccessingSecurityScopedResource()
         do {
@@ -397,6 +418,7 @@ final class DocumentModel {
     func submitPassword(_ password: String, remember: Bool) {
         guard let session, let file = pending else { return }
         openBegan = ContinuousClock.now
+        beginOpening(file.url)
         pending = nil
         passwordPrompt = nil
         Task { await self.tryPassword(password, remember: remember, file: file, session: session) }
@@ -445,6 +467,8 @@ final class DocumentModel {
     ) {
         // Die Stelle des bisherigen Dokuments, falls seit dem Beginn gescrollt wurde.
         flush()
+        // Eine andere Datei in der Hälfte schließt die bisherige (#49).
+        let left = filePath == url.standardizedFileURL.path ? nil : leaveFile()
         releaseAccess()
         accessedURL = accessing ? url : nil
         self.document = document
@@ -469,6 +493,7 @@ final class DocumentModel {
         // ist die Stelle beim Öffnen keine Lesestelle (#40).
         markups.setDocument(
             document, url: url, localPlace: stored != nil, opensAtLocalPlace: target == nil && settings == nil && stored != nil)
+        if let left { embed(left) }
         if let target {
             // Treffer der Suche: seine Seite statt der Lesestelle, knapp vor dem Treffer in
             // Leserichtung; Ansicht und Zoom aus der Lesestelle, ohne sie die Ansicht der Hälfte.
@@ -516,7 +541,49 @@ final class DocumentModel {
         openedAt = (position.page, position.offset, self.settings.mode)
         awaitingFirstReport = true
         updateReadingPages()
+        // Das Einbetten beim Schließen hat die Datei ersetzt, während sie öffnete (#49): Offen
+        // ist vielleicht noch die alte Fassung.
+        let outdated = rewrittenWhileOpening
+        openingPath = nil
+        rewrittenWhileOpening = false
         onShow()
+        if outdated { Task { await self.reopen() } }
+    }
+
+    private func beginOpening(_ url: URL) {
+        openingPath = url.standardizedFileURL.path
+        rewrittenWhileOpening = false
+    }
+
+    // MARK: Einbetten beim Schließen (#49)
+
+    /// Die Hälfte gibt ihre Datei ab: was danach einzubetten ist, nil, wenn eine andere Hälfte
+    /// sie noch zeigt (dann bettet erst das letzte Schließen ein) oder die Datei kein Dokument
+    /// einer Bibliothek ist.
+    private func leaveFile() -> (job: AutoEmbedJob, path: String)? {
+        guard document != nil, let filePath, let job = markups.autoEmbedJob(),
+            !Self.halves.allObjects.contains(where: {
+                $0 !== self && $0.document != nil && $0.filePath == filePath
+            })
+        else { return nil }
+        return (job, filePath)
+    }
+
+    /// Bettet ein, was `leaveFile` gab, sobald geschrieben ist, was das Schließen noch schreibt.
+    private func embed(_ left: (job: AutoEmbedJob, path: String)) {
+        var job = left.job
+        job.pending = markups.pendingWrites
+        autoEmbedder.submit(job, path: left.path)
+    }
+
+    /// Die App wird beendet: reicht das offene Dokument ein, ohne es zu schließen. Zeigen es
+    /// mehrere Hälften, läuft es einmal, nach dem Schreiben aller. Notiz und Textfeld
+    /// schließen dabei über ihre Reihe, damit nichts Älteres ihren Text überholt.
+    private func embedBeforeQuitting() {
+        guard document != nil, let filePath, let job = markups.autoEmbedJob() else { return }
+        markups.closeNote()
+        markups.closeTextBox()
+        embed((job, filePath))
     }
 
     private func releasePending() {
@@ -654,7 +721,8 @@ final class DocumentModel {
                 undo: { [weak self] () throws(MarkupFailure) -> EmbedUndone in
                     guard let self else { throw .notMarkable }
                     return try await self.takeEmbeddingBack()
-                })
+                },
+                switchAutoEmbed: { on throws(MarkupFailure) in try await markups.setAutoEmbed(on) })
         } catch {
             markups.message = error.embedMessage
             return nil
@@ -935,9 +1003,11 @@ final class DocumentModel {
         self.zoom = zoom
     }
 
-    /// Hälfte schließt: Dokument und Dateizugriff freigeben.
-    func close() {
+    /// Hälfte schließt: Dokument und Dateizugriff freigeben. Mit `moving` zieht das Dokument
+    /// nur in ein anderes Fenster um; das zählt nicht als Schließen (#49).
+    func close(moving: Bool = false) {
         flush()
+        let left = moving ? nil : leaveFile()
         opening += 1
         document = nil
         fileName = nil
@@ -951,6 +1021,7 @@ final class DocumentModel {
         highlight = nil
         list.reset()
         markups.setDocument(nil, url: nil)
+        if let left { embed(left) }
         resetNavigation()
         outline = .idle
         bookmarkToRename = nil

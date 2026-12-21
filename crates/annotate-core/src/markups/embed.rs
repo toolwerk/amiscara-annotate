@@ -39,6 +39,7 @@ use super::{
     DEFAULT_COLOR, DocumentError, DocumentHandle, DocumentStatus, LibraryMarkups, MarkupError,
     from_pdf, opacity_of, pdf_nm, selector_page,
 };
+use crate::errorlog::{ErrorEntry, ErrorLevel};
 use crate::session::Document;
 
 /// `/Subj` of an annotation from an accepted suggestion (data concept 5.1, „Herkunft“).
@@ -82,6 +83,24 @@ pub enum Undone {
     Removed(usize),
     /// The file holds nothing of the app to take back.
     Nothing,
+}
+
+/// What [`LibraryMarkups::auto_embed_original`] did when a document was closed (#49).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoEmbedded {
+    /// The library does not embed on close.
+    Off,
+    /// Another device embeds into the files of the library, or none is known yet.
+    Elsewhere,
+    /// The file takes no embedding: signed, encrypted, no document of the library, or the
+    /// library is open read-only.
+    Skipped,
+    /// The file holds everything already.
+    Nothing,
+    /// The file was written anew: this many annotations written or taken out.
+    Written(usize),
+    /// It failed and nothing was written; the reason stands in the error log.
+    Failed,
 }
 
 /// Which device embeds into the files of a library ([`LibraryMarkups::embed_device`]).
@@ -316,6 +335,61 @@ impl LibraryMarkups {
         }
         let sha256 = self.replace_file(handle, doc, &written)?;
         Ok(EmbeddedOriginal { embedded, sha256 })
+    }
+
+    /// Embeds as [`Self::embed_original`] when the document of `handle` was closed, if the
+    /// library asks for it ([`Self::auto_embed`]) and this device is its embedding device
+    /// (data concept 5.4, #49). No one waits for the answer, so there is no error: a file
+    /// that takes no embedding is passed over, any other failure (the file changed, it
+    /// could not be written) goes into the error log as a hint.
+    pub fn auto_embed_original(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> AutoEmbedded {
+        match self.try_auto_embed(handle, document) {
+            Ok(done) => done,
+            Err(MarkupError::NotEmbedDevice) => AutoEmbedded::Elsewhere,
+            Err(
+                MarkupError::Signed
+                | MarkupError::Invalid(_)
+                | MarkupError::NotMarkable
+                | MarkupError::Store(StoreError::ReadOnly(_)),
+            ) => AutoEmbedded::Skipped,
+            // As lasting as a signature: a line at each closing would tell nothing new.
+            Err(err) if err == embed_error(WriteError::Encrypted) => AutoEmbedded::Skipped,
+            Err(err) => {
+                self.error_log.append(&[ErrorEntry {
+                    time_ms: self.clock.now_ms(),
+                    library: self.library_key(),
+                    level: ErrorLevel::Hint,
+                    kind: "embed",
+                    path: handle.facts().path.clone(),
+                    detail: err.to_string(),
+                }]);
+                AutoEmbedded::Failed
+            }
+        }
+    }
+
+    fn try_auto_embed(
+        &self,
+        handle: &DocumentHandle,
+        document: &Document,
+    ) -> Result<AutoEmbedded, MarkupError> {
+        if !self.auto_embed()? {
+            return Ok(AutoEmbedded::Off);
+        }
+        // `embed_original` asks too, after other checks: another device never gets further.
+        if !self.embed_device()?.this_device {
+            return Ok(AutoEmbedded::Elsewhere);
+        }
+        let done = self.embed_original(handle, document)?;
+        Ok(if done.sha256 == handle.facts().sha256 {
+            AutoEmbedded::Nothing
+        } else {
+            AutoEmbedded::Written(done.embedded.written + done.embedded.removed)
+        })
     }
 
     /// Takes the last embedding into the file of `handle` back (data concept 5.4): if the

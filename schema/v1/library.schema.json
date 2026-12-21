@@ -6,7 +6,8 @@
   "type": "object",
   "properties": {
     "colors": { "$ref": "#/$defs/colors" },
-    "embed_device": { "$ref": "#/$defs/embed_device" }
+    "embed_device": { "$ref": "#/$defs/embed_device" },
+    "auto_embed": { "$ref": "#/$defs/auto_embed" }
   },
   "$defs": {
     "colors": {
@@ -37,12 +38,17 @@
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     },
+    "auto_embed": {
+      "description": "Whether the embedding device embeds into the file of a document when it is closed (docs/datenkonzept.md, 5.4). Missing: no.",
+      "type": "boolean"
+    },
     "patch": {
-      "description": "Fields of a patch: colors may be removed (null), embed_device not.",
+      "description": "Fields of a patch: colors may be removed (null), embed_device and auto_embed not.",
       "type": "object",
       "properties": {
         "colors": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/colors" }] },
-        "embed_device": { "$ref": "#/$defs/embed_device" }
+        "embed_device": { "$ref": "#/$defs/embed_device" },
+        "auto_embed": { "$ref": "#/$defs/auto_embed" }
       }
     }
   }

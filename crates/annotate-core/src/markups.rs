@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use annotate_anchor::{AnchorError, Resolution, mark, resolve};
 use annotate_engine::{EngineError, PDFIUM_VERSION, PageText};
-use annotate_model::library::{COLORS, EMBED_DEVICE};
+use annotate_model::library::{AUTO_EMBED, COLORS, EMBED_DEVICE};
 use annotate_model::{
     Anchor, Annotation, Body, ColorMeaning, Creator, DeviceId, Hlc, InkTool, LibrarySettings,
     Motivation, ObjectId, ObjectStatus, ObjectType, Op, PdfOrigin, PdfRef, Selector, Style,
@@ -65,7 +65,9 @@ mod undo;
 pub use backup::{LibraryBackup, RestoredBackup, library_key};
 pub use bookmarks::{Bookmark, CreatedBookmark};
 pub use choose::Candidate;
-pub use embed::{EmbedCheck, EmbedDevice, EmbedSummary, Embedded, EmbeddedOriginal, Undone};
+pub use embed::{
+    AutoEmbedded, EmbedCheck, EmbedDevice, EmbedSummary, Embedded, EmbeddedOriginal, Undone,
+};
 pub use import::{PDF_LINE_COLOR, PDF_LINE_WIDTH, PdfImport, fallback_key, pdf_time};
 pub use ink::{InkPoint, InkStroke, MARKER_OPACITY, stores_tilt};
 use ink::{ink_opacity, ink_top};
@@ -1392,6 +1394,7 @@ impl LibraryMarkups {
             let settings = LibrarySettings {
                 colors: Some(colors),
                 embed_device: None,
+                auto_embed: None,
                 extra: Map::new(),
             };
             settings
@@ -1457,10 +1460,43 @@ impl LibraryMarkups {
     /// [`MarkupError::Store`] if writing fails ([`StoreError::ReadOnly`] in a library open
     /// read-only).
     pub fn set_embed_device(&self) -> Result<Written, MarkupError> {
+        self.patch_setting(EMBED_DEVICE, Value::from(self.identity.id().to_string()))
+    }
+
+    /// Whether the embedding device embeds into the file of a document of the library when
+    /// it is closed (data concept 5.4, #49): `auto_embed` of the settings, `false` without
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// [`MarkupError::Store`] if the local state fails.
+    pub fn auto_embed(&self) -> Result<bool, MarkupError> {
+        let state = match self.library_id() {
+            Some(id) => self.store.object(&ObjectType::Library, id)?,
+            None => None,
+        };
+        Ok(state
+            .as_ref()
+            .and_then(|state| state.fields()?.get(AUTO_EMBED)?.as_bool())
+            .unwrap_or(false))
+    }
+
+    /// Switches embedding on close on or off for the library, for every device: a `patch`
+    /// of the settings with this field alone. The last switch counts.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::set_embed_device`].
+    pub fn set_auto_embed(&self, on: bool) -> Result<Written, MarkupError> {
+        self.patch_setting(AUTO_EMBED, Value::from(on))
+    }
+
+    /// Writes `field` of the settings of the library as a `patch` with nothing else.
+    fn patch_setting(&self, field: &str, value: Value) -> Result<Written, MarkupError> {
         let id = self.library_id().ok_or(MarkupError::NoLibraryId)?;
         let before = self.identity.id();
         let mut data = Map::new();
-        data.insert(EMBED_DEVICE.into(), Value::from(before.to_string()));
+        data.insert(field.into(), value);
         self.store.write(Change {
             op: Op::Patch,
             t: ObjectType::Library,
@@ -1492,6 +1528,7 @@ impl LibraryMarkups {
         let settings = LibrarySettings {
             colors: Some(colors.to_vec()),
             embed_device: matches!(op, Op::Put).then(|| self.identity.id().to_string()),
+            auto_embed: None,
             extra: Map::new(),
         };
         settings

@@ -1912,7 +1912,7 @@ extension CoreMarkupStore: PDFEmbedder {
                 markups: Int(summary.markups), notes: Int(summary.notes), drawings: Int(summary.drawings),
                 skipped: Int(summary.skipped), signed: check.signed, encrypted: check.encrypted,
                 writable: check.writable, undoable: check.undoable, thisDevice: device.thisDevice,
-                hasEmbedDevice: device.device != nil, inLibrary: inLibrary)
+                hasEmbedDevice: device.device != nil, inLibrary: inLibrary, autoEmbed: try markups.autoEmbed())
         }
     }
 
@@ -1962,6 +1962,20 @@ extension CoreMarkupStore: PDFEmbedder {
 
     func becomeEmbedDevice() async throws(MarkupFailure) {
         _ = try await run { try $0.setEmbedDevice() }
+    }
+
+    func setAutoEmbed(_ on: Bool) async throws(MarkupFailure) {
+        _ = try await run { try $0.setAutoEmbed(on: on) }
+    }
+
+    func autoEmbed(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async -> Bool {
+        guard let ref = ref as? CoreMarkupDocument, let document = document as? CoreDocument else { return false }
+        let handle = ref.handle
+        let opened = document.document
+        guard case .written = try? await run({ $0.autoEmbedOriginal(handle: handle, document: opened) }) else {
+            return false
+        }
+        return true
     }
 }
 

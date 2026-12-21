@@ -206,6 +206,7 @@ targets:
       - path: AmiscaraAnnotate/Views/PopoverEdge.swift
       - path: AmiscaraAnnotate/Document/MarkdownExport.swift
       - path: AmiscaraAnnotate/Document/Embedding.swift
+      - path: AmiscaraAnnotate/Document/AutoEmbedder.swift
       - path: AmiscaraAnnotate/Library/LiveExportModel.swift
     settings:
       base:

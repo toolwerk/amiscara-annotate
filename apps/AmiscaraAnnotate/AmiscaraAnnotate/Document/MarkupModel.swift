@@ -1430,6 +1430,26 @@ final class MarkupModel {
         return try await embedInfo()
     }
 
+    /// Schaltet das Einbetten beim Schließen für die Bibliothek um (#49).
+    func setAutoEmbed(_ on: Bool) async throws(MarkupFailure) {
+        guard let embedding else { throw .notMarkable }
+        try await embedding.embedder.setAutoEmbed(on)
+    }
+
+    /// Was es zum Einbetten nach dem Schließen braucht (#49), zu lesen, bevor ein anderes
+    /// Dokument kommt; nil ohne Dokument einer Bibliothek. Fragt den Handle statt `canEmbed`,
+    /// weil die erste Markierung einer Datei sie zum Dokument macht, ohne neu zu laden.
+    func autoEmbedJob() -> AutoEmbedJob? {
+        guard case .library = place, let embedder = store as? any PDFEmbedder, let ref, ref.state == .document,
+            let document
+        else { return nil }
+        return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
+    }
+
+    /// Notizen, Textfelder und der laufende Strich, die noch auf dem Weg ins Log sind. Striche,
+    /// die beim Schließen noch hinter ihm warten, verwirft `writeInk`.
+    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites].compactMap { $0 } }
+
     // MARK: Tags und Lesezeichen
 
     /// Alle Tags der Datei, für die Vorschläge: jeder einmal, alphabetisch.
@@ -1581,9 +1601,7 @@ final class MarkupModel {
             !creatingNotes.contains(current.markup)
         {
             creatingNotes.insert(current.markup)
-            let draft = note
-            let version = noteVersion
-            Task { await self.saveNote(draft, store: self.store, version: version) }
+            queueNote(note, store: store, version: noteVersion)
         }
         if let store { unwritten = (current.markup, Self.noteText(text), noteVersion, store) }
         noteTask?.cancel()
@@ -1672,34 +1690,32 @@ final class MarkupModel {
         guard noteTask != nil || emptied || noteVersion > writtenVersion else { return }
         noteTask?.cancel()
         noteTask = nil
-        let store = store
-        let version = noteVersion
-        let popup = isPopupNote(current)
-        let generation = generation
-        Task {
-            await self.saveNote(
-                current, store: store, version: version, closing: closing, popup: popup, generation: generation)
-        }
+        queueNote(current, store: store, version: noteVersion, closing: closing)
     }
 
-    /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben. Ob sie eine
+    /// Schreibt `note` und wartet darauf.
+    private func saveNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = []) async {
+        await queueNote(note, store: store, dropping: dropping, version: noteVersion).value
+    }
+
+    /// Reiht das Schreiben einer Notiz sofort hinter dem vorigen ein, nie daneben. Ob sie eine
     /// Pop-up-Notiz ist, gilt wie beim Aufruf, auch wenn das Dokument danach wechselt.
-    private func saveNote(
-        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil,
-        closing: Bool = false, popup: Bool? = nil, generation: Int? = nil
-    ) async {
+    @discardableResult
+    private func queueNote(
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int, closing: Bool = false
+    ) -> Task<Void, Never> {
         let previous = noteWrites
-        let version = version ?? noteVersion
-        let popup = popup ?? note.map(isPopupNote) ?? false
-        let generation = generation ?? self.generation
-        let write = Task { [weak self] in
+        let popup = note.map(isPopupNote) ?? false
+        let generation = generation
+        // Hält das Modell, bis geschrieben ist, auch wenn die Hälfte gleich danach schließt.
+        let write = Task {
             await previous?.value
-            await self?.writeNote(
+            await self.writeNote(
                 note, store: store, dropping: dropping, version: version, closing: closing, popup: popup,
                 generation: generation)
         }
         noteWrites = write
-        await write.value
+        return write
     }
 
     private func writeNote(
@@ -2391,9 +2407,10 @@ final class MarkupModel {
         let document = document
         let generation = generation
         unwrittenText = (editor, store, document)
-        textWrites = Task { [weak self] in
+        // Hält das Modell, bis geschrieben ist, wie bei der Notiz.
+        textWrites = Task {
             await previous?.value
-            await self?.writeText(editor, closing: closing, store: store, document: document, generation: generation)
+            await self.writeText(editor, closing: closing, store: store, document: document, generation: generation)
         }
     }
 
