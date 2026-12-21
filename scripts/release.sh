@@ -105,7 +105,8 @@ done < <(find "$app" -type f -print0)
 echo "$checked Programme und Bibliotheken geprüft"
 for binary in "$app/Contents/MacOS/amiscara-annotate" "$app/Contents/Frameworks/pdfium.framework/pdfium" \
   "$app/Contents/Frameworks/Sparkle.framework/Sparkle"; do
-  lipo "$binary" -verify_arch arm64 x86_64 || die "nicht für arm64 und x86_64: $binary"
+  archs=" $(lipo -archs "$binary") "
+  [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || die "nicht für arm64 und x86_64: $binary ($archs)"
 done
 
 # --- Notarisieren ---

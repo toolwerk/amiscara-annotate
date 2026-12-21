@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests für appcast.py und für scripts/publish.sh mit Attrappen statt GitHub und Apple."""
+"""Tests für appcast.py und die Release-Skripte, mit Attrappen statt GitHub und Apple."""
 
 import shutil
 import subprocess
@@ -34,6 +34,8 @@ if name == "ditto":
     (Path(args[-1]) / "Amiscara Annotate.app").mkdir(parents=True)
 elif name in ("codesign", "xcrun"):
     sys.exit(0)
+elif name in ("cargo", "xcodebuild", "xcodegen", "security"):
+    log(name)
 elif name == "curl":
     url = next(a for a in args if a.startswith("https://")).split("?")[0]
     tag, file = url.split("/releases/download/")[1].split("/")
@@ -123,8 +125,10 @@ class Feed(Folder):
             self.assertEqual(appcast.main(["build", str(feed)]), 1, text)
 
 
-@unittest.skipUnless(sys.platform == "darwin", "publish.sh läuft nur auf dem Mac")
-class Publish(Folder):
+@unittest.skipUnless(sys.platform == "darwin", "die Release-Skripte laufen nur auf dem Mac")
+class Scripts(Folder):
+    """Kopie der Skripte in einem eigenen Repo mit eigenem origin, Version 1.2.3, Build 7."""
+
     def setUp(self):
         super().setUp()
         self.repo = self.folder / "repo"
@@ -132,20 +136,24 @@ class Publish(Folder):
         tools = self.folder / "bin"
         for path in (self.repo / "scripts", self.repo / "tools/release", self.state / "releases", tools):
             path.mkdir(parents=True)
-        for name in ("publish.sh", "apple-common.sh"):
+        for name in ("publish.sh", "release.sh", "bump-build.sh", "apple-common.sh"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts")
         shutil.copy(ROOT / "tools/release/appcast.py", self.repo / "tools/release")
         spec = self.repo / "apps/AmiscaraAnnotate/project.yml"
         spec.parent.mkdir(parents=True)
         text = (ROOT / "apps/AmiscaraAnnotate/project.yml").read_text(encoding="utf-8")
         for name, value in (("MARKETING_VERSION", '"1.2.3"'), ("CURRENT_PROJECT_VERSION", '"7"'), ("SUPublicEDKey", KEY)):
-            text = appcast_sub(text, name, value)
+            text = with_value(text, name, value)
         spec.write_text(text, encoding="utf-8")
+        self.spec = spec
+        (self.repo / "Cargo.toml").write_text('version = "1.2.3"\n')
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/messwerte.md").write_text("### 1.2.3, vor dem Release\n")
         (self.repo / ".gitignore").write_text("target/\n")
         notes = self.repo / "docs/versionshinweise/1.2.3.md"
-        notes.parent.mkdir(parents=True)
+        notes.parent.mkdir()
         notes.write_text("Neu\n")
-        for name in ("gh", "curl", "ditto", "codesign", "xcrun"):
+        for name in ("gh", "curl", "ditto", "codesign", "xcrun", "cargo", "xcodebuild", "xcodegen", "security"):
             (tools / name).write_text(STUB)
             (tools / name).chmod(0o755)
         self.environment = {
@@ -188,9 +196,9 @@ class Publish(Folder):
             + ["--notes", str(self.repo / "docs/versionshinweise/1.2.3.md")]
         )
 
-    def publish(self, answer="1.2.3\n", **environment):
+    def run_script(self, name, answer="", **environment):
         return subprocess.run(
-            ["/bin/bash", "scripts/publish.sh"],
+            ["/bin/bash", f"scripts/{name}"],
             cwd=self.repo,
             env={**self.environment, **environment},
             input=answer,
@@ -201,6 +209,62 @@ class Publish(Folder):
     def log(self):
         path = self.state / "log"
         return path.read_text().splitlines() if path.exists() else []
+
+
+class Release(Scripts):
+    def assert_stops(self, message):
+        done = self.run_script("release.sh")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(message, done.stderr)
+        self.assertNotIn("xcodebuild", self.log())
+
+    def change(self, name, value):
+        self.spec.write_text(with_value(self.spec.read_text(encoding="utf-8"), name, value), encoding="utf-8")
+        self.commit()
+
+    def test_passes_the_checks_up_to_the_certificate(self):
+        self.assert_stops("Zertifikat „Developer ID Application“")
+
+    def test_placeholder_of_the_key_stops_with_a_hint(self):
+        self.change("SUPublicEDKey", "__SPARKLE_PUBLIC_KEY__")
+        self.assert_stops("docs/release.md, Schritt 1")
+
+    def test_new_file_stops(self):
+        (self.repo / "neu.txt").write_text("x")
+        self.assert_stops("nicht sauber")
+
+    def test_other_version_in_cargo_stops(self):
+        (self.repo / "Cargo.toml").write_text('version = "1.2.4"\n')
+        self.assert_stops("Version verschieden")
+
+    def test_missing_notes_or_measurements_stop(self):
+        (self.repo / "docs/messwerte.md").write_text("### 1.2.30\n")
+        self.commit()
+        self.assert_stops("keinen Abschnitt für 1.2.3")
+        (self.repo / "docs/versionshinweise/1.2.3.md").write_text(" \n")
+        self.assert_stops("fehlt oder ist leer")
+
+    def test_tag_on_origin_stops(self):
+        self.git("push", "-q", "origin", "HEAD:refs/tags/v1.2.3")
+        self.assert_stops("schon auf origin")
+
+    def test_build_not_above_the_published_stops(self):
+        self.feed(self.state / "releases/updates", "1.2.2", "7", self.archive)
+        self.assert_stops("nicht höher als der veröffentlichte (7)")
+
+    def test_bump_build_counts_up_and_leaves_other_values_alone(self):
+        before = self.spec.read_text(encoding="utf-8")
+        self.assertEqual(self.run_script("bump-build.sh").returncode, 0)
+        self.assertEqual(self.spec.read_text(encoding="utf-8"), with_value(before, "CURRENT_PROJECT_VERSION", '"8"'))
+        self.change("CURRENT_PROJECT_VERSION", '"1.2"')
+        before = self.spec.read_text(encoding="utf-8")
+        self.assertEqual(self.run_script("bump-build.sh").returncode, 1)
+        self.assertEqual(self.spec.read_text(encoding="utf-8"), before)
+
+
+class Publish(Scripts):
+    def publish(self, answer="1.2.3\n", **environment):
+        return self.run_script("publish.sh", answer, **environment)
 
     def assert_nothing_published(self, done, message):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -252,7 +316,7 @@ class Publish(Folder):
         self.assertEqual(self.log(), before)
 
 
-def appcast_sub(text, name, value):
+def with_value(text, name, value):
     lines = text.splitlines(keepends=True)
     hits = [n for n, line in enumerate(lines) if line.strip().startswith(f"{name}:")]
     assert len(hits) == 1, f"{name}: {len(hits)} Zeilen in project.yml"

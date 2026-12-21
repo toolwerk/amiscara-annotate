@@ -160,7 +160,7 @@ step "Index-Messtest" cargo test -p annotate-index --release --test bench --lock
 # Hilfsmittel des Praxistests über Nextcloud (docs/praxistest-nextcloud.md).
 step "Praxistest-Skript" python3 tools/sync/praxistest.py selbsttest
 # Update-Feed und Ablauf der Veröffentlichung mit Attrappen (docs/release.md).
-step "Release-Skripte" python3 tools/release/test_appcast.py
+step "Release-Skripte" python3 tools/release/test_release.py
 # Eingecheckte Lizenzliste der App gegen die Bibliotheken (docs/app.md, Abschnitt „Lizenzen“).
 step "Lizenzskript" python3 tools/licenses/test_build.py
 step "Lizenzen" scripts/licenses.sh --check

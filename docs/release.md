@@ -47,7 +47,7 @@ Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-
 - **`scripts/release.sh --skip-notarize`** ist der Probelauf: Er braucht nur das Zertifikat, lädt nichts zu Apple hoch und schreibt keinen Feed. Das Zip endet auf `-unnotarized` und ist nicht zum Weitergeben.
 - **`scripts/sparkle-feed.sh`** signiert das Zip und schreibt `appcast.xml` mit genau dieser Version. Vorher vergleicht es den Schlüssel im Schlüsselbund mit `SUPublicEDKey`.
 - **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main`, das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
-- **Tests:** `tools/release/test_appcast.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `publish.sh` mit Attrappen statt GitHub.
+- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `publish.sh` mit Attrappen statt GitHub.
 
 `target/release-app` leert jeder Lauf. Wer Absturzberichte einer Version auflösen will, hebt `AmiscaraAnnotate.xcarchive` daraus auf.
 
