@@ -27,7 +27,7 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 |---|---|
 | ⌥← ⌥→ | Einfügestelle um ein Wort versetzen, zuerst erscheint sie als blauer Strich an der ersten sichtbaren Zeile |
 | ⌥↑ ⌥↓ | Einfügestelle um eine Zeile versetzen |
-| ⇧← ⇧→ | Auswahl um ein Zeichen ab der Einfügestelle (auf dem Mac auch der von VoiceOver), ohne sie ab der ersten sichtbaren Zeile |
+| ⇧← ⇧→ | Auswahl um ein Zeichen ab der Einfügestelle, ohne sie ab der ersten sichtbaren Zeile; nach dem Markieren steht sie hinter der Markierung, auf dem Mac setzt auch VoiceOver sie |
 | ⇧⌥← ⇧⌥→ | Auswahl um ein Wort |
 | ⇧↑ ⇧↓ | Auswahl um eine Zeile; an der letzten bis zum Ende der Seite, an der ersten bis zum Anfang |
 | Eingabetaste | Menü der Auswahl oder der Annotation, zu der die Liste zuletzt gesprungen ist; mit einem Werkzeug zum Markieren gleich die Markierung; mit Notiz, Textfeld oder Form dieses in der Mitte der sichtbaren Seite |
@@ -91,6 +91,6 @@ Gemessen gegen Weiß, `#F2F2F7`, `#ECECEC`, `#E5E5EA` und eine gewählte Fläche
 
 ## Prüfung
 
-- Rust: `lines` in `crates/annotate-anchor/src/tests.rs` (Zeilen, Zeichen- und Wortgrenzen, Nachbarzeilen), Swift-Probelauf `scripts/ffi-smoke.sh`.
-- App: `PageAccessibilityTests`, `TextCaretTests`, `KeyboardMoveTests`, `ContrastTests`, dazu Fälle in `CanvasKeyTests` und `MarkupModelTests`.
+- Rust: `lines` in `crates/annotate-anchor/src/tests.rs` (Zeilen, Zeichen- und Wortgrenzen, Nachbarzeilen), die Links einer Seite in `crates/annotate-core/src/session.rs`, Swift-Probelauf `scripts/ffi-smoke.sh`.
+- App: `PageAccessibilityTests`, `TextCaretTests`, `KeyboardMoveTests`, `ContrastTests`, dazu Fälle in `CanvasKeyTests` (Tasten, Einfügestelle, Rahmen auf dem Bildschirm), `CanvasControllerTests` (Blättern, sichtbarer Teil), `MarkupLayerTests` und `ReadingPlaceTests`.
 - Von Hand: VoiceOver auf Mac und iPad und eine Runde ohne Maus, Schritte im Sammel-Issue zu #51.
