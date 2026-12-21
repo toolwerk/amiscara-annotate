@@ -32,7 +32,7 @@ struct PageLinksSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(Text("Links auf Seite \(model.currentPage + 1)"))
+            .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -46,11 +46,25 @@ struct PageLinksSheet: View {
         .frame(width: 440, height: 340)
         #endif
         .task {
-            let found = await model.document?.documentLinks(page: model.currentPage) ?? []
+            var found: [PageLinkEntry] = []
+            for page in pages { found += await model.document?.documentLinks(page: page) ?? [] }
             links = found
             chosen = found.isEmpty ? nil : 0
             focused = true
         }
+    }
+
+    /// Die gezeigten Seiten, in der Doppelseite beide.
+    private var pages: [Int] {
+        let shown = model.markups.readingPages
+        return shown.contains(model.currentPage) ? shown.sorted() : [model.currentPage]
+    }
+
+    private var title: Text {
+        let pages = pages
+        return pages.count == 2
+            ? Text("Links auf Seite \(pages[0] + 1) und \(pages[1] + 1)")
+            : Text("Links auf Seite \(model.currentPage + 1)")
     }
 
     private func row(_ link: PageLinkEntry) -> some View {

@@ -364,6 +364,37 @@ final class CanvasKeyTests: XCTestCase {
         }
     }
 
+    /// Eine leere Auswahl der Hilfstechnik ist ihre Einfügestelle: Sie liest sich zurück, und ⇧→
+    /// beginnt dort.
+    func testTheSelectionStartsAtTheInsertionPoint() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let page = canvas.accessibilityChildren()?.first as? PageTextElement else {
+                return XCTFail("keine Seite")
+            }
+            page.setAccessibilitySelectedTextRange(NSRange(location: 12, length: 0))
+            settle(window)
+            XCTAssertNil(model.selection)
+            XCTAssertEqual(page.accessibilitySelectedTextRange(), NSRange(location: 12, length: 0))
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 12..<13)
+        }
+    }
+
+    /// Escape mit offener Notiz schließt nur sie (auf dem iPad kommt die Taste bei der Seite an).
+    func testEscapeClosesTheNoteFirst() async {
+        let model = await open(FakeLibraries())
+        XCTAssertFalse(model.escapeNote())
+        await withWindow(model) { _, _ in
+            model.editNote(of: "s1")
+            XCTAssertNotNil(model.note)
+            XCTAssertTrue(model.escapeNote())
+            XCTAssertNil(model.note)
+        }
+    }
+
     /// Eine Farbe markiert die Auswahl, auch ohne offenes Menü.
     func testAColorMarksTheSelectionWithoutAMenu() async {
         let model = await open(FakeLibraries())

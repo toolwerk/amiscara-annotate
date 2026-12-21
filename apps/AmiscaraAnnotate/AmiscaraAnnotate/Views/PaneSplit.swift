@@ -286,6 +286,7 @@ private struct PaneView: View {
                 geometry: model.markups.canvas,
                 onExtend: { model.markups.extendSelection($0) },
                 onConfirm: { model.markups.confirm() },
+                onEscape: { model.markups.escapeNote() },
                 onToolKey: { ToolKey.choose($0, in: model.markups) }
             )
             .ignoresSafeArea(edges: .bottom)

@@ -205,7 +205,11 @@ final class PageAccessibility {
     private(set) var pageCount = 0
     private(set) var markups: [Int: [MarkupItem]] = [:]
     private(set) var state = CanvasAccessibility()
-    private(set) var selection: TextSelection?
+    private(set) var selection: TextSelection? {
+        didSet { if selection != nil { insertion = nil } }
+    }
+    /// Zuletzt gesetzte Einfügestelle, solange nichts ausgewählt ist.
+    private(set) var insertion: (page: Int, index: Int)?
     /// Gelesene Seiten.
     private var texts: [Int: ReadablePage] = [:]
     private var loading: Set<Int> = []
@@ -238,6 +242,7 @@ final class PageAccessibility {
         loading = []
         markups = [:]
         selection = nil
+        insertion = nil
         markupElements = [:]
         #if os(macOS)
         pageElements = [:]
@@ -388,6 +393,7 @@ extension PageAccessibility {
     /// VoiceOver wählt aus; die Auswahl gilt sofort, das Modell zieht nach.
     func select(_ range: Range<Int>, page: Int) {
         selection = range.isEmpty ? nil : TextSelection(page: page, anchor: range.lowerBound, focus: range.upperBound)
+        if range.isEmpty { insertion = (page, range.lowerBound) }
         onEvent(.select(page: page, range: range))
         if let rect = texts[page]?.rect(range) { focused(rect, page: page) }
     }
@@ -508,8 +514,9 @@ final class PageTextElement: NSAccessibilityElement {
 
     private var selected: Range<Int>? {
         onMain(self) { me in
-            guard let selection = me.owner?.selection, selection.page == me.page else { return nil }
-            return selection.range
+            if let selection = me.owner?.selection { return selection.page == me.page ? selection.range : nil }
+            guard let insertion = me.owner?.insertion, insertion.page == me.page else { return nil }
+            return insertion.index..<insertion.index
         }
     }
 
@@ -532,8 +539,9 @@ final class PageTextElement: NSAccessibilityElement {
 
     override func accessibilityInsertionPointLineNumber() -> Int {
         onMain(self) { me in
-            guard let selection = me.owner?.selection, selection.page == me.page, let content = me.content else { return 0 }
-            return content.line(atUTF16: content.utf16Range(selection.focus..<selection.focus).location)
+            guard let selected = me.selected, let content = me.content else { return 0 }
+            let focus = me.owner?.selection?.focus ?? selected.lowerBound
+            return content.line(atUTF16: content.utf16Range(focus..<focus).location)
         }
     }
 

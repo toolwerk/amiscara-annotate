@@ -1901,6 +1901,9 @@
     },
     "Schließen" : {
 
+    },
+    "Links auf Seite %lld und %lld" : {
+
     }
   },
   "version" : "1.0"

@@ -209,7 +209,11 @@ final class MarkupModel {
     @ObservationIgnored private var readingNowVersion = 0
     @ObservationIgnored private var readingNowGeneration = -1
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
-    private(set) var selection: TextSelection?
+    private(set) var selection: TextSelection? {
+        didSet { if selection != nil { insertion = nil } }
+    }
+    /// Einfügestelle der Hilfstechnik ohne Auswahl; dort beginnt die Auswahl mit der Tastatur.
+    @ObservationIgnored private var insertion: TextCaret?
     /// Ob das PDF das Kopieren seines Texts erlaubt (#284). Bis die Antwort des Kerns da ist
     /// und wenn sie sich nicht lesen lässt, gilt es als verboten. Gesperrt ist nur Text aus
     /// dem PDF (Auswahl, Zitat einer Markierung), nicht eigener Text in Notizen und Textfeldern.
@@ -495,6 +499,7 @@ final class MarkupModel {
         markups = []
         bookmarks = []
         clearSelection()
+        insertion = nil
         note = nil
         tool = nil
         selectedShape = nil
@@ -2757,8 +2762,17 @@ extension MarkupModel {
             }
         } else {
             let part = canvas.source?.visiblePart ?? (0, .zero)
-            let lines = await text.pageLines(page: part.page)
-            start = TextCaret.start(page: part.page, top: part.rect.minY, lines: lines)
+            if let insertion, insertion.page == part.page || readingPages.contains(insertion.page) {
+                start = insertion
+            } else {
+                let lines = await text.pageLines(page: part.page)
+                var found = TextCaret.start(page: part.page, top: part.rect.minY, lines: lines)
+                // Doppelseite: ohne Text auf der linken Seite die daneben.
+                for page in readingPages.sorted() where found == nil && page != part.page {
+                    found = TextCaret.start(page: page, top: 0, lines: await text.pageLines(page: page))
+                }
+                start = found
+            }
         }
         guard let start, let document else { return }
         let caret = await start.moved(step, in: text)
@@ -2914,10 +2928,21 @@ extension MarkupModel {
         }
     }
 
-    /// Auswahl von VoiceOver; ihre Rechtecke kommen nach.
+    /// Escape bei einer offenen Notiz schließt sie; false ohne Notiz.
+    func escapeNote() -> Bool {
+        guard note != nil else { return false }
+        closeNote()
+        return true
+    }
+
+    /// Auswahl von VoiceOver, leer die Einfügestelle; ihre Rechtecke kommen nach.
     private func select(page: Int, range: Range<Int>) {
         clearSelection()
-        guard !range.isEmpty, let document else { return }
+        guard !range.isEmpty else {
+            insertion = TextCaret(page: page, anchor: range.lowerBound, focus: range.lowerBound)
+            return
+        }
+        guard let document else { return }
         let query = moveQuery
         let generation = generation
         selection = TextSelection(page: page, anchor: range.lowerBound, focus: range.upperBound)

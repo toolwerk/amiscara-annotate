@@ -83,6 +83,7 @@ struct DocumentCanvas: NSViewRepresentable {
     var onExtend: (CaretStep) -> Void = { _ in }
     /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
     var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
     /// Buchstabe eines Werkzeugs; false, wenn er keins ist.
     var onToolKey: (Character) -> Bool = { _ in false }
 
@@ -129,6 +130,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.history = history
         view.onExtend = onExtend
         view.onConfirm = onConfirm
+        view.onEscape = onEscape
         view.onToolKey = onToolKey
         view.reader.onEvent = onAccessibility
         geometry?.source = view
@@ -160,6 +162,7 @@ final class CanvasScrollView: NSScrollView {
     let reader = PageAccessibility()
     var onExtend: (CaretStep) -> Void = { _ in }
     var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
     var onToolKey: (Character) -> Bool = { _ in false }
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
@@ -1155,6 +1158,7 @@ struct DocumentCanvas: UIViewRepresentable {
     var onExtend: (CaretStep) -> Void = { _ in }
     /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
     var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
     /// Buchstabe eines Werkzeugs; false, wenn er keins ist.
     var onToolKey: (Character) -> Bool = { _ in false }
 
@@ -1201,6 +1205,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.history = history
         view.onExtend = onExtend
         view.onConfirm = onConfirm
+        view.onEscape = onEscape
         view.onToolKey = onToolKey
         view.reader.onEvent = onAccessibility
         geometry?.source = view
@@ -1223,6 +1228,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     let reader = PageAccessibility()
     var onExtend: (CaretStep) -> Void = { _ in }
     var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
     var onToolKey: (Character) -> Bool = { _ in false }
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
@@ -1811,7 +1817,10 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
 
     @objc private func confirmKey() { _ = onConfirm() }
 
-    @objc private func cancelKey() { onSelect(.cancelled) }
+    /// Escape kommt hier vor dem Schließen-Knopf einer offenen Notiz an und schließt sie zuerst.
+    @objc private func cancelKey() {
+        if !onEscape() { onSelect(.cancelled) }
+    }
 
     @objc private func deleteKey() { _ = onDeleteKey() }
 

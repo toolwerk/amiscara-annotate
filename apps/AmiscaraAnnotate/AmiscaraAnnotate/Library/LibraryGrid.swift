@@ -20,6 +20,8 @@ struct LibraryGrid<ItemMenu: View>: View {
                     ForEach(items) { item in cell(item) }
                 }
                 .padding(GridMove.padding)
+                // Am Inhalt gemessen: Rollbalken nehmen der Ansicht Breite.
+                .onGeometryChange(for: Int.self) { GridMove.columns(width: $0.size.width) } action: { columns = $0 }
             }
             .focusable()
             .focused($focused)
@@ -32,7 +34,6 @@ struct LibraryGrid<ItemMenu: View>: View {
                 open(item)
                 return .handled
             }
-            .onGeometryChange(for: Int.self) { GridMove.columns(width: $0.size.width) } action: { columns = $0 }
             .onChange(of: focused) { _, focused in
                 // Mit der Tabulatortaste steht die Wahl gleich auf einem Dokument.
                 if focused, !items.contains(where: { $0.id == chosen }) { chosen = items.first?.id }
