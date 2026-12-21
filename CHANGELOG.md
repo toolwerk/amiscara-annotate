@@ -98,6 +98,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Fixed
 
+- Freihand: Verschieben, Farbe, Stiftart und Tags eines Strichs, der noch geschrieben wird, gehen nicht mehr verloren, wenn das Dokument gleich danach schließt oder wechselt; sie kommen nach dem Strich in seine Datei, Beenden und Einbetten beim Schließen warten darauf. Stiftart, Löschen und Radieren wirken auch am allerersten Strich einer Bibliothek, solange der Begleitordner noch entsteht (#337)
 - Bibliothek: War ihr Ordner kurz weg und meldet ein altes Schreiben seinen Fehler erst nach der Rückkehr, bleibt das Dokument bereit, statt bis zum nächsten Einlesen als nicht erreichbar zu gelten (#353)
 - Formen: Eine zweite Form, die beginnt, während die erste noch geschrieben wird, entsteht danach, statt zu entfallen, solange das Dokument offen und die Bibliothek erreichbar bleibt (#353)
 - Einbetten: „In PDF schreiben…“ geht gleich nach der ersten Annotation einer Datei, nicht erst nach dem nächsten Öffnen (#331)

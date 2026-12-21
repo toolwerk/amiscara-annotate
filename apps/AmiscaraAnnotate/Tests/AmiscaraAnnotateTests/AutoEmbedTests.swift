@@ -298,6 +298,34 @@ final class AutoEmbedTests: XCTestCase {
         withExtendedLifetime(model) {}
     }
 
+    /// Ändert den wartenden ersten Strich (Farbe) und gibt ihn erst nach `finish` frei, das
+    /// schließt oder beendet; das Einbetten wartet auf die Änderung (#337).
+    private func changeWaitingStroke(_ finish: @MainActor (DocumentModel) -> Void) async throws {
+        let model = await half()
+        try await drawHeld(1, in: model)
+        model.markups.tool = nil
+        XCTAssertTrue(
+            model.markups.openMenu(page: 0, point: CGPoint(x: 120, y: 100), tolerance: 2, location: .zero))
+        let changed = Task { await model.markups.choose(color: MarkupColor.defaults[3]) }
+        for _ in 0..<20 { await Task.yield() }
+        store.pauseWrites(Self.slowWrite)
+        finish(model)
+        store.releaseInk()
+        await embedder.finishAll(timeout: .seconds(5))
+        await changed.value
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("style "), before)
+        withExtendedLifetime(model) {}
+    }
+
+    func testAChangeToAWaitingStrokeBeforeClosingIsEmbedded() async throws {
+        try await changeWaitingStroke { $0.close() }
+    }
+
+    func testQuittingWaitsForAChangeToAWaitingStroke() async throws {
+        try await changeWaitingStroke { _ in NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil) }
+    }
+
     /// Das Einbetten wartet auch auf eine Form, die beim Schließen noch geschrieben wird (#353).
     func testAShapeBeingWrittenBeforeClosingIsAwaited() async throws {
         let model = await half()
