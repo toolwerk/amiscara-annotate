@@ -141,7 +141,8 @@ private struct OrphanRow: View {
                     .font(.caption)
                     .lineLimit(3)
                 }
-                // Passen nicht alle Knöpfe in eine Zeile, stehen Behalten und Löschen darunter.
+                // Passen nicht alle Knöpfe in eine Zeile, stehen Behalten und Löschen darunter; in
+                // der schmalen Seitenleiste des iPads steht jeder Knopf für sich (#323).
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
                         placeButtons
@@ -151,6 +152,12 @@ private struct OrphanRow: View {
                         HStack(spacing: 6) { placeButtons }
                         HStack(spacing: 6) { keepButtons }
                     }
+                    VStack(alignment: .leading, spacing: 6) {
+                        placeButtons
+                        keepButtons
+                    }
+                    // Lange Beschriftungen brechen am Wort um, statt mit „…“ zu enden.
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .controlSize(.small)
                 .disabled(!model.canMark)
@@ -173,7 +180,13 @@ private struct OrphanRow: View {
     /// „Als freie Notiz behalten“ (#221) und „Löschen“.
     @ViewBuilder private var keepButtons: some View {
         if orphan.quote != nil {
-            Button("Als freie Notiz behalten") { Task { await model.keepAsNote(orphan) } }
+            Button {
+                Task { await model.keepAsNote(orphan) }
+            } label: {
+                // Bricht in der Seitenleiste um; ohne die Angabe stünde sie dort mittig.
+                Text("Als freie Notiz behalten")
+                    .multilineTextAlignment(.leading)
+            }
         }
         Button("Löschen", role: .destructive) {
             Task { await model.deleteAnnotation(orphan.id) }
@@ -203,11 +216,21 @@ struct OrphanSection: View {
     let model: MarkupModel
     @State private var expanded = true
 
+    /// Auf dem iPad höher, damit ein Eintrag mit Vorschlag und Knöpfen untereinander bei
+    /// normaler Schriftgröße hineinpasst (#323); höhere scrollen.
+    private static var maxHeight: CGFloat {
+        #if os(iOS)
+        300
+        #else
+        260
+        #endif
+    }
+
     var body: some View {
         if !model.orphans.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {
                 OrphanList(model: model, titled: false)
-                    .frame(maxHeight: 260)
+                    .frame(maxHeight: Self.maxHeight)
             } label: {
                 Text("Verwaist (\(model.orphans.count))")
                     .font(.callout.weight(.semibold))
