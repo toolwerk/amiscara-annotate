@@ -62,6 +62,9 @@ targets:
           - Info.plist
       # App-Icon für Mac und iPad im Format von Icon Composer, erzeugt von scripts/icon.sh.
       - path: ../../design/icon/apple/AppIcon.icon
+      # Lizenztext für „Über“ in den Einstellungen.
+      - path: ../../LICENSE
+        buildPhase: resources
       - path: Generated/annotate_ffi.swift
         optional: true
     # Xcode führt diese Info.plist mit den INFOPLIST_KEY_* zusammen. Sie entsteht bei
@@ -78,6 +81,9 @@ targets:
             LSItemContentTypes: [com.adobe.pdf]
         # Dateien aus der Dateien-App am Ort öffnen statt als Kopie.
         LSSupportsOpeningDocumentsInPlace: true
+        # iPad: „Nur auf diesem Gerät“ liegt in Documents und ist in der Dateien-App unter
+        # „Auf meinem iPad“ zu sehen (#50); der Mac übergeht den Schlüssel.
+        UIFileSharingEnabled: true
         # Links aus dem Export öffnen das Dokument an der Annotation (#45, Datenkonzept 12).
         CFBundleURLTypes:
           - CFBundleURLName: net.staude.amiscara.annotate
@@ -155,7 +161,8 @@ targets:
     # Werkzeugkasten mit einer Ablage als Attrappe, dazu die Annotationsliste, Tags und Lesezeichen,
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
     # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen und die
-    # Steuerung des Live-Exports mit Attrappen.
+    # Steuerung des Live-Exports mit Attrappen, dazu der erste Start und die Einstellungen
+    # der Bibliothek.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -192,6 +199,9 @@ targets:
       - path: AmiscaraAnnotate/Document/MarkupUndo.swift
       - path: AmiscaraAnnotate/Views/UndoButton.swift
       - path: AmiscaraAnnotate/Document/ToolBox.swift
+      - path: AmiscaraAnnotate/Document/AppSettings.swift
+      - path: AmiscaraAnnotate/App/WelcomeModel.swift
+      - path: AmiscaraAnnotate/Library/LibrarySettingsModel.swift
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
       - path: AmiscaraAnnotate/TileView/InkImageCache.swift
       - path: AmiscaraAnnotate/Document/InkCodec.swift

@@ -1,0 +1,303 @@
+import SwiftUI
+
+/// „Bibliotheken“: hinzufügen und entfernen, je Bibliothek Ort, Farbbedeutung, Einbetten und
+/// Live-Export. Was im Begleitordner steht, gilt für alle Geräte (`LibrarySettingsModel`).
+struct LibrariesSettings: View {
+    let library: LibraryModel
+    @Bindable var navigation: SettingsNavigation
+    @State private var importing = false
+    /// Bibliothek, deren Ordner neu gewählt wird; nil fügt eine hinzu.
+    @State private var rechoosing: String?
+    @State private var confirmRemove = false
+    @State private var message: String?
+
+    private var entry: LibraryModel.Entry? {
+        navigation.library.flatMap(library.entry) ?? library.libraries.first
+    }
+
+    var body: some View {
+        Group {
+            if let error = library.shelfError {
+                ContentUnavailableView(
+                    "Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle",
+                    description: Text(verbatim: error))
+            } else if let entry {
+                Form {
+                    Section { chooser(entry) }
+                    LibraryPlaceSection(entry: entry) {
+                        rechoosing = entry.id
+                        importing = true
+                    }
+                    if entry.url != nil, !entry.isUnreachable {
+                        LibraryDataSections(library: library, entry: entry)
+                            .id(entry.id)
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("Keine Bibliothek", systemImage: "books.vertical")
+                } actions: {
+                    Button("Bibliothek hinzufügen…") { add() }
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            if let rechoosing {
+                library.rechoose(rechoosing, folder: url)
+            } else if let id = library.addLibrary(url) {
+                navigation.library = id
+            }
+            takeMessage()
+        }
+        .alert(
+            Text("„\(entry?.name ?? "")“ entfernen?"), isPresented: $confirmRemove, presenting: entry
+        ) { entry in
+            Button("Abbrechen", role: .cancel) {}
+            Button("Entfernen", role: .destructive) {
+                library.removeLibrary(entry.id)
+                navigation.library = nil
+                takeMessage()
+            }
+        } message: { _ in
+            Text("Ordner, PDFs und Annotationen bleiben. Die Bibliothek verschwindet nur aus der App.")
+        }
+        .alert(
+            "Bibliothek", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } }),
+            presenting: message
+        ) { _ in
+            Button("OK") { message = nil }
+        } message: { message in
+            Text(message)
+        }
+    }
+
+    private func chooser(_ entry: LibraryModel.Entry) -> some View {
+        HStack {
+            Picker(
+                "Bibliothek", selection: Binding(get: { entry.id }, set: { navigation.library = $0 })
+            ) {
+                ForEach(library.libraries) { entry in
+                    Text(verbatim: entry.name).tag(entry.id)
+                }
+            }
+            Button {
+                add()
+            } label: {
+                Label("Bibliothek hinzufügen…", systemImage: "plus").labelStyle(.iconOnly)
+            }
+            .help("Bibliothek hinzufügen…")
+            Button {
+                confirmRemove = true
+            } label: {
+                Label("Bibliothek entfernen…", systemImage: "minus").labelStyle(.iconOnly)
+            }
+            .help("Bibliothek entfernen…")
+        }
+        // In einer Zeile des Formulars löste ein Tippen sonst beide Knöpfe aus.
+        .buttonStyle(.borderless)
+    }
+
+    private func add() {
+        rechoosing = nil
+        importing = true
+    }
+
+    /// Meldungen des Modells zeigt sonst das Hauptfenster, hinter den Einstellungen.
+    private func takeMessage() {
+        message = library.message
+        library.message = nil
+    }
+}
+
+extension LibraryModel.Entry {
+    fileprivate var isUnreachable: Bool {
+        if case .unreachable = status { return true }
+        return false
+    }
+}
+
+/// Wo die Bibliothek liegt.
+private struct LibraryPlaceSection: View {
+    let entry: LibraryModel.Entry
+    let rechoose: () -> Void
+
+    var body: some View {
+        Section {
+            LabeledContent("Ort") {
+                HStack {
+                    Text(verbatim: place)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Button("Ändern…", action: rechoose)
+                }
+            }
+            if case .unreachable(let reason) = entry.status {
+                Label("nicht erreichbar: \(reason)", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    /// Auf dem Mac der Pfad mit „~“, auf dem iPad nur der Ordner: Sein Pfad sagt dort nichts.
+    private var place: String {
+        let path = entry.url?.path ?? entry.knownPath ?? entry.name
+        #if os(macOS)
+        return (path as NSString).abbreviatingWithTildeInPath
+            .replacingOccurrences(of: "~/Library/Mobile Documents/com~apple~CloudDocs", with: "iCloud Drive")
+        #else
+        return URL(fileURLWithPath: path).lastPathComponent
+        #endif
+    }
+}
+
+/// Farbbedeutung, Einbetten und Live-Export einer erreichbaren Bibliothek.
+private struct LibraryDataSections: View {
+    let library: LibraryModel
+    let entry: LibraryModel.Entry
+    @State private var model: LibrarySettingsModel
+    @State private var exports = LiveExportModel.shared
+    @State private var showsExport = false
+
+    init(library: LibraryModel, entry: LibraryModel.Entry) {
+        self.library = library
+        self.entry = entry
+        let id = entry.id
+        _model = State(
+            initialValue: LibrarySettingsModel(
+                open: { () throws(MarkupFailure) in try await library.markupStore(library: id, create: false) },
+                changed: { library.markupsChanged() }))
+    }
+
+    var body: some View {
+        Group {
+            colorSection
+            embedSection
+            exportSection
+        }
+        // Nach einem Abgleich können andere Geräte etwas geändert haben.
+        .task(id: library.markupRevision) { await model.load() }
+        .sheet(isPresented: $showsExport) {
+            LiveExportSheet(model: exports, library: library, libraryID: entry.id)
+        }
+        .alert(
+            "Bibliothek",
+            isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } }),
+            presenting: model.message
+        ) { _ in
+            Button("OK") { model.message = nil }
+        } message: { message in
+            Text(message)
+        }
+    }
+
+    private var colorSection: some View {
+        Section {
+            ForEach(model.colors) { color in
+                MeaningField(color: color) { model.setMeaning($0, for: color.id) }
+            }
+            .disabled(model.state != .ready)
+        } header: {
+            Text("Farbbedeutung")
+        } footer: {
+            switch model.state {
+            case .noCompanion:
+                Text("Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern.")
+            case .failed(let detail):
+                Text(verbatim: detail).foregroundStyle(.red)
+            case .loading, .ready:
+                Text("Gilt auf allen Geräten dieser Bibliothek.")
+            }
+        }
+    }
+
+    @ViewBuilder private var embedSection: some View {
+        if let embedding = model.embedding {
+            Section {
+                if embedding.thisDevice {
+                    Picker(
+                        "In PDF schreiben",
+                        selection: Binding(
+                            get: { embedding.autoEmbed }, set: { on in Task { await model.setAutoEmbed(on) } })
+                    ) {
+                        Text("Nur auf Wunsch").tag(false)
+                        Text("Automatisch beim Schließen").tag(true)
+                    }
+                    .disabled(model.busy)
+                }
+                EmbedDeviceHint(
+                    thisDevice: embedding.thisDevice, hasEmbedDevice: embedding.hasEmbedDevice, busy: model.busy
+                ) {
+                    await model.becomeEmbedDevice()
+                }
+            } header: {
+                Text("Einbetten")
+            } footer: {
+                Text("Nur das Einbett-Gerät schreibt ins Original, andere Geräte exportieren eine Kopie.")
+            }
+        }
+    }
+
+    @ViewBuilder private var exportSection: some View {
+        // Nach jeder Änderung neu lesen.
+        let _ = exports.revision
+        let settings = exports.settings(entry.id)
+        Section("Export") {
+            Toggle(
+                "Live-Export auf diesem Gerät",
+                isOn: Binding(
+                    get: { settings?.enabled ?? false },
+                    set: { on in
+                        // Ohne Ziel gibt es nichts einzuschalten: erst wählen.
+                        if settings == nil { showsExport = on } else { exports.setEnabled(on, for: entry.id) }
+                    }))
+                .disabled(exports.unavailable != nil)
+            LabeledContent("Ziel") {
+                HStack {
+                    Text(verbatim: settings?.folderName ?? String(localized: "Kein Ordner"))
+                        .foregroundStyle(settings == nil ? .secondary : .primary)
+                    Button("Bearbeiten…") { showsExport = true }
+                }
+            }
+        }
+    }
+}
+
+/// Die Bedeutung einer Farbe. Jede Änderung ist eine Zeile im Log der Bibliothek, deshalb
+/// sichert das Feld erst beim Verlassen oder mit der Eingabetaste.
+private struct MeaningField: View {
+    let color: MarkupColor
+    let save: (String) -> Void
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(color: MarkupColor, save: @escaping (String) -> Void) {
+        self.color = color
+        self.save = save
+        _text = State(initialValue: color.meaning ?? "")
+    }
+
+    var body: some View {
+        LabeledContent {
+            TextField(text: $text, prompt: Text("Ohne Bedeutung")) { Text(verbatim: color.name) }
+                .labelsHidden()
+                .focused($focused)
+                .onSubmit { commit() }
+        } label: {
+            HStack {
+                Circle()
+                    .fill(Color(cgColor: color.cgColor))
+                    .frame(width: 16, height: 16)
+                Text(verbatim: color.name)
+            }
+        }
+        .onChange(of: focused) { if !focused { commit() } }
+        .onChange(of: color.meaning) { if !focused { text = color.meaning ?? "" } }
+        .onDisappear { commit() }
+    }
+
+    private func commit() {
+        if text != color.meaning ?? "" { save(text) }
+    }
+}

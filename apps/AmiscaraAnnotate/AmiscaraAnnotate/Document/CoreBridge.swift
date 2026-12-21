@@ -1201,6 +1201,50 @@ extension ToolBox {
     static let shared = ToolBox(store: CoreToolStore.shared)
 }
 
+/// Autorname und Erscheinungsbild in `settings.toml` im Datenordner (#50, docs/datenkonzept.md,
+/// Abschnitt 10). Die Datei ist klein, Lesen und Schreiben laufen im Thread des Aufrufers: Eine
+/// Annotation direkt nach dem Eintragen trägt so schon den Namen.
+final class CoreAppSettings: AppSettingsStore {
+    static let shared = CoreAppSettings()
+    private static let logger = Logger(subsystem: "net.staude.amiscara.annotate", category: "settings")
+
+    private let settings = AnnotateSettings(dataFolder: CoreReadingStore.dataFolder.path)
+
+    private init() {}
+
+    func author() -> String? { settings.author() }
+
+    func setAuthor(_ name: String) -> Bool {
+        saved { try settings.setAuthor(name: name) }
+    }
+
+    func pageTheme() -> String? { settings.pageTheme() }
+
+    func setPageTheme(_ theme: String) -> Bool {
+        saved { try settings.setPageTheme(theme: theme) }
+    }
+
+    private func saved(_ write: () throws -> Void) -> Bool {
+        do {
+            try write()
+            return true
+        } catch {
+            Self.logger.error("Einstellung nicht gespeichert: \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
+}
+
+extension ThemeStore {
+    /// Das Erscheinungsbild der App.
+    static let shared = ThemeStore(settings: CoreAppSettings.shared)
+}
+
+extension AuthorName {
+    /// Der Autorname der App.
+    static let shared = AuthorName(store: CoreAppSettings.shared)
+}
+
 /// Ein Schritt zum Zurücknehmen aus dem Kern.
 final class CoreUndoStep: MarkupUndoStep {
     fileprivate let step: AnnotateUndoStep
@@ -1976,6 +2020,17 @@ extension CoreMarkupStore: PDFEmbedder {
             return false
         }
         return true
+    }
+}
+
+extension CoreMarkupStore: LibraryEmbeddingStore {
+    func embedding() async throws(MarkupFailure) -> LibraryEmbedding {
+        try await run { markups in
+            let device = try markups.embedDevice()
+            return LibraryEmbedding(
+                thisDevice: device.thisDevice, hasEmbedDevice: device.device != nil,
+                autoEmbed: try markups.autoEmbed())
+        }
     }
 }
 

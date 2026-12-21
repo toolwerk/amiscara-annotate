@@ -18,6 +18,8 @@ struct LibraryActions {
     let openPDF: () -> Void
     let addLibrary: () -> Void
     let rechoose: (String) -> Void
+    /// Öffnet die Einstellungen, mit einer Kennung bei dieser Bibliothek.
+    let openSettings: (String?) -> Void
 }
 
 struct LibraryView: View {
@@ -34,8 +36,6 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     /// Ob die Ansicht „Sync“ am Wolken-Knopf offen ist.
     @State private var syncShown = false
-    /// Bibliothek, deren Sheet „Live-Export“ offen ist (#43).
-    @State private var liveExportLibrary: String?
 
     /// Ein Dokument, das nach dem Laden öffnet; aus der Suche mit seinem Treffer.
     private struct Awaiting: Equatable {
@@ -114,13 +114,6 @@ struct LibraryView: View {
         .onChange(of: selectedFolderIsGone, initial: true) { _, gone in
             // Ein Ordner, den es nicht mehr gibt, gibt die Auswahl an seine Bibliothek.
             if gone, case .folder(let id, _) = selection { selection = .library(id) }
-        }
-        .sheet(
-            isPresented: Binding(get: { liveExportLibrary != nil }, set: { if !$0 { liveExportLibrary = nil } })
-        ) {
-            if let liveExportLibrary {
-                LiveExportSheet(model: LiveExportModel.shared, library: library, libraryID: liveExportLibrary)
-            }
         }
     }
 
@@ -209,6 +202,20 @@ struct LibraryView: View {
             }
         }
         .listStyle(.sidebar)
+        #if os(iOS)
+        // Auf dem Mac stehen die Einstellungen im Menü der App.
+        .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
+            Button {
+                actions.openSettings(nil)
+            } label: {
+                Label("Einstellungen", systemImage: "gearshape")
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .background(.bar)
+        }
+        #endif
     }
 
     @ViewBuilder private func libraryRows(_ entry: LibraryModel.Entry) -> some View {
@@ -248,7 +255,7 @@ struct LibraryView: View {
     @ViewBuilder private func libraryMenu(_ entry: LibraryModel.Entry) -> some View {
         Button("Neu einlesen") { library.refresh(entry.id) }
         Button("Ordner neu wählen…") { actions.rechoose(entry.id) }
-        Button("Live-Export…") { liveExportLibrary = entry.id }
+        Button("Einstellungen…") { actions.openSettings(entry.id) }
         Divider()
         Button("Entfernen", role: .destructive) {
             library.removeLibrary(entry.id)

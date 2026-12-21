@@ -193,4 +193,16 @@ final class ToolBox {
         presets.removeAll { $0.id == preset.id }
         store?.setPresets(presets)
     }
+
+    /// Ob sich `preset` um `offset` Plätze verschieben lässt.
+    func canMove(_ preset: ToolPreset, by offset: Int) -> Bool {
+        presets.firstIndex { $0.id == preset.id }.map { presets.indices.contains($0 + offset) } ?? false
+    }
+
+    /// Verschiebt den Favoriten um `offset` Plätze, -1 nach vorn.
+    func movePreset(_ preset: ToolPreset, by offset: Int) {
+        guard canMove(preset, by: offset), let index = presets.firstIndex(where: { $0.id == preset.id }) else { return }
+        presets.insert(presets.remove(at: index), at: index + offset)
+        store?.setPresets(presets)
+    }
 }

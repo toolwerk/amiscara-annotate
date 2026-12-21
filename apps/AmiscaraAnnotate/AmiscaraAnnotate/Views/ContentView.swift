@@ -11,10 +11,14 @@ struct ContentView: View {
     @State private var window: WindowModel?
     /// PDFs von außen, die vor dem Modell ankommen (Kaltstart).
     @State private var waiting: [URL] = []
+    @State private var welcome = WelcomeModel.shared
 
     var body: some View {
         Group {
-            if let window {
+            if welcome.isShown {
+                // Bis zur ersten Bibliothek (#50); PDFs von außen warten so lange.
+                WelcomeView(model: welcome, author: .shared)
+            } else if let window {
                 WindowView(window: window, stored: $stored)
             } else {
                 Color.clear
@@ -72,6 +76,11 @@ private struct WindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #else
+    @State private var showsSettings = false
+    #endif
 
     private var model: DocumentModel? { window.activeModel }
 
@@ -192,7 +201,8 @@ private struct WindowView: View {
         VStack(spacing: 0) {
             TabStrip(window: window, onClose: closeTab, onDetach: detachTab)
             Divider()
-            PaneSplit(window: window, tab: window.activeTab, themes: themes, onImport: showImporter(for:))
+            PaneSplit(window: window, tab: window.activeTab, themes: themes, onImport: showImporter(for:),
+                onSettings: showSettings(library:))
                 #if os(iOS)
                 .overlay { ToolPalette(markups: model?.document != nil ? model?.markups : nil) }
                 #endif
@@ -236,9 +246,25 @@ private struct WindowView: View {
         ) {
             if let markdownExport { MarkdownExportSheet(model: markdownExport) }
         }
+        #if os(iOS)
+        .sheet(isPresented: $showsSettings) {
+            SettingsView().presentationSizing(.page)
+        }
+        #endif
         .sheet(isPresented: Binding(get: { embedding != nil }, set: { if !$0 { embedding = nil } })) {
             if let embedding { EmbedSheet(model: embedding) }
         }
+    }
+
+    /// Öffnet die Einstellungen (#50), mit `library` bei dieser Bibliothek: auf dem Mac das
+    /// Einstellungsfenster, auf dem iPad ein Blatt.
+    private func showSettings(library: String?) {
+        SettingsNavigation.shared.show(library: library)
+        #if os(macOS)
+        openSettings()
+        #else
+        showsSettings = true
+        #endif
     }
 
     /// Öffnet „In PDF schreiben“ für die aktive Hälfte (#48).
@@ -310,7 +336,8 @@ private struct WindowView: View {
             canSplit: tab.isSplit || tab.panes[0].file != nil,
             splitAxis: tab.isSplit ? tab.axis : nil,
             split: { window.split($0) },
-            unsplit: { window.unsplit() })
+            unsplit: { window.unsplit() },
+            openSettings: { showSettings(library: nil) })
     }
 
     /// Befehle der Bibliothek, nil wenn sich das Regal nicht lesen lässt.
@@ -651,6 +678,7 @@ struct WindowActions {
     let splitAxis: SplitAxis?
     let split: (SplitAxis) -> Void
     let unsplit: () -> Void
+    let openSettings: () -> Void
 }
 
 /// Einträge „Nebeneinander“, „Untereinander“ und „Teilung aufheben“, ohne Kürzel.

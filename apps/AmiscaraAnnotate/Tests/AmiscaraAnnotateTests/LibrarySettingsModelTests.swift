@@ -1,0 +1,76 @@
+import Foundation
+import XCTest
+
+extension FakeMarkupStore: LibraryEmbeddingStore {
+    func embedding() async throws(MarkupFailure) -> LibraryEmbedding {
+        LibraryEmbedding(thisDevice: true, hasEmbedDevice: true, autoEmbed: autoEmbedOn ?? false)
+    }
+}
+
+/// Einstellungen einer Bibliothek mit einer Attrappe der Markierungen (#50, docs/app.md,
+/// Abschnitt „Einstellungen“).
+@MainActor
+final class LibrarySettingsModelTests: XCTestCase {
+    private var changes = 0
+
+    private func model(_ store: FakeMarkupStore?) -> LibrarySettingsModel {
+        LibrarySettingsModel(
+            open: { () throws(MarkupFailure) in store }, changed: { [unowned self] in changes += 1 })
+    }
+
+    /// Zwei Bedeutungen direkt nacheinander stehen beide da; dieselbe schreibt nichts.
+    func testMeaningsAreWrittenOneAfterTheOther() async {
+        let store = FakeMarkupStore()
+        let model = model(store)
+        await model.load()
+        XCTAssertEqual(model.state, .ready)
+        let (yellow, violet) = (MarkupColor.defaults[0].id, MarkupColor.defaults[4].id)
+        model.setMeaning("  Klausur ", for: yellow)
+        model.setMeaning("Beispiel", for: violet)
+        await model.finishWriting()
+        let stored = await store.colors()
+        XCTAssertEqual(stored[0].meaning, "Klausur")
+        XCTAssertEqual(stored[4].meaning, "Beispiel")
+        XCTAssertEqual(model.colors, stored)
+        XCTAssertEqual(changes, 2)
+
+        model.setMeaning("Klausur", for: yellow)
+        await model.finishWriting()
+        XCTAssertEqual(changes, 2)
+        model.setMeaning(" ", for: yellow)
+        await model.finishWriting()
+        let cleared = await store.colors()
+        XCTAssertNil(cleared[0].meaning)
+    }
+
+    /// Ohne Begleitordner gibt es nichts zu ändern.
+    func testWithoutCompanionFolder() async {
+        let model = model(nil)
+        await model.load()
+        XCTAssertEqual(model.state, .noCompanion)
+        XCTAssertNil(model.embedding)
+        model.setMeaning("Klausur", for: MarkupColor.defaults[0].id)
+        await model.finishWriting()
+        XCTAssertEqual(changes, 0)
+        XCTAssertNil(model.message)
+    }
+
+    /// Lassen sich die Markierungen nicht öffnen, steht der Grund da.
+    func testUnreadableLibrary() async {
+        let model = LibrarySettingsModel(
+            open: { () throws(MarkupFailure) in throw .notDownloaded }, changed: {})
+        await model.load()
+        XCTAssertEqual(model.state, .failed(MarkupFailure.notDownloaded.message))
+    }
+
+    func testAutoEmbedSwitches() async {
+        let store = FakeMarkupStore()
+        let model = model(store)
+        await model.load()
+        XCTAssertEqual(model.embedding?.autoEmbed, false)
+        await model.setAutoEmbed(true)
+        XCTAssertEqual(store.autoEmbedOn, true)
+        XCTAssertEqual(model.embedding?.autoEmbed, true)
+        XCTAssertFalse(model.busy)
+    }
+}
