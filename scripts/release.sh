@@ -74,8 +74,14 @@ scripts/fetch-pdfium.sh
 scripts/build-ffi.sh release
 (cd "$(dirname "$spec")" && xcodegen generate --quiet)
 
+project=(-project apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj -scheme AmiscaraAnnotate)
+xcodebuild -resolvePackageDependencies "${project[@]}" -derivedDataPath "$out/derived" -quiet
+got=$(git -C "$out/derived/SourcePackages/checkouts/Sparkle" rev-parse HEAD)
+[ "$got" = "$sparkle_commit" ] \
+  || die "Sparkle kommt aus Commit $got, erwartet $sparkle_commit. Nach einem Wechsel der Version sparkle_commit in scripts/apple-common.sh nachziehen, sonst den fremden Tag prüfen."
+
 step "Archiv"
-xcodebuild archive -project apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj -scheme AmiscaraAnnotate \
+xcodebuild archive "${project[@]}" \
   -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$out/derived" \
   -archivePath "$out/AmiscaraAnnotate.xcarchive" -xcconfig scripts/Signing-DeveloperID.xcconfig -quiet
 

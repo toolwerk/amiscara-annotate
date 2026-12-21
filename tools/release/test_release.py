@@ -306,6 +306,20 @@ class Publish(Scripts):
         self.assertEqual(self.log().count("create v1.2.3 --latest Amiscara-Annotate-1.2.3-7.zip appcast.xml"), 1)
         self.assertTrue((self.state / "releases/updates/appcast.xml").exists())
 
+    def test_continues_when_main_moved_on(self):
+        self.assertEqual(self.publish(FAIL_AT="create updates").returncode, 1)
+        built = self.git("rev-parse", "HEAD").strip()
+        self.commit()
+        self.git("checkout", "-q", built)
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_first_run_needs_the_newest_main(self):
+        built = self.git("rev-parse", "HEAD").strip()
+        self.commit()
+        self.git("checkout", "-q", built)
+        self.assert_nothing_published(self.publish(), "nicht der Stand von origin/main")
+
     def test_published_zip_is_never_replaced(self):
         self.assertEqual(self.publish().returncode, 0)
         before = self.log()

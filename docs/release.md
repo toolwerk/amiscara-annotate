@@ -16,7 +16,7 @@ Alle Befehle im Hauptordner des Repos. Schlüssel und Passwörter gehören nur i
 
    Die Ausgabe zeigt den **öffentlichen** Schlüssel (44 Zeichen). Ihn in `apps/AmiscaraAnnotate/project.yml` bei `SUPublicEDKey` statt `__SPARKLE_PUBLIC_KEY__` eintragen und per PR einchecken. Bis dahin sucht keine Fassung nach Updates, und `scripts/release.sh` bricht mit einem Hinweis hierher ab.
 
-   Danach den **geheimen** Schlüssel sichern: mit `generate_keys --account amiscara-annotate -x <datei>` in eine Datei außerhalb des Repos schreiben, in den Passwortmanager legen, Datei löschen. Geht er verloren, nehmen installierte Apps keine Updates mehr an. Auf einem anderen Mac kommt er mit `generate_keys --account amiscara-annotate -f <datei>` in den Schlüsselbund.
+   Danach den **geheimen** Schlüssel sichern: mit `generate_keys --account amiscara-annotate -x <datei>` in eine Datei außerhalb des Repos schreiben, in den Passwortmanager legen, Datei löschen. Geht er verloren, nehmen installierte Apps keine Updates mehr an. Auf einem anderen Mac kommt er mit `generate_keys --account amiscara-annotate -f <datei>` in den Schlüsselbund, danach die Datei löschen.
 2. **Zugang zur Notarisierung hinterlegen.** `notarytool` fragt nach der Apple-ID und einem App-spezifischen Passwort (account.apple.com):
 
    ```sh
@@ -38,15 +38,15 @@ Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-
    - `CHANGELOG.md`: „Unreleased“ zur Version machen.
 2. **Bauen:** auf dem Stand von `main` `scripts/release.sh` starten. Es lädt die App zur Notarisierung zu Apple hoch und wartet auf das Ergebnis.
 3. **Ausprobieren:** die App aus `target/release-app/export/` öffnen, oder gleich mit `scripts/release.sh --install` nach `/Applications` bauen. Vor dem ersten Wechsel von einer Testversion den Datenordner `~/Library/Application Support/net.staude.amiscara.annotate` sichern: Die Testversion ist anders signiert, der Mac kann einmal neu nach Ordnern und gemerkten Passwörtern fragen.
-4. **Veröffentlichen:** `scripts/publish.sh`, zur Bestätigung die Version eintippen. Bricht es ab, dasselbe erneut starten: Was schon da ist, bleibt.
+4. **Veröffentlichen:** `scripts/publish.sh`, zur Bestätigung die Version eintippen. Bricht es ab, dasselbe auf demselben Commit erneut starten, auch wenn `main` inzwischen weiter ist: Was schon da ist, bleibt.
 5. **Prüfen:** das Zip vom Release im Browser laden und öffnen; in einer älteren Version „Nach Updates suchen…“ wählen.
 
 ## Was die Skripte tun
 
-- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der veröffentlichte, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
+- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der veröffentlichte, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
 - **`scripts/release.sh --skip-notarize`** ist der Probelauf: Er braucht nur das Zertifikat, lädt nichts zu Apple hoch und schreibt keinen Feed. Das Zip endet auf `-unnotarized` und ist nicht zum Weitergeben.
 - **`scripts/sparkle-feed.sh`** signiert das Zip und schreibt `appcast.xml` mit genau dieser Version. Vorher vergleicht es den Schlüssel im Schlüsselbund mit `SUPublicEDKey`.
-- **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main`, das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
+- **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main` (nach einem Abbruch reicht der getaggte Commit), das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
 - **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `publish.sh` mit Attrappen statt GitHub.
 
 `target/release-app` leert jeder Lauf. Wer Absturzberichte einer Version auflösen will, hebt `AmiscaraAnnotate.xcarchive` daraus auf.
@@ -66,6 +66,6 @@ App und Skripte benutzen nie „Latest“, sondern feste Namen; ein falsches „
 Eine installierte Version lässt sich nicht zurückholen, Sparkle installiert nie eine ältere. Damit niemand sonst sie bekommt, den Feed der vorigen Version wieder einsetzen, dann eine neue mit höherem Build bauen:
 
 ```sh
-gh release download v<vorige version> -R toolwerk/amiscara-annotate -p appcast.xml -D target/zurueck
-gh release upload updates target/zurueck/appcast.xml -R toolwerk/amiscara-annotate --clobber
+gh release download v<vorige version> -R toolwerk/amiscara-annotate -p appcast.xml -D target/zurueck --clobber &&
+  gh release upload updates target/zurueck/appcast.xml -R toolwerk/amiscara-annotate --clobber
 ```

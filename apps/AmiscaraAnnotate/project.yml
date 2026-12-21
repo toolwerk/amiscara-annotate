@@ -18,7 +18,8 @@ options:
   postGenCommand: test -d Generated/AnnotateFFI.xcframework || ../../scripts/build-ffi.sh debug
 packages:
   # Updates der Mac-App (docs/release.md). Mit jeder neuen Version die Lizenz in
-  # third_party/swift/Sparkle/LICENSE abgleichen und scripts/licenses.sh starten.
+  # third_party/swift/Sparkle/LICENSE abgleichen, scripts/licenses.sh starten und
+  # sparkle_commit in scripts/apple-common.sh nachziehen.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: "2.11.0"

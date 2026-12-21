@@ -13,6 +13,10 @@ release_repo=toolwerk/amiscara-annotate
 release_out=target/release-app
 # Konto des Schlüssels für die Updates im Schlüsselbund.
 sparkle_account=amiscara-annotate
+# Commit hinter `exactVersion` von Sparkle in project.yml. Ein Tag lässt sich verschieben, und
+# Sparkle steckt in der App und liest beim Signieren den Schlüssel. Mit der Version nachziehen:
+# git ls-remote https://github.com/sparkle-project/Sparkle refs/tags/<version>
+sparkle_commit=bef2743ccad93e1c04e70c44cd80252d90d2637f
 
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
 step() { echo "==> $*"; }

@@ -38,18 +38,7 @@ visibility=$(gh repo view "$release_repo" --json visibility -q .visibility) \
 require_clean_tree
 git fetch -q origin main || die "origin ist nicht erreichbar."
 head=$(git rev-parse HEAD)
-[ "$head" = "$(git rev-parse FETCH_HEAD)" ] || die "HEAD ist nicht der Stand von origin/main."
-[ "$(cat "$release_out/commit")" = "$head" ] || die "$zip ist aus einem anderen Commit gebaut, scripts/release.sh neu starten."
-python3 tools/release/appcast.py check "$feed" --version "$version" --build "$build" --url "$url" --zip "$zip" \
-  || die "$feed passt nicht zu $zip."
-ditto -x -k "$zip" "$work/app"
-app="$work/app/Amiscara Annotate.app"
-codesign --verify --deep --strict "$app" || die "Die Signatur der App in $zip ist ungültig."
-xcrun stapler validate "$app" >/dev/null || die "Die App in $zip ist nicht notarisiert."
-
-live=$(live_build) || die "Der veröffentlichte Feed ließ sich nicht lesen: $(feed_url)"
-[ -z "$live" ] || [ "$build" -ge "$live" ] || die "Build $build ist kleiner als der veröffentlichte ($live)."
-
+main=$(git rev-parse FETCH_HEAD)
 tagged=0
 rc=0
 git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null || rc=$?
@@ -64,6 +53,22 @@ esac
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   [ "$(git rev-parse "refs/tags/$tag^{commit}")" = "$head" ] || die "Tag $tag zeigt auf einen anderen Commit."
 fi
+# Nach einem Abbruch darf main weitergegangen sein, dann trägt origin den Tag schon.
+if [ "$tagged" -eq 1 ]; then
+  git merge-base --is-ancestor "$head" "$main" || die "HEAD ist nicht in origin/main enthalten."
+else
+  [ "$head" = "$main" ] || die "HEAD ist nicht der Stand von origin/main."
+fi
+[ "$(cat "$release_out/commit")" = "$head" ] || die "$zip ist aus einem anderen Commit gebaut, scripts/release.sh neu starten."
+python3 tools/release/appcast.py check "$feed" --version "$version" --build "$build" --url "$url" --zip "$zip" \
+  || die "$feed passt nicht zu $zip."
+ditto -x -k "$zip" "$work/app"
+app="$work/app/Amiscara Annotate.app"
+codesign --verify --deep --strict "$app" || die "Die Signatur der App in $zip ist ungültig."
+xcrun stapler validate "$app" >/dev/null || die "Die App in $zip ist nicht notarisiert."
+
+live=$(live_build) || die "Der veröffentlichte Feed ließ sich nicht lesen: $(feed_url)"
+[ -z "$live" ] || [ "$build" -ge "$live" ] || die "Build $build ist kleiner als der veröffentlichte ($live)."
 
 # Liest das Release <tag> nach $work/release.json; Exit 1, wenn es keins gibt.
 load_release() {
