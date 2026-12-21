@@ -37,17 +37,17 @@ struct AboutSettings: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Amiscara Annotate").font(.title2.bold())
                             Text(verbatim: version)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.readableSecondary)
                                 .monospacedDigit()
                                 .textSelection(.enabled)
                         }
                     }
                     NavigationLink("MIT-Lizenz", value: AboutPage.appLicense)
                 }
-                Section("Bibliotheken von Dritten") {
+                TitledSection("Bibliotheken von Dritten") {
                     Text(verbatim: Self.notice)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                         .textSelection(.enabled)
                     NavigationLink("Lizenzen anzeigen", value: AboutPage.libraries)
                 }
