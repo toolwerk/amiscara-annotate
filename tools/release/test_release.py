@@ -75,7 +75,13 @@ elif name == "xcodebuild":
     elif args[0] == "-exportArchive":
         program = Path(args[args.index("-exportPath") + 1]) / "Amiscara Annotate.app/Contents/MacOS/app"
         program.parent.mkdir(parents=True)
-        program.write_text(os.environ.get("PROGRAM", "Programm"))
+        program.write_text("Programm")
+        # Eine Bibliothek neben dem Programm, wie eine Binärdatei mit NUL-Bytes.
+        library = program.parent.parent / "Frameworks/lib"
+        library.parent.mkdir()
+        library.write_bytes(b"\0" + os.environ.get("PATH_IN_LIBRARY", "").encode() + b"\0")
+        if os.environ.get("UNREADABLE"):
+            library.chmod(0)
 elif name in ("cargo", "xcodegen", "spctl"):
     pass
 elif name == "curl":
@@ -315,8 +321,11 @@ class Release(Scripts):
 
     def test_path_of_the_home_folder_stops(self):
         path = f"{self.environment['HOME']}/.cargo/registry/src/lib.rs"
-        self.assert_stops("Pfade unter", built=True, PROGRAM=f"\x01{path}\x01")
+        self.assert_stops("Pfade unter", built=True, PATH_IN_LIBRARY=path)
         self.assertEqual(list(self.out.glob("Amiscara*.zip")), [])
+
+    def test_file_that_cannot_be_searched_stops(self):
+        self.assert_stops("nicht nach Pfaden durchsuchen", built=True, UNREADABLE="1")
 
     def test_rejected_notarization_stops_and_keeps_the_reason(self):
         self.assert_stops("Status: Invalid", built=True, NOTARY="Invalid")
