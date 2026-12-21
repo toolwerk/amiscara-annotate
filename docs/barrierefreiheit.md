@@ -43,9 +43,11 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 |---|---|
 | Markieren | Hervorheben ⇧⌘H, Unterstreichen ⇧⌘U, Durchstreichen, Wellenlinie; Farbe ⌃1 bis ⌃5 in der Reihenfolge der Bibliothek; „Notiz zur Auswahl“ oder „Notiz auf der Seite“ ⌥⌘N; „Textfeld auf der Seite“ ⇧⌥⌘T |
 | Werkzeuge | alle Werkzeuge ohne Kürzel |
-| Gehe zu | Zurück ⌘[, Vorwärts ⌘], Nächste und Vorige Seite ⌥⌘↓ und ⌥⌘↑, „Seite…“ ⌥⌘G, „Andere Hälfte“ ⌥⌘A, Lesezeichen ⌘D |
+| Gehe zu | Zurück ⌘[, Vorwärts ⌘], Nächste und Vorige Seite ⌥⌘↓ und ⌥⌘↑, „Seite…“ ⌥⌘G, „Links auf der Seite…“ ⌥⌘L, „Andere Hälfte“ ⌥⌘A, Lesezeichen ⌘D |
 
-Eine Art aus „Markieren“ gilt der Auswahl oder der Annotation mit offenem Menü, ohne beides schaltet sie das Werkzeug zum Markieren. Eine Farbe gilt ebenso und immer auch der nächsten Markierung.
+Eine Art aus „Markieren“ gilt der Auswahl oder der Annotation mit offenem Menü, ohne beides schaltet sie das Werkzeug zum Markieren. Eine Farbe markiert ebenso die Auswahl oder färbt die Annotation mit offenem Menü und gilt immer auch der nächsten Markierung. Ein Befehl direkt nach den Pfeiltasten wartet, bis die Auswahl steht.
+
+„Links auf der Seite…“ zeigt die Links der aktuellen Seite, die die App öffnet, mit Text und Ziel (`Document::links` im Kern, `PageLinksSheet`); die Eingabetaste folgt dem gewählten. Webadressen fragen wie beim Klick erst nach.
 
 ### Außerhalb der Seite
 
@@ -76,7 +78,8 @@ Gemessen gegen Weiß, `#F2F2F7`, `#ECECEC`, `#E5E5EA` und eine gewählte Fläche
 ## Grenzen
 
 - Freihand, das Aufziehen, Verschieben und die Größe von Formen gehen nur mit Maus, Finger oder Stift. Eine Form entsteht mit der Eingabetaste in Standardgröße in der Mitte der Seite.
-- Links auf der Seite sind keine eigenen Elemente und nur mit dem Zeiger erreichbar; das Inhaltsverzeichnis ersetzt sie nur zum Teil.
+- Links auf der Seite sind für VoiceOver keine eigenen Elemente; erreichbar sind sie über „Gehe zu“ › „Links auf der Seite…“.
+- Verbietet ein PDF das Kopieren, bleibt „Kopieren“ gesperrt (`docs/app.md`, Abschnitt „Markierungen“), Hilfstechniken bekommen den Text der Seite trotzdem: Vorlesen ist kein Kopieren. Eine andere App mit der Freigabe für Bedienungshilfen kann ihn auf dem Mac so ebenfalls lesen.
 - Die Lesereihenfolge ist die der Textebene. Ein PDF mit falscher Reihenfolge liest sich so auch vor, Tags des PDFs wertet die App nicht aus. Eine Auswahl geht nicht über das Ende der Seite.
 - Auf dem iPad markiert VoiceOver ganze Zeilen; mit der Tastatur geht jede Auswahl.
 - Die Farben der Markierungen auf der Seite sind Inhalt und nicht geprüft. Das gilt auch für die Farbpunkte.
