@@ -95,6 +95,14 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: net.staude.amiscara.annotate
             CFBundleURLSchemes: [amiscara-annotate]
+        # Nur übliche Verfahren zum Öffnen geschützter PDFs, Begründung in docs/release.md,
+        # Abschnitt „Store-Formalien“ (#55).
+        ITSAppUsesNonExemptEncryption: false
+        # Datenschutz und Hilfe in „Über“ (#55, docs/release.md, Abschnitt „Webseiten“). Solange
+        # hier der Platzhalter steht, zeigt die App die Links nicht und scripts/release.sh bricht
+        # ab. Eintragen, wenn die Texte in site/ freigegeben sind:
+        # https://toolwerk.github.io/amiscara-annotate/
+        AmiscaraSiteURL: __SITE_URL__
         # Updates mit Sparkle, nur auf dem Mac (#56, docs/release.md); das iPad übergeht die
         # Schlüssel. Der Feed liegt fest im Release `updates` des Repos, nicht hinter „Latest“.
         SUFeedURL: https://github.com/toolwerk/amiscara-annotate/releases/download/updates/appcast.xml
@@ -186,7 +194,8 @@ targets:
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
     # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen und die
     # Steuerung des Live-Exports mit Attrappen, dazu der erste Start und die Einstellungen
-    # der Bibliothek, dazu die Liste der Lizenzen und die Bedingung für Updates.
+    # der Bibliothek, dazu die Liste der Lizenzen, die Bedingung für Updates und
+    # die Links auf die Webseiten.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -226,6 +235,7 @@ targets:
       - path: AmiscaraAnnotate/Document/AppSettings.swift
       - path: AmiscaraAnnotate/App/WelcomeModel.swift
       - path: AmiscaraAnnotate/App/LicenseCatalog.swift
+      - path: AmiscaraAnnotate/App/SitePage.swift
       - path: AmiscaraAnnotate/Updates/UpdaterConfig.swift
       - path: AmiscaraAnnotate/Resources/licenses.json
         buildPhase: resources

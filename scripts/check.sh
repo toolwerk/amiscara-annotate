@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
-# XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
+# XCFramework, Swift-Probelauf, App (Tests Mac, Build iPad) und Privacy Manifest, test,
 # Testkorpus, Einlesen und Einbetten (mit qpdf), Anker-Korpus, Index-Messtest,
 # Praxistest-Skript, Release-Skripte, Lizenzliste, cargo deny.
 set -euo pipefail
@@ -146,6 +146,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
     -destination platform=macOS -derivedDataPath "$XCODE_DATA" -quiet
   step "iPad: App bauen" xcodebuild build -project "$APP_PROJECT" -scheme AmiscaraAnnotate \
     -destination "generic/platform=iOS Simulator" -derivedDataPath "$XCODE_DATA" -quiet
+  # PrivacyInfo.xcprivacy gegen die Aufrufe in App, PDFium und Sparkle (docs/release.md).
+  step "Privacy Manifest: Tests" python3 tools/privacy/test_check.py
+  step "Mac: Privacy Manifest" python3 tools/privacy/check.py "$XCODE_DATA/Build/Products/Debug/Amiscara Annotate.app"
+  step "iPad: Privacy Manifest" python3 tools/privacy/check.py "$XCODE_DATA/Build/Products/Debug-iphonesimulator/Amiscara Annotate.app"
 fi
 step "test" cargo test --workspace --locked
 # Der Korpus (rund 80 MB) wird beim ersten Lauf geladen, siehe tests/corpus/README.md.
@@ -161,7 +165,7 @@ step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ig
 step "Index-Messtest" cargo test -p annotate-index --release --test bench --locked -- --ignored
 # Hilfsmittel des Praxistests über Nextcloud (docs/praxistest-nextcloud.md).
 step "Praxistest-Skript" python3 tools/sync/praxistest.py selbsttest
-# Update-Feed und Ablauf der Veröffentlichung mit Attrappen (docs/release.md).
+# Update-Feed, Webseiten und Ablauf der Veröffentlichung mit Attrappen (docs/release.md).
 step "Release-Skripte" python3 tools/release/test_release.py
 # Eingecheckte Lizenzliste der App gegen die Bibliotheken (docs/app.md, Abschnitt „Lizenzen“).
 step "Lizenzskript" python3 tools/licenses/test_build.py

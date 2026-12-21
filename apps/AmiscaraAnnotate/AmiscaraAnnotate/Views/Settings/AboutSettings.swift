@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// „Über“: Name, Version und Lizenz der App, dazu die Lizenzen der Bibliotheken von Dritten.
+/// „Über“: Name, Version und Lizenz der App, Links auf Datenschutz und Hilfe, dazu die Lizenzen der Bibliotheken von Dritten.
 struct AboutSettings: View {
     /// Text aus `LICENSE` des Repos, als Ressource im Bundle.
     private static let license: String = {
@@ -43,6 +43,8 @@ struct AboutSettings: View {
                         }
                     }
                     NavigationLink("MIT-Lizenz", value: AboutPage.appLicense)
+                    webLink("Datenschutz", to: .privacy)
+                    webLink("Hilfe und Kontakt", to: .support)
                 }
                 TitledSection("Bibliotheken von Dritten") {
                     Text(verbatim: Self.notice)
@@ -54,6 +56,23 @@ struct AboutSettings: View {
             }
             .navigationTitle(Text("Über"))
             .navigationDestination(for: AboutPage.self) { page in destination(page) }
+        }
+    }
+
+    /// Öffnet die Seite im Browser; ohne eingetragene Adresse fehlt die Zeile.
+    @ViewBuilder private func webLink(_ title: LocalizedStringKey, to page: SitePage) -> some View {
+        if let url = page.url(info: Bundle.main.infoDictionary ?? [:]) {
+            Link(destination: url) {
+                LabeledContent {
+                    Image(systemName: "arrow.up.right")
+                        .foregroundStyle(.readableSecondary)
+                        .accessibilityHidden(true)
+                } label: {
+                    Text(title).foregroundStyle(Color.primary)
+                }
+                .contentShape(.rect)
+            }
+            .accessibilityHint(Text("Öffnet die Seite im Browser"))
         }
     }
 
