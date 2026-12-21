@@ -1258,6 +1258,7 @@ final class MarkupModelTests: XCTestCase {
         await model.adoptCopy()
         XCTAssertEqual(model.availability, .ready)
         XCTAssertEqual(libraries.store.calls.last, "adopt")
+        XCTAssertTrue(model.canEmbed, "übernommen ist sie ein Dokument (#331)")
 
         let outside = MarkupModel(copyText: { [weak self] in self?.copied.append($0) })
         outside.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Downloads/a.pdf"))
@@ -2424,6 +2425,38 @@ final class MarkupModelTests: XCTestCase {
         libraries.store.failure = .failed("voll")
         libraries.store.releaseInk()
         await eventually(model.message != nil)
+    }
+
+    /// Die erste Annotation macht die Datei zum Dokument: „In PDF schreiben…“ geht gleich, ohne
+    /// dass das Dokument neu lädt; eine Einzeldatei lädt sonst nie von selbst neu.
+    func testTheFirstAnnotationAllowsEmbedding() async {
+        let kinds: [(String, @MainActor (MarkupModel) async -> Void)] = [
+            ("Markierung", { model in
+                await self.select(model)
+                await model.choose(color: MarkupColor.defaults[0])
+            }),
+            ("Form", { model in
+                model.tool = .shape(.rect)
+                model.tapped(page: 0, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero)
+            }),
+            ("Strich", { model in
+                model.tool = .ink(.pen)
+                model.addInk(page: 0, stroke: self.stroke(from: CGPoint(x: 100, y: 100)))
+            }),
+            ("Lesezeichen", { model in _ = await model.toggleBookmark(page: 0, name: "Seite 1") }),
+        ]
+        for (name, annotate) in kinds {
+            for path in [file, URL(fileURLWithPath: "/Downloads/Einzeln.pdf")] {
+                let libraries = FakeLibraries()
+                let model = model(libraries)
+                model.setDocument(FakeRenderer(pages: 3), url: path)
+                await eventually(model.availability == .ready)
+                XCTAssertFalse(model.canEmbed, "noch kein Dokument")
+                await annotate(model)
+                await eventually(model.canEmbed)
+                XCTAssertTrue(model.canEmbed, "\(name) in \(path.lastPathComponent)")
+            }
+        }
     }
 
     // MARK: Neue Fassung (#37)
