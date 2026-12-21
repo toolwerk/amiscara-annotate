@@ -246,6 +246,33 @@ extension View {
     func overlaySurface<S: InsettableShape>(_ shape: S) -> some View {
         modifier(OverlaySurface(shape: shape))
     }
+
+    /// Derselbe deckende Hintergrund für ein Popover über der Seite auf dem iPad (#322): Das
+    /// durchscheinende Glas des Systems wurde im dunklen Modus über einer weißen Seite
+    /// mittelgrau, Knöpfe in Akzentfarbe und Rot waren kaum zu lesen. Die Farbe steht
+    /// ausdrücklich da, weil `.background` im Popover wieder das Glas ergibt. Nebentexte
+    /// darin nehmen `Color.popoverSecondary`. Auf dem Mac bleibt der Hintergrund des Systems.
+    @ViewBuilder func opaquePopover() -> some View {
+        #if os(iOS)
+        presentationBackground(Color(uiColor: .systemBackground))
+        #else
+        self
+        #endif
+    }
+}
+
+extension Color {
+    /// Nebentext in einem Popover mit `opaquePopover`: Auf dem iPad mischt das System
+    /// `.secondary` dort weiter für Glas, auf der deckenden Fläche wird es zu blass (3,1:1 statt
+    /// 5,9:1 im dunklen Modus). Die Zeilen der Verwaisten nehmen sie auch im Reiter
+    /// „Annotationen“, weil es dieselbe Ansicht ist.
+    static var popoverSecondary: Color {
+        #if os(iOS)
+        Color(uiColor: .secondaryLabel)
+        #else
+        .secondary
+        #endif
+    }
 }
 
 /// Farben, Arten (an der Freihand Stiftarten), Notiz, Kopieren und (an einer Markierung)
