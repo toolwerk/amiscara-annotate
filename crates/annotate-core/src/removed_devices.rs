@@ -4,8 +4,8 @@
 //! Removing a device holds only on this device, and only until the device delivers
 //! something again: the file notes the day the removed device was last active, and a
 //! later day in its entry brings it back. Removing for every device would need a new kind
-//! of log line. The file has its own file next to `settings.toml`, because the tools
-//! write `settings.toml` whole from what they read at the start (#50).
+//! of log line. The list has its own file next to `settings.toml`, because it is nothing a
+//! user sets.
 //!
 //! `{"v":1,"removed":[{"library","device","active"}]}`, written atomically; a file that
 //! cannot be read is set aside as `removed-devices.json.broken-<ms>`, one of a newer

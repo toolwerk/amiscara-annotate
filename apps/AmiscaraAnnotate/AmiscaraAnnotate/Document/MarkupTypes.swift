@@ -281,7 +281,7 @@ struct MarkupItem: Equatable, Identifiable, Sendable {
     var otherNotes: [NoteVersion] = []
     /// Zeit der letzten Änderung, sonst des Anlegens.
     var time: Date?
-    /// Name des Autors, nil ohne (die App schreibt bis #50 keinen).
+    /// Name des Autors, nil ohne.
     let author: String?
     /// Auf diesem Gerät angelegt.
     let own: Bool

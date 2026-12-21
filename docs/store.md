@@ -413,8 +413,24 @@ width = "medium"
 ```
 
 - Werkzeuge: `pen`, `marker`, `fountain`, `highlight`, `underline`, `strikeout`, `squiggly`, `rect`, `ellipse`, `line`, `arrow`, `note`, `textbox`; Breiten `thin`, `medium`, `thick` (die Grundbreite kennt die Hülle). Ohne Eintrag gilt `medium`. Solange `favorites` fehlt (ohne Datei, ohne `[tools]`, nach dem Setzen nur einer Breite), gelten zwei Favoriten: Marker `#FFD60A` und Stift `#FF453A`; eine leere Liste heißt keine.
-- Gelesen wird einmal beim Öffnen. Eine Datei, die kein TOML ist, wird zu `settings.toml.broken-<ms>`, danach gilt alles wie ohne Datei. Eine höhere `version` liest der Store, soweit er sie kennt, und schreibt nie; eine Datei, die da ist, aber nicht lesbar, ebenso nicht.
-- Schreiben ersetzt nur, was sich ändert: die Breite eines Werkzeugs oder die Liste der Favoriten. Andere Abschnitte (die Einstellungen von #50), andere Schlüssel in `[tools]`, Breiten und Favoriten unbekannter Werkzeuge bleiben, für die App unsichtbar; Favoriten unbekannter Werkzeuge stehen hinter den eigenen. Geschrieben wird atomar (temporäre Datei, umbenennen). Mehr als zwölf Favoriten oder eine Farbe, die kein `#RRGGBB` ist, sind `Invalid`, nichts ändert sich.
+- Gelesen wird beim Öffnen. Eine Datei, die kein TOML ist, wird zu `settings.toml.broken-<ms>`, danach gilt alles wie ohne Datei. Eine höhere `version` liest der Store, soweit er sie kennt, und schreibt nie; eine Datei, die da ist, aber nicht lesbar, ebenso nicht.
+- Schreiben ersetzt nur, was sich ändert: die Breite eines Werkzeugs oder die Liste der Favoriten. Dafür wird die Datei neu gelesen (Abschnitt „Einstellungen“); eine Änderung, die sich nicht schreiben ließ, geht mit dem nächsten Schreiben mit. Andere Abschnitte, andere Schlüssel in `[tools]`, Breiten und Favoriten unbekannter Werkzeuge bleiben, für die App unsichtbar; Favoriten unbekannter Werkzeuge stehen hinter den eigenen. Geschrieben wird atomar (temporäre Datei, umbenennen). Mehr als zwölf Favoriten oder eine Farbe, die kein `#RRGGBB` ist, sind `Invalid`, nichts ändert sich.
+
+## Einstellungen
+
+`annotate_core::settings::SettingsStore` hält den Autornamen und das globale Erscheinungsbild dieses Geräts, in derselben Datei wie die Werkzeuge:
+
+```toml
+author = "Frank"
+
+[app]
+version = 1
+page_theme = "sepia"
+```
+
+- `author` ist der Name neuer Annotationen und Lesezeichen (`creator.name`), ohne Steuerzeichen und Leerraum am Rand, höchstens 100 Unicode-Zeichen (`MAX_AUTHOR_CHARS`); leer entfernt den Schlüssel. Bestehende Annotationen und solche aus dem PDF bleiben, wie sie sind.
+- `page_theme` ist der Name, den die Hülle vergibt; der Kern prüft ihn nicht. Hat `[app]` eine höhere `version`, wird er gelesen, aber nicht geschrieben (`NewerFormat`).
+- Der Store hält nichts im Speicher: Lesen nimmt die Datei, wie sie ist. Jedes Schreiben, auch das der Werkzeuge, liest sie unter einer Sperre je Prozess neu, ersetzt nur die eigenen Schlüssel und schreibt atomar (temporäre Datei, umbenennen). So überschreiben sich Einstellungen und Werkzeuge nicht. Eine Datei, die kein TOML ist, wird zu `settings.toml.broken-<ms>`.
 
 ## Sync-Prüfung
 
