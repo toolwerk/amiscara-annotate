@@ -615,6 +615,13 @@ final class MarkupModel {
         }
     }
 
+    /// Nach dem Laden und nach allem, was die Datei ohne neues Laden zum Dokument macht (#331):
+    /// eine Annotation, eine Lesestelle, das Übernehmen einer Kopie.
+    private func updateCanEmbed() {
+        let embeddable = ref?.state == .document && store is any PDFEmbedder
+        if canEmbed != embeddable { canEmbed = embeddable }
+    }
+
     private func load(_ generation: Int) async {
         guard let libraries, let place, place != .unreachable, let document else { return }
         loading = true
@@ -668,7 +675,7 @@ final class MarkupModel {
             }
             markups = shown
             bookmarks = marks
-            canEmbed = ref.state == .document && store is any PDFEmbedder
+            updateCanEmbed()
             if ref.state == .document {
                 if case .library = place, let embedder = store as? any PDFEmbedder {
                     let undoable = await embedder.canUndoEmbedding(of: ref)
@@ -779,6 +786,7 @@ final class MarkupModel {
                 else { return }
                 let wrote = try await store.setReading(in: ref, place: place, final: final, moved: moved)
                 guard wrote, generation == self.generation else { return }
+                self.updateCanEmbed()
                 await self.loadReadingNews(store: store, ref: ref, generation: generation)
             } catch {
                 Self.readingLogger.notice("Lesestelle nicht im Log: \(error.message, privacy: .public)")
@@ -1356,6 +1364,7 @@ final class MarkupModel {
             let milliseconds = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
             Self.logger.info("Markierung im Log nach \(milliseconds, format: .fixed(precision: 1)) ms")
             guard generation == self.generation else { return nil }
+            updateCanEmbed()
             insert(item)
             self.selection = nil
             menu = nil
@@ -1483,7 +1492,7 @@ final class MarkupModel {
 
     /// Was es zum Einbetten nach dem Schließen braucht (#49), zu lesen, bevor ein anderes
     /// Dokument kommt; nil ohne Dokument einer Bibliothek. Fragt den Handle statt `canEmbed`,
-    /// weil die erste Markierung einer Datei sie zum Dokument macht, ohne neu zu laden.
+    /// weil der erst nachzieht, wenn die erste Annotation ganz geschrieben ist.
     func autoEmbedJob() -> AutoEmbedJob? {
         guard case .library = place, let embedder = store as? any PDFEmbedder, let ref, ref.state == .document,
             let document
@@ -1573,6 +1582,7 @@ final class MarkupModel {
             localChanges += 1
             register(created.undo, String(localized: "Lesezeichen setzen"), store: target.store)
             guard generation == self.generation else { return nil }
+            updateCanEmbed()
             bookmarks.append(created.item)
             // Wie der Kern: nach Seite, dann nach dem Anlegen.
             bookmarks.sort { ($0.page, $0.created ?? .distantPast) < ($1.page, $1.created ?? .distantPast) }
@@ -2109,7 +2119,10 @@ final class MarkupModel {
             register(created.undo, String(localized: "Anlegen"), store: target.store)
             // Angelegt ist sie auch, wenn das Dokument inzwischen wechselte: dann schreibt
             // das folgende Schreiben mit der Kennung weiter, gezeigt wird sie hier nicht.
-            if generation == self.generation { insert(item) }
+            if generation == self.generation {
+                updateCanEmbed()
+                insert(item)
+            }
             return item
         } catch {
             guard generation == self.generation else { return nil }
@@ -2225,6 +2238,7 @@ final class MarkupModel {
             writtenInk[draft.id] = item.id
             register(created.undo, String(localized: "Anlegen"), store: target.store)
             guard generation == self.generation else { return }
+            updateCanEmbed()
             // Der Strich bleibt, wo er ist; nur die Kennung und die Werte des Kerns kommen dazu.
             if let index = markups.firstIndex(where: { $0.id == draft.id }) {
                 markups[index] = item
@@ -2623,6 +2637,7 @@ final class MarkupModel {
             let shown = try await store.markups(of: fresh, in: document)
             guard generation == self.generation else { return }
             markups = shown
+            updateCanEmbed()
             availability = Self.availability(of: fresh.state)
         } catch {
             fail(error, store: store)
