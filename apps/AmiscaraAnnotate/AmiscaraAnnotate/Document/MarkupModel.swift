@@ -378,6 +378,10 @@ final class MarkupModel {
     /// des Dokuments, damit Notiz und Löschen eines wartenden Strichs ihn danach noch finden.
     @ObservationIgnored private var writtenInk: [String: String] = [:]
 
+    /// Löschen und Radieren, das noch läuft; ein wartender Strich verschwindet erst nach seinem
+    /// Schreiben, und das Beenden wartet auch darauf.
+    @ObservationIgnored private var deletions: Task<Void, Never>?
+
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
     /// `copyText` legt Text in die Zwischenablage.
     init(
@@ -1232,18 +1236,34 @@ final class MarkupModel {
     @discardableResult
     func deleteSelectedShape() -> Bool {
         guard let id = selectedShape, textBox == nil, note == nil else { return false }
-        Task { await delete(id) }
+        startDeletion(id)
         return true
     }
 
     private func delete(_ id: String) async {
-        guard let store else { return }
-        if id.hasPrefix(MarkupItem.inkDraftPrefix) {
-            // Erst nach dem Schreiben, im Store des Dokuments, in dem der Strich entstand.
-            guard let written = await written(id) else { return }
-            return await delete(written, in: store)
+        await startDeletion(id)?.value
+    }
+
+    @discardableResult
+    private func startDeletion(_ id: String) -> Task<Void, Never>? {
+        guard let store else { return nil }
+        return trackDeletion {
+            // Ein Entwurf erst nach dem Schreiben, im Store des Dokuments, in dem er entstand.
+            guard let written = await self.written(id) else { return }
+            await self.delete(written, in: store)
         }
-        await delete(id, in: store)
+    }
+
+    /// Startet `work` und zählt es bis zum Ende zu `pendingWrites`. Mehrere laufen
+    /// nebeneinander: Ein Löschen, das auf einen Strich wartet, hält kein anderes auf.
+    private func trackDeletion(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = deletions
+        let task = Task { await work() }
+        deletions = Task {
+            await previous?.value
+            await task.value
+        }
+        return task
     }
 
     /// Löscht `id` in `store`, auch wenn das Dokument der Hälfte inzwischen ein anderes ist.
@@ -1280,7 +1300,8 @@ final class MarkupModel {
 
     /// Store und Datei zum Schreiben; die erste Annotation der Bibliothek legt den
     /// Begleitordner an. nil, wenn das Dokument dazwischen wechselte oder die Datei keine
-    /// Markierungen bekommen kann.
+    /// Markierungen bekommen kann. Wechselte es, während der Kern die Datei erkannte, steht die
+    /// Antwort für die wartenden Striche in `leftInk`.
     private func writableTarget() async throws(MarkupFailure) -> (store: any MarkupStore, ref: any MarkupDocumentRef)? {
         guard let place, let libraries, canMark else { return nil }
         let generation = generation
@@ -1470,8 +1491,8 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder und Striche, die noch auf dem Weg ins Log sind.
-    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites].compactMap { $0 } }
+    /// Notizen, Textfelder, Striche und Löschungen, die noch auf dem Weg ins Log sind.
+    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites, deletions].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen
 
@@ -2156,6 +2177,11 @@ final class MarkupModel {
     {
         if generation == self.generation {
             guard let document else { return nil }
+            // Ist die Datei erkannt, gilt sie weiter, auch wenn ein erneutes Laden inzwischen
+            // scheiterte: Der Strich wird geschrieben oder sein Fehler gemeldet.
+            if !canMark, let store, let ref, ref.state == .document || ref.state == .unknown {
+                return (store, ref, document)
+            }
             if let target = try await writableTarget() { return (target.store, target.ref, document) }
             // Wechselte das Dokument währenddessen, gilt der gemerkte Ort.
             guard generation != self.generation else { return nil }
@@ -2229,7 +2255,9 @@ final class MarkupModel {
     }
 
     /// Die Kennung, unter der der Kern einen Strich kennt: ein Entwurf wartet, bis er
-    /// geschrieben ist; nil, wenn er nie geschrieben wurde (gescheitert).
+    /// geschrieben ist; nil, wenn er nie geschrieben wurde (gescheitert, oder die Datei kann
+    /// keine Markierungen bekommen). Gilt auch nach einem Wechsel des Dokuments; wer danach das
+    /// offene Dokument ändert, prüft selbst, ob es noch dasselbe ist.
     private func written(_ id: String) async -> String? {
         guard id.hasPrefix(MarkupItem.inkDraftPrefix) else { return id }
         await inkWrites?.value
@@ -2343,6 +2371,10 @@ final class MarkupModel {
             erasing = nil
             return
         }
+        await trackDeletion { await self.erase(current, in: store) }.value
+    }
+
+    private func erase(_ current: Erasing, in store: any MarkupStore) async {
         // Striche, die der Kern noch schreibt, löscht er unter ihrer Kennung.
         if current.hits.contains(where: { $0.hasPrefix(MarkupItem.inkDraftPrefix) }) { await inkWrites?.value }
         // Ein Zug, der in der Zeit begann, läuft weiter; dieser löscht trotzdem.

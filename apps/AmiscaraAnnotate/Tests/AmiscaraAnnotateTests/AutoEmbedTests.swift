@@ -299,6 +299,25 @@ final class AutoEmbedTests: XCTestCase {
         withExtendedLifetime(model) {}
     }
 
+    /// Radiert man einen Strich, der noch auf das Schreiben wartet, wartet das Einbetten auch auf
+    /// das Löschen; sonst stünde er noch im PDF (#328).
+    func testAWaitingStrokeErasedBeforeClosingIsNotEmbedded() async throws {
+        let model = await half()
+        try await drawHeld(2, in: model)
+        model.markups.tool = .eraser
+        model.markups.beginErase(page: 0, point: CGPoint(x: 120, y: 200), zoom: 1)
+        let erased = Task { await model.markups.endErase() }
+        for _ in 0..<20 { await Task.yield() }
+        store.pauseWrites(Self.slowWrite)
+        model.close()
+        store.releaseInk()
+        await settle()
+        await erased.value
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("deleteAll"), before)
+        XCTAssertEqual(store.current.count, 1)
+    }
+
     /// Eben geschlossen, dann beendet: auch auf diese Striche wartet das Beenden (#328).
     func testQuittingWaitsForTheStrokesOfAClosedHalf() async throws {
         let left = await half()

@@ -18,7 +18,8 @@ struct AutoEmbedJob {
     var pending: [Task<Void, Never>] = []
 }
 
-/// Die laufenden Einbettungen geschlossener Dokumente, eine je Datei.
+/// Die laufenden Einbettungen geschlossener Dokumente, eine je Datei, und das Schreiben ins Log,
+/// auf das das Beenden wartet.
 @MainActor
 final class AutoEmbedder {
     /// Der Einbetter der App; Tests nehmen einen eigenen.
@@ -36,7 +37,7 @@ final class AutoEmbedder {
     private var running: Set<String> = []
     /// Je Lauf, worauf er noch wartet, bevor er einbettet.
     private var pending: [String: [Task<Void, Never>]] = [:]
-    /// Wie viele Hälften noch ins Log schreiben (`hold`).
+    /// Wie viele Aufrufe von `hold` noch auf ihr Schreiben warten; eine Hälfte kann es mehrmals sein.
     private var writing = 0
     private var finished = false
 
@@ -93,7 +94,7 @@ final class AutoEmbedder {
         }
     }
 
-    /// Wartet auf die Läufe, höchstens `timeout`; danach beginnt keiner mehr, etwa wenn beim
+    /// Wartet auf die Läufe und das Schreiben ins Log (`hold`), höchstens `timeout`; danach beginnt keiner mehr, etwa wenn beim
     /// Beenden noch die Fenster schließen.
     func finishAll(timeout: Duration) async {
         let deadline = ContinuousClock.now + timeout

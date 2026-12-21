@@ -164,6 +164,13 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         set { lock.withLock { failing = newValue } }
     }
 
+    /// Wenn gesetzt, scheitert nur das Laden der Markierungen.
+    var loadFailure: MarkupFailure? {
+        get { lock.withLock { failingLoad } }
+        set { lock.withLock { failingLoad = newValue } }
+    }
+    private var failingLoad: MarkupFailure?
+
     private func record(_ call: String) throws(MarkupFailure) {
         let failure = lock.withLock { () -> MarkupFailure? in
             log.append(call)
@@ -215,6 +222,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func deleteAll(_ ids: [String]) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        await waitForWrite()
         try record("deleteAll \(ids)")
         return lock.withLock { () -> FakeUndoStep? in
             let live = ids.filter { id in items.contains { $0.id == id } }
@@ -295,6 +303,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func markups(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
         -> [MarkupItem]
     {
+        if let loadFailure { throw loadFailure }
         let read = lock.withLock { items }
         // Mit `holdMarkups` wartet die Antwort mit dem gelesenen Stand, bis `releaseMarkups` kommt.
         if lock.withLock({ markupsHeld }) {
@@ -2248,17 +2257,73 @@ final class MarkupModelTests: XCTestCase {
         await eventually(libraries.changes == 1)
     }
 
-    /// Auch die allerersten Striche einer Bibliothek: Store und Datei fehlen beim Schließen noch.
-    func testFirstStrokesOfALibraryAreWrittenAfterClosing() async {
+    /// Auch die allerersten Striche einer Bibliothek und einer Einzeldatei: Store und Datei
+    /// fehlen beim Schließen noch.
+    func testFirstStrokesOfAFileAreWrittenAfterClosing() async {
+        let single = URL(fileURLWithPath: "/Downloads/a.pdf")
+        for (url, identified) in [(file, "identify Statistik/Skript.pdf"), (single, "identify file /Downloads/a.pdf")] {
+            let libraries = FakeLibraries()
+            let store = url == single ? libraries.single : libraries.store
+            let model = model(libraries)
+            model.setDocument(FakeRenderer(pages: 3), url: url)
+            await eventually(model.availability == .ready)
+            model.tool = .ink(.pen)
+            for y in [100, 200] { model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: CGFloat(y)))) }
+            model.setDocument(nil, url: nil)
+            await eventually(store.current.count == 2)
+            XCTAssertEqual(
+                store.calls.filter { $0.hasPrefix("identify") }, [identified], "die Datei wird nur einmal angemeldet")
+        }
+    }
+
+    /// Geht die Bibliothek weg, während eine Notiz offen ist, bleibt der Store stehen; die
+    /// wartenden Striche kommen trotzdem hinein (#238, #328).
+    func testStrokesWaitingWhenTheLibraryGoesAwayWithAnOpenNoteAreWritten() async {
         let libraries = FakeLibraries()
+        libraries.exists = true
         let model = await ready(libraries)
-        model.tool = .ink(.pen)
-        for y in [100, 200] { model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: CGFloat(y)))) }
-        model.setDocument(nil, url: nil)
+        await drawHeld([100, 200], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 200), tolerance: 2, location: .zero))
+        await model.openNote()
+        XCTAssertNotNil(model.note)
+        libraries.unreachable = true
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNotNil(model.note, "die Notiz bleibt offen")
+        libraries.store.releaseInk()
         await eventually(libraries.store.current.count == 2)
-        XCTAssertEqual(
-            libraries.store.calls.filter { $0.hasPrefix("identify") }, ["identify Statistik/Skript.pdf"],
-            "die Datei wird nur einmal angemeldet")
+    }
+
+    /// Scheitert ein erneutes Laden, während Striche warten, werden sie trotzdem geschrieben.
+    func testStrokesWaitingWhenLoadingAgainFailsAreWritten() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        libraries.store.state = .document
+        let model = await ready(libraries)
+        await drawHeld([100, 200], in: model, libraries.store)
+        libraries.store.loadFailure = .failed("gerade nicht lesbar")
+        model.reload()
+        await eventually(!model.canMark)
+        libraries.store.releaseInk()
+        await eventually(libraries.store.current.count == 2)
+    }
+
+    /// Ein Tag für einen wartenden Strich geht nach einem Wechsel nicht in das neue Dokument.
+    func testATagForAWaitingStrokeStaysOutOfTheNextDocument() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        guard let draft = model.markups.first?.id else { return XCTFail("kein Strich") }
+        let tagged = Task { await model.addTag("wichtig", to: draft) }
+        for _ in 0..<20 { await Task.yield() }
+        model.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(model.availability == .ready)
+        libraries.store.releaseInk()
+        await tagged.value
+        XCTAssertEqual(libraries.store.current.count, 1)
+        XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("tag ") })
     }
 
     /// Schließt das Dokument, während die Datei gerade erkannt wird, gilt diese Antwort: Eine
@@ -2338,6 +2403,10 @@ final class MarkupModelTests: XCTestCase {
         model.moveErase(to: CGPoint(x: 115, y: 200))
         let erased = Task { await model.endErase() }
         for _ in 0..<20 { await Task.yield() }
+        // Der erste kommt noch vor dem Schließen in den Store, der zweite wartet weiter.
+        libraries.store.releaseInk()
+        libraries.store.holdInk()
+        await eventually(libraries.store.current.count == 1 && libraries.store.inkWaitingCount == 1)
         model.setDocument(nil, url: nil)
         libraries.store.releaseInk()
         await erased.value
