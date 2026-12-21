@@ -6,10 +6,6 @@ import Foundation
 import Observation
 import OSLog
 
-#if os(iOS)
-import UIKit
-#endif
-
 /// Der Live-Export einer Bibliothek auf diesem Gerät, wie `exports.json` ihn hält.
 struct LiveExportSettings: Equatable, Sendable {
     /// Bookmark des Zielordners.
@@ -324,24 +320,3 @@ final class LiveExportModel {
         }
     }
 }
-
-#if os(iOS)
-/// Eine Aufgabe im Hintergrund, die genau einmal endet: am Ende des Laufs oder wenn das System
-/// die Zeit für abgelaufen erklärt.
-@MainActor
-private final class BackgroundTask {
-    private var id: UIBackgroundTaskIdentifier = .invalid
-
-    init(name: String) {
-        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
-        }
-    }
-
-    func end() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-        id = .invalid
-    }
-}
-#endif

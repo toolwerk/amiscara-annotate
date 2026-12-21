@@ -4,8 +4,27 @@ import SwiftUI
 import AppKit
 #endif
 
+#if os(macOS)
+/// Bettet beim Beenden die offenen Dokumente ein, bevor die App endet (#49).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil)
+        guard AutoEmbedder.shared.isRunning else { return .terminateNow }
+        Task {
+            await AutoEmbedder.shared.finishAll(timeout: AutoEmbedder.quitTimeout)
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+#endif
+
 @main
 struct AmiscaraAnnotateApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
+
     init() {
         #if os(macOS)
         // Eigene Tableiste statt der Fenstertabs des Mac, wie auf dem iPad.

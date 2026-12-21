@@ -72,6 +72,33 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         RestoredBackup(written: 0, skipped: 0, waiting: 0, colors: false))
     private var restoredPaths: [String] = []
 
+    private var autoEmbedded: [String] = []
+    private var autoEmbedPause: Duration = .zero
+    private var autoEmbedSetting: Bool?
+
+    /// Wie oft `autoEmbed` lief (#49), je Lauf die Zahl der Aufrufe mit Aufzeichnung davor.
+    var autoEmbeds: [String] { lock.withLock { autoEmbedded } }
+
+    /// So lange dauert jedes `autoEmbed`.
+    func pauseAutoEmbed(_ pause: Duration) { lock.withLock { autoEmbedPause = pause } }
+
+    /// Der zuletzt gesetzte Schalter „Beim Schließen automatisch einbetten“.
+    var autoEmbedOn: Bool? { lock.withLock { autoEmbedSetting } }
+
+    func setAutoEmbed(_ on: Bool) async throws(MarkupFailure) {
+        try record("autoEmbed \(on)")
+        lock.withLock { autoEmbedSetting = on }
+    }
+
+    func autoEmbed(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async -> Bool {
+        let pause = lock.withLock { () -> Duration in
+            autoEmbedded.append(log.joined(separator: ","))
+            return autoEmbedPause
+        }
+        if pause > .zero { try? await Task.sleep(for: pause) }
+        return true
+    }
+
     /// Was `backups` meldet (#255).
     var backupEntries: [LibraryBackup] {
         get { lock.withLock { backupList } }

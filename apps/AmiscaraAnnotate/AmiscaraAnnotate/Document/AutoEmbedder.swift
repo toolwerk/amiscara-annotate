@@ -1,0 +1,95 @@
+// Einbetten beim Schließen (#49, docs/app.md, Abschnitt „Einbetten“): Schließt das letzte Mal
+// jemand ein Dokument der Bibliothek, schreibt der Kern dessen Markierungen ins Original, wenn
+// die Bibliothek es verlangt und dieses Gerät ihr Einbett-Gerät ist. Ob es so ist, entscheidet
+// der Kern; Fehler stehen im Fehlerprotokoll, nie als Meldung.
+import Foundation
+import OSLog
+
+#if os(iOS)
+import UIKit
+#endif
+
+/// Was es zum Einbetten einer geschlossenen Datei braucht, unabhängig von ihrer Hälfte.
+struct AutoEmbedJob {
+    let embedder: any PDFEmbedder
+    let ref: any MarkupDocumentRef
+    let document: any OpenedDocument
+    /// Notizen und Textfelder, die das Schließen noch schreibt; der Lauf wartet auf sie.
+    var pending: [Task<Void, Never>] = []
+}
+
+/// Die laufenden Einbettungen geschlossener Dokumente, eine je Datei.
+@MainActor
+final class AutoEmbedder {
+    /// Der Einbetter der App; Tests nehmen einen eigenen.
+    static let shared = AutoEmbedder()
+
+    /// Die App wird beendet: Jede Hälfte reicht ihr offenes Dokument ein, ohne es zu schließen.
+    static let appWillQuit = Notification.Name("net.staude.amiscara.annotate.appWillQuit")
+
+    /// So lange wartet das Beenden höchstens. Ein Abbruch lässt das alte Original, weil der
+    /// Kern die Datei als Ganzes ersetzt.
+    static let quitTimeout: Duration = .seconds(20)
+
+    private static let log = Logger(subsystem: "net.staude.amiscara.annotate", category: "embedding")
+
+    private var running: Set<String> = []
+    private var finished = false
+
+    var isRunning: Bool { !running.isEmpty }
+
+    /// Bettet `job` in die Datei `path` ein. Läuft für sie schon einer, entfällt dieser: Was
+    /// ihm fehlt, kommt mit dem nächsten Schließen ins PDF. Der Lauf beginnt erst nach dem
+    /// laufenden Aufruf, beim Beenden also, wenn alle Hälften ihre Notizen geschrieben haben.
+    func submit(_ job: AutoEmbedJob, path: String) {
+        guard !finished, running.insert(path).inserted else { return }
+        #if os(iOS)
+        // Darf nach einem Wechsel in den Hintergrund zu Ende schreiben.
+        let background = BackgroundTask(name: "embedding")
+        #endif
+        Task {
+            for write in job.pending { await write.value }
+            let rewritten = await job.embedder.autoEmbed(of: job.ref, in: job.document)
+            running.remove(path)
+            #if os(iOS)
+            background.end()
+            #endif
+            guard rewritten else { return }
+            Self.log.info("Beim Schließen eingebettet: \(path, privacy: .private)")
+            // Inzwischen wieder offen: Die Hälfte lädt die neue Fassung.
+            NotificationCenter.default.post(name: DocumentModel.fileRewritten, object: path)
+        }
+    }
+
+    /// Wartet auf die Läufe, höchstens `timeout`; danach beginnt keiner mehr, etwa wenn beim
+    /// Beenden noch die Fenster schließen.
+    func finishAll(timeout: Duration) async {
+        let deadline = ContinuousClock.now + timeout
+        while isRunning, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        if isRunning { Self.log.notice("Beenden wartet nicht länger auf das Einbetten") }
+        finished = true
+    }
+}
+
+#if os(iOS)
+/// Eine Aufgabe im Hintergrund, die genau einmal endet: am Ende des Laufs oder wenn das System
+/// die Zeit für abgelaufen erklärt.
+@MainActor
+final class BackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+#endif

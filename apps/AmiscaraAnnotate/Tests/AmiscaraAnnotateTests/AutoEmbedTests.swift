@@ -1,0 +1,219 @@
+import Foundation
+import XCTest
+
+/// Was die Attrappe des Stores vom Einbetten nicht braucht.
+extension FakeMarkupStore: PDFEmbedder {
+    func embedInfo(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, inLibrary: Bool
+    ) async throws(MarkupFailure) -> EmbedInfo {
+        EmbedInfo(writable: true, thisDevice: true, hasEmbedDevice: true, inLibrary: inLibrary, autoEmbed: autoEmbedOn ?? false)
+    }
+    func embedCopy(
+        of ref: any MarkupDocumentRef, in document: any OpenedDocument, source: String, target: String,
+        allowSigned: Bool
+    ) async throws(MarkupFailure) -> Int { throw .notMarkable }
+    func embedOriginal(of ref: any MarkupDocumentRef, in document: any OpenedDocument) async throws(MarkupFailure)
+        -> Int
+    { throw .notMarkable }
+    func undoEmbedding(of ref: any MarkupDocumentRef) async throws(MarkupFailure) -> EmbedUndone { .nothing }
+    func canUndoEmbedding(of ref: any MarkupDocumentRef) async -> Bool { false }
+    func becomeEmbedDevice() async throws(MarkupFailure) {}
+}
+
+/// Der Schalter „Beim Schließen automatisch einbetten“ im Dialog (#49).
+@MainActor
+final class AutoEmbedSwitchTests: XCTestCase {
+    private func model(
+        _ info: EmbedInfo, switchAutoEmbed: @escaping @MainActor (Bool) async throws(MarkupFailure) -> Void
+    ) -> EmbedModel {
+        EmbedModel(
+            info: info, fileName: "Skript.pdf",
+            embed: { _, _ throws(MarkupFailure) -> EmbedResult in .nothing },
+            switchDevice: { () throws(MarkupFailure) -> EmbedInfo in info }, switchAutoEmbed: switchAutoEmbed)
+    }
+
+    func testOnlyTheEmbeddingDeviceOffersTheSwitch() async {
+        var set: [Bool] = []
+        let mine = model(EmbedInfo(thisDevice: true, inLibrary: true)) { on throws(MarkupFailure) in set.append(on) }
+        XCTAssertTrue(mine.canSetAutoEmbed)
+        XCTAssertFalse(mine.info.autoEmbed, "Standard ist aus")
+        await mine.setAutoEmbed(true)
+        XCTAssertTrue(mine.info.autoEmbed)
+        await mine.setAutoEmbed(true)
+        XCTAssertEqual(set, [true], "derselbe Wert schreibt nichts")
+
+        for info in [EmbedInfo(inLibrary: true), EmbedInfo(), EmbedInfo(thisDevice: true)] {
+            let other = model(info) { on throws(MarkupFailure) in set.append(on) }
+            XCTAssertFalse(other.canSetAutoEmbed)
+            await other.setAutoEmbed(true)
+        }
+        XCTAssertEqual(set, [true])
+    }
+
+    func testAFailureKeepsTheOldValue() async {
+        let failing = model(EmbedInfo(thisDevice: true, inLibrary: true)) { _ throws(MarkupFailure) in
+            throw .failed("voll")
+        }
+        await failing.setAutoEmbed(true)
+        XCTAssertFalse(failing.info.autoEmbed)
+        XCTAssertEqual(failing.message, MarkupFailure.failed("voll").settingMessage)
+        XCTAssertFalse(failing.busy)
+    }
+}
+
+/// Wann das Schließen eines Dokuments einbettet (#49); ob die Bibliothek es verlangt und was ins
+/// PDF kommt, prüfen die Tests von `annotate-core`.
+@MainActor
+final class AutoEmbedTests: XCTestCase {
+    private var folder: URL!
+    private var opener: FakeOpener!
+    private var libraries: AnyFolderLibraries!
+    private var embedder: AutoEmbedder!
+    private var store: FakeMarkupStore { libraries.store }
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["a.pdf", "b.pdf"] { try Data("%PDF".utf8).write(to: url(name)) }
+        opener = FakeOpener()
+        libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        embedder = AutoEmbedder()
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func url(_ name: String) -> URL { folder.appendingPathComponent(name) }
+
+    private func half(_ name: String = "a.pdf") async -> DocumentModel {
+        let model = DocumentModel(
+            session: .success(opener), passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore(),
+            markupLibraries: libraries, autoEmbedder: embedder)
+        await model.open(url(name))
+        await loaded(model)
+        return model
+    }
+
+    private func loaded(_ model: DocumentModel) async {
+        for _ in 0..<200 where !model.canEmbed { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(model.canEmbed)
+    }
+
+    /// Wartet, bis kein Lauf mehr offen ist.
+    private func settle() async {
+        for _ in 0..<400 where embedder.isRunning { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(embedder.isRunning)
+    }
+
+    func testOnlyTheLastHalfShowingTheFileEmbeds() async {
+        let left = await half()
+        let right = await half()
+        left.close()
+        XCTAssertFalse(embedder.isRunning, "die andere Hälfte zeigt sie noch")
+        right.close()
+        XCTAssertTrue(embedder.isRunning)
+        await settle()
+        XCTAssertEqual(store.autoEmbeds.count, 1)
+        right.close()
+        XCTAssertFalse(embedder.isRunning, "schon geschlossen")
+    }
+
+    func testAnotherFileInTheHalfEmbedsButOpeningAgainDoesNot() async {
+        let model = await half()
+        await model.reopen()
+        await loaded(model)
+        XCTAssertFalse(embedder.isRunning)
+        await model.open(url("b.pdf"))
+        await settle()
+        XCTAssertEqual(store.autoEmbeds.count, 1)
+        await loaded(model)
+        // Umziehen in ein anderes Fenster ist kein Schließen.
+        model.close(moving: true)
+        XCTAssertFalse(embedder.isRunning)
+    }
+
+    func testAFileOutsideTheDocumentsIsLeftAlone() async {
+        store.state = .unknown
+        let model = DocumentModel(
+            session: .success(opener), passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore(),
+            markupLibraries: libraries, autoEmbedder: embedder)
+        await model.open(url("a.pdf"))
+        await model.markups.whenLoaded()
+        model.close()
+        XCTAssertFalse(embedder.isRunning)
+    }
+
+    func testOneRunPerFileAndTheOpenFileLoadsAgain() async throws {
+        store.pauseAutoEmbed(.milliseconds(150))
+        let first = await half()
+        first.close()
+        // Wieder geöffnet und geschlossen, während der erste Lauf noch schreibt.
+        let second = await half()
+        second.close()
+        let third = await half()
+        let before = await opener.opened.count
+        await settle()
+        XCTAssertEqual(store.autoEmbeds.count, 1)
+        for _ in 0..<200 where await opener.opened.count == before { try await Task.sleep(for: .milliseconds(5)) }
+        let after = await opener.opened.count
+        XCTAssertEqual(after, before + 1, "die offene Hälfte lädt die neue Fassung")
+        third.close(moving: true)
+    }
+
+    func testAFileRewrittenWhileItOpensLoadsAgain() async throws {
+        let model = DocumentModel(
+            session: .success(opener), passwordStore: MemoryPasswordStore(), readingStore: MemoryReadingStore(),
+            autoEmbedder: embedder)
+        await opener.hold()
+        let opening = Task { await model.open(url("a.pdf")) }
+        await opener.waitForHeld()
+        NotificationCenter.default.post(
+            name: DocumentModel.fileRewritten, object: url("a.pdf").standardizedFileURL.path)
+        await opener.release()
+        _ = await opening.value
+        for _ in 0..<200 where await opener.opened.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        let opened = await opener.opened
+        XCTAssertEqual(opened, ["a.pdf", "a.pdf"], "genau einmal neu")
+    }
+
+    func testQuittingEmbedsEachOpenFileOnceAndThenNoMore() async {
+        let left = await half()
+        let right = await half()
+        let other = await half("b.pdf")
+        NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil)
+        XCTAssertTrue(embedder.isRunning)
+        XCTAssertNotNil(left.document, "die Hälften bleiben offen")
+        await embedder.finishAll(timeout: .seconds(5))
+        XCTAssertFalse(embedder.isRunning)
+        XCTAssertEqual(store.autoEmbeds.count, 2)
+        for model in [left, right, other] { model.close() }
+        XCTAssertFalse(embedder.isRunning, "nach dem Warten beginnt keiner mehr")
+    }
+
+    func testQuittingWaitsOnlySoLong() async {
+        store.pauseAutoEmbed(.milliseconds(500))
+        let model = await half()
+        model.close()
+        await embedder.finishAll(timeout: .milliseconds(50))
+        XCTAssertTrue(embedder.isRunning)
+        await settle()
+    }
+
+    func testTheNoteTypedLastIsWrittenBefore() async throws {
+        let model = await half()
+        let markups = model.markups
+        markups.tool = .note
+        XCTAssertTrue(markups.tapped(page: 1, point: CGPoint(x: 300, y: 200), tolerance: 1, location: .zero))
+        for _ in 0..<200 where markups.note == nil { try await Task.sleep(for: .milliseconds(5)) }
+        markups.editNote("Kurz")
+        for _ in 0..<200 where markups.markups.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        markups.editNote("Kurz vor dem Schließen")
+        model.close()
+        await settle()
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("Kurz vor dem Schließen"), before)
+    }
+}

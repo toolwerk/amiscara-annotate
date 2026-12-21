@@ -21,8 +21,8 @@ struct EmbeddedPDF: FileDocument {
 }
 
 /// „In PDF schreiben“ (#48, docs/app.md, Abschnitt „Einbetten“): Anzahl je Art, Original
-/// aktualisieren auf dem Einbett-Gerät oder Kopie exportieren, die Warnung bei signierten PDFs
-/// und das Umstellen des Einbett-Geräts.
+/// aktualisieren auf dem Einbett-Gerät oder Kopie exportieren, die Warnung bei signierten PDFs,
+/// das Umstellen des Einbett-Geräts und das Einbetten beim Schließen (#49).
 struct EmbedSheet: View {
     @Bindable var model: EmbedModel
     @Environment(\.dismiss) private var dismiss
@@ -80,6 +80,18 @@ struct EmbedSheet: View {
                         Label(
                             "Das PDF ist verschlüsselt und nimmt keine Annotationen auf.",
                             systemImage: "lock")
+                    }
+                }
+                if model.canSetAutoEmbed {
+                    Section {
+                        Toggle(
+                            "Beim Schließen automatisch einbetten",
+                            isOn: Binding(
+                                get: { model.info.autoEmbed },
+                                set: { on in Task { await model.setAutoEmbed(on) } }))
+                            .disabled(model.busy)
+                    } footer: {
+                        Text("Gilt für alle Dokumente dieser Bibliothek.")
                     }
                 }
             }

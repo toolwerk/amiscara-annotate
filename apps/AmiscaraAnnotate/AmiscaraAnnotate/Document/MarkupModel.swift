@@ -1430,6 +1430,25 @@ final class MarkupModel {
         return try await embedInfo()
     }
 
+    /// Schaltet das Einbetten beim Schließen für die Bibliothek um (#49).
+    func setAutoEmbed(_ on: Bool) async throws(MarkupFailure) {
+        guard let embedding else { throw .notMarkable }
+        try await embedding.embedder.setAutoEmbed(on)
+    }
+
+    /// Was es zum Einbetten nach dem Schließen braucht (#49), zu lesen, bevor ein anderes
+    /// Dokument kommt; nil ohne Dokument einer Bibliothek. Fragt den Handle statt `canEmbed`,
+    /// weil die erste Markierung einer Datei sie zum Dokument macht, ohne neu zu laden.
+    func autoEmbedJob() -> AutoEmbedJob? {
+        guard case .library = place, let embedder = store as? any PDFEmbedder, let ref, ref.state == .document,
+            let document
+        else { return nil }
+        return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
+    }
+
+    /// Notizen und Textfelder, die noch auf dem Weg ins Log sind.
+    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites].compactMap { $0 } }
+
     // MARK: Tags und Lesezeichen
 
     /// Alle Tags der Datei, für die Vorschläge: jeder einmal, alphabetisch.

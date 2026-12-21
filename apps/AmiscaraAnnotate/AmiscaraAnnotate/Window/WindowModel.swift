@@ -133,7 +133,7 @@ final class WindowModel {
     func detachTab(_ tab: UUID) -> TabState? {
         state = current
         let detached = state.detachTab(tab)
-        sync()
+        sync(moving: true)
         return detached
     }
 
@@ -447,12 +447,13 @@ final class WindowModel {
         }
     }
 
-    /// Modelle von Hälften, die es nicht mehr gibt, schließen; den aktiven Tab laden.
-    private func sync() {
+    /// Modelle von Hälften, die es nicht mehr gibt, schließen; den aktiven Tab laden. Mit
+    /// `moving` ziehen sie in ein neues Fenster um.
+    private func sync(moving: Bool = false) {
         let ids = Set(state.allPanes.map(\.id))
         for (id, model) in models where !ids.contains(id) {
             restoring.remove(ObjectIdentifier(model))
-            model.close()
+            model.close(moving: moving)
             models[id] = nil
         }
         loadActiveTab()
