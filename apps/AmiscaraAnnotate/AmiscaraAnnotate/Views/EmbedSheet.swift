@@ -37,7 +37,7 @@ struct EmbedSheet: View {
                     if model.info.skipped > 0 {
                         Text("\(model.info.skipped) bleiben nur in den Begleitdaten: aus dem PDF übernommen und unverändert, verwaist oder ohne Bild im PDF.")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.readableSecondary)
                     }
                 }
                 Section {
@@ -46,7 +46,7 @@ struct EmbedSheet: View {
                             Text("Original aktualisieren")
                             Text("Lässt sich zurücknehmen")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.readableSecondary)
                         }
                         .tag(EmbedModel.Target.original)
                         .selectionDisabled(!model.canWriteOriginal)
@@ -54,7 +54,7 @@ struct EmbedSheet: View {
                             Text("Als Kopie exportieren")
                             Text(verbatim: "„\(model.copyName)“")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.readableSecondary)
                         }
                         .tag(EmbedModel.Target.copy)
                     }
@@ -63,7 +63,7 @@ struct EmbedSheet: View {
                 }
                 if model.canUndo {
                     Section {
-                        Button("Einbettung zurücknehmen", role: .destructive) {
+                        DestructiveButton("Einbettung zurücknehmen") {
                             Task { await model.undoEmbedding() }
                         }
                         .disabled(model.busy)
@@ -153,7 +153,7 @@ struct EmbedSheet: View {
     @ViewBuilder private var deviceHint: some View {
         if !model.info.inLibrary {
             Text("Diese Datei liegt in keiner Bibliothek: Die App schreibt nur eine Kopie.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
         } else {
             EmbedDeviceHint(
                 thisDevice: model.info.thisDevice, hasEmbedDevice: model.info.hasEmbedDevice, busy: model.busy
@@ -183,7 +183,7 @@ struct EmbedDeviceHint: View {
     var body: some View {
         if thisDevice {
             Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
         } else {
             Group {
                 if hasEmbedDevice {
@@ -192,7 +192,7 @@ struct EmbedDeviceHint: View {
                     Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat.")
                 }
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.readableSecondary)
             Button("Dieses Gerät wird Einbett-Gerät") { Task { await become() } }
                 .disabled(busy)
         }

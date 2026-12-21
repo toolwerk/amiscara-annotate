@@ -15,7 +15,7 @@ struct NotePopover: View {
             HStack {
                 Text(header)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 Spacer()
                 Button {
                     model.closeNote()
@@ -45,6 +45,9 @@ struct NotePopover: View {
                     .contentShape(Rectangle())
                     .onTapGesture { model.setNoteEditing(true) }
                     .help("Zum Bearbeiten klicken")
+                Button("Bearbeiten") { model.setNoteEditing(true) }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             ForEach(item?.otherNotes ?? [], id: \.self) { version in
                 VStack(alignment: .leading, spacing: 4) {
@@ -53,7 +56,7 @@ struct NotePopover: View {
                         .font(.caption.bold())
                     Text(version.text ?? String(localized: "(ohne Notiz)"))
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                     HStack {
                         Button("Übernehmen") { Task { await model.takeVersion(version) } }
                         Button("Verwerfen") { Task { await model.discardVersion(version) } }

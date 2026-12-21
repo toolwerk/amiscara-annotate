@@ -83,7 +83,7 @@ struct ToolPalette: View {
                 Image(systemName: ToolLabel.of(markups.tool).1)
                     .font(.title3)
                     .frame(width: 44, height: 44)
-                    .background(.regularMaterial, in: Circle())
+                    .overlaySurface(Circle())
                     .shadow(radius: 4, y: 1)
             }
             .buttonStyle(.plain)
@@ -95,7 +95,7 @@ struct ToolPalette: View {
                     collapsed = true
                 } label: {
                     Capsule()
-                        .fill(.secondary)
+                        .fill(.readableSecondary)
                         .frame(width: edge.isVertical ? 28 : 5, height: edge.isVertical ? 5 : 28)
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
@@ -130,13 +130,14 @@ struct ToolPalette: View {
                         }
                     }
                     .padding()
+                    .opaquePopover()
                 }
                 UndoButton(redo: false)
                 UndoButton(redo: true)
             }
             .buttonStyle(.borderless)
             .padding(6)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlaySurface(RoundedRectangle(cornerRadius: 14))
             .shadow(radius: 6, y: 2)
         }
     }

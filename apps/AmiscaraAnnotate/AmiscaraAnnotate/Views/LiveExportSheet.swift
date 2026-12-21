@@ -20,7 +20,7 @@ struct LiveExportSheet: View {
         NavigationStack {
             Form {
                 if let unavailable = model.unavailable {
-                    Label(unavailable, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    Label(unavailable, systemImage: "exclamationmark.triangle").foregroundStyle(.readableRed)
                 } else {
                     Section {
                         Toggle(
@@ -37,7 +37,7 @@ struct LiveExportSheet: View {
                         LabeledContent("Ziel") {
                             HStack {
                                 Text(verbatim: settings?.folderName ?? String(localized: "Kein Ordner"))
-                                    .foregroundStyle(settings == nil ? .secondary : .primary)
+                                    .foregroundStyle(settings == nil ? .readableSecondary : .readablePrimary)
                                 Button("Wählen…") { choosing = true }
                             }
                         }
@@ -68,11 +68,11 @@ struct LiveExportSheet: View {
                             }
                             Text("\(settings.files) Dateien im Ziel")
                             if let message = status.message {
-                                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.readableRed)
                             }
                             ForEach(status.problems) { problem in
                                 Label(line(problem), systemImage: icon(problem.kind))
-                                    .foregroundStyle(problem.kind == .notDownloaded ? .secondary : .primary)
+                                    .foregroundStyle(problem.kind == .notDownloaded ? .readableSecondary : .readablePrimary)
                             }
                         }
                     }

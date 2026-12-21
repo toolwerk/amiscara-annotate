@@ -627,6 +627,13 @@ do {
     guard try document.selectionText(page: 0, start: start, end: end) == "Varianz" else {
         fail("Auswahl \(try document.selectionText(page: 0, start: start, end: end))")
     }
+    // Zeilen und Wortgrenzen für VoiceOver und Tastatur (#51): dieselbe Stelle in ihrer Zeile.
+    let lines = try document.pageLines(page: 0)
+    guard let line = lines.first(where: { $0.start <= start && end <= $0.end }),
+          line.text.unicodeScalars.count == Int(line.end - line.start), line.edges.count == 2 * Int(line.end - line.start),
+          String(String.UnicodeScalarView(line.text.unicodeScalars.dropFirst(Int(start - line.start)).prefix(7))) == "Varianz",
+          try document.wordBoundary(page: 0, index: start, forward: true) >= end
+    else { fail("Zeilen \(lines.first.map { $0.text } ?? "keine")") }
 
     var times: [Double] = []
     for index in 0..<50 {

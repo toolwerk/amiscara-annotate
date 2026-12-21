@@ -792,6 +792,7 @@ final class DocumentModel {
     /// ausgewählt, damit kein Menü über der Seite aufgeht.
     func show(_ row: MarkupListModel.Row) {
         jump(page: row.page, top: row.top)
+        markups.shownFromList = row.id
     }
 
     /// Der Name eines neuen Lesezeichens auf `page`: der Abschnitt des Inhaltsverzeichnisses,

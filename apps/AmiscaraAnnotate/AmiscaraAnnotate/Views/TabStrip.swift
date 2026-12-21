@@ -70,14 +70,14 @@ private struct TabItem: View {
             if isSplit {
                 Image(systemName: "rectangle.split.2x1")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .accessibilityHidden(true)
             }
             Text(title)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .font(.callout)
-                .foregroundStyle(isActive ? .primary : .secondary)
+                .foregroundStyle(isActive ? .readablePrimary : .readableSecondary)
             Button(action: close) {
                 Label("Tab schließen", systemImage: "xmark")
                     .labelStyle(.iconOnly)
@@ -99,7 +99,13 @@ private struct TabItem: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(isActive ? Color.accentColor.opacity(0.15) : Color.primary.opacity(hovering ? 0.06 : 0))
         )
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 6))
+        .focusable(interactions: .activate)
+        .onKeyPress(keys: [.return, .space]) { _ in
+            select()
+            return .handled
+        }
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)

@@ -23,7 +23,7 @@ struct ReanchorNotice: View {
                     .controlSize(.small)
                 if !summary.orphans.isEmpty {
                     Button("Verwaiste zeigen") { model.showsOrphans = true }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton()
                         .controlSize(.small)
                         .popover(isPresented: $model.showsOrphans, arrowEdge: PopoverEdge.belowOnPad) {
                             OrphanList(model: model)
@@ -103,7 +103,7 @@ struct OrphanList: View {
             if titled {
                 Text("Verwaiste Annotationen bleiben erhalten, bis sie gelöscht werden.")
                     .font(.caption)
-                    .foregroundStyle(Color.popoverSecondary)
+                    .foregroundStyle(.readableSecondary)
                     .padding(12)
             }
         }
@@ -134,7 +134,7 @@ private struct OrphanRow: View {
                 }
                 Text(verbatim: details)
                     .font(.caption)
-                    .foregroundStyle(Color.popoverSecondary)
+                    .foregroundStyle(.readableSecondary)
                 if let suggestion = orphan.suggestion {
                     let percent = "\(Int((suggestion.similarity * 100).rounded())) %"
                     Text("Ähnliche Stelle auf S. \(suggestion.page + 1): „\(suggestion.text)“, \(percent) Übereinstimmung")
@@ -170,7 +170,7 @@ private struct OrphanRow: View {
     @ViewBuilder private var placeButtons: some View {
         if orphan.suggestion != nil {
             Button("Hier verankern") { Task { await model.acceptSuggestion(orphan) } }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
         }
         if orphan.quote != nil {
             Button("Von Hand setzen") { model.startPlacing(orphan) }
@@ -188,7 +188,7 @@ private struct OrphanRow: View {
                     .multilineTextAlignment(.leading)
             }
         }
-        Button("Löschen", role: .destructive) {
+        DestructiveButton("Löschen") {
             Task { await model.deleteAnnotation(orphan.id) }
         }
     }

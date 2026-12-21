@@ -149,7 +149,7 @@ private struct LibraryPlaceSection: View {
             }
             if case .unreachable(let reason) = entry.status {
                 Label("nicht erreichbar: \(reason)", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.readableRed)
             }
         }
     }
@@ -219,7 +219,7 @@ private struct LibraryDataSections: View {
             case .noCompanion:
                 Text("Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern.")
             case .failed(let detail):
-                Text(verbatim: detail).foregroundStyle(.red)
+                Text(verbatim: detail).foregroundStyle(.readableRed)
             case .loading, .ready:
                 Text("Gilt auf allen Geräten dieser Bibliothek.")
             }
@@ -277,7 +277,7 @@ private struct LibraryDataSections: View {
             LabeledContent("Ziel") {
                 HStack {
                     Text(verbatim: settings?.folderName ?? String(localized: "Kein Ordner"))
-                        .foregroundStyle(settings == nil ? .secondary : .primary)
+                        .foregroundStyle(settings == nil ? .readableSecondary : .readablePrimary)
                     Button("Bearbeiten…", action: editExport)
                 }
             }
@@ -285,7 +285,7 @@ private struct LibraryDataSections: View {
             Text("Export")
         } footer: {
             if let unavailable = exports.unavailable {
-                Text(verbatim: unavailable).foregroundStyle(.red)
+                Text(verbatim: unavailable).foregroundStyle(.readableRed)
             }
         }
     }

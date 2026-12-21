@@ -13,7 +13,7 @@ struct ToolsSettings: View {
         Form {
             Section {
                 if toolBox.presets.isEmpty {
-                    Text("Keine Favoriten").foregroundStyle(.secondary)
+                    Text("Keine Favoriten").foregroundStyle(.readableSecondary)
                 }
                 ForEach(toolBox.presets) { preset in favorite(preset) }
             } header: {
@@ -54,7 +54,7 @@ struct ToolsSettings: View {
                 .frame(width: 24)
             Text(verbatim: ToolLabel.of(preset))
             if preset.tool.baseWidth != nil {
-                Text(verbatim: preset.weight.title).foregroundStyle(.secondary)
+                Text(verbatim: preset.weight.title).foregroundStyle(.readableSecondary)
             }
             Spacer()
             button("Nach oben", "chevron.up") { toolBox.movePreset(preset, by: -1) }

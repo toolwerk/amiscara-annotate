@@ -37,3 +37,12 @@ protocol ReadingPlaceStore: Sendable {
     /// Wartet, bis alles angestoßene Speichern geschrieben ist.
     func waitForPendingSaves()
 }
+
+/// Eingabe einer Seitennummer („Gehe zu“ › „Seite…“).
+enum PageNumber {
+    /// Seite ab 0 zur Eingabe `text`, begrenzt auf das Dokument; nil ohne Zahl oder Seiten.
+    static func page(_ text: String, count: Int) -> Int? {
+        guard count > 0, let number = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return min(max(number, 1), count) - 1
+    }
+}

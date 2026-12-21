@@ -71,11 +71,11 @@ struct MarkdownExportSheet: View {
                 .accessibilityLabel(Text("Vorschau"))
                 if let hint = model.rightsHint {
                     Label(hint, systemImage: "lock")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                 }
                 if model.format == .markdown, let issue = model.issue {
                     Label(issue.message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.readableRed)
                 }
             }
             .padding()
@@ -150,7 +150,7 @@ struct MarkdownExportSheet: View {
             Button("Neue Vorlage") { model.startNew() }
             Button("Bearbeiten") { model.startEdit() }
                 .disabled(!isOwn)
-            Button("Löschen", role: .destructive) { confirmDelete = true }
+            DestructiveButton("Löschen") { confirmDelete = true }
                 .disabled(!isOwn)
         }
     }
@@ -184,10 +184,10 @@ private struct TemplateEditorSheet: View {
                 .border(.separator)
             Text(verbatim: model.placeholderHint)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
             if let issue = editor.saveIssue ?? model.issue(of: editor) {
                 Label(issue.message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.readableRed)
             }
         }
         .padding()

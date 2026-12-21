@@ -76,7 +76,14 @@ final class CanvasKeyTests: XCTestCase {
                         zoom: tap.zoom)
                 },
                 onCopy: { Task { await model.copy() } },
-                canCopy: { model.canCopy }
+                canCopy: { model.canCopy },
+                accessibility: CanvasAccessibility(
+                    colors: model.colors, lastColor: model.lastColor, canMark: model.canMark),
+                onAccessibility: { model.perform($0) },
+                geometry: model.canvas,
+                onExtend: { model.extendSelection($0) },
+                onConfirm: { model.confirm() },
+                onToolKey: { ToolKey.choose($0, in: model) }
             )
             .overlay { MarkupOverlay(model: model) }
         }
@@ -180,10 +187,12 @@ final class CanvasKeyTests: XCTestCase {
     }
 
     /// Eine Taste wie vom System: erst als Tastenkürzel, sonst an den Erstantworter.
-    private func press(_ keyCode: UInt16, _ characters: String, in window: NSWindow) {
+    private func press(
+        _ keyCode: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow
+    ) {
         guard
             let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)
         else { return XCTFail("kein Ereignis") }
@@ -298,6 +307,99 @@ final class CanvasKeyTests: XCTestCase {
             _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
             settle(window)
             XCTAssertEqual(copied, [])
+        }
+    }
+
+    // MARK: Barrierefreiheit (docs/barrierefreiheit.md)
+
+    /// ⇧→ wählt ab dem Anfang der sichtbaren Zeile aus, ⌥⇧→ wortweise, ⇧↓ bis zum Ende der
+    /// Seite; Eingabetaste öffnet das Menü, „Hervorheben“ markiert die Auswahl.
+    func testShiftArrowsSelectAndReturnOpensTheMenu() async {
+        let libraries = FakeLibraries()
+        let model = await open(libraries)
+        await withWindow(model) { window, _ in
+            assertCanvasHasFocus(window)
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<1)
+            press(124, "\u{f703}", [.shift, .option], in: window)
+            await eventually(model.selection?.range == 0..<3)
+            press(123, "\u{f702}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<2)
+            press(125, "\u{f701}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<40)
+            XCTAssertNil(model.menu)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .selection)
+            XCTAssertEqual(model.menu?.fromKeyboard, true)
+            model.mark(.underline)
+            await eventually(model.markups.contains { $0.type == .underline })
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Escape verwirft auch Schritte, die noch warten.
+    func testEscapeDropsWaitingSteps() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            for _ in 0..<5 { model.extendSelection(.character(forward: true)) }
+            press(53, "\u{1b}", in: window)
+            await model.finishCaretSteps()
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Buchstaben wählen Werkzeuge; mit „N“ setzt die Eingabetaste eine Notiz in die Mitte der
+    /// sichtbaren Seite. Nach dem Schließen hat die Seite die Tasten wieder.
+    func testLettersChooseToolsAndReturnPlacesANote() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            press(35, "p", in: window)
+            XCTAssertEqual(model.tool, .ink(.pen))
+            press(9, "v", in: window)
+            XCTAssertNil(model.tool)
+            press(45, "n", in: window)
+            XCTAssertEqual(model.tool, .note)
+            press(36, "\r", in: window)
+            await eventually(model.note != nil)
+            XCTAssertEqual(model.note?.place?.page, 0)
+            settle(window)
+            model.closeNote()
+        }
+    }
+
+    /// Seite als Textbereich mit Auswahl, dahinter die Form als Knopf mit ihren Aktionen.
+    func testPagesAndMarkupsAreAccessible() async throws {
+        let libraries = FakeLibraries()
+        let model = await open(libraries)
+        await withWindow(model) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            let children = canvas.accessibilityChildren() ?? []
+            guard let page = children.first as? PageTextElement, let shape = children.dropFirst().first as? MarkupElement
+            else { return XCTFail("Elemente: \(children)") }
+            XCTAssertEqual(page.accessibilityLabel(), "Seite 1 von 2")
+            XCTAssertEqual(page.accessibilityValue() as? String, FakeRenderer.line)
+            XCTAssertEqual(page.accessibilityString(for: NSRange(location: 4, length: 7)), "Varianz")
+            XCTAssertEqual(shape.accessibilityLabel(), "Rechteck, Rot, Widerspruch")
+            XCTAssertEqual(shape.accessibilityCustomActions()?.map(\.name), ["Notiz bearbeiten", "Löschen"])
+
+            // Rahmen in Bildschirmkoordinaten: Das Zeichen unter seiner Mitte ist wieder dasselbe.
+            let frame = page.accessibilityFrame(for: NSRange(location: 4, length: 1))
+            XCTAssertEqual(frame.width, 10, accuracy: 0.5)
+            XCTAssertEqual(
+                page.accessibilityRange(for: NSPoint(x: frame.midX, y: frame.midY)), NSRange(location: 4, length: 1))
+
+            page.setAccessibilitySelectedTextRange(NSRange(location: 4, length: 7))
+            XCTAssertEqual(model.selection?.range, 4..<11)
+            settle(window)
+            XCTAssertEqual(page.accessibilitySelectedText(), "Varianz")
+            model.mark(.highlight)
+            await eventually(model.markups.contains { $0.type == .highlight })
+
+            XCTAssertTrue(shape.accessibilityPerformPress())
+            XCTAssertEqual(model.menu?.target, .markup("s1"))
+            _ = shape.accessibilityCustomActions()?.last?.handler?()
+            await eventually(!model.markups.contains { $0.id == "s1" })
         }
     }
 

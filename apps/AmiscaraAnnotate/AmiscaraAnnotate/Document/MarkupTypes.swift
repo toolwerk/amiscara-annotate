@@ -1040,6 +1040,27 @@ enum AnnotationLinkTarget: Equatable, Sendable {
     case failed(String)
 }
 
+/// Eine Zeile des Seitentexts, zum Vorlesen und für die Auswahl mit der Tastatur
+/// (docs/barrierefreiheit.md).
+struct PageTextLine: Equatable, Sendable {
+    /// Zeichen des Seitentexts; Leerraum am Zeilenende gehört zur Zeile.
+    let range: Range<Int>
+    /// Rechteck in Punkten der Seite, oben links 0.
+    let rect: CGRect
+    /// Genau ein Unicode-Skalarwert je Zeichen, Leerraum als Leerzeichen.
+    let text: String
+    /// Linke und rechte Kante je Zeichen, also zwei Werte je Zeichen.
+    let edges: [CGFloat]
+
+    /// Ob nur Leerraum darin steht.
+    var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+
+    /// Ende ohne den Leerraum am Zeilenende.
+    var writtenEnd: Int {
+        range.upperBound - text.unicodeScalars.reversed().prefix { $0.properties.isWhitespace }.count
+    }
+}
+
 /// Ein Dokument, in dessen Text sich auswählen lässt; in der App `CoreDocument`.
 protocol TextSelecting: AnyObject, Sendable {
     /// Grenze zwischen zwei Zeichen an `point` der Seite `page` (Punkte der Seite) oder am
@@ -1047,6 +1068,16 @@ protocol TextSelecting: AnyObject, Sendable {
     func textPosition(page: Int, at point: CGPoint, tolerance: CGFloat) async -> Int?
     /// Der Text der Zeichen `range` mit vereinheitlichtem Leerraum, zum Kopieren.
     func selectionText(page: Int, range: Range<Int>) async -> String
+    /// Die Zeilen der Seite `page` in Lesereihenfolge; sie decken den ganzen Text ab. Leer
+    /// ohne Text und bei einem Fehler.
+    func pageLines(page: Int) async -> [PageTextLine]
+    /// Das nächste Zeichen nach oder vor `index`; Leerraum am Stück ist ein Schritt.
+    func charBoundary(page: Int, index: Int, forward: Bool) async -> Int
+    /// Das Ende des nächsten oder der Anfang des vorigen Worts.
+    func wordBoundary(page: Int, index: Int, forward: Bool) async -> Int
+    /// Die Stelle eine Zeile darunter oder darüber, nahe `x` (vom Schritt davor), und das
+    /// `x` für den nächsten Schritt; nil am Rand der Seite.
+    func lineNeighbor(page: Int, index: Int, down: Bool, x: CGFloat?) async -> (index: Int, x: CGFloat)?
     /// Ob das PDF das Kopieren seines Texts erlaubt; false, wenn sich das Recht nicht lesen
     /// lässt (#284).
     func copyAllowed() async -> Bool

@@ -17,7 +17,7 @@ struct WelcomeView: View {
                     .frame(maxWidth: .infinity)
                 if let message = model.message {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.readableRed)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -41,8 +41,8 @@ struct WelcomeView: View {
         HStack(spacing: 6) {
             ForEach(WelcomeModel.Step.allCases, id: \.self) { step in
                 Capsule()
-                    .fill(step == model.step ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
-                    .frame(width: 22, height: 4)
+                    .fill(step == model.step ? AnyShapeStyle(.tint) : AnyShapeStyle(.readableSecondary))
+                    .frame(width: step == model.step ? 34 : 22, height: 4)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -66,7 +66,7 @@ struct WelcomeView: View {
             Text(
                 "Lesen, markieren, lernen. Kostenlos, ohne Konto. Deine PDFs bleiben unverändert, Annotationen liegen in einem offenen Format daneben."
             )
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.readableSecondary)
             .multilineTextAlignment(.center)
             #if os(macOS)
             if DefaultPDFApp.isThisApp {
@@ -76,7 +76,7 @@ struct WelcomeView: View {
                 HStack {
                     Button("Nicht jetzt") { model.skipDefaultApp() }
                     Button("Verwenden") { Task { await model.useAsDefaultApp(DefaultPDFApp.use) } }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton()
                         .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.large)
@@ -94,7 +94,7 @@ struct WelcomeView: View {
     private func card(_ heading: LocalizedStringKey, _ text: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(heading).bold()
-            Text(text).font(.callout).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(.readableSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -108,7 +108,7 @@ struct WelcomeView: View {
             title("Wo soll deine Bibliothek liegen?")
                 .frame(maxWidth: .infinity)
             Text("Eine Bibliothek ist ein Ordner. Was den Ordner abgleicht, gleicht auch die Annotationen ab.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
             option(.cloud, "iCloud Drive / Amiscara Annotate", cloudHint)
                 .disabled(model.cloud == .off)
             option(
@@ -147,10 +147,10 @@ struct WelcomeView: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(chosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(chosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.readableSecondary))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(heading).bold()
-                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                    Text(hint).font(.callout).foregroundStyle(.readableSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -177,18 +177,18 @@ struct WelcomeView: View {
             Text(
                 "Der Name steht an jeder neuen Annotation, damit in geteilten Bibliotheken sichtbar ist, wer was markiert hat."
             )
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.readableSecondary)
             TextField("Name", text: $author.text)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
                 .focused($nameFocused)
                 .onSubmit { model.authorEntered() }
             if author.failed {
-                Text("Der Name ließ sich nicht sichern.").foregroundStyle(.red)
+                Text("Der Name ließ sich nicht sichern.").foregroundStyle(.readableRed)
             }
             Text("Frei wählbar, auch leer. Steht auch in Exporten und in PDFs mit deinen Annotationen. Gerät: \(ThisDevice.name).")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
             navigation { model.authorEntered() }
         }
         .onAppear { nameFocused = true }
@@ -200,10 +200,10 @@ struct WelcomeView: View {
         VStack(spacing: 14) {
             title("Fertig")
             Text("Deine Bibliothek ist eingerichtet. Name, Bibliotheken und Werkzeuge änderst du später in den Einstellungen.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .multilineTextAlignment(.center)
             Button("Zur Bibliothek") { model.finish() }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
             Button("Zurück") { model.back() }
@@ -222,7 +222,7 @@ struct WelcomeView: View {
 
     private func next(_ action: @escaping () -> Void) -> some View {
         Button("Weiter", action: action)
-            .buttonStyle(.borderedProminent)
+            .prominentButton()
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
     }

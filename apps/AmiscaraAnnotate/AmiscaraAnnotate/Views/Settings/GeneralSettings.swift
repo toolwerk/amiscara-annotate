@@ -27,7 +27,7 @@ struct GeneralSettings: View {
                 LabeledContent("Gerät", value: ThisDevice.name)
             } footer: {
                 if author.failed {
-                    Text("Der Name ließ sich nicht sichern.").foregroundStyle(.red)
+                    Text("Der Name ließ sich nicht sichern.").foregroundStyle(.readableRed)
                 } else {
                     Text("Der Name steht an jeder neuen Annotation, auch in Exporten und eingebettet im PDF. Bestehende bleiben, wie sie sind.")
                 }
@@ -55,7 +55,7 @@ struct GeneralSettings: View {
                 }
             } footer: {
                 if themes.failed {
-                    Text("Das Erscheinungsbild ließ sich nicht sichern.").foregroundStyle(.red)
+                    Text("Das Erscheinungsbild ließ sich nicht sichern.").foregroundStyle(.readableRed)
                 } else {
                     Text("Gilt für die App und für jedes Dokument ohne eigenes Erscheinungsbild.")
                 }
@@ -64,13 +64,13 @@ struct GeneralSettings: View {
                 LabeledContent("Gemerkte Passwörter") {
                     HStack {
                         if let passwords { Text(passwords, format: .number).monospacedDigit() }
-                        Button("Alle vergessen", role: .destructive) { confirmForget = true }
+                        DestructiveButton("Alle vergessen") { confirmForget = true }
                             .disabled((passwords ?? 0) == 0)
                     }
                 }
             } footer: {
                 if passwordsUnreadable {
-                    Text("Der Schlüsselbund lässt sich nicht lesen.").foregroundStyle(.red)
+                    Text("Der Schlüsselbund lässt sich nicht lesen.").foregroundStyle(.readableRed)
                 } else {
                     Text("Passwörter geschützter PDFs, nur im Schlüsselbund dieses Geräts.")
                 }

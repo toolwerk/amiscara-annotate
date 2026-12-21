@@ -61,7 +61,7 @@ struct LibrarySearchView: View {
         HStack(spacing: 8) {
             Text(summaryText)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .lineLimit(1)
             if search.outcome?.busy == true { ProgressView().controlSize(.small) }
             Spacer(minLength: 8)
@@ -165,7 +165,7 @@ struct LibrarySearchView: View {
                 Spacer(minLength: 8)
                 Text(Self.pages(group.hits.pageCount))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .monospacedDigit()
             }
             .padding(.top, 8)
@@ -193,7 +193,7 @@ struct LibrarySearchView: View {
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("S. \(hit.page + 1)")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .monospacedDigit()
                 .frame(minWidth: 44, alignment: .trailing)
             Text(Self.snippet(hit))
@@ -203,9 +203,7 @@ struct LibrarySearchView: View {
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(isChosen ? Color.accentColor.opacity(0.18) : Color.clear))
+        .chosenBackground(isChosen, cornerRadius: 4)
         .contentShape(Rectangle())
         #if os(macOS)
         .onTapGesture(count: 2) { open(group, hit) }

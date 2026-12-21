@@ -63,6 +63,32 @@ enum CanvasSelectionEvent: Equatable {
     case cancelled
 }
 
+/// Was Menü, Tasten und Hilfstechnik von der Kachelansicht brauchen, ohne Klick an einer
+/// Stelle (docs/barrierefreiheit.md).
+@MainActor
+protocol CanvasGeometrySource: AnyObject {
+    /// Bildschirmpunkte je Punkt der Seite.
+    var currentZoom: CGFloat { get }
+    /// Der sichtbare Teil der aktuellen Seite in Punkten der Seite; nil ohne Dokument.
+    var visiblePart: (page: Int, rect: CGRect)? { get }
+    /// Ein Punkt der Seite in der Kachelansicht (oben links 0); nil, wenn die Seite nicht im
+    /// Layout steht.
+    func location(page: Int, point: CGPoint) -> CGPoint?
+    /// Scrollt, bis `rect` (Punkte der Seite) zu sehen ist.
+    func reveal(page: Int, rect: CGRect)
+    /// Blättert um `delta` Zeilen des Layouts, auch fortlaufend.
+    func turnPage(by delta: Int)
+    /// Nimmt den Fokus für die Tasten zurück, wenn die Hälfte die aktive ist und kein anderes
+    /// Feld ihn hat.
+    func takeFocusBack()
+}
+
+/// Verweis auf die Kachelansicht einer Hälfte; `DocumentCanvas` setzt sie ein.
+@MainActor
+final class CanvasGeometry {
+    weak var source: (any CanvasGeometrySource)?
+}
+
 /// Verbindet Scroll-Ansicht und Ebenen, unabhängig von der Plattform: Ansicht,
 /// aktuelle Zeile, Layout und Blättern.
 @MainActor
@@ -294,6 +320,44 @@ final class CanvasController {
         pendingStart = nil
         rebuild(keeping: currentPage)
         return true
+    }
+
+    /// Eine Zeile weiter oder zurück in jeder Ansicht, auch fortlaufend („Nächste Seite“);
+    /// ohne Eintrag für Zurück. false am Anfang und Ende.
+    func turn(by delta: Int) -> Bool {
+        if isPaged { return flip(by: delta) }
+        guard !spreads.isEmpty else { return false }
+        let next = min(max(row + delta, 0), spreads.count - 1)
+        guard next != row else { return false }
+        row = next
+        pendingStart = nil
+        anchorPage = currentPage
+        holdAnchor = true
+        return true
+    }
+
+    /// Der sichtbare Teil der aktuellen Seite in Punkten der Seite; ist nichts von ihr zu
+    /// sehen, die ganze Seite.
+    var visiblePart: (page: Int, rect: CGRect)? {
+        guard let visible, let frame = layout?.pageFrames[currentPage] else { return nil }
+        let part = visible.intersection(frame)
+        let shown = part.isNull || part.isEmpty ? frame : part
+        return (currentPage, shown.offsetBy(dx: -frame.minX, dy: -frame.minY))
+    }
+
+    /// Ob `page` im Ausschnitt liegt, ganz oder teilweise.
+    func isVisible(_ page: Int) -> Bool {
+        guard let visible, let frame = layout?.pageFrames[page] else { return false }
+        return frame.intersects(visible)
+    }
+
+    /// Sichtbare Seiten und je eine davor und danach, damit ein Vorlesen über den Rand weiter
+    /// kommt; geblättert nur die der aktuellen Zeile.
+    var readablePages: [Int] {
+        guard let visible, let layout, let count = document?.pageSizes.count else { return [] }
+        let shown = layout.pageFrames.filter { $0.value.intersects(visible) }.keys
+        guard let first = shown.min(), let last = shown.max() else { return [] }
+        return (max(first - 1, 0)...min(last + 1, max(count - 1, 0))).filter { layout.pageFrames[$0] != nil }
     }
 
     /// Sprung auf `page` aus der Seitenleiste, wie ein Link (`follow`): Ergebnis ist der

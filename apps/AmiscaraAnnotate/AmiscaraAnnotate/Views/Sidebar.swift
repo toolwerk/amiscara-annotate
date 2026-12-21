@@ -58,10 +58,8 @@ struct Sidebar: View {
                         Image(systemName: item.symbol)
                             .frame(maxWidth: .infinity, minHeight: 22)
                             .contentShape(Rectangle())
-                            .background(
-                                chosen ? Color.accentColor.opacity(0.2) : .clear,
-                                in: RoundedRectangle(cornerRadius: 5))
-                            .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                            .chosenBackground(chosen, cornerRadius: 5)
+                            .foregroundStyle(chosen ? .readablePrimary : .readableSecondary)
                     }
                     .buttonStyle(.plain)
                     .help(Text(item.title))
@@ -177,9 +175,9 @@ private struct ThumbnailCell: View {
                 }
                 .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
             Text(verbatim: "\(page + 1)")
-                .font(.caption)
+                .font(isCurrent ? .caption.bold() : .caption)
                 .monospacedDigit()
-                .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isCurrent ? .readablePrimary : .readableSecondary)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -301,7 +299,7 @@ private struct OutlineRow: View {
                     Text(verbatim: "\(page + 1)")
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                 }
             }
             .padding(.leading, 6)
@@ -314,7 +312,7 @@ private struct OutlineRow: View {
         }
         .buttonStyle(.plain)
         // Ohne Ziel grau und ohne Sprung.
-        .foregroundStyle(item.page == nil ? Color.secondary : Color.primary)
+        .foregroundStyle(item.page == nil ? .readableSecondary : .readablePrimary)
         .disabled(item.page == nil)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }

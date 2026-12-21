@@ -25,12 +25,11 @@ final class OverlaySurfaceTests: XCTestCase {
     }
 
     /// Schrift und Fläche haben genug Kontrast über einer weißen Seite: 4,5 für die Hauptschrift
-    /// (das alte Material kam im dunklen Modus auf 2,8) und im dunklen Modus auch für die
-    /// zurückgenommene (altes Material 3,0, neue Fläche 5,1). Im hellen Modus gilt für die
-    /// zurückgenommene 2,8, weil die Farbe des Systems auf Weiß selbst nur etwa 3,1 erreicht.
+    /// (das alte Material kam im dunklen Modus auf 2,8) und für die zurückgenommene, die seit #51
+    /// eine eigene Farbe hat, weil die des Systems auf Weiß nur etwa 3,1 erreicht.
     func testTextContrastInLightAndDark() throws {
         let minimums: [(ColorScheme, Bool, Double)] = [
-            (.light, false, 4.5), (.light, true, 2.8), (.dark, false, 4.5), (.dark, true, 4.5),
+            (.light, false, 4.5), (.light, true, 4.5), (.dark, false, 4.5), (.dark, true, 4.5),
         ]
         for (scheme, secondary, minimum) in minimums {
             let image = try render(scheme: scheme, behind: .white, secondary: secondary)
@@ -46,7 +45,7 @@ final class OverlaySurfaceTests: XCTestCase {
 
     private func render(scheme: ColorScheme, behind: Color, secondary: Bool) throws -> NSBitmapImageRep {
         let text = Text(verbatim: "Kopieren Kopieren")
-            .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+            .foregroundStyle(secondary ? AnyShapeStyle(.readableSecondary) : AnyShapeStyle(.primary))
         let view = ZStack {
             behind
             text

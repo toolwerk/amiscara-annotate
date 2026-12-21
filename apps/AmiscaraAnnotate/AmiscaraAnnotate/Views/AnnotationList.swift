@@ -85,7 +85,7 @@ struct AnnotationPane: View {
                 Text("\(shown) von \(list.total)")
                     .font(.callout)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 Spacer()
                 Button {
                     showFilter.toggle()
@@ -100,6 +100,7 @@ struct AnnotationPane: View {
                 .disabled(list.total == 0)
                 .popover(isPresented: $showFilter, arrowEdge: PopoverEdge.belowOnPad) {
                     FilterPopover(list: list)
+                        .opaquePopover()
                 }
             }
             if !list.filter.isEmpty {
@@ -206,7 +207,7 @@ private struct FilterPopover: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 ForEach(counts, id: \.value) { count in row(count) }
             }
         }
@@ -225,7 +226,7 @@ private struct FilterPopover: View {
                 Spacer(minLength: 8)
                 Text(verbatim: "\(count)")
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
             }
         }
         #if os(macOS)
@@ -295,16 +296,16 @@ private struct AnnotationRow: View {
                     .lineLimit(2)
                 Text(verbatim: [row.kind.title, row.colorTitle].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     if !row.tags.isEmpty {
                         Text(verbatim: row.tags.map { "#\($0)" }.joined(separator: " "))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.readablePrimary)
                             .lineLimit(1)
                     }
                     Text(verbatim: [row.author, row.time.map(Self.time)].compactMap { $0 }.joined(separator: " · "))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                         .lineLimit(1)
                 }
                 .font(.caption2)
@@ -324,7 +325,7 @@ private struct AnnotationRow: View {
         } else {
             Image(systemName: "bookmark.fill")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .frame(width: 10)
         }
     }
@@ -351,7 +352,7 @@ struct BookmarkPane: View {
             HStack {
                 Text("Lesezeichen")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 Spacer()
                 Button {
                     Task { await model.addBookmark() }
@@ -392,7 +393,7 @@ struct BookmarkPane: View {
                                 Text(verbatim: "\(bookmark.page + 1)")
                                     .font(.caption)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.readableSecondary)
                             }
                             .contentShape(Rectangle())
                         }

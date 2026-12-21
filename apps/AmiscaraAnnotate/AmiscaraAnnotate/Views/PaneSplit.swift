@@ -74,7 +74,34 @@ struct PaneSplit: View {
                         let position = (sideBySide ? value.location.x : value.location.y) - Self.handle / 2
                         window.setFraction(Double(position / (total - Self.handle)))
                     })
-            .accessibilityHidden(true)
+            .focusable()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                move(press.key, sideBySide: sideBySide) ? .handled : .ignored
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Trennlinie")
+            .accessibilityValue(Text(tab.fraction, format: .percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: window.setFraction(tab.fraction + Self.step)
+                case .decrement: window.setFraction(tab.fraction - Self.step)
+                @unknown default: break
+                }
+            }
+    }
+
+    /// Schritt der Trennlinie mit Pfeiltaste und Hilfstechnik.
+    private static let step = 0.05
+
+    private func move(_ key: KeyEquivalent, sideBySide: Bool) -> Bool {
+        if key == (sideBySide ? .leftArrow : .upArrow) {
+            window.setFraction(tab.fraction - Self.step)
+        } else if key == (sideBySide ? .rightArrow : .downArrow) {
+            window.setFraction(tab.fraction + Self.step)
+        } else {
+            return false
+        }
+        return true
     }
 
     static let space = "paneSplit"
@@ -113,7 +140,7 @@ private struct PaneView: View {
                 .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(isActive ? .primary : .secondary)
+                .foregroundStyle(isActive ? .readablePrimary : .readableSecondary)
             Spacer(minLength: 4)
             Button {
                 window.activate(pane.id)
@@ -252,7 +279,14 @@ private struct PaneView: View {
                 },
                 onScroll: { model.markups.viewMoved() },
                 onCopy: { Task { await model.markups.copy() } },
-                canCopy: { model.markups.canCopy }
+                canCopy: { model.markups.canCopy },
+                accessibility: CanvasAccessibility(
+                    colors: model.markups.colors, lastColor: model.markups.lastColor, canMark: model.markups.canMark),
+                onAccessibility: { model.markups.perform($0) },
+                geometry: model.markups.canvas,
+                onExtend: { model.markups.extendSelection($0) },
+                onConfirm: { model.markups.confirm() },
+                onToolKey: { ToolKey.choose($0, in: model.markups) }
             )
             .ignoresSafeArea(edges: .bottom)
             // Erst danach: Die Überlagerung bleibt im sicheren Bereich und weicht so auf dem
@@ -261,6 +295,10 @@ private struct PaneView: View {
             .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
             .onChange(of: ObjectIdentifier(model.markups), initial: true) { model.markups.undoManager = undoManager }
             .onChange(of: undoManager) { _, manager in model.markups.undoManager = manager }
+            // Menü, Notiz oder Textfeld ist zu: Die Tasten gehören wieder der Seite.
+            .onChange(of: model.markups.hasOverlay) { _, open in
+                if !open { model.markups.canvas.source?.takeFocusBack() }
+            }
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)
@@ -272,7 +310,7 @@ private struct PaneView: View {
                 if let reason = model?.missingReason { Text(reason) }
             } actions: {
                 Button("PDF öffnen") { onImport(.pane(pane.id)) }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
             }
             .contentShape(Rectangle())
             .onTapGesture { window.activate(pane.id) }

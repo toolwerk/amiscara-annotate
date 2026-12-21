@@ -21,6 +21,32 @@ extension FakeRenderer: TextSelecting {
     }
 
     func copyAllowed() async -> Bool { await answerCopy() }
+
+    static let line = "Die Varianz misst die Streuung der Werte"
+
+    func pageLines(page: Int) async -> [PageTextLine] {
+        guard pageSizes.indices.contains(page) else { return [] }
+        var edges: [CGFloat] = []
+        for index in 0..<40 {
+            let left = 72 + CGFloat(index) * 10
+            edges += [left, left + 10]
+        }
+        let rect = CGRect(x: 72, y: 396, width: 400, height: 12)
+        return [PageTextLine(range: 0..<40, rect: rect, text: Self.line, edges: edges)]
+    }
+
+    func charBoundary(page: Int, index: Int, forward: Bool) async -> Int {
+        min(max(index + (forward ? 1 : -1), 0), 40)
+    }
+
+    /// Wörter der Zeile beginnen nach einem Leerzeichen.
+    func wordBoundary(page: Int, index: Int, forward: Bool) async -> Int {
+        let text = Array(Self.line)
+        if forward { return text.indices.first { $0 > index && text[$0] == " " } ?? 40 }
+        return text.indices.last { $0 < index && ($0 == 0 || text[$0 - 1] == " ") } ?? 0
+    }
+
+    func lineNeighbor(page: Int, index: Int, down: Bool, x: CGFloat?) async -> (index: Int, x: CGFloat)? { nil }
 }
 
 /// Datei der Attrappe.
