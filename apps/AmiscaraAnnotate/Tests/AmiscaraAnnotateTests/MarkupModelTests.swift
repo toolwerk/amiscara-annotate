@@ -2464,7 +2464,7 @@ final class MarkupModelTests: XCTestCase {
         let libraries = FakeLibraries()
         let model = await ready(libraries)
         XCTAssertFalse(model.canEmbed, "noch kein Dokument")
-        model.saveReading(place(2), final: false)
+        model.saveReading(ReadingPlace(page: 2, offset: 0, settings: ViewSettings()), final: false)
         await eventually(model.canEmbed)
     }
 
