@@ -2,7 +2,7 @@
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
 # XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
 # Testkorpus, Einlesen und Einbetten (mit qpdf), Anker-Korpus, Index-Messtest,
-# Praxistest-Skript, Lizenzliste, cargo deny.
+# Praxistest-Skript, Release-Skripte, Lizenzliste, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -159,6 +159,8 @@ step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ig
 step "Index-Messtest" cargo test -p annotate-index --release --test bench --locked -- --ignored
 # Hilfsmittel des Praxistests über Nextcloud (docs/praxistest-nextcloud.md).
 step "Praxistest-Skript" python3 tools/sync/praxistest.py selbsttest
+# Update-Feed und Ablauf der Veröffentlichung mit Attrappen (docs/release.md).
+step "Release-Skripte" python3 tools/release/test_appcast.py
 # Eingecheckte Lizenzliste der App gegen die Bibliotheken (docs/app.md, Abschnitt „Lizenzen“).
 step "Lizenzskript" python3 tools/licenses/test_build.py
 step "Lizenzen" scripts/licenses.sh --check
