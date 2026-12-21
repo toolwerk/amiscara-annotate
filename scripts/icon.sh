@@ -51,6 +51,8 @@ rm -rf "$TMP/desktop/android" "$TMP/desktop/ios"
 rm -f "$TMP"/desktop/Square*.png "$TMP/desktop/StoreLogo.png"
 rm -rf "$ICON/desktop"
 mv "$TMP/desktop" "$ICON/desktop"
+# Webseiten der App (docs/release.md, Abschnitt „Webseiten“)
+cp "$ICON/desktop/icon.png" "$ROOT/site/icon.png"
 
 # Vorschauen
 rsvg-convert "$ICON/preview-sizes.svg" -o "$ICON/preview-sizes.png"

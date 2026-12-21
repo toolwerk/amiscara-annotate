@@ -19,6 +19,7 @@ Die Ausgabe ist deterministisch. Ein zweiter Lauf ändert keine `.svg`- und `.js
 |---|---|---|
 | `apple/AppIcon.icon` | Icon-Composer-Dokument mit hellem und dunklem Aussehen, das getönte leitet das System ab | App für Mac und iPad: `apps/AmiscaraAnnotate/project.yml` (`sources` und `ASSETCATALOG_COMPILER_APPICON_NAME`) |
 | `desktop/` | `icon.png`, `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.ico` | Desktop-Hülle für Windows und Linux (V2), noch nicht eingebunden |
+| `../../site/icon.png` | Kopie von `desktop/icon.png` | Webseiten der App (`docs/release.md`, Abschnitt „Webseiten“) |
 | `layers/` | die acht Ebenen als SVG (weiß, transparent) | Abbild der Ebenen in `AppIcon.icon` |
 | `icon.svg` | flaches Icon, dunkle Fassung | Quelle für `desktop/` |
 | `konzepte/` | die Entwürfe a bis d (hell, dunkel, einfarbig), Übersicht und Logo | Auswahl |

@@ -555,6 +555,10 @@ class Site(unittest.TestCase):
                 self.assertTrue((ROOT / "site" / target).is_file(), f"{page.name}: {target}")
         self.assertNotRegex((ROOT / "site/style.css").read_text(encoding="utf-8"), r"@import|url\(")
 
+    def test_icon_is_the_current_one(self):
+        icon = ROOT / "design/icon/desktop/icon.png"
+        self.assertEqual((ROOT / "site/icon.png").read_bytes(), icon.read_bytes(), "scripts/icon.sh starten")
+
     def test_app_opens_pages_that_exist(self):
         source = (ROOT / "apps/AmiscaraAnnotate/AmiscaraAnnotate/App/SitePage.swift").read_text(encoding="utf-8")
         names = re.findall(r'case \w+ = "([^"]+)"', source)
