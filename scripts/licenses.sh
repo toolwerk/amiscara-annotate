@@ -2,17 +2,21 @@
 # Erzeugt die Liste der Lizenzen für „Über“ in der App
 # (apps/AmiscaraAnnotate/AmiscaraAnnotate/Resources/licenses.json) aus cargo about,
 # third_party/pdfium, third_party/rust und third_party/swift (docs/app.md, Abschnitt „Lizenzen“).
-# Aufruf: scripts/licenses.sh [--check]   (--check: nur vergleichen, Exit 1 bei Abweichung)
+# Aufruf: scripts/licenses.sh [--check | --tools]
+#   --check: nur vergleichen, Exit 1 bei Abweichung
+#   --tools: nur prüfen, ob cargo-about in der richtigen Version da ist
 set -euo pipefail
 
 CHECK=0
+TOOLS=0
 case "${1:-}" in
   "") ;;
   --check) CHECK=1 ;;
-  *) echo "Aufruf: scripts/licenses.sh [--check]" >&2; exit 1 ;;
+  --tools) TOOLS=1 ;;
+  *) echo "Aufruf: scripts/licenses.sh [--check | --tools]" >&2; exit 1 ;;
 esac
 if [ "$#" -gt 1 ]; then
-  echo "licenses.sh: höchstens ein Argument (--check)." >&2
+  echo "licenses.sh: höchstens ein Argument (--check oder --tools)." >&2
   exit 1
 fi
 
@@ -24,6 +28,9 @@ ABOUT_VERSION=0.9.3
 if [ "$(cargo about --version 2>/dev/null || true)" != "cargo-about $ABOUT_VERSION" ]; then
   echo "licenses.sh: cargo-about $ABOUT_VERSION fehlt. Installation: cargo install --locked cargo-about --version $ABOUT_VERSION --features cli" >&2
   exit 1
+fi
+if [ "$TOOLS" -eq 1 ]; then
+  exit 0
 fi
 
 TARGET=apps/AmiscaraAnnotate/AmiscaraAnnotate/Resources/licenses.json

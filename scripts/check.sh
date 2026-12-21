@@ -26,10 +26,7 @@ if ! command -v cargo-deny >/dev/null 2>&1; then
   echo "check.sh: cargo-deny fehlt. Installation: cargo install --locked cargo-deny" >&2
   exit 1
 fi
-if ! command -v cargo-about >/dev/null 2>&1; then
-  echo "check.sh: cargo-about fehlt (Schritt \"Lizenzen\"). Installation: ./setup.sh" >&2
-  exit 1
-fi
+scripts/licenses.sh --tools
 if ! command -v qpdf >/dev/null 2>&1; then
   echo "check.sh: qpdf fehlt (Schritt \"Einbetten\"). Installation: brew install qpdf (Linux: apt install qpdf)" >&2
   exit 1

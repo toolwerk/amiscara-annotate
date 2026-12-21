@@ -79,9 +79,11 @@ class Listing:
 
 
 def package_extras(folder, licenses):
-    """Texte im Paket, die cargo about nicht nennt: NOTICE bei Apache-2.0 (Abschnitt 4d) und
-    die Lizenz mitgelieferter Unicode-Tabellen."""
-    extras = []
+    """Texte im Paket, die cargo about nicht nennt: Rechteinhaber in COPYRIGHT und COPYING,
+    NOTICE bei Apache-2.0 (Abschnitt 4d) und die Lizenz mitgelieferter Unicode-Tabellen."""
+    extras = sorted(
+        path for path in folder.iterdir() if path.is_file() and re.match(r"(COPYRIGHT|COPYING)(\.|$)", path.name)
+    )
     if "Apache-2.0" in licenses:
         extras += sorted(path for path in folder.glob("NOTICE*") if path.is_file())
     extras += sorted(folder.glob("**/LICENSE-UNICODE"))
@@ -177,6 +179,8 @@ def swift_packages(project):
         if not inside:
             continue
         entry = re.match(r"  ([^\s:#][^:]*):", line)
+        if not entry and (name is None or not line.startswith("    ")):
+            raise Failure("project.yml: Einträge unter packages bitte mit zwei Leerzeichen einrücken.")
         if entry:
             name = entry.group(1).strip("\"'")
             packages[name] = {}
