@@ -6,7 +6,8 @@ usage() {
   cat <<USAGE
 Aufruf: ./setup.sh
 
-Prüft Rust und cargo-deny, lädt PDFium (scripts/fetch-pdfium.sh),
+Prüft Rust, cargo-deny und cargo-about (installiert die beiden, wenn sie
+fehlen), lädt PDFium (scripts/fetch-pdfium.sh),
 baut den Workspace und startet die Tests. Auf dem Mac installiert es die
 Rust-Ziele für macOS und iOS und baut den Kern als XCFramework
 (scripts/build-ffi.sh).
@@ -47,6 +48,12 @@ fi
 
 if ! command -v cargo-deny >/dev/null 2>&1; then
   cargo install --locked cargo-deny
+fi
+
+# Genau diese Version, siehe scripts/licenses.sh.
+ABOUT_VERSION=$(sed -n 's/^ABOUT_VERSION=//p' scripts/licenses.sh)
+if [ "$(cargo about --version 2>/dev/null || true)" != "cargo-about $ABOUT_VERSION" ]; then
+  cargo install --locked cargo-about --version "$ABOUT_VERSION" --features cli
 fi
 
 scripts/fetch-pdfium.sh

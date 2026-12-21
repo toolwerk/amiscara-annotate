@@ -4,6 +4,9 @@
     "%@ · S. %lld" : {
 
     },
+    "Bibliotheken von Dritten" : {
+
+    },
     "Datei nicht gefunden: %@" : {
 
     },
@@ -11,6 +14,15 @@
 
     },
     "Hälfte schließen" : {
+
+    },
+    "Lizenzen" : {
+
+    },
+    "Lizenzen anzeigen" : {
+
+    },
+    "Lizenzen nicht lesbar" : {
 
     },
     "Nächster Tab" : {
@@ -28,6 +40,24 @@
     "PDF in dieser Hälfte öffnen" : {
 
     },
+    "PDFium" : {
+
+    },
+    "Quelltext:" : {
+
+    },
+    "Rust-Bibliotheken" : {
+
+    },
+    "Rust-Standardbibliothek" : {
+
+    },
+    "Suchen" : {
+
+    },
+    "Swift-Pakete" : {
+
+    },
     "Tab in neuem Fenster" : {
 
     },
@@ -41,6 +71,9 @@
 
     },
     "Untereinander" : {
+
+    },
+    "Version %@" : {
 
     },
     "Voriger Tab" : {

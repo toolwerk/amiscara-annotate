@@ -1,0 +1,35 @@
+{
+  "crates": {
+    "alloc-stdlib": "crates/alloc-stdlib.txt",
+    "htmlescape": "crates/htmlescape.txt",
+    "ownedbytes": "crates/tantivy.txt",
+    "pdfium-render": "crates/pdfium-render.txt",
+    "tantivy-bitpacker": "crates/tantivy.txt",
+    "tantivy-columnar": "crates/tantivy.txt",
+    "tantivy-common": "crates/tantivy.txt",
+    "tantivy-query-grammar": "crates/tantivy.txt",
+    "tantivy-sstable": "crates/tantivy.txt",
+    "tantivy-stacker": "crates/tantivy.txt",
+    "tantivy-tokenizer-api": "crates/tantivy.txt"
+  },
+  "std": [
+    { "name": "Rust", "file": "std/rust.txt", "licenses": ["MIT"], "url": "https://github.com/rust-lang/rust" },
+    { "name": "Unicode-Daten", "file": "std/unicode.txt", "licenses": ["Unicode-3.0"], "url": "https://www.unicode.org" },
+    { "name": "addr2line", "file": "std/addr2line.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/addr2line" },
+    { "name": "adler2", "file": "std/adler2.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/adler2" },
+    { "name": "backtrace", "file": "std/backtrace.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/backtrace" },
+    { "name": "cfg-if", "file": "std/cfg-if.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/cfg-if" },
+    { "name": "compiler-builtins", "file": "std/compiler-builtins.txt", "licenses": ["MIT", "Apache-2.0 WITH LLVM-exception"], "url": "https://github.com/rust-lang/compiler-builtins" },
+    { "name": "crossbeam", "file": "std/crossbeam.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/crossbeam" },
+    { "name": "gimli", "file": "std/gimli.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/gimli" },
+    { "name": "hashbrown", "file": "std/hashbrown.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/hashbrown" },
+    { "name": "libc", "file": "std/libc.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/libc" },
+    { "name": "libm", "file": "std/libm.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/libm" },
+    { "name": "memchr", "file": "std/memchr.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/memchr" },
+    { "name": "miniz_oxide", "file": "std/miniz_oxide.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/miniz_oxide" },
+    { "name": "object", "file": "std/object.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/object" },
+    { "name": "portable-simd", "file": "std/portable-simd.txt", "licenses": ["MIT"], "url": "https://github.com/rust-lang/portable-simd" },
+    { "name": "rustc-demangle", "file": "std/rustc-demangle.txt", "licenses": ["MIT"], "url": "https://crates.io/crates/rustc-demangle" },
+    { "name": "stdarch", "file": "std/stdarch.txt", "licenses": ["MIT"], "url": "https://github.com/rust-lang/stdarch" }
+  ]
+}
