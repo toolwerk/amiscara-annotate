@@ -93,6 +93,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Fixed
 
+- Einbetten: „In PDF schreiben…“ geht gleich nach der ersten Annotation einer Datei, nicht erst nach dem nächsten Öffnen (#331)
 - Einbetten: Scheitert nach dem Ersetzen des PDFs noch etwas, etwa auf einer vollen Platte, meldet die App keinen Fehler mehr, obwohl die Datei schon geschrieben ist; eine offene Ansicht lädt sie neu, und das nächste Öffnen trägt die Fassung nach (#329)
 - Freihand: Schnell gezeichnete Striche, die beim Schließen, Beenden oder Neuladen eines Dokuments noch auf das Schreiben warten, gehen nicht mehr verloren; sie kommen noch in die Begleitdaten, auch bei einer Einzeldatei, und das Beenden wartet darauf (#328)
 - Textfeld: Das Feld zum Tippen hält seinen Text selbst und gibt jeden Stand an das Modell weiter, statt ihn bei jedem Neuzeichnen zurückzubekommen; so kann beim schnellen Tippen in ein neues Textfeld kein älterer Stand Zeichen überschreiben. Ein anderes geöffnetes Feld zeigt dabei seinen eigenen Text (#207)
