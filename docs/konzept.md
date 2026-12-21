@@ -182,7 +182,7 @@ folgt dem FSRS-Verfahren (Stabilität, Schwierigkeit, nächster Termin).
 ### 6.6 Einbetten ins PDF
 
 1. „In PDF schreiben“ für ein Dokument. Je Bibliothek bettet nur das Einbett-Gerät ein, standardmäßig das Gerät, das die Bibliothek angelegt hat. Auf anderen Geräten heißt der Befehl „Als Kopie exportieren“, oder sie bitten das Einbett-Gerät, es beim nächsten Mal zu tun.
-2. „Automatisch einbetten“ ist standardmäßig aus. Eingeschaltet bettet das Einbett-Gerät ein, wenn ein Dokument geschlossen wird.
+2. „Automatisch einbetten“ ist standardmäßig aus. Eingeschaltet bettet das Einbett-Gerät sofort ein, wenn ein Dokument geschlossen wird (Tab, Fenster, Hälfte, andere Datei in der Hälfte, Beenden auf dem Mac). Die Einstellung gilt für die ganze Bibliothek, umgeschaltet wird sie auf dem Einbett-Gerät.
 3. Die App hängt die Annotationen als inkrementelles Update an das PDF an. Der ursprüngliche Inhalt bleibt Byte für Byte erhalten. Die neue Fassung gilt auf allen Geräten als bekannt und löst keine Neu-Verankerung aus.
 4. Zurücknehmen lässt sich das Update, solange niemand die Datei danach geändert hat. Sonst entfernt die App ihre Annotationen in einem weiteren Update.
 5. Eingebettete Annotationen tragen eine Kennung, über die die App sie beim nächsten Öffnen ihren Begleitdaten zuordnet. Doppelte Annotationen entstehen so nicht.
