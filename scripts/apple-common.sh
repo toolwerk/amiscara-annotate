@@ -139,13 +139,32 @@ require_clean_tree() {
   [ -z "$changes" ] || die "Arbeitsordner nicht sauber, zuerst einchecken oder wegräumen:"$'\n'"$changes"
 }
 
+# Build-Nummer im Commit eines Tags, leer ohne project.yml.
+build_of_tag() {
+  git show "$1^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1
+}
+
+# Mac und iPad teilen sich die Build-Nummer: Sie darf bleiben, wenn die andere App aus demselben
+# Commit kommt, sonst stünden zwei Stände hinter einer Nummer.
+require_build_of_one_commit() {
+  local ref head
+  head=$(git rev-parse HEAD)
+  git fetch -q origin 'refs/tags/v*:refs/tags/v*' 'refs/tags/testflight-*:refs/tags/testflight-*' \
+    || die "Die Tags von origin ließen sich nicht laden."
+  for ref in $(git for-each-ref --format='%(refname)' 'refs/tags/v*' 'refs/tags/testflight-*'); do
+    [ "$(git rev-parse "$ref^{commit}")" != "$head" ] || continue
+    [ "$(build_of_tag "$ref")" != "$build" ] \
+      || die "Build $build gibt es schon aus einem anderen Commit (Tag ${ref#refs/tags/}): scripts/bump-build.sh starten und einchecken."
+  done
+}
+
 # Höchste Build-Nummer aller getaggten Versionen, leer ohne Tag. Der Feed allein reicht nicht:
 # Nach dem Zurückziehen zeigt er auf eine ältere als manche installierte App.
 highest_tagged_build() {
   local ref found highest=""
   git fetch -q origin 'refs/tags/v*:refs/tags/v*' || return 1
   for ref in $(git for-each-ref --format='%(refname)' 'refs/tags/v*'); do
-    found=$(git show "$ref^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1)
+    found=$(build_of_tag "$ref")
     [ -z "$found" ] || { [ -n "$highest" ] && [ "$found" -le "$highest" ]; } || highest=$found
   done
   echo "$highest"

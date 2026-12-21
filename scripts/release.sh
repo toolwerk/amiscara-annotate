@@ -54,6 +54,7 @@ if [ "$notarize" -eq 1 ]; then
     [ "$build" -gt "$before" ] \
       || die "Build $build ist nicht höher als der veröffentlichte ($before): scripts/bump-build.sh starten und einchecken."
   done
+  require_build_of_one_commit
 fi
 require_identity "Developer ID Application"
 if [ "$notarize" -eq 1 ]; then

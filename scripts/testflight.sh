@@ -47,6 +47,7 @@ if [ "$upload" -eq 1 ]; then
   if [ "$rc" -eq 0 ] || git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     die "Build $build von $version ist schon hochgeladen (Tag $tag): scripts/bump-build.sh starten und einchecken."
   fi
+  require_build_of_one_commit
   require_identity "Apple Distribution"
 fi
 scripts/licenses.sh --check

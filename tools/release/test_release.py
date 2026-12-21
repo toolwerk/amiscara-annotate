@@ -615,6 +615,18 @@ class TestFlight(Scripts):
         self.git("push", "-q", "origin", "HEAD:refs/tags/testflight-1.2.3-7")
         self.assert_stops("schon hochgeladen")
 
+    def test_mac_and_ipad_share_a_build_only_from_one_commit(self):
+        self.git("push", "-q", "origin", "HEAD:refs/tags/v1.2.3")
+        self.assertEqual(self.start().returncode, 0)
+        self.git("push", "-q", "origin", ":refs/tags/v1.2.3")
+        self.git("tag", "-d", "v1.2.3")
+        self.commit()
+        message = "Build 7 gibt es schon aus einem anderen Commit (Tag testflight-1.2.3-7)"
+        self.assertIn(message, self.run_script("release.sh").stderr)
+        self.git("tag", "-d", "testflight-1.2.3-7")
+        self.git("push", "-q", "origin", "HEAD~1:refs/tags/v1.2.2")
+        self.assertIn("anderen Commit (Tag v1.2.2)", self.start().stderr)
+
     def test_wrong_archive_stops(self):
         for environment, message in (
             ({"APP": '{"UIDeviceFamily": [1, 2]}'}, "UIDeviceFamily in Amiscara Annotate.app ist [1, 2]"),
