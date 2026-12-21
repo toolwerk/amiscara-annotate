@@ -62,8 +62,9 @@ python3 tools/release/appcast.py check "$feed" --version "$version" --build "$bu
   || die "$feed passt nicht zu $zip."
 # Die App nimmt nur einen Feed an, den der Schlüssel für die Updates signiert hat (#357).
 require_keychain_key
-"$sparkle_bin/sign_update" --account "$sparkle_account" --verify "$feed" >/dev/null \
-  || die "$feed ist nicht mit dem Schlüssel für die Updates signiert, scripts/release.sh neu starten."
+# sign_update meldet den Grund auf stdout, etwa einen abgelehnten Zugriff auf den Schlüsselbund.
+"$sparkle_bin/sign_update" --account "$sparkle_account" --verify "$feed" \
+  || die "$feed ist nicht mit dem Schlüssel für die Updates signiert, oder der Schlüsselbund gab ihn nicht frei (Meldung darüber)."
 ditto -x -k "$zip" "$work/app"
 app="$work/app/Amiscara Annotate.app"
 codesign --verify --deep --strict "$app" || die "Die Signatur der App in $zip ist ungültig."

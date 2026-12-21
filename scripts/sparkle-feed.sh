@@ -36,5 +36,5 @@ python3 tools/release/appcast.py write "$feed" \
 # Die App nimmt nur signierte Feeds an (SURequireSignedFeed, #357). sign_update hängt die
 # Signatur als Kommentar an; jede Änderung am Feed danach verlangt eine neue.
 "$bin/sign_update" --account "$sparkle_account" -p "$feed" || die "$feed ließ sich nicht signieren."
-"$bin/sign_update" --account "$sparkle_account" --verify "$feed" >/dev/null \
+"$bin/sign_update" --account "$sparkle_account" --verify "$feed" \
   || die "Die Signatur von $feed ist ungültig."
