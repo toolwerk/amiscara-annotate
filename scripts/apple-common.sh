@@ -3,7 +3,8 @@
 # (docs/release.md). Erwartet die Wurzel des Repos als Arbeitsordner.
 #
 # Zugang zur Notarisierung: Profil im Schlüsselbund (NOTARY_PROFILE, sonst AmiscaraAnnotate)
-# oder API-Schlüssel mit APPLE_API_KEY_PATH, APPLE_API_KEY_ID und APPLE_API_ISSUER_ID.
+# oder API-Schlüssel mit APPLE_API_KEY_PATH, APPLE_API_KEY_ID und APPLE_API_ISSUER_ID. Der
+# Schlüssel gilt auch für scripts/testflight.sh, sonst zählt dort das in Xcode angemeldete Konto.
 
 # shellcheck disable=SC2034 # benutzt von den Skripten, die diese Datei einbinden
 team=7N2W4T6UPV
@@ -26,6 +27,7 @@ spec_value() { sed -nE "s/^ *$1: \"?([^\"]*)\"?\$/\1/p" "$spec" | head -1; }
 marketing_version() { spec_value MARKETING_VERSION; }
 build_number() { spec_value CURRENT_PROJECT_VERSION; }
 minimum_macos() { spec_value macOS; }
+minimum_ios() { spec_value iOS; }
 sparkle_public_key() { spec_value SUPublicEDKey; }
 feed_url() { spec_value SUFeedURL; }
 # Adresse der Webseiten aus site/, veröffentlicht mit scripts/publish-site.sh.
@@ -40,6 +42,13 @@ read_version() {
   tag="v$version"
   archive="Amiscara-Annotate-$version-$build"
   archive_url="https://github.com/$release_repo/releases/download/$tag/$archive.zip"
+}
+
+# Mac, iPad und Kern tragen dieselbe Version.
+require_cargo_version() {
+  local cargo_version
+  cargo_version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml | head -1)
+  [ "$cargo_version" = "$version" ] || die "Version verschieden: Cargo.toml $cargo_version, $spec $version."
 }
 
 # Der Feed in der App muss der sein, den publish.sh schreibt.
@@ -82,16 +91,36 @@ require_site_live() {
   rm -f "$file"
 }
 
-# Setzt notary_auth für notarytool.
-read_notary_auth() {
+# Setzt api_key auf 1, wenn die drei Angaben zum API-Schlüssel da sind, sonst auf 0.
+read_api_key() {
   local set=0 name
   for name in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
     [ -z "${!name:-}" ] || set=$((set + 1))
   done
   case "$set" in
-    0) notary_auth=(--keychain-profile "${NOTARY_PROFILE:-AmiscaraAnnotate}") ;;
-    3) notary_auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID") ;;
+    0) api_key=0 ;;
+    3) api_key=1 ;;
     *) die "APPLE_API_KEY_PATH, APPLE_API_KEY_ID und APPLE_API_ISSUER_ID nur zusammen setzen oder keine davon." ;;
+  esac
+}
+
+# Setzt notary_auth für notarytool.
+read_notary_auth() {
+  read_api_key
+  notary_auth=(--keychain-profile "${NOTARY_PROFILE:-AmiscaraAnnotate}")
+  [ "$api_key" -eq 0 ] \
+    || notary_auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+}
+
+# Pfade dieses Macs in der fertigen App verraten den Benutzernamen (#346). scripts/build-ffi.sh
+# bildet die von Rust ab.
+require_no_home_paths() {
+  local found rc=0
+  found=$(LC_ALL=C grep -rlaF -- "$HOME/" "$1") || rc=$?
+  case "$rc" in
+    0) die "Pfade unter $HOME stehen noch in:"$'\n'"$found" ;;
+    1) ;;
+    *) die "$1 ließ sich nicht nach Pfaden durchsuchen." ;;
   esac
 }
 
@@ -110,13 +139,38 @@ require_clean_tree() {
   [ -z "$changes" ] || die "Arbeitsordner nicht sauber, zuerst einchecken oder wegräumen:"$'\n'"$changes"
 }
 
+# Gebaut und veröffentlicht wird nur der neueste Stand von main.
+require_origin_main() {
+  git fetch -q origin main || die "origin ist nicht erreichbar."
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || die "HEAD ist nicht der Stand von origin/main."
+}
+
+# Build-Nummer im Commit eines Tags, leer ohne project.yml.
+build_of_tag() {
+  git show "$1^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1
+}
+
+# Mac und iPad teilen sich die Build-Nummer: Sie darf bleiben, wenn die andere App aus demselben
+# Commit kommt, sonst stünden zwei Stände hinter einer Nummer.
+require_build_of_one_commit() {
+  local ref head
+  head=$(git rev-parse HEAD)
+  git fetch -q origin 'refs/tags/v*:refs/tags/v*' 'refs/tags/testflight-*:refs/tags/testflight-*' \
+    || die "Die Tags von origin ließen sich nicht laden."
+  for ref in $(git for-each-ref --format='%(refname)' 'refs/tags/v*' 'refs/tags/testflight-*'); do
+    [ "$(git rev-parse "$ref^{commit}")" != "$head" ] || continue
+    [ "$(build_of_tag "$ref")" != "$build" ] \
+      || die "Build $build gibt es schon aus einem anderen Commit (Tag ${ref#refs/tags/}): scripts/bump-build.sh starten und einchecken."
+  done
+}
+
 # Höchste Build-Nummer aller getaggten Versionen, leer ohne Tag. Der Feed allein reicht nicht:
 # Nach dem Zurückziehen zeigt er auf eine ältere als manche installierte App.
 highest_tagged_build() {
   local ref found highest=""
   git fetch -q origin 'refs/tags/v*:refs/tags/v*' || return 1
   for ref in $(git for-each-ref --format='%(refname)' 'refs/tags/v*'); do
-    found=$(git show "$ref^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1)
+    found=$(build_of_tag "$ref")
     [ -z "$found" ] || { [ -n "$highest" ] && [ "$found" -le "$highest" ]; } || highest=$found
   done
   echo "$highest"
