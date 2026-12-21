@@ -67,9 +67,14 @@ elif name == "security":
         print('2) 01 "Apple Distribution: Test (7N2W4T6UPV)"')
 elif name == "generate_keys":
     print(os.environ.get("KEYCHAIN_KEY", "A" * 43 + "="))
+elif name in ("sign_update", "generate_keys") and args[:2] != ["--account", "amiscara-annotate"]:
+    sys.exit(f"{name}: falsches Konto {args}")
 elif name == "sign_update" and args[-1].endswith(".xml"):
     # Wie sign_update mit einem Feed: Signaturblock anhängen oder prüfen. Als Signatur dient der
-    # SHA-512 des Inhalts, BAD_FEED_SIGNATURE setzt eine falsche.
+    # SHA-512 des Inhalts, BAD_FEED_SIGNATURE setzt eine falsche. Ohne --disable-signing-warning
+    # schriebe das echte Werkzeug den Feed mit einem Warnkommentar neu.
+    if "--verify" not in args and "--disable-signing-warning" not in args:
+        sys.exit("sign_update: Feed ohne --disable-signing-warning")
     feed = Path(args[-1])
     data = feed.read_bytes()
     mark = b"<!-- sparkle-signatures:\n"
@@ -438,6 +443,11 @@ class Release(Scripts):
 
     def test_feed_with_a_bad_signature_stops(self):
         self.assert_stops("Die Signatur von target/release-app/appcast.xml ist ungültig", built=True, BAD_FEED_SIGNATURE="1")
+        self.assert_stops(
+            "appcast.xml ließ sich nicht signieren", built=True,
+            FAIL="sign_update --account amiscara-annotate --disable-signing-warning",
+        )
+        self.assert_stops("fehlt im Schlüsselbund", built=True, FAIL="generate_keys")
 
     def test_placeholder_of_the_key_stops_with_a_hint(self):
         self.change("SUPublicEDKey", "__SPARKLE_PUBLIC_KEY__")
@@ -565,6 +575,7 @@ class Publish(Scripts):
 
     def test_foreign_key_in_the_keychain_stops(self):
         self.assert_nothing_published(self.publish(KEYCHAIN_KEY="C" * 43 + "="), "passt nicht zu SUPublicEDKey")
+        self.assert_nothing_published(self.publish(FAIL="generate_keys"), "fehlt im Schlüsselbund")
         shutil.rmtree(self.sparkle)
         self.assert_nothing_published(self.publish(), "Sparkles Werkzeuge fehlen")
 
