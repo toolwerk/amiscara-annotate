@@ -18,7 +18,8 @@ struct AutoEmbedJob {
     var pending: [Task<Void, Never>] = []
 }
 
-/// Die laufenden Einbettungen geschlossener Dokumente, eine je Datei.
+/// Die laufenden Einbettungen geschlossener Dokumente, eine je Datei, und das Schreiben ins Log,
+/// auf das das Beenden wartet.
 @MainActor
 final class AutoEmbedder {
     /// Der Einbetter der App; Tests nehmen einen eigenen.
@@ -36,9 +37,29 @@ final class AutoEmbedder {
     private var running: Set<String> = []
     /// Je Lauf, worauf er noch wartet, bevor er einbettet.
     private var pending: [String: [Task<Void, Never>]] = [:]
+    /// Wie viele Aufrufe von `hold` noch auf ihr Schreiben warten; eine Hälfte kann es mehrmals sein.
+    private var writing = 0
     private var finished = false
 
-    var isRunning: Bool { !running.isEmpty }
+    var isRunning: Bool { !running.isEmpty || writing > 0 }
+
+    /// Hält das Beenden, bis `writes` im Log stehen, auch wenn es danach nichts einzubetten gibt
+    /// (Einzeldatei, noch kein Dokument, eine andere Hälfte zeigt die Datei; #328).
+    func hold(_ writes: [Task<Void, Never>]) {
+        guard !writes.isEmpty else { return }
+        writing += 1
+        #if os(iOS)
+        // Darf nach einem Wechsel in den Hintergrund zu Ende schreiben.
+        let background = BackgroundTask(name: "markups")
+        #endif
+        Task {
+            for write in writes { await write.value }
+            writing -= 1
+            #if os(iOS)
+            background.end()
+            #endif
+        }
+    }
 
     /// Bettet `job` in die Datei `path` ein. Läuft für sie schon einer, entfällt dieser: Der
     /// laufende wartet dann auch auf dessen Schreiben, wenn er noch nicht einbettet (beim
@@ -73,14 +94,14 @@ final class AutoEmbedder {
         }
     }
 
-    /// Wartet auf die Läufe, höchstens `timeout`; danach beginnt keiner mehr, etwa wenn beim
+    /// Wartet auf die Läufe und das Schreiben ins Log (`hold`), höchstens `timeout`; danach beginnt keiner mehr, etwa wenn beim
     /// Beenden noch die Fenster schließen.
     func finishAll(timeout: Duration) async {
         let deadline = ContinuousClock.now + timeout
         while isRunning, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        if isRunning { Self.log.notice("Beenden wartet nicht länger auf das Einbetten") }
+        if isRunning { Self.log.notice("Beenden wartet nicht länger auf Schreiben und Einbetten") }
         finished = true
     }
 }

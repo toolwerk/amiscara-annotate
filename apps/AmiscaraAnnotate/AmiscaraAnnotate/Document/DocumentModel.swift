@@ -580,6 +580,7 @@ final class DocumentModel {
     /// mehrere Hälften, läuft es einmal, nach dem Schreiben aller. Notiz und Textfeld
     /// schließen dabei über ihre Reihe, damit nichts Älteres ihren Text überholt.
     private func embedBeforeQuitting() {
+        autoEmbedder.hold(markups.pendingWrites)
         guard document != nil, let filePath, let job = markups.autoEmbedJob() else { return }
         markups.closeNote()
         markups.closeTextBox()
@@ -921,6 +922,8 @@ final class DocumentModel {
         saveTask = nil
         save(wait: wait, final: true)
         markups.flushNote(wait: wait)
+        // Was noch ins Log geht, hält das Beenden und auf dem iPad die App im Hintergrund (#328).
+        autoEmbedder.hold(markups.pendingWrites)
     }
 
     private func scheduleSave() {
