@@ -112,6 +112,33 @@ final class CanvasControllerTests: XCTestCase {
         XCTAssertEqual(controller.currentPage, 8)
     }
 
+    /// „Nächste Seite“ geht in jeder Ansicht eine Zeile weiter, am Rand nicht; nach dem Scrollen
+    /// gilt der sichtbare Teil der neuen Seite, lesbar sind auch ihre Nachbarn.
+    func testTurnMovesOneRowInEveryMode() {
+        let controller = controller()
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 0), liveZoom: false)
+        XCTAssertFalse(controller.turn(by: -1))
+        XCTAssertTrue(controller.turn(by: 1))
+        XCTAssertEqual(controller.currentPage, 1)
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 4), liveZoom: false)
+        guard let part = controller.visiblePart, let frame = controller.layout?.pageFrames[4] else {
+            return XCTFail("kein Ausschnitt")
+        }
+        XCTAssertEqual(part.page, 4)
+        XCTAssertEqual(part.rect, top(of: 4).intersection(frame).offsetBy(dx: -frame.minX, dy: -frame.minY))
+        XCTAssertTrue(controller.isVisible(4))
+        XCTAssertFalse(controller.isVisible(8))
+        XCTAssertTrue(Set([3, 4, 5]).isSubset(of: controller.readablePages))
+        XCTAssertFalse(controller.readablePages.contains(8))
+        controller.viewportChanged(displayScale: 1, zoom: 1, visible: top(of: 9), liveZoom: false)
+        XCTAssertFalse(controller.turn(by: 1))
+
+        _ = controller.apply(settings(.twoPages))
+        let page = controller.currentPage
+        XCTAssertTrue(controller.turn(by: -1))
+        XCTAssertLessThan(controller.currentPage, page)
+    }
+
     /// Der Wechsel zwischen vertikal und horizontal behält die Seite, in beide Richtungen;
     /// horizontal gilt ganze Seite, die Seite folgt der Mitte in x.
     func testAxisChangeKeepsPage() {

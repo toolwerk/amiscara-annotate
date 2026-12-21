@@ -6,6 +6,12 @@ import SwiftUI
 /// Name und Symbol der Werkzeuge ohne eigene Art.
 @MainActor
 enum ToolLabel {
+    /// Ob sich das Werkzeug wählen lässt: Auswahl und Hand immer, die übrigen nur an einem
+    /// Dokument, das Markierungen annimmt.
+    static func isUsable(_ tool: MarkupModel.Tool?, canMark: Bool) -> Bool {
+        canMark || tool == nil || tool == .hand
+    }
+
     static func of(_ tool: MarkupModel.Tool?) -> (String, String) {
         switch tool {
         case nil: (String(localized: "Auswahl"), "cursorarrow")
@@ -51,7 +57,7 @@ enum ToolKey {
     /// Markierungen annimmt (Auswahl und Hand gehen immer).
     static func choose(_ key: Character, in markups: MarkupModel) -> Bool {
         guard let entry = all.first(where: { String($0.key) == String(key).uppercased() }),
-            markups.canMark || entry.tool == nil || entry.tool == .hand
+            ToolLabel.isUsable(entry.tool, canMark: markups.canMark)
         else { return false }
         markups.tool = entry.tool
         Announcer.say(ToolLabel.of(entry.tool).0)
@@ -83,7 +89,7 @@ struct ToolToggle: View {
         }
         .toggleStyle(.button)
         .help(ToolKey.help(tool))
-        .disabled(!(markups?.canMark ?? false) && tool != nil && tool != .hand)
+        .disabled(!ToolLabel.isUsable(tool, canMark: markups?.canMark ?? false))
     }
 }
 

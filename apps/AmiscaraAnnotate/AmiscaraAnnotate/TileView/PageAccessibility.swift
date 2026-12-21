@@ -30,6 +30,26 @@ struct CanvasAccessibility: Equatable {
     var lastColor = ""
     /// Ob das Dokument Markierungen annimmt; sonst gibt es keine Aktionen.
     var canMark = false
+
+    /// Aktionen einer Zeile: hervorheben in der letzten und in den übrigen Farben, Notiz.
+    func actions(for line: PageTextLine, page: Int) -> [(String, CanvasAccessibilityEvent)] {
+        guard canMark else { return [] }
+        let range = line.range.lowerBound..<line.writtenEnd
+        let last = MarkupColor(hex: lastColor)
+        var actions: [(String, CanvasAccessibilityEvent)] = [
+            (
+                String(localized: "\(last.name) markieren"),
+                .mark(page: page, range: range, color: last.hex, note: false)
+            )
+        ]
+        for color in colors where color.id != last.id {
+            let name = [color.name, color.meaning].compactMap { $0 }.joined(separator: ", ")
+            actions.append(
+                (String(localized: "Markieren mit \(name)"), .mark(page: page, range: range, color: color.hex, note: false)))
+        }
+        actions.append((String(localized: "Notiz"), .mark(page: page, range: range, color: last.hex, note: true)))
+        return actions
+    }
 }
 
 /// Sagt eine Meldung über VoiceOver an; ohne Hilfstechnik geschieht nichts.
@@ -651,26 +671,6 @@ extension PageAccessibility {
         return elements
     }
 
-    /// Aktionen einer Zeile: hervorheben in der letzten und in den übrigen Farben, Notiz.
-    func actions(for line: PageTextLine, page: Int) -> [(String, CanvasAccessibilityEvent)] {
-        guard state.canMark else { return [] }
-        let range = line.range.lowerBound..<line.writtenEnd
-        let last = MarkupColor(hex: state.lastColor)
-        var actions: [(String, CanvasAccessibilityEvent)] = [
-            (
-                String(localized: "\(last.name) markieren"),
-                .mark(page: page, range: range, color: last.hex, note: false)
-            )
-        ]
-        for color in state.colors where color.id != last.id {
-            let name = [color.name, color.meaning].compactMap { $0 }.joined(separator: ", ")
-            actions.append(
-                (String(localized: "Markieren mit \(name)"), .mark(page: page, range: range, color: color.hex, note: false)))
-        }
-        actions.append((String(localized: "Notiz"), .mark(page: page, range: range, color: last.hex, note: true)))
-        return actions
-    }
-
     fileprivate func custom(_ actions: [(String, CanvasAccessibilityEvent)]) -> [UIAccessibilityCustomAction] {
         actions.map { name, event in
             UIAccessibilityCustomAction(name: name) { [weak self] _ in
@@ -726,7 +726,7 @@ final class PageLineElement: UIAccessibilityElement {
     }
 
     override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
-        get { owner.map { $0.custom($0.actions(for: line, page: page)) } }
+        get { owner.map { $0.custom($0.state.actions(for: line, page: page)) } }
         set {}
     }
 

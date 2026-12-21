@@ -553,7 +553,8 @@ struct TextSelection: Equatable, Sendable {
     /// Wo die Auswahl begann und wo sie gerade endet, als Grenzen zwischen Zeichen.
     var anchor: Int
     var focus: Int
-    /// Rechtecke der Auswahl in Punkten der Seite, eins je Zeile.
+    /// Rechtecke der Auswahl in Punkten der Seite, eins je Zeile; leer die Einfügestelle der
+    /// Tastatur, wenn sie zu sehen ist.
     var rects: [CGRect] = []
 
     var range: Range<Int> { min(anchor, focus)..<max(anchor, focus) }

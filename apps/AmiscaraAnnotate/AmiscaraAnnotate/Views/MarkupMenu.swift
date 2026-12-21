@@ -29,6 +29,10 @@ struct MarkupOverlay: View {
             }
         }
         .overlay(alignment: .top) { notice }
+        // Menü, Notiz oder Textfeld ist zu: Die Tasten gehören wieder der Seite.
+        .onChange(of: model.hasOverlay) { _, open in
+            if !open { model.canvas.source?.takeFocusBack() }
+        }
         .alert(
             "Markierung", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
         ) {

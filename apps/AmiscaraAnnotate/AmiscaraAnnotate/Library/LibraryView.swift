@@ -682,8 +682,8 @@ struct LibraryGridCell: View {
                             .font(.largeTitle)
                             .foregroundStyle(.readableSecondary)
                     }
-                    if let note {
-                        Text(note)
+                    if let note = item.note {
+                        Text(verbatim: note)
                             .font(.caption)
                             .foregroundStyle(.readableSecondary)
                     }
@@ -700,11 +700,16 @@ struct LibraryGridCell: View {
         return "doc"
     }
 
-    private var note: LocalizedStringKey? {
-        if item.isMissing { return "Fehlt" }
-        if item.source == .unavailable { return "Nicht erreichbar" }
-        if item.document.availability == .downloading { return "Wird geladen" }
-        if !item.document.isLocal { return "Nicht geladen" }
+}
+
+extension CatalogItem {
+    /// Warum sich das Dokument nicht gleich öffnen lässt; steht auf der Titelseite und in der
+    /// Ansage.
+    var note: String? {
+        if isMissing { return String(localized: "Fehlt") }
+        if source == .unavailable { return String(localized: "Nicht erreichbar") }
+        if document.availability == .downloading { return String(localized: "Wird geladen") }
+        if !document.isLocal { return String(localized: "Nicht geladen") }
         return nil
     }
 }

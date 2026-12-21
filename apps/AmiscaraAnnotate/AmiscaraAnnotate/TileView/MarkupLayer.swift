@@ -17,6 +17,8 @@ struct ShapeSelectionMark: Equatable, Sendable {
 enum MarkupLayer {
     /// Farbe der Auswahl im Text.
     static let selectionColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.28)
+    /// Einfügestelle der Tastatur: deckend, mindestens 3:1 auf heller und dunkler Seite.
+    static let caretColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1)
     /// Rahmen und Anfasser der ausgewählten Form.
     static let handleColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1)
     /// Kante des Notizsymbols an einer Markierung in Punkten der Seite.
@@ -28,10 +30,10 @@ enum MarkupLayer {
 
     /// Die Ebene für `markups` und die Rechtecke der Auswahl `selection` auf einer Seite der
     /// Größe `size`, dazu Rahmen und Anfasser der Form `selected`; nil, wenn es nichts zu
-    /// zeichnen gibt. Freihand zeigt ihr Bild aus `inkImage`, ohne Bild ihren Weg.
+    /// zeichnen gibt. `isCaret`: `selection` ist die Einfügestelle der Tastatur. Freihand zeigt ihr Bild aus `inkImage`, ohne Bild ihren Weg.
     @MainActor
     static func layer(
-        markups: [MarkupItem], selection: [CGRect], size: CGSize, selected: ShapeSelectionMark? = nil,
+        markups: [MarkupItem], selection: [CGRect], isCaret: Bool = false, size: CGSize, selected: ShapeSelectionMark? = nil,
         inkImage: (MarkupItem) -> InkImage? = { _ in nil }
     ) -> CALayer? {
         guard !markups.isEmpty || !selection.isEmpty else { return nil }
@@ -87,9 +89,9 @@ enum MarkupLayer {
             shape.actions = TiledDocumentLayer.noAnimations
             shape.frame = container.bounds
             let path = CGMutablePath()
-            for rect in selection { path.addRect(rect) }
+            for rect in selection { path.addRect(isCaret ? rect.insetBy(dx: -0.5, dy: -1) : rect) }
             shape.path = path
-            shape.fillColor = selectionColor
+            shape.fillColor = isCaret ? caretColor : selectionColor
             container.addSublayer(shape)
         }
         return container

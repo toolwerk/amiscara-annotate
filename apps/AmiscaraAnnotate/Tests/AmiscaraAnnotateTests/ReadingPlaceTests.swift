@@ -406,6 +406,24 @@ final class DocumentModelReadingTests: XCTestCase {
         XCTAssertNil(model.markups.readingOffer)
     }
 
+    /// Weitergeblättert ist die Auswahl weg, damit keine Taste einer Seite gilt, die nicht zu
+    /// sehen ist; fortlaufend bleibt sie.
+    func testFlippingDropsTheSelection() async {
+        let libraries = AnyFolderLibraries()
+        libraries.store.state = .document
+        for (mode, keeps) in [(ViewSettings(mode: .singlePage), false), (ViewSettings(mode: .continuous), true)] {
+            let model = DocumentModel(
+                session: .success(FakeOpener()), settings: mode, passwordStore: MemoryPasswordStore(),
+                readingStore: MemoryReadingStore(), markupLibraries: libraries)
+            await model.open(file, page: 0, settings: mode)
+            await eventually(model.markups.availability == .ready)
+            model.markups.perform(.select(page: 0, range: 2..<5))
+            XCTAssertEqual(model.markups.selection?.range, 2..<5)
+            model.currentPage = 1
+            XCTAssertEqual(model.markups.selection != nil, keeps)
+        }
+    }
+
     /// Öffnet das Dokument an einem Treffer, ist die Stelle beim Öffnen keine Lesestelle:
     /// unbewegt verlassen schreibt nichts (#40).
     func testOpeningAtASearchHitWritesNothingUnmoved() async {

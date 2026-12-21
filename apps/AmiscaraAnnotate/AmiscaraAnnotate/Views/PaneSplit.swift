@@ -285,6 +285,7 @@ private struct PaneView: View {
                 onAccessibility: { model.markups.perform($0) },
                 geometry: model.markups.canvas,
                 onExtend: { model.markups.extendSelection($0) },
+                onMoveInsertion: { model.markups.moveInsertion($0) },
                 onConfirm: { model.markups.confirm() },
                 onEscape: { model.markups.escapeNote() },
                 onToolKey: { ToolKey.choose($0, in: model.markups) }
@@ -296,10 +297,6 @@ private struct PaneView: View {
             .onChange(of: LibraryModel.shared.markupRevision) { model.markups.reload() }
             .onChange(of: ObjectIdentifier(model.markups), initial: true) { model.markups.undoManager = undoManager }
             .onChange(of: undoManager) { _, manager in model.markups.undoManager = manager }
-            // Menü, Notiz oder Textfeld ist zu: Die Tasten gehören wieder der Seite.
-            .onChange(of: model.markups.hasOverlay) { _, open in
-                if !open { model.markups.canvas.source?.takeFocusBack() }
-            }
             .id(pane.id)
             .onChange(of: themes.theme(for: model.filePath).tileStyle, initial: true) { _, style in
                 model.thumbnails.setStyle(style)

@@ -45,7 +45,7 @@ struct ToolCommands: Commands {
             ToolLabel.of(tool).0,
             isOn: Binding(get: { actions != nil && actions?.tool == tool }, set: { actions?.choose($0 ? tool : nil) })
         )
-        .disabled(actions == nil || (actions?.canMark != true && tool != nil && tool != .hand))
+        .disabled(actions.map { !ToolLabel.isUsable(tool, canMark: $0.canMark) } ?? true)
     }
 }
 

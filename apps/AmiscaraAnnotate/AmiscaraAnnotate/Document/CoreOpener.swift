@@ -5,20 +5,19 @@ import Foundation
 
 extension CoreDocument: OpenedDocument {
     func documentLink(page: Int, at point: CGPoint, tolerance: CGFloat) async -> DocumentLink? {
-        switch await link(page: page, at: point, tolerance: tolerance) {
-        case .page(let page, let left, let top): .page(page, left: left, top: top)
-        case .web(let url): .web(url)
-        case nil: nil
-        }
+        await link(page: page, at: point, tolerance: tolerance).map(DocumentLink.init)
     }
 
     func documentLinks(page: Int) async -> [PageLinkEntry] {
-        await links(page: page).map { text, link in
-            switch link {
-            case .page(let page, let left, let top):
-                PageLinkEntry(text: text, target: .page(page, left: left, top: top))
-            case .web(let url): PageLinkEntry(text: text, target: .web(url))
-            }
+        await links(page: page).map { text, link in PageLinkEntry(text: text, target: DocumentLink(link)) }
+    }
+}
+
+extension DocumentLink {
+    init(_ link: CoreLink) {
+        switch link {
+        case .page(let page, let left, let top): self = .page(page, left: left, top: top)
+        case .web(let url): self = .web(url)
         }
     }
 }

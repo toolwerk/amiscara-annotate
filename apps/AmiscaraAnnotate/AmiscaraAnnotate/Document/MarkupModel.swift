@@ -2708,7 +2708,13 @@ final class MarkupModel {
 extension MarkupModel {
     /// ⇧ und Pfeil: erweitert die Auswahl um `step`, ohne Auswahl ab der ersten sichtbaren
     /// Zeile der Seite. Schnelle Schritte laufen nacheinander; Escape verwirft wartende.
-    func extendSelection(_ step: CaretStep) {
+    func extendSelection(_ step: CaretStep) { self.step(step, selecting: true) }
+
+    /// ⌥ und Pfeil: versetzt die Einfügestelle, an der die nächste Auswahl beginnt; ohne
+    /// Auswahl erscheint sie zuerst an der ersten sichtbaren Zeile.
+    func moveInsertion(_ step: CaretStep) { self.step(step, selecting: false) }
+
+    private func step(_ step: CaretStep, selecting: Bool) {
         guard textBox == nil, let text = document as? TextSelecting else { return }
         let previous = caretSteps
         let generation = generation
@@ -2718,7 +2724,7 @@ extension MarkupModel {
             defer { self.pendingSteps -= 1 }
             await previous?.value
             guard generation == self.generation, round == self.beginQuery else { return }
-            await self.extend(step, in: text)
+            await self.extend(step, selecting: selecting, in: text)
         }
     }
 
@@ -2747,11 +2753,13 @@ extension MarkupModel {
         shownFromList = id
     }
 
-    private func extend(_ step: CaretStep, in text: any TextSelecting) async {
+    private func extend(_ step: CaretStep, selecting: Bool, in text: any TextSelecting) async {
         moveQuery += 1
         let query = moveQuery
         let generation = generation
         let start: TextCaret?
+        /// Noch keine Stelle: Die Einfügestelle erscheint erst einmal dort.
+        var appears = false
         if let selection {
             if let lastCaret, lastCaret.page == selection.page, lastCaret.anchor == selection.anchor,
                 lastCaret.focus == selection.focus
@@ -2765,6 +2773,7 @@ extension MarkupModel {
             if let insertion, insertion.page == part.page || readingPages.contains(insertion.page) {
                 start = insertion
             } else {
+                appears = !selecting
                 let lines = await text.pageLines(page: part.page)
                 var found = TextCaret.start(page: part.page, top: part.rect.minY, lines: lines)
                 // Doppelseite: ohne Text auf der linken Seite die daneben.
@@ -2775,11 +2784,13 @@ extension MarkupModel {
             }
         }
         guard let start, let document else { return }
-        let caret = await start.moved(step, in: text)
+        var caret = appears ? start : await start.moved(step, in: text)
+        if !selecting { caret.anchor = caret.focus }
         let range = min(caret.anchor, caret.focus)..<max(caret.anchor, caret.focus)
         let rects =
             range.isEmpty
-            ? [] : await document.textRects(page: caret.page, start: range.lowerBound, count: range.count)
+            ? [ReadablePage(lines: await text.pageLines(page: caret.page)).rect(range)].compactMap { $0 }
+            : await document.textRects(page: caret.page, start: range.lowerBound, count: range.count)
         guard query == moveQuery, generation == self.generation else { return }
         menu = nil
         selectedShape = nil

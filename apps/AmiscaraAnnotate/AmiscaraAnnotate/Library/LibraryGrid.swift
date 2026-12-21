@@ -90,15 +90,7 @@ struct LibraryGrid<ItemMenu: View>: View {
     private static func state(of item: CatalogItem) -> String {
         var parts: [String] = []
         if item.isFavorite { parts.append(String(localized: "Favorit")) }
-        if item.isMissing {
-            parts.append(String(localized: "Fehlt"))
-        } else if item.source == .unavailable {
-            parts.append(String(localized: "Nicht erreichbar"))
-        } else if item.document.availability == .downloading {
-            parts.append(String(localized: "Wird geladen"))
-        } else if !item.document.isLocal {
-            parts.append(String(localized: "Nicht geladen"))
-        }
+        if let note = item.note { parts.append(note) }
         return parts.joined(separator: ", ")
     }
 }

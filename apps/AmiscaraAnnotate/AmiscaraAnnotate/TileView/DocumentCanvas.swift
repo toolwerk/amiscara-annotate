@@ -81,6 +81,7 @@ struct DocumentCanvas: NSViewRepresentable {
     var geometry: CanvasGeometry? = nil
     /// ⇧ und Pfeil: die Auswahl im Text einen Schritt weiter.
     var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
     /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
     var onConfirm: () -> Bool = { false }
     var onEscape: () -> Bool = { false }
@@ -129,6 +130,7 @@ struct DocumentCanvas: NSViewRepresentable {
         view.onErase = onErase
         view.history = history
         view.onExtend = onExtend
+        view.onMoveInsertion = onMoveInsertion
         view.onConfirm = onConfirm
         view.onEscape = onEscape
         view.onToolKey = onToolKey
@@ -161,6 +163,7 @@ final class CanvasScrollView: NSScrollView {
     /// Seitentext und Annotationen für die Hilfstechnik.
     let reader = PageAccessibility()
     var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
     var onConfirm: () -> Bool = { false }
     var onEscape: () -> Bool = { false }
     var onToolKey: (Character) -> Bool = { _ in false }
@@ -740,16 +743,20 @@ final class CanvasScrollView: NSScrollView {
     }
 
     override func keyDown(with event: NSEvent) {
-        // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
+        // Escape schließt eine offene Notiz, sonst Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
         // Form auf.
         if event.keyCode == 53 {
-            onSelect(.cancelled)
+            if !onEscape() { onSelect(.cancelled) }
             return
         }
         // Rückschritt und Entf löschen die ausgewählte Form.
         if event.keyCode == 51 || event.keyCode == 117, onDeleteKey() { return }
         if let step = caretStep(event) {
             onExtend(step)
+            return
+        }
+        if let step = insertionStep(event) {
+            onMoveInsertion(step)
             return
         }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
@@ -781,6 +788,18 @@ final class CanvasScrollView: NSScrollView {
         case .rightArrow?: return word ? .word(forward: true) : .character(forward: true)
         case .upArrow? where !word: return .line(down: false)
         case .downArrow? where !word: return .line(down: true)
+        default: return nil
+        }
+    }
+
+    /// ⌥ mit Pfeil: die Einfügestelle wort- und zeilenweise.
+    private func insertionStep(_ event: NSEvent) -> CaretStep? {
+        guard event.modifierFlags.intersection([.shift, .command, .control, .option]) == .option else { return nil }
+        switch event.specialKey {
+        case .leftArrow?: return .word(forward: false)
+        case .rightArrow?: return .word(forward: true)
+        case .upArrow?: return .line(down: false)
+        case .downArrow?: return .line(down: true)
         default: return nil
         }
     }
@@ -1156,6 +1175,7 @@ struct DocumentCanvas: UIViewRepresentable {
     var geometry: CanvasGeometry? = nil
     /// ⇧ und Pfeil: die Auswahl im Text einen Schritt weiter.
     var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
     /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
     var onConfirm: () -> Bool = { false }
     var onEscape: () -> Bool = { false }
@@ -1204,6 +1224,7 @@ struct DocumentCanvas: UIViewRepresentable {
         view.onErase = onErase
         view.history = history
         view.onExtend = onExtend
+        view.onMoveInsertion = onMoveInsertion
         view.onConfirm = onConfirm
         view.onEscape = onEscape
         view.onToolKey = onToolKey
@@ -1227,6 +1248,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     /// Seitentext und Annotationen für die Hilfstechnik.
     let reader = PageAccessibility()
     var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
     var onConfirm: () -> Bool = { false }
     var onEscape: () -> Bool = { false }
     var onToolKey: (Character) -> Bool = { _ in false }
@@ -1793,7 +1815,10 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         }
         for input in [
             UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
-        ] { add(input, .shift, #selector(extendKey)) }
+        ] {
+            add(input, .shift, #selector(extendKey))
+            add(input, .alternate, #selector(insertionKey))
+        }
         for input in [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow] {
             add(input, [.shift, .alternate], #selector(extendKey))
         }
@@ -1812,6 +1837,15 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         case UIKeyCommand.inputRightArrow: onExtend(word ? .word(forward: true) : .character(forward: true))
         case UIKeyCommand.inputUpArrow: onExtend(.line(down: false))
         default: onExtend(.line(down: true))
+        }
+    }
+
+    @objc private func insertionKey(_ command: UIKeyCommand) {
+        switch command.input {
+        case UIKeyCommand.inputLeftArrow: onMoveInsertion(.word(forward: false))
+        case UIKeyCommand.inputRightArrow: onMoveInsertion(.word(forward: true))
+        case UIKeyCommand.inputUpArrow: onMoveInsertion(.line(down: false))
+        default: onMoveInsertion(.line(down: true))
         }
     }
 

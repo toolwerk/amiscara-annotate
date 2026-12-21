@@ -82,7 +82,9 @@ final class CanvasKeyTests: XCTestCase {
                 onAccessibility: { model.perform($0) },
                 geometry: model.canvas,
                 onExtend: { model.extendSelection($0) },
+                onMoveInsertion: { model.moveInsertion($0) },
                 onConfirm: { model.confirm() },
+                onEscape: { model.escapeNote() },
                 onToolKey: { ToolKey.choose($0, in: model) }
             )
             .overlay { MarkupOverlay(model: model) }
@@ -452,7 +454,11 @@ final class CanvasKeyTests: XCTestCase {
             await eventually(model.note != nil)
             XCTAssertEqual(model.note?.place?.page, 0)
             settle(window)
+            window.makeFirstResponder(nil)
+            XCTAssertFalse(window.firstResponder is CanvasScrollView)
             model.closeNote()
+            settle(window)
+            await eventually(window.firstResponder is CanvasScrollView)
         }
     }
 
@@ -474,7 +480,7 @@ final class CanvasKeyTests: XCTestCase {
 
             // Rahmen in Bildschirmkoordinaten: Das Zeichen unter seiner Mitte ist wieder dasselbe.
             let frame = page.accessibilityFrame(for: NSRange(location: 4, length: 1))
-            XCTAssertEqual(frame.width, 10, accuracy: 0.5)
+            assertFrame(frame, ofPagePoint: CGRect(x: 112, y: 396, width: 10, height: 12), in: canvas)
             XCTAssertEqual(
                 page.accessibilityRange(for: NSPoint(x: frame.midX, y: frame.midY)), NSRange(location: 4, length: 1))
 
@@ -489,6 +495,113 @@ final class CanvasKeyTests: XCTestCase {
             XCTAssertEqual(model.menu?.target, .markup("s1"))
             _ = shape.accessibilityCustomActions()?.last?.handler?()
             await eventually(!model.markups.contains { $0.id == "s1" })
+        }
+    }
+
+    /// Vergleicht `frame` auf dem Bildschirm mit dem Rechteck `rect` der ersten Seite, hier über
+    /// die Ansicht selbst gerechnet: Rand, Zoom und Ausschnitt stecken in ihrer Umrechnung.
+    private func assertFrame(
+        _ frame: NSRect, ofPagePoint rect: CGRect, in canvas: CanvasDocumentView, line: UInt = #line
+    ) {
+        guard let window = canvas.window, let scroll = canvas.enclosingScrollView, let content = window.contentView else {
+            return XCTFail("kein Fenster", line: line)
+        }
+        let zoom = scroll.magnification
+        let visible = scroll.contentView.bounds.origin
+        let clip = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+        // Von Hand: Abstand zur Ecke oben links des Ausschnitts, im Fenster von unten gezählt.
+        let left = clip.minX + (TileLayout.margin + rect.minX - visible.x) * zoom
+        let top = clip.maxY - (TileLayout.margin + rect.minY - visible.y) * zoom
+        XCTAssertGreaterThan(content.frame.height, 0, line: line)
+        XCTAssertEqual(frame.minX, window.frame.minX + left, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.maxY, window.frame.minY + top, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.width, rect.width * zoom, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.height, rect.height * zoom, accuracy: 0.6, line: line)
+    }
+
+    /// Der Rahmen von VoiceOver stimmt auch gezoomt und gescrollt.
+    func testFramesFollowZoomAndScrolling() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model, settings: ViewSettings(zoom: .free(1.5))) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let page = canvas.accessibilityChildren()?.first as? PageTextElement,
+                let clip = canvas.enclosingScrollView?.contentView
+            else { return XCTFail("keine Seite") }
+            let rect = CGRect(x: 112, y: 396, width: 70, height: 12)
+            let range = NSRange(location: 4, length: 7)
+            assertFrame(page.accessibilityFrame(for: range), ofPagePoint: rect, in: canvas)
+            let before = page.accessibilityFrame(for: range)
+            clip.scroll(to: NSPoint(x: clip.bounds.minX + 20, y: clip.bounds.minY + 100))
+            canvas.enclosingScrollView?.reflectScrolledClipView(clip)
+            settle(window)
+            assertFrame(page.accessibilityFrame(for: range), ofPagePoint: rect, in: canvas)
+            XCTAssertNotEqual(page.accessibilityFrame(for: range), before)
+        }
+    }
+
+    /// ⌥ und Pfeile versetzen die Einfügestelle, ⇧ wählt ab dort aus: ein Wort mitten in der
+    /// Zeile. Ohne Auswahl markiert kein Befehl etwas.
+    func testOptionArrowsMoveTheInsertionPoint() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            press(124, "\u{f703}", .option, in: window)
+            await eventually(model.selection?.range == 0..<0)
+            XCTAssertEqual(model.selection?.rects, [CGRect(x: 72, y: 396, width: 1, height: 12)])
+            press(124, "\u{f703}", .option, in: window)
+            press(124, "\u{f703}", .option, in: window)
+            await model.finishCaretSteps()
+            guard let start = model.selection?.focus, model.selection?.isEmpty == true, start > 0 else {
+                return XCTFail("Einfügestelle: \(String(describing: model.selection))")
+            }
+            XCTAssertFalse(model.hasNoteTarget)
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == start..<start + 1)
+            // Ohne ⇧ steht sie wieder am beweglichen Ende.
+            press(123, "\u{f702}", .option, in: window)
+            await model.finishCaretSteps()
+            XCTAssertEqual(model.selection?.isEmpty, true)
+            press(53, "\u{1b}", in: window)
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Was VoiceOver auf dem iPad an einer Zeile auslöst: hervorheben in der gewählten Farbe,
+    /// „Notiz“ öffnet dazu die Notiz.
+    func testAssistiveMarksUseTheirColorAndOpenTheNote() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { _, _ in
+            guard let line = await FakeRenderer(pages: 1).pageLines(page: 0).first else { return XCTFail("keine Zeile") }
+            let state = CanvasAccessibility(colors: model.colors, lastColor: model.lastColor, canMark: true)
+            let actions = state.actions(for: line, page: 0)
+            guard actions.count > 2, let note = actions.last else { return XCTFail("Aktionen: \(actions)") }
+            model.perform(actions[1].1)
+            await eventually(model.markups.count == 2)
+            let marked = model.markups.first { $0.id != "s1" }
+            XCTAssertEqual(marked?.color, model.colors.first { $0.hex != state.lastColor }?.hex)
+            XCTAssertEqual(marked?.chars, 0..<40)
+            XCTAssertNil(model.note)
+            model.perform(note.1)
+            await eventually(model.note != nil)
+        }
+    }
+
+    /// Rückschritt löscht auch eine Markierung an Text, solange ihr Menü offen ist, sonst nichts.
+    func testBackspaceDeletesTheMarkupOfAnOpenMenu() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2)
+            guard let id = model.markups.first(where: { $0.id != "s1" })?.id else { return XCTFail("keine Markierung") }
+            press(51, "\u{7f}", in: window)
+            XCTAssertFalse(model.deleteSelectedShape())
+            model.shown(fromList: id)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .markup(id))
+            press(51, "\u{7f}", in: window)
+            await eventually(model.markups.map(\.id) == ["s1"])
         }
     }
 

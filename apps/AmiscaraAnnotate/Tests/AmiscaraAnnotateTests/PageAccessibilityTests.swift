@@ -86,6 +86,25 @@ final class PageAccessibilityTests: XCTestCase {
         XCTAssertNil(MarkupSpeech.value(item("a", .highlight)))
     }
 
+    /// Aktionen einer Zeile auf dem iPad: zuerst die zuletzt gewählte Farbe, jede übrige einmal,
+    /// zuletzt „Notiz“; ohne den Leerraum am Zeilenende und nur, wo Markieren geht.
+    func testActionsOfALine() {
+        let colors = MarkupColor.defaults
+        var state = CanvasAccessibility(colors: colors, lastColor: colors[1].hex.lowercased(), canMark: true)
+        let actions = state.actions(for: line(4, "ab ", y: 0), page: 2)
+        XCTAssertEqual(actions.count, colors.count + 1)
+        XCTAssertEqual(actions.first?.0, "\(colors[1].name) markieren")
+        let marked = actions.map { action -> String? in
+            guard case .mark(page: 2, range: 4..<6, let color, let note) = action.1 else { return nil }
+            return color.uppercased() + (note ? " Notiz" : "")
+        }
+        XCTAssertEqual(
+            marked,
+            [colors[1].id] + colors.filter { $0.id != colors[1].id }.map(\.id) + ["\(colors[1].id) Notiz"])
+        state.canMark = false
+        XCTAssertTrue(state.actions(for: line(0, "ab", y: 0), page: 0).isEmpty)
+    }
+
     /// Vorgelesen wird nach der Lage: von oben nach unten, dann von links.
     func testOrdersByPosition() {
         func rect(_ x: CGFloat, _ y: CGFloat) -> ShapeGeometry { .rect(CGRect(x: x, y: y, width: 5, height: 5)) }
