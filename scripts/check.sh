@@ -2,7 +2,7 @@
 # Lokale Prüfung vor jedem PR: Workflows, fmt, clippy, PDFium laden, auf dem Mac
 # XCFramework, Swift-Probelauf und App (Tests Mac, Build iPad), test,
 # Testkorpus, Einlesen und Einbetten (mit qpdf), Anker-Korpus, Index-Messtest,
-# Praxistest-Skript, cargo deny.
+# Praxistest-Skript, Lizenzliste, cargo deny.
 set -euo pipefail
 
 if [ "$#" -gt 0 ]; then
@@ -24,6 +24,10 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 if ! command -v cargo-deny >/dev/null 2>&1; then
   echo "check.sh: cargo-deny fehlt. Installation: cargo install --locked cargo-deny" >&2
+  exit 1
+fi
+if ! command -v cargo-about >/dev/null 2>&1; then
+  echo "check.sh: cargo-about fehlt (Schritt \"Lizenzen\"). Installation: ./setup.sh" >&2
   exit 1
 fi
 if ! command -v qpdf >/dev/null 2>&1; then
@@ -158,6 +162,8 @@ step "Anker-Korpus" cargo test -p annotate-anchor --test corpus --locked -- --ig
 step "Index-Messtest" cargo test -p annotate-index --release --test bench --locked -- --ignored
 # Hilfsmittel des Praxistests über Nextcloud (docs/praxistest-nextcloud.md).
 step "Praxistest-Skript" python3 tools/sync/praxistest.py selbsttest
+# Eingecheckte Lizenzliste der App gegen die Bibliotheken (docs/app.md, Abschnitt „Lizenzen“).
+step "Lizenzen" scripts/licenses.sh --check
 step "deny" cargo deny --locked check
 
 echo "Alle Prüfungen bestanden."

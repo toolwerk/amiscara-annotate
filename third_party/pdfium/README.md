@@ -4,7 +4,7 @@ PDFium für Mac und iPad bauen wir selbst aus den Quellen (`https://pdfium.googl
 
 - Version: festgehalten in [`vendor/pdfium.lock`](../../vendor/pdfium.lock): `tag` ist der PDFium-Branch (zugleich `PDFIUM_VERSION` in `crates/annotate-engine/src/lib.rs`), `version` die Versionsnummer im Paket, `commit` der gebaute PDFium-Commit auf diesem Branch, dann je Quelle `release <owner/repo> <release-tag>` und darunter je Paket `asset <datei> <sha256>`. Ein `asset` vor dem ersten `release` ist ein Fehler.
 - Pakete aus dem eigenen Bau: `pdfium-mac-univ` (macOS, Apple Silicon und Intel), `pdfium-ios-device-arm64`, `pdfium-ios-simulator-arm64`, als Release im eigenen Repo `toolwerk/amiscara-annotate`. Dazu `pdfium-linux-arm64` und `pdfium-linux-x64` für die Engine-Tests unter Linux.
-- Lizenz: `LICENSE` (PDFium, BSD-3) und `licenses/` (Drittbibliotheken, die in den eigenen Bau eingehen) sind aus dem eigenen Paket kopiert. Die Lizenzanzeige der App (#54) baut auf dieser Liste auf.
+- Lizenz: `LICENSE` (PDFium, BSD-3) und `licenses/` (Drittbibliotheken, die in den eigenen Bau eingehen) sind aus dem eigenen Paket kopiert. Die Lizenzanzeige der App (`docs/app.md`, Abschnitt „Lizenzen“) baut auf dieser Liste auf.
 
 ## Laden
 
@@ -43,6 +43,6 @@ PDFium lässt sich ohne kleine Änderungen nicht so bauen, wie die App es brauch
 2. `scripts/build-pdfium.sh` starten. Passt ein Patch nicht mehr, ihn an der neuen Version nachziehen.
 3. Release anlegen: `gh release create pdfium-<tag mit - statt /> -R toolwerk/amiscara-annotate target/pdfium-build/pdfium-*.tgz`, in den Notizen Branch und Commit von PDFium. Wird dieselbe Version neu gebaut (andere Patches oder Argumente), zählt die Endung hoch (`-2`).
 4. In `vendor/pdfium.lock` die `release`-Zeile des eigenen Repos und die ausgegebenen `asset`-Zeilen eintragen. Die Linux-Pakete (Tag und Summen aus dem Feld `digest` der Release-Dateien der Linux-Quelle) auf denselben Branch nachziehen.
-5. `scripts/fetch-pdfium.sh` starten. Weichen die Lizenztexte ab, bricht es ab: `LICENSE` und `licenses/` aus `vendor/pdfium-mac-univ/` hierher kopieren, Änderungen im Review ansehen, die Lizenzanzeige (#54) nachziehen.
+5. `scripts/fetch-pdfium.sh` starten. Weichen die Lizenztexte ab, bricht es ab: `LICENSE` und `licenses/` aus `vendor/pdfium-mac-univ/` hierher kopieren, Änderungen im Review ansehen, dann `scripts/licenses.sh` starten (Lizenzanzeige der App, enthält auch die Versionsnummer).
 6. `PDFIUM_VERSION` in `crates/annotate-engine/src/lib.rs` auf den neuen Tag setzen (ein Test vergleicht sie mit dem Lock), dann `scripts/check.sh`. Wird „Anker-Korpus“ rot, berechnet die neue Version andere Anker: `tests/corpus/anchors.json` mit `AMISCARA_CORPUS_BLESS=1 cargo test -p annotate-anchor --test corpus -- --ignored` neu schreiben und den Unterschied im PR nennen (`docs/anker.md`, `tests/corpus/README.md`).
-7. Lock, `PDFIUM_VERSION`, Patches, Lizenztexte, gegebenenfalls `anchors.json` und `CHANGELOG.md` gemeinsam committen.
+7. Lock, `PDFIUM_VERSION`, Patches, Lizenztexte, `licenses.json`, gegebenenfalls `anchors.json` und `CHANGELOG.md` gemeinsam committen.

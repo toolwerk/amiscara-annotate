@@ -1,0 +1,44 @@
+# Lizenzen der Rust-Bibliotheken für die Anzeige unter „Über“ (scripts/licenses.sh,
+# docs/app.md, Abschnitt „Lizenzen“). Bei mehreren Lizenzen zählt die erste aus dieser
+# Reihenfolge.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+    "ISC",
+]
+# Die Ziele aus scripts/build-ffi.sh.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# Lizenzdateien, die cargo about nicht sicher erkennt. Ändert sich eine, passt die Prüfsumme
+# nicht mehr, und tools/licenses/build.py bricht ab: Text ansehen, Summe hier nachziehen
+# (`shasum -a 256`).
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+
+[brotli-decompressor.clarify]
+license = "BSD-3-Clause"
+[[brotli-decompressor.clarify.files]]
+path = "LICENSE"
+checksum = "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+
+[chrono.clarify]
+license = "MIT"
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
