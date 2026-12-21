@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Veröffentlicht, was scripts/release.sh gebaut hat (docs/release.md): Tag v<version>, Release
 # v<version> mit dem Zip, zuletzt der Feed im Release `updates`, den jede installierte App
-# liest. Danach bekommen alle das Update, deshalb fragt es vorher nach.
+# liest. Danach bekommen alle das Update, deshalb fragt es vorher nach. Der Feed muss mit dem
+# Schlüssel im Schlüsselbund signiert sein (scripts/sparkle-feed.sh).
 # Nach einem Abbruch erneut starten: Was schon da und gleich ist, bleibt.
 set -euo pipefail
 
@@ -59,6 +60,10 @@ fi
 [ "$(cat "$release_out/commit")" = "$head" ] || die "$zip ist aus einem anderen Commit gebaut, scripts/release.sh neu starten."
 python3 tools/release/appcast.py check "$feed" --version "$version" --build "$build" --url "$archive_url" --zip "$zip" \
   || die "$feed passt nicht zu $zip."
+# Die App nimmt nur einen Feed an, den der Schlüssel für die Updates signiert hat (#357).
+require_keychain_key
+"$sparkle_bin/sign_update" --account "$sparkle_account" --verify "$feed" >/dev/null \
+  || die "$feed ist nicht mit dem Schlüssel für die Updates signiert, scripts/release.sh neu starten."
 ditto -x -k "$zip" "$work/app"
 app="$work/app/Amiscara Annotate.app"
 codesign --verify --deep --strict "$app" || die "Die Signatur der App in $zip ist ungültig."

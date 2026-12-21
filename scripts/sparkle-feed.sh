@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Signiert das Zip der Mac-App mit dem Schlüssel für die Updates und schreibt daneben
-# appcast.xml, den Feed für das Release `updates`. Aufgerufen von scripts/release.sh.
+# appcast.xml, den Feed für das Release `updates`, signiert mit demselben Schlüssel.
+# Aufgerufen von scripts/release.sh.
 #
 #   scripts/sparkle-feed.sh <zip>
 #
@@ -17,20 +18,23 @@ read_version
 [ -f "$zip" ] || die "$zip fehlt."
 require_feed_url
 require_sparkle_key
-bin="$release_out/derived/SourcePackages/artifacts/sparkle/Sparkle/bin"
-[ -x "$bin/sign_update" ] && [ -x "$bin/generate_keys" ] || die "Sparkles Werkzeuge fehlen in $bin, zuerst scripts/release.sh."
-
-# -p zeigt nur den öffentlichen Teil. Passt er nicht, nähme keine installierte App das Update an.
-have=$("$bin/generate_keys" --account "$sparkle_account" -p) \
-  || die "Schlüssel für die Updates fehlt im Schlüsselbund (Konto $sparkle_account), docs/release.md, Schritt 1."
-[ "$have" = "$(sparkle_public_key)" ] || die "Der Schlüssel im Schlüsselbund passt nicht zu SUPublicEDKey in $spec."
+# Passt der Schlüssel nicht, nähme keine installierte App das Update an.
+require_keychain_key
+bin=$sparkle_bin
 
 signature=$("$bin/sign_update" --account "$sparkle_account" -p "$zip")
 [[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]] || die "unerwartete Ausgabe von sign_update."
 "$bin/sign_update" --account "$sparkle_account" --verify "$zip" "$signature" \
   || die "Die Signatur von $zip ist ungültig."
 
-python3 tools/release/appcast.py write "$(dirname "$zip")/appcast.xml" \
+feed="$(dirname "$zip")/appcast.xml"
+python3 tools/release/appcast.py write "$feed" \
   --version "$version" --build "$build" --minimum-system "$(minimum_macos)" \
   --url "$archive_url" \
   --zip "$zip" --signature "$signature" --notes "docs/versionshinweise/$version.md" --feed "$(feed_url)"
+
+# Die App nimmt nur signierte Feeds an (SURequireSignedFeed, #357). sign_update hängt die
+# Signatur als Kommentar an; jede Änderung am Feed danach verlangt eine neue.
+"$bin/sign_update" --account "$sparkle_account" -p "$feed" || die "$feed ließ sich nicht signieren."
+"$bin/sign_update" --account "$sparkle_account" --verify "$feed" >/dev/null \
+  || die "Die Signatur von $feed ist ungültig."

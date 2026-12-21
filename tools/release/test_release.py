@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests für appcast.py und die Release-Skripte, mit Attrappen statt GitHub und Apple."""
 
+import base64
+import hashlib
 import plistlib
 import re
 import shutil
@@ -24,7 +26,7 @@ URL = "https://github.com/toolwerk/amiscara-annotate/releases/download/v1.2.3/Am
 # (Releases mit Dateien) liegt als Ordner in $STATE, jeder ändernde Aufruf steht in $STATE/log,
 # die Schritte des Baus in $STATE/build.
 STUB = r'''#!/usr/bin/env python3
-import hashlib, json, os, plistlib, shutil, subprocess, sys
+import base64, hashlib, json, os, plistlib, shutil, subprocess, sys
 from pathlib import Path
 
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
@@ -65,6 +67,19 @@ elif name == "security":
         print('2) 01 "Apple Distribution: Test (7N2W4T6UPV)"')
 elif name == "generate_keys":
     print(os.environ.get("KEYCHAIN_KEY", "A" * 43 + "="))
+elif name == "sign_update" and args[-1].endswith(".xml"):
+    # Wie sign_update mit einem Feed: Signaturblock anhängen oder prüfen. Als Signatur dient der
+    # SHA-512 des Inhalts, BAD_FEED_SIGNATURE setzt eine falsche.
+    feed = Path(args[-1])
+    data = feed.read_bytes()
+    mark = b"<!-- sparkle-signatures:\n"
+    content = data[: data.rfind(mark)] if mark in data else data
+    signature = base64.b64encode(hashlib.sha512(content).digest()).decode()
+    if "--verify" in args:
+        sys.exit(0 if data.endswith(f"edSignature: {signature}\nlength: {len(content)}\n-->\n".encode()) else 1)
+    if os.environ.get("BAD_FEED_SIGNATURE"):
+        signature = "C" * 86 + "=="
+    feed.write_bytes(content + f"<!-- sparkle-signatures:\nedSignature: {signature}\nlength: {len(content)}\n-->\n".encode())
 elif name == "sign_update":
     if "--verify" not in args:
         print(os.environ.get("SIGNATURE", "B" * 86 + "=="))
@@ -171,6 +186,13 @@ elif args[0] == "release":
 '''
 
 
+def sign_feed(feed):
+    """Hängt einen Signaturblock an wie sign_update, mit der Signatur der Attrappe."""
+    content = feed.read_bytes()
+    signature = base64.b64encode(hashlib.sha512(content).digest()).decode()
+    feed.write_bytes(content + f"<!-- sparkle-signatures:\nedSignature: {signature}\nlength: {len(content)}\n-->\n".encode())
+
+
 def write_feed(folder, version="1.2.3", build="7", url=URL):
     archive = folder / "app.zip"
     if not archive.exists():
@@ -209,6 +231,7 @@ class Feed(Folder):
 
     def test_check_finds_a_feed_of_another_build(self):
         _, feed, archive = write_feed(self.folder)
+        sign_feed(feed)
         same = {"--version": "1.2.3", "--build": "7", "--url": URL, "--zip": str(archive)}
 
         def check(**changes):
@@ -220,6 +243,23 @@ class Feed(Folder):
         self.assertEqual(check(url=URL + "x"), 1)
         archive.write_bytes(b"other")
         self.assertEqual(check(), 1)
+
+    def test_check_needs_a_complete_signature(self):
+        _, feed, archive = write_feed(self.folder)
+        options = ["check", str(feed), "--version", "1.2.3", "--build", "7", "--url", URL, "--zip", str(archive)]
+        self.assertEqual(appcast.main(options), 1)
+        sign_feed(feed)
+        self.assertEqual(appcast.main(options), 0)
+        self.assertEqual(appcast.main(["build", str(feed)]), 0)
+        signed = feed.read_bytes()
+        for broken in (
+            signed.replace(b"length: ", b"length: 1"),
+            signed.replace(b"edSignature: ", b"edSignature: x"),
+            signed[:-4],
+            signed + b"<!-- danach -->\n",
+        ):
+            feed.write_bytes(broken)
+            self.assertEqual(appcast.main(options), 1, broken[-40:])
 
     def test_broken_feed_has_no_build(self):
         feed = self.folder / "feed.xml"
@@ -299,6 +339,12 @@ class Scripts(Folder):
         self.archive = self.out / "Amiscara-Annotate-1.2.3-7.zip"
         self.archive.write_bytes(b"app")
         (self.out / "commit").write_text(self.git("rev-parse", "HEAD"))
+        # Sparkles Werkzeuge, wie scripts/release.sh sie hinterlässt.
+        self.sparkle = self.out / "derived/SourcePackages/artifacts/sparkle/Sparkle/bin"
+        self.sparkle.mkdir(parents=True)
+        for name in ("generate_keys", "sign_update"):
+            (self.sparkle / name).write_text(STUB)
+            (self.sparkle / name).chmod(0o755)
         self.feed(self.out, "1.2.3", "7", self.archive)
 
     def git(self, *arguments):
@@ -319,6 +365,7 @@ class Scripts(Folder):
             + ["--url", URL, "--zip", str(archive), "--signature", "c2ln", "--feed", "https://example.org/f.xml"]
             + ["--notes", str(self.repo / "docs/versionshinweise/1.2.3.md")]
         )
+        sign_feed(folder / "appcast.xml")
 
     def run_script(self, name, answer="", argument=None, **environment):
         return subprocess.run(
@@ -351,6 +398,7 @@ class Release(Scripts):
         done = self.run_script("release.sh")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(appcast.build(self.out / "appcast.xml"), "7")
+        self.assertIn(b"<!-- sparkle-signatures:\nedSignature: ", (self.out / "appcast.xml").read_bytes())
         self.assertEqual(self.run_script("publish.sh", "1.2.3\n").returncode, 0)
 
     def test_dry_run_cannot_be_published(self):
@@ -387,6 +435,9 @@ class Release(Scripts):
     def test_foreign_key_or_signature_stops(self):
         self.assert_stops("passt nicht zu SUPublicEDKey", built=True, KEYCHAIN_KEY="C" * 43 + "=")
         self.assert_stops("unerwartete Ausgabe von sign_update", built=True, SIGNATURE="kaputt")
+
+    def test_feed_with_a_bad_signature_stops(self):
+        self.assert_stops("Die Signatur von target/release-app/appcast.xml ist ungültig", built=True, BAD_FEED_SIGNATURE="1")
 
     def test_placeholder_of_the_key_stops_with_a_hint(self):
         self.change("SUPublicEDKey", "__SPARKLE_PUBLIC_KEY__")
@@ -502,6 +553,20 @@ class Publish(Scripts):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((draft / self.archive.name).read_bytes(), b"app")
         self.assertIn("edit v1.2.3 --draft=false --latest ", self.log())
+
+    def test_unsigned_or_changed_feed_stops(self):
+        feed = self.out / "appcast.xml"
+        signed = feed.read_bytes()
+        feed.write_bytes(signed[: signed.rfind(b"<!-- sparkle-signatures:")])
+        self.assert_nothing_published(self.publish(), "Feed ohne Signatur")
+        # Gleich lang, aber geändert: Nur die Prüfung mit dem Schlüssel merkt es.
+        feed.write_bytes(signed.replace(b"Neu", b"Alt"))
+        self.assert_nothing_published(self.publish(), "nicht mit dem Schlüssel für die Updates signiert")
+
+    def test_foreign_key_in_the_keychain_stops(self):
+        self.assert_nothing_published(self.publish(KEYCHAIN_KEY="C" * 43 + "="), "passt nicht zu SUPublicEDKey")
+        shutil.rmtree(self.sparkle)
+        self.assert_nothing_published(self.publish(), "Sparkles Werkzeuge fehlen")
 
     def test_private_repo_stops_before_anything(self):
         self.assert_nothing_published(self.publish(VISIBILITY="PRIVATE"), "nicht öffentlich (PRIVATE)")
