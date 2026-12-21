@@ -216,8 +216,8 @@ struct OrphanSection: View {
     let model: MarkupModel
     @State private var expanded = true
 
-    /// Auf dem iPad höher, damit ein Eintrag mit Vorschlag und Knöpfen untereinander ganz zu
-    /// sehen ist (#323).
+    /// Auf dem iPad höher, damit ein Eintrag mit Vorschlag und Knöpfen untereinander bei
+    /// normaler Schriftgröße hineinpasst (#323); höhere scrollen.
     private static var maxHeight: CGFloat {
         #if os(iOS)
         300
