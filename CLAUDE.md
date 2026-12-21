@@ -5,13 +5,15 @@
 @../../_shared/platform-ios.md
 @../../_shared/platform-android.md
 
+Die beiden Importe gibt es nur in der Ordnerstruktur des Maintainers. Kurz gefasst: Apple mit Swift und SwiftUI (UIKit nur wo nötig), Abhängigkeiten über den Swift Package Manager, App-Texte lokalisierbar in String Catalogs, Human Interface Guidelines, async/await statt Callbacks. Android mit Kotlin und Jetpack Compose, Gradle mit Kotlin DSL und Versionskatalog (`libs.versions.toml`), Material 3 unter der eigenen Designsprache, Texte in `strings.xml`, Coroutines und Flow, der Keystore liegt nie im Repo.
+
 ## Zweck
 
 Kostenloser PDF-Leser zum Annotieren und Lernen für Mac, iPad, iPhone, Windows, Linux und Android. Annotationen liegen in einem offenen Format neben den PDFs und synchronisieren über den Bibliotheksordner, ohne Server. Rust-Kern, SwiftUI auf Apple über UniFFI, Tauri 2 mit Svelte 5 auf Windows und Linux, Kotlin mit Compose über UniFFI auf Android. Aufbau, Werkzeuge und Regeln wie bei Amiscara Edit und Amiscara Connect.
 
 Reihenfolge: Mac und iPad zuerst (MVP und V1), dann Windows und Linux (V2), zuletzt Android (V3). Kein Schritt vor V2 darf von der Desktop-Hülle abhängen, Kern, Datenformat und Sync bleiben trotzdem plattformneutral.
 
-Persönliche, nicht eingecheckte Ergänzungen gehören in `CLAUDE.local.md` (steht in `.gitignore`).
+Persönliche, nicht eingecheckte Ergänzungen gehören in `CLAUDE.local.md` (steht in `.gitignore`). `AGENTS.md` ist ein Symlink auf diese Datei, bearbeitet wird nur `CLAUDE.md`.
 
 ## Stand
 
