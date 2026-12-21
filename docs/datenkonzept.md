@@ -637,8 +637,8 @@ sich nicht schreiben lässt, und fehlende Änderungen stehen im Fehlerprotokoll
 
 ### 6.7 Lebenszyklus auf iPad und iPhone
 
-- Jede Änderung ist vor der Rückmeldung im Log (6.4). Beim Wechsel in den Hintergrund ist nichts zu sichern, und er gilt nicht als Schließen eines Dokuments: Das automatische Einbetten (5.4) beginnt dabei nicht.
-- Beim Wechsel in den Hintergrund schließt die App laufende Schreibvorgänge (Einbetten, Live-Export) mit `beginBackgroundTask` ab. Was nicht fertig wird, bricht sauber ab und läuft beim nächsten Start erneut; ein abgebrochenes Einbetten beim Schließen (5.4) holt erst das nächste Schließen des Dokuments nach, das Original bleibt bis dahin unverändert.
+- Jede Änderung ist vor der Rückmeldung im Log (6.4). Beim Wechsel in den Hintergrund ist deshalb nur zu Ende zu schreiben, was noch auf dem Weg ins Log ist (getippter Text, wartende Striche und Löschungen, `docs/app.md`, Abschnitt „Freihand“); er gilt nicht als Schließen eines Dokuments: Das automatische Einbetten (5.4) beginnt dabei nicht.
+- Beim Wechsel in den Hintergrund schließt die App laufende Schreibvorgänge (Log, Einbetten, Live-Export) mit `beginBackgroundTask` ab. Was nicht fertig wird, bricht sauber ab und läuft beim nächsten Start erneut; ein abgebrochenes Einbetten beim Schließen (5.4) holt erst das nächste Schließen des Dokuments nach, das Original bleibt bis dahin unverändert.
 - Zusammenführen, Volltextindex, Embeddings und Verdichten laufen im Vordergrund und, wenn das System es erlaubt, als `BGProcessingTask`. Beim Start holt die App nach, was fehlt.
 
 ## 7. Verdichten und lokaler Stand

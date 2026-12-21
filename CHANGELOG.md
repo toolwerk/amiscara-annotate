@@ -93,6 +93,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Fixed
 
+- Freihand: Schnell gezeichnete Striche, die beim Schließen, Beenden oder Neuladen eines Dokuments noch auf das Schreiben warten, gehen nicht mehr verloren; sie kommen noch in die Begleitdaten, auch bei einer Einzeldatei, und das Beenden wartet darauf (#328)
 - Textfeld: Das Feld zum Tippen hält seinen Text selbst und gibt jeden Stand an das Modell weiter, statt ihn bei jedem Neuzeichnen zurückzubekommen; so kann beim schnellen Tippen in ein neues Textfeld kein älterer Stand Zeichen überschreiben. Ein anderes geöffnetes Feld zeigt dabei seinen eigenen Text (#207)
 - Verwaiste in der Seitenleiste des iPads: Die Knöpfe stehen untereinander, statt mitten im Wort umzubrechen, und der Abschnitt ist höher, damit auch ein Eintrag mit Vorschlag bei normaler Schriftgröße hineinpasst (#323)
 - Textfeld: Direkt nach dem Schließen wieder geöffnet, zeigt das Feld den zuletzt getippten Text, auch wenn dessen Schreiben noch aussteht; Weitertippen überschreibt ihn nicht mehr mit dem älteren Stand (#298)
