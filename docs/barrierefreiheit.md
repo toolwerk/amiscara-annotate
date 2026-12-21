@@ -12,7 +12,7 @@ Der Seiteninhalt kommt aus der Textebene des PDFs (`Document::page_lines` im Ker
 | Markieren | freie Auswahl mit VO+⇧ und Pfeilen, dann ein Befehl aus dem Menü „Markieren“ | ganze Zeilen über die Aktionen des Elements: „Gelb markieren“ (zuletzt gewählte Farbe), „Markieren mit …“ für die übrigen, „Notiz“ |
 | Annotationen | Knöpfe hinter dem Text ihrer Seite | ebenso |
 
-- **Annotationen** heißen nach Farbe, Bedeutung und Zitat („Gelb, Wichtig: Die Varianz misst …“), andere Arten zusätzlich nach ihrer Art, Formen und Freihand nur nach Art und Farbe („Rechteck, Rot“). Die Notiz ist der Wert. Auslösen öffnet das Menü, die Aktionen sind „Notiz bearbeiten“ (am Textfeld „Text bearbeiten“) und „Löschen“, sobald das Dokument Markierungen annimmt.
+- **Annotationen** heißen nach Farbe, Bedeutung und Zitat („Gelb, Wichtig: Die Varianz misst …“), andere Arten zusätzlich nach ihrer Art, Formen und Freihand nur nach Art und Farbe („Rechteck, Rot“). Die Notiz ist auf dem iPad der Wert, auf dem Mac steht sie im Namen, weil VoiceOver den Wert eines Knopfs dort nicht immer vorliest. Auslösen öffnet das Menü, die Aktionen sind „Notiz bearbeiten“ (am Textfeld „Text bearbeiten“) und „Löschen“, sobald das Dokument Markierungen annimmt.
 - **Ansagen:** „Markiert: Gelb, Hervorheben“ nach dem Anlegen, „Gelöscht“ nach dem Löschen über VoiceOver, der Name des Werkzeugs nach einem Buchstaben.
 - **Blättern:** Fortlaufend sind die sichtbare Seite und ihre Nachbarn lesbar, das Vorlesen scrollt mit. In Einzel- und Doppelseite blättert das iPad mit drei Fingern oder am Ende der Seite von selbst; auf dem Mac blättert ⌥⌘↓.
 - **Aufbau:** `PageAccessibility` hält je Kachelansicht Text und Elemente und behält sie, solange sich ihr Inhalt nicht ändert, damit VoiceOver seine Stelle nicht verliert. Änderungen an Ausschnitt und Zoom meldet es gesammelt nach 150 ms. Was VoiceOver auslöst, geht als `CanvasAccessibilityEvent` an `MarkupModel.perform`. Der Kern zählt Zeichen als Unicode-Skalarwerte, das System in UTF-16; `ReadablePage` rechnet um.
@@ -25,12 +25,14 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 
 | Taste | Wirkung |
 |---|---|
-| ⇧← ⇧→ | Auswahl um ein Zeichen, ohne Auswahl ab der Einfügestelle von VoiceOver (Mac), sonst ab der ersten sichtbaren Zeile |
+| ⌥← ⌥→ | Einfügestelle um ein Wort versetzen, zuerst erscheint sie als blauer Strich an der ersten sichtbaren Zeile |
+| ⌥↑ ⌥↓ | Einfügestelle um eine Zeile versetzen |
+| ⇧← ⇧→ | Auswahl um ein Zeichen ab der Einfügestelle (auf dem Mac auch der von VoiceOver), ohne sie ab der ersten sichtbaren Zeile |
 | ⇧⌥← ⇧⌥→ | Auswahl um ein Wort |
 | ⇧↑ ⇧↓ | Auswahl um eine Zeile; an der letzten bis zum Ende der Seite, an der ersten bis zum Anfang |
 | Eingabetaste | Menü der Auswahl oder der Annotation, zu der die Liste zuletzt gesprungen ist; mit einem Werkzeug zum Markieren gleich die Markierung; mit Notiz, Textfeld oder Form dieses in der Mitte der sichtbaren Seite |
 | Rückschritt, Entf | löscht die ausgewählte Annotation oder die mit offenem Menü |
-| Escape | schließt Menü und Auswahl, legt das Werkzeug weg |
+| Escape | schließt eine offene Notiz, sonst Menü und Auswahl, legt das Werkzeug weg |
 | V, H | Auswahl, Hand (nur Mac) |
 | P, M, F, E | Stift, Marker, Füller, Radierer |
 | N, T | Notiz, Textfeld |
@@ -45,7 +47,7 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 | Werkzeuge | alle Werkzeuge ohne Kürzel |
 | Gehe zu | Zurück ⌘[, Vorwärts ⌘], Nächste und Vorige Seite ⌥⌘↓ und ⌥⌘↑, „Seite…“ ⌥⌘G, „Links auf der Seite…“ ⌥⌘L, „Andere Hälfte“ ⌥⌘A, Lesezeichen ⌘D |
 
-Eine Art aus „Markieren“ gilt der Auswahl oder der Annotation mit offenem Menü, ohne beides schaltet sie das Werkzeug zum Markieren. Eine Farbe markiert ebenso die Auswahl oder färbt die Annotation mit offenem Menü und gilt immer auch der nächsten Markierung. Ein Befehl direkt nach den Pfeiltasten wartet, bis die Auswahl steht.
+Eine Art aus „Markieren“ gilt der Auswahl oder der Annotation mit offenem Menü, ohne beides schaltet sie das Werkzeug zum Markieren. Eine Farbe markiert ebenso die Auswahl oder färbt die Annotation mit offenem Menü und gilt immer auch der nächsten Markierung. Ein Befehl direkt nach den Pfeiltasten wartet, bis die Auswahl steht. In Einzel- und Doppelseite hebt Blättern die Auswahl auf.
 
 „Links auf der Seite…“ zeigt die Links der aktuellen Seite (in der Doppelseite beider), die die App öffnet, mit Text (höchstens 200 Zeichen) und Ziel (`Document::links` im Kern, `PageLinksSheet`); die Eingabetaste folgt dem gewählten. Webadressen fragen wie beim Klick erst nach.
 
@@ -83,7 +85,7 @@ Gemessen gegen Weiß, `#F2F2F7`, `#ECECEC`, `#E5E5EA` und eine gewählte Fläche
 - Die Lesereihenfolge ist die der Textebene. Ein PDF mit falscher Reihenfolge liest sich so auch vor, Tags des PDFs wertet die App nicht aus. Eine Auswahl geht nicht über das Ende der Seite.
 - In der Doppelseite gelten die Tasten der linken Seite, solange auf ihr Text steht; für die rechte hilft „Einzelseite“ oder „Fortlaufend“.
 - Im Raster der Bibliothek wählen und öffnen die Tasten; das Kontextmenü eines Dokuments (Favorit, „Im Finder zeigen“ und weitere) erreichen dort Zeiger und VoiceOver, mit der Tastatur die Listenansicht.
-- Auf dem iPad markiert VoiceOver ganze Zeilen; mit der Tastatur geht jede Auswahl.
+- Auf dem iPad markiert VoiceOver ganze Zeilen; mit der Tastatur geht eine Auswahl ab jeder Wortgrenze oder Zeile, ihr Ende ist zeichengenau.
 - Die Farben der Markierungen auf der Seite sind Inhalt und nicht geprüft. Das gilt auch für die Farbpunkte.
 - Der Mac behält die Akzentfarbe des Nutzers; bei einer hellen (etwa Gelb) liegt der Kontrast ihrer Knöpfe beim System. Ausgegraute Bedienelemente, Rückfragen, Menüs und das Suchfeld (Lizenzliste) des Systems bleiben, wie sie sind.
 
