@@ -2584,6 +2584,9 @@ final class MarkupModelTests: XCTestCase {
         libraries.store.releaseInk()
         await first.value
         await second.value
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("style") },
+            ["style i1 ink \(MarkupColor.defaults[3].hex)", "style i1 ink \(original.hex)"])
         XCTAssertEqual(libraries.store.current.first?.color, original.hex)
     }
 
@@ -2683,29 +2686,94 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertTrue(model.deleteSelectedShape())
         model.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
         await eventually(model.availability == .ready)
+        XCTAssertNil(model.message)
         libraries.store.failure = .unreachable
         libraries.store.releaseAnswers()
         await changed.value
-        await eventually(libraries.store.calls.contains("delete x1"))
-        await eventually(model.message != nil)
+        for pending in model.pendingWrites { await pending.value }
+        XCTAssertTrue(libraries.store.calls.contains("delete x1"))
+        XCTAssertNotNil(model.message, "das Löschen meldet seinen Fehler")
         XCTAssertEqual(model.availability, .ready)
+    }
+
+    /// Wie beim Löschen: Radieren, das auf eine Änderung wartet und erst nach dem Wechsel
+    /// scheitert, lässt das neue Dokument bereit (#337).
+    func testErasingFailingAfterTheDocumentChangedLeavesTheNewOneReady() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let ink = MarkupItem(
+            id: "x1", type: .ink, color: "#1C1C1E", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",
+            note: nil, time: nil, author: nil, own: true, ink: [stroke(from: CGPoint(x: 100, y: 100))], inkTool: .pen)
+        libraries.store.add(ink)
+        let model = await ready(libraries)
+        await eventually(model.markups.count == 1)
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        libraries.store.holdAnswers()
+        let changed = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        await eventually(libraries.store.answersWaitingCount == 1)
+        model.tool = .eraser
+        model.beginErase(page: 0, point: CGPoint(x: 115, y: 100), zoom: 1)
+        let erased = Task { await model.endErase() }
+        for _ in 0..<20 { await Task.yield() }
+        model.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(model.availability == .ready)
+        XCTAssertNil(model.message)
+        libraries.store.failure = .unreachable
+        libraries.store.releaseAnswers()
+        await changed.value
+        await erased.value
+        XCTAssertTrue(libraries.store.calls.contains { $0.hasPrefix("deleteAll") })
+        XCTAssertNotNil(model.message, "das Radieren meldet seinen Fehler")
+        XCTAssertEqual(model.availability, .ready)
+    }
+
+    /// Erst geändert, dann radiert: Das Radieren wartet auf die Änderung.
+    func testAWaitingStrokeChangedAndErasedIsErasedLast() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let changed = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        for _ in 0..<20 { await Task.yield() }
+        model.tool = .eraser
+        model.beginErase(page: 0, point: CGPoint(x: 115, y: 100), zoom: 1)
+        let erased = Task { await model.endErase() }
+        for _ in 0..<20 { await Task.yield() }
+        libraries.store.releaseInk()
+        await changed.value
+        await erased.value
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("style") || $0.hasPrefix("deleteAll") },
+            ["style i1 ink \(MarkupColor.defaults[3].hex)", "deleteAll [\"i1\"]"])
+        XCTAssertEqual(libraries.store.current, [])
+        XCTAssertNil(model.message)
     }
 
     /// Beim allerersten Strich einer Bibliothek gibt es den Begleitordner noch nicht: Stiftart
     /// und Löschen gelten trotzdem (#337).
-    func testPenKindAndDeletionOfTheFirstStrokeWithoutCompanionFolder() async {
-        for delete in [false, true] {
+    func testPenKindDeletionAndErasingOfTheFirstStrokeWithoutCompanionFolder() async {
+        for action in ["Stiftart", "Löschen", "Radieren"] {
             let libraries = FakeLibraries()
             let model = await ready(libraries)
             model.tool = .ink(.pen)
             model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: 100)))
             model.tool = nil
             XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
-            if delete {
+            switch action {
+            case "Löschen":
                 XCTAssertTrue(model.deleteSelectedShape())
                 await eventually(libraries.store.calls.contains("delete i1"))
                 await eventually(libraries.store.current.isEmpty)
-            } else {
+            case "Radieren":
+                model.tool = .eraser
+                model.beginErase(page: 0, point: CGPoint(x: 115, y: 100), zoom: 1)
+                await model.endErase()
+                XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("deleteAll") }, ["deleteAll [\"i1\"]"])
+                XCTAssertEqual(libraries.store.current, [])
+                XCTAssertTrue(model.markups.isEmpty)
+            default:
                 await model.choose(inkTool: .marker)
                 XCTAssertEqual(libraries.store.current.first?.inkTool, .marker)
                 XCTAssertEqual(model.markups.first?.inkTool, .marker)
