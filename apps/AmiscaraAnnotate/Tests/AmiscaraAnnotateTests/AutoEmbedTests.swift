@@ -211,7 +211,81 @@ final class AutoEmbedTests: XCTestCase {
         for _ in 0..<200 where markups.note == nil { try await Task.sleep(for: .milliseconds(5)) }
         markups.editNote("Kurz")
         for _ in 0..<200 where markups.markups.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        store.pauseWrites(Self.slowWrite)
         return model
+    }
+
+    /// Lang genug, dass ein Lauf, der nicht auf das Schreiben wartet, davor einbettet.
+    private static let slowWrite: Duration = .milliseconds(150)
+
+    /// Eine Hälfte mit einem offenen Textfeld, das schon im Log steht.
+    private func halfWithTextBox() async throws -> DocumentModel {
+        let model = await half()
+        let markups = model.markups
+        markups.tool = .textbox
+        XCTAssertTrue(markups.tapped(page: 1, point: CGPoint(x: 100, y: 200), tolerance: 1, location: .zero))
+        for _ in 0..<200 where markups.textBox == nil { try await Task.sleep(for: .milliseconds(5)) }
+        markups.editText("Kurz")
+        for _ in 0..<200 where markups.textBox?.markup == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(markups.textBox?.markup)
+        store.pauseWrites(Self.slowWrite)
+        return model
+    }
+
+    func testTheTextTypedLastIsWrittenBefore() async throws {
+        let model = try await halfWithTextBox()
+        model.markups.editText("Kurz vor dem Schließen")
+        model.close()
+        await settle()
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("Kurz vor dem Schließen"), before)
+        XCTAssertFalse(before.contains("textNow"), "über die Reihe, nicht an ihr vorbei: \(before)")
+    }
+
+    func testQuittingWritesTheOpenTextBoxBefore() async throws {
+        let model = try await halfWithTextBox()
+        model.markups.editText("Kurz vor dem Beenden")
+        NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil)
+        await embedder.finishAll(timeout: .seconds(5))
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("Kurz vor dem Beenden"), before)
+        withExtendedLifetime(model) {}
+    }
+
+    /// Der Strich, der beim Schließen gerade geschrieben wird; weitere dahinter siehe #328.
+    func testTheStrokeBeingWrittenIsEmbedded() async throws {
+        let model = await half()
+        model.markups.tool = .ink(.pen)
+        store.holdInk()
+        let points = [CGPoint(x: 100, y: 100), CGPoint(x: 140, y: 100)]
+        model.markups.addInk(page: 0, stroke: InkStroke(points: points.map { InkPoint(location: $0, pressure: 1, time: 0) }, width: 2, height: 2))
+        for _ in 0..<200 where store.inkWaitingCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(store.inkWaitingCount, 1)
+        model.close()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.autoEmbeds, [], "der Lauf wartet auf den Strich")
+        store.releaseInk()
+        await settle()
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("ink 0"), before)
+    }
+
+    /// „Tab in neuem Fenster“ nimmt das Dokument mit, statt es zu schließen.
+    func testMovingATabToAnotherWindowDoesNotEmbed() async throws {
+        let window = WindowModel(
+            stored: nil, initialTab: nil, session: .success(opener), passwordStore: MemoryPasswordStore(),
+            readingStore: MemoryReadingStore(), markupLibraries: libraries)
+        for name in ["a.pdf", "b.pdf"] {
+            await window.open(url(name))
+            await loaded(try XCTUnwrap(window.activeModel))
+        }
+        XCTAssertNotNil(window.detachTab(window.state.activeTab))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(store.autoEmbeds, [])
+        // Gegenprobe: Schließen bettet ein.
+        _ = window.closeTab(window.state.activeTab)
+        for _ in 0..<200 where store.autoEmbeds.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(store.autoEmbeds.count, 1)
     }
 
     func testTheNoteTypedLastIsWrittenBefore() async throws {

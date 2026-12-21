@@ -75,6 +75,16 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var autoEmbedded: [String] = []
     private var autoEmbedPause: Duration = .zero
     private var autoEmbedSetting: Bool?
+    private var writePause: Duration = .zero
+
+    /// So lange dauern Notiz, Text, Strich und Löschen, bevor sie in der Aufzeichnung stehen:
+    /// Wer nicht auf sie wartet, sieht sie dort noch nicht.
+    func pauseWrites(_ pause: Duration) { lock.withLock { writePause = pause } }
+
+    private func waitForWrite() async {
+        let pause = lock.withLock { writePause }
+        if pause > .zero { try? await Task.sleep(for: pause) }
+    }
 
     /// Wie oft `autoEmbed` lief (#49), je Lauf die Zahl der Aufrufe mit Aufzeichnung davor.
     var autoEmbeds: [String] { lock.withLock { autoEmbedded } }
@@ -326,6 +336,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func setNote(_ id: String, text: String?, dropping: [String]) async throws(MarkupFailure) {
+        await waitForWrite()
         try record("note \(id) \(text ?? "-") \(dropping)")
         lock.withLock {
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -343,6 +354,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func delete(_ id: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
+        await waitForWrite()
         try record("delete \(id)")
         return lock.withLock {
             let step = snapshot([id])
@@ -423,6 +435,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         if lock.withLock({ textHeld }) {
             await withCheckedContinuation { continuation in lock.withLock { textWaiting.append(continuation) } }
         }
+        await waitForWrite()
         try record("text \(id) \(text) \(geometry.map(Self.describe) ?? "-")")
         lock.withLock {
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -458,6 +471,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         if lock.withLock({ inkHeld }) {
             await withCheckedContinuation { continuation in lock.withLock { inkWaiting.append(continuation) } }
         }
+        await waitForWrite()
         let first = strokes.first?.points.first?.location ?? .zero
         try record("ink \(page) \(tool) \(color) \(strokes.count) \(Int(first.x.rounded())),\(Int(first.y.rounded()))")
         let item = lock.withLock { () -> MarkupItem in
