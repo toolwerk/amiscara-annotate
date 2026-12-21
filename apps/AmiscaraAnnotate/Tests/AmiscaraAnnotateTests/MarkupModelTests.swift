@@ -2033,6 +2033,8 @@ final class MarkupModelTests: XCTestCase {
         model.moveShapeDrag(to: CGPoint(x: 110, y: 60))
         let second = Task { await model.endShapeDrag() }
         await eventually(model.tool == nil)
+        // Eine andere Breite für die nächste Form gilt nicht für die wartende.
+        model.toolBox.setWeight(.thick, for: .ellipse)
         libraries.store.releaseAnswers()
         await second.value
         XCTAssertEqual(

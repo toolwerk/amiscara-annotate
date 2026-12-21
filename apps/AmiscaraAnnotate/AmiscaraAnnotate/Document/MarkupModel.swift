@@ -2164,17 +2164,20 @@ final class MarkupModel {
     {
         let previous = shapeWrites
         let generation = generation
+        // Wie die Farbe: die Breite von jetzt, nicht die nach dem Warten.
+        let width = ToolChoice(shape: type).flatMap(toolBox.width(for:))
         let write = Task {
             await previous?.value
             return await self.writeShape(
-                page: page, type: type, geometry: geometry, color: color, text: text, generation: generation)
+                page: page, type: type, geometry: geometry, color: color, text: text, width: width, generation: generation)
         }
         shapeWrites = Task { _ = await write.value }
         return await write.value
     }
 
     private func writeShape(
-        page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?, generation: Int
+        page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?,
+        generation: Int
     ) async -> MarkupItem? {
         guard let document, generation == self.generation else { return nil }
         let returns = returns
@@ -2183,7 +2186,7 @@ final class MarkupModel {
             localChanges += 1
             let created = try await target.store.createShape(
                 in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text,
-                width: ToolChoice(shape: type).flatMap(toolBox.width(for:)))
+                width: width)
             let item = created.item
             localChanges += 1
             register(created.undo, String(localized: "Anlegen"), store: target.store)
