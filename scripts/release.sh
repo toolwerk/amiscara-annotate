@@ -32,8 +32,7 @@ step "Vorbedingungen"
 read_version
 require_feed_url
 notes="docs/versionshinweise/$version.md"
-cargo_version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml | head -1)
-[ "$cargo_version" = "$version" ] || die "Version verschieden: Cargo.toml $cargo_version, $spec $version."
+require_cargo_version
 grep -q '[^[:space:]]' "$notes" 2>/dev/null || die "$notes fehlt oder ist leer: kurze Hinweise für Nutzer schreiben."
 if [ "$notarize" -eq 1 ]; then
   require_sparkle_key
@@ -93,15 +92,7 @@ xcodebuild -exportArchive -archivePath "$out/AmiscaraAnnotate.xcarchive" \
   -exportOptionsPlist scripts/ExportOptions.plist -exportPath "$out/export" -quiet
 app="$out/export/Amiscara Annotate.app"
 
-# --- Pfade dieses Macs ---
-# Sie verraten den Benutzernamen (#346). scripts/build-ffi.sh bildet die von Rust ab.
-rc=0
-found=$(LC_ALL=C grep -rlaF -- "$HOME/" "$app") || rc=$?
-case "$rc" in
-  0) die "Pfade unter $HOME stehen noch in:"$'\n'"$found" ;;
-  1) ;;
-  *) die "$app ließ sich nicht nach Pfaden durchsuchen." ;;
-esac
+require_no_home_paths "$app"
 
 # --- Signaturen ---
 step "Signaturen"

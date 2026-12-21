@@ -1,6 +1,6 @@
-# Mac-App veröffentlichen
+# App veröffentlichen
 
-Die Mac-App kommt als Zip mit Developer ID, von Apple notarisiert, aus den GitHub-Releases von `toolwerk/amiscara-annotate` und aktualisiert sich danach selbst mit Sparkle. Bauen (`scripts/release.sh`) und Veröffentlichen (`scripts/publish.sh`) sind zwei Befehle, damit sich jede Version vorher ausprobieren lässt.
+Mac-App als Download und iPad-App über TestFlight (eigener Abschnitt unten). Die Mac-App kommt als Zip mit Developer ID, von Apple notarisiert, aus den GitHub-Releases von `toolwerk/amiscara-annotate` und aktualisiert sich danach selbst mit Sparkle. Bauen (`scripts/release.sh`) und Veröffentlichen (`scripts/publish.sh`) sind zwei Befehle, damit sich jede Version vorher ausprobieren lässt.
 
 ## Einmal einrichten
 
@@ -70,6 +70,43 @@ Vor jedem Release vergleicht `scripts/release.sh` die veröffentlichten Seiten m
 4. **Veröffentlichen:** `scripts/publish.sh`, zur Bestätigung die Version eintippen. Bricht es ab, dasselbe auf demselben Commit erneut starten, auch wenn `main` inzwischen weiter ist: Was schon da ist, bleibt.
 5. **Prüfen:** das Zip vom Release im Browser laden und öffnen; in einer älteren Version „Nach Updates suchen…“ wählen.
 
+## iPad über TestFlight
+
+Die iPad-App kommt über TestFlight, nur an interne Tester. `scripts/testflight.sh` baut, prüft und lädt nach einer Rückfrage hoch. Die Versionen sind fest als intern markiert (`scripts/ExportOptions-TestFlight.plist`): Apple prüft sie nicht vorab, dafür gehen sie weder an externe Tester noch in den App Store, dafür wird neu gebaut (#98). Mac und iPad teilen sich Version und Build-Nummer, damit jeder Fehlerbericht zu einem Stand passt.
+
+### Einmal einrichten
+
+Das kann nur der Nutzer mit seinem Apple-Konto, als Account Holder oder Admin.
+
+1. **App-ID:** unter [developer.apple.com](https://developer.apple.com/account/resources/identifiers/list) nachsehen, ob es `net.staude.amiscara.annotate` gibt, sonst anlegen („Identifiers“ › „+“ › „App IDs“ › „App“, „Explicit“, ohne zusätzliche Capabilities).
+2. **App-Eintrag:** in [App Store Connect](https://appstoreconnect.apple.com) offene Verträge unter „Business“ annehmen, dann „Apps“ › „+“ › „New App“: Plattform iOS, Name „Amiscara Annotate“, Sprache Deutsch, die App-ID aus Schritt 1, eine frei gewählte SKU (z. B. `amiscara-annotate`), voller Zugriff.
+3. **iPad-App auf dem Mac abschalten,** weil es eine eigene Mac-App gibt: App › „Pricing and Availability“ › „iPhone and iPad Apps on Apple Silicon Mac“, Haken bei „Make this app available“ weg, sichern.
+4. **Konto in Xcode:** „Settings“ › „Apple Accounts“, mit der Apple-ID anmelden, die zum Team `7N2W4T6UPV` gehört. Stattdessen geht ein Team-Schlüssel für die App Store Connect API mit `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID` und `APPLE_API_ISSUER_ID`, immer alle drei. Welche Rolle er zum Anlegen des Profils braucht, sagt Apple nicht eindeutig, deshalb ist das Konto in Xcode der Hauptweg.
+5. **Testgruppe:** App › „TestFlight“ › „+“ neben „Internal Testing“, Name frei, „Enable automatic distribution“ anhaken. Dann sich selbst mit „Invite Testers“ eintragen. Interne Tester müssen Nutzer in App Store Connect sein.
+
+Dazu gehört das Zertifikat „Apple Distribution“ des Teams im Anmelde-Schlüsselbund. Privacy Policy URL, Webseiten und Händlerstatus (Abschnitt „Store-Formalien“) braucht erst der App Store.
+
+### Einen Build hochladen
+
+1. Jeder Upload braucht eine neue Build-Nummer: `scripts/bump-build.sh`, per PR einchecken. Beim allerersten kann sie bleiben.
+2. Auf dem Stand von `main` `scripts/testflight.sh` starten. Es prüft das Archiv und zeigt Version, Build und Commit. Erst nach dem Eintippen der Build-Nummer geht etwas an Apple; Xcode legt dabei das Profil für den Store an, falls es fehlt.
+3. Den lokalen Tag `testflight-<version>-<build>` mit dem gezeigten Befehl sichern. An ihm erkennt das Skript verbrauchte Nummern.
+4. Auf die E-Mail von Apple warten, meist nach einigen Minuten. Danach steht der Build unter „TestFlight“ und geht von selbst an die Gruppe.
+5. Auf dem iPad die Einladung annehmen und in der App TestFlight installieren. „Einstellungen“ › „Über“ zeigt Version und Build.
+
+Ein Build läuft 90 Tage, danach startet er nicht mehr. Vorher einen neuen hochladen; die Daten der App bleiben beim Aktualisieren erhalten.
+
+### Wechsel von der Version per Kabel
+
+Die Version aus Xcode **nicht löschen**, sonst geht auch ihr Ordner verloren. Vorher in der Dateien-App den Ordner „Auf meinem iPad“ › „Amiscara Annotate“ an einen anderen Ort kopieren, etwa nach iCloud Drive. Dann aus TestFlight darüber installieren: Kennung und Team sind gleich, die Daten bleiben.
+
+### Wenn es hakt
+
+- **Hochladen gescheitert:** Der Grund steht in `target/testflight/upload.log`. Fehlt der App-Eintrag, Schritt 2 der Einrichtung nachholen. Fehlt das Konto oder das Profil, die Anmeldung in Xcode prüfen. Kam nichts bei Apple an, bleibt die Build-Nummer frei.
+- **Das Archiv lässt sich nicht signieren:** Es braucht das Entwicklungsprofil, mit dem Xcode die App per Kabel installiert. In Xcode einmal für das iPad bauen, dann erneut starten.
+- **E-Mail mit `ITMS-…`:** Der Build ist angekommen, aber Apple beanstandet etwas. „Error“ heißt abgelehnt, „Warning“ ist nur ein Hinweis. `ITMS-91053` und verwandte betreffen das Privacy Manifest (Abschnitt „Store-Formalien“). Nach der Korrektur mit neuer Build-Nummer hochladen.
+- **Hinweis auf fehlende Symbole (dSYM) für `pdfium.framework`:** kein Fehler, für PDFium gibt es keine Symboldatei.
+
 ## Was die Skripte tun
 
 - **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, Webseiten ohne Platzhalter und in diesem Stand veröffentlicht, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der im Feed und in jedem Tag `v…`, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Suche nach Pfaden aus dem Benutzerordner in allen Dateien der App (sie verrieten den Benutzernamen, `scripts/build-ffi.sh` ersetzt ihn im Release durch `~`), Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64) und der Angaben für Apple (`tools/privacy/check.py`), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
@@ -77,7 +114,9 @@ Vor jedem Release vergleicht `scripts/release.sh` die veröffentlichten Seiten m
 - **`scripts/sparkle-feed.sh`** signiert das Zip und schreibt `appcast.xml` mit genau dieser Version. Vorher vergleicht es den Schlüssel im Schlüsselbund mit `SUPublicEDKey`.
 - **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main` (nach einem Abbruch reicht der getaggte Commit), das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
 - **`scripts/publish-site.sh`** veröffentlicht `site/` (Abschnitt „Webseiten“).
-- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed, die Webseiten und den Ablauf von `release.sh`, `publish.sh`, `publish-site.sh` und `bump-build.sh` mit Attrappen statt GitHub, Apple und Schlüsselbund.
+- **`scripts/testflight.sh`** prüft vor dem Bau: sauberer Arbeitsordner gleich `origin/main`, gleiche Version in `Cargo.toml`, Build noch nicht hochgeladen, Zertifikat, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Archiv für das iPad und dessen Prüfung: Kennung, Version und Build, nur iPad, iPadOS 18.0 in App und PDFium, Privacy Manifest in beiden samt `tools/privacy/check.py`, Angabe zur Verschlüsselung, kein Sparkle, keine Pfade aus dem Benutzerordner. Ergebnis in `target/testflight`, das jeder Lauf leert. Die Symboldateien (dSYM) gehen für lesbare Absturzberichte mit an Apple; darin stehen Pfade dieses Macs, Tester bekommen sie nicht.
+- **`scripts/testflight.sh --nur-archiv`** ist der Probelauf: baut und prüft ohne Signatur, Zertifikat und Apple, auch mit Änderungen im Arbeitsordner.
+- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed, die Webseiten und den Ablauf von `release.sh`, `publish.sh`, `publish-site.sh`, `testflight.sh` und `bump-build.sh` mit Attrappen statt GitHub, Apple und Schlüsselbund.
 
 `target/release-app` leert jeder Lauf. Wer Absturzberichte einer Version auflösen will, hebt `AmiscaraAnnotate.xcarchive` daraus auf.
 
@@ -118,7 +157,7 @@ Angaben für die iPad-App in App Store Connect. Eintragen kann sie nur der Accou
 | App | Speicherplatz | `E174.1` | `statfs`, `fstatfs` und `fstatvfs` im Kern, vor allem in SQLite, das daran die Art des Dateisystems erkennt. Einen genau passenden Grund führt Apple nicht, dieser liegt am nächsten; die App fragt den freien Platz nicht selbst ab |
 | PDFium | Dateidatum | `C617.1`, `3B52.1` | `stat` und `fstat` beim Öffnen von PDFs |
 
-`tools/privacy/check.py` (in `scripts/check.sh` für Mac und iPad, in `scripts/release.sh` für die fertige App) sucht in allen Programmen des Bundles nach diesen Aufrufen und bricht ab, wenn einer nicht angegeben ist. Dann einen [Grund von Apple](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) wählen, der wirklich zutrifft, und hier eintragen. Ob Apple das Manifest annimmt, zeigt erst das Hochladen (#57).
+`tools/privacy/check.py` (in `scripts/check.sh` für Mac und iPad, in `scripts/release.sh` und `scripts/testflight.sh` für die fertige App) sucht in allen Programmen des Bundles nach diesen Aufrufen und bricht ab, wenn einer nicht angegeben ist. Dann einen [Grund von Apple](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) wählen, der wirklich zutrifft, und hier eintragen. Ob Apple das Manifest annimmt, zeigt erst das Hochladen (#57).
 
 **Nur auf dem Mac:** Apple [verlangt](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) die Gründe für iOS, iPadOS, tvOS, visionOS und watchOS und nennt macOS dort nicht. Sparkle steckt nur in der Mac-App und bringt kein Manifest mit; seine Aufrufe (Dateidatum, Startzeit, Speicherplatz, UserDefaults) stehen deshalb als Ausnahme in `check.py`, ebenso `systemUptime` der App. Kommt in Sparkle eine andere Kategorie dazu oder landet es in der iPad-App, schlägt die Prüfung fehl.
 

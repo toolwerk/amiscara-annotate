@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests für appcast.py und die Release-Skripte, mit Attrappen statt GitHub und Apple."""
 
+import plistlib
 import re
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ URL = "https://github.com/toolwerk/amiscara-annotate/releases/download/v1.2.3/Am
 # Eine Attrappe für alle Werkzeuge, die GitHub, Apple oder das Netz ansprechen. Der Zustand
 # (Releases mit Dateien) liegt als Ordner in $STATE, jeder ändernde Aufruf steht in $STATE/log.
 STUB = r'''#!/usr/bin/env python3
-import hashlib, json, os, shutil, subprocess, sys
+import hashlib, json, os, plistlib, shutil, subprocess, sys
 from pathlib import Path
 
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
@@ -60,6 +61,7 @@ elif name == "file":
 elif name == "security":
     if "NO_IDENTITY" not in os.environ:
         print('1) 00 "Developer ID Application: Test (7N2W4T6UPV)"')
+        print('2) 01 "Apple Distribution: Test (7N2W4T6UPV)"')
 elif name == "generate_keys":
     print(os.environ.get("KEYCHAIN_KEY", "A" * 43 + "="))
 elif name == "sign_update":
@@ -74,6 +76,32 @@ elif name == "xcodebuild":
         tools.mkdir(parents=True)
         for tool in ("generate_keys", "sign_update"):
             shutil.copy(sys.argv[0], tools / tool)
+    elif args[0] == "archive" and "generic/platform=iOS" in args:
+        log("signed" if "CODE_SIGNING_ALLOWED=NO" not in args else "unsigned")
+        app = Path(args[args.index("-archivePath") + 1]) / "Products/Applications/Amiscara Annotate.app"
+        framework = app / "Frameworks/pdfium.framework"
+        framework.mkdir(parents=True)
+        both = {"MinimumOSVersion": "18.0", "CFBundleSupportedPlatforms": ["iPhoneOS"]}
+        own = {
+            "CFBundleIdentifier": "net.staude.amiscara.annotate", "CFBundleShortVersionString": "1.2.3",
+            "CFBundleVersion": "7", "UIDeviceFamily": [2], "ITSAppUsesNonExemptEncryption": False,
+        }
+        # APP und PDFIUM ändern Werte der Info.plist, null nimmt einen heraus.
+        for bundle, values, name in ((app, {**both, **own}, "APP"), (framework, both, "PDFIUM")):
+            values = {**values, **json.loads(os.environ.get(name, "{}"))}
+            values = {key: value for key, value in values.items() if value is not None}
+            (bundle / "Info.plist").write_bytes(plistlib.dumps(values))
+            (bundle / "PrivacyInfo.xcprivacy").touch()
+        (app / "app").write_text("Programm" + os.environ.get("PATH_IN_LIBRARY", ""))
+        # ADD und REMOVE nennen eine Datei der App.
+        if "ADD" in os.environ:
+            (app / os.environ["ADD"]).mkdir()
+        if "REMOVE" in os.environ:
+            (app / os.environ["REMOVE"]).unlink()
+    elif args[0] == "-exportArchive" and args[args.index("-exportOptionsPlist") + 1].endswith("TestFlight.plist"):
+        log("upload " + " ".join(args[args.index("-allowProvisioningUpdates") + 1 :]))
+        print("Protokoll von Apple")
+        sys.exit(1 if os.environ.get("REJECTED") else 0)
     elif args[0] == "-exportArchive":
         program = Path(args[args.index("-exportPath") + 1]) / "Amiscara Annotate.app/Contents/MacOS/app"
         program.parent.mkdir(parents=True)
@@ -202,7 +230,7 @@ class Scripts(Folder):
         tools = self.folder / "bin"
         for path in (self.repo / "scripts", self.repo / "tools/release", self.state / "releases", tools):
             path.mkdir(parents=True)
-        for name in ("publish.sh", "publish-site.sh", "release.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
+        for name in ("publish.sh", "publish-site.sh", "release.sh", "testflight.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts")
         for name in ("licenses.sh", "fetch-pdfium.sh", "build-ffi.sh"):
             (self.repo / "scripts" / name).write_text("#!/bin/sh\n")
@@ -516,6 +544,102 @@ class Publish(Scripts):
         self.assertEqual(done.returncode, 1)
         self.assertIn("andere Datei", done.stderr)
         self.assertEqual(self.log(), before)
+
+
+class TestFlight(Scripts):
+    def start(self, answer="7\n", argument=None, **environment):
+        return self.run_script("testflight.sh", answer, argument, **environment)
+
+    def assert_stops(self, message, built=False, answer="7\n", **environment):
+        (self.state / "log").unlink(missing_ok=True)
+        done = self.start(answer, **environment)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(message, done.stderr)
+        self.assertEqual(self.log(), ["xcodebuild archive", "signed"] if built else [])
+        self.assertEqual(self.git("tag"), "")
+
+    def test_uploads_after_the_typed_build_and_sets_a_local_tag(self):
+        done = self.start()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.log(), ["xcodebuild archive", "signed", "xcodebuild -exportArchive", "upload "])
+        self.assertEqual(self.git("rev-parse", "testflight-1.2.3-7^{commit}"), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
+        self.assertIn("git push origin refs/tags/testflight-1.2.3-7", done.stdout)
+        # Dieselbe Nummer nimmt Apple kein zweites Mal.
+        self.assertIn("schon hochgeladen", self.start().stderr)
+
+    def test_dry_run_neither_signs_nor_uploads(self):
+        """Ohne Zertifikat, mit Änderungen im Arbeitsordner und ohne origin."""
+        (self.repo / "neu.txt").write_text("x")
+        self.git("remote", "remove", "origin")
+        done = self.start(argument="--nur-archiv", NO_IDENTITY="1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.log(), ["xcodebuild archive", "unsigned"])
+        self.assertEqual(self.git("tag"), "")
+
+    def test_nothing_goes_to_apple_without_the_build_number(self):
+        for answer in ("", "j\n", "1.2.3\n"):
+            self.assert_stops("Nichts hochgeladen", built=True, answer=answer)
+
+    def test_api_key_goes_along_with_a_full_path(self):
+        (self.repo / "target/key.p8").write_text("x")
+        key = {"APPLE_API_KEY_PATH": "target/key.p8", "APPLE_API_KEY_ID": "K", "APPLE_API_ISSUER_ID": "I"}
+        self.assertEqual(self.start(**key).returncode, 0)
+        path = self.repo / "target/key.p8"
+        self.assertEqual(
+            self.log()[-1], f"upload -authenticationKeyPath {path} -authenticationKeyID K -authenticationKeyIssuerID I"
+        )
+
+    def test_bad_api_key_stops(self):
+        self.assert_stops("nur zusammen setzen", APPLE_API_KEY_ID="K")
+        self.assert_stops("zeigt auf keine Datei", APPLE_API_KEY_PATH="x", APPLE_API_KEY_ID="K", APPLE_API_ISSUER_ID="I")
+
+    def test_rejected_upload_keeps_the_log_and_sets_no_tag(self):
+        done = self.start(REJECTED="1")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("target/testflight/upload.log", done.stderr)
+        self.assertEqual((self.repo / "target/testflight/upload.log").read_text(), "Protokoll von Apple\n")
+        self.assertEqual(self.git("tag"), "")
+
+    def test_preconditions_stop_before_the_build(self):
+        self.assert_stops("Zertifikat „Apple Distribution“", NO_IDENTITY="1")
+        (self.repo / "neu.txt").write_text("x")
+        self.assert_stops("nicht sauber")
+        self.git("add", ".")
+        self.git("commit", "-qm", "nur hier")
+        self.assert_stops("nicht der Stand von origin/main")
+        (self.repo / "Cargo.toml").write_text('version = "1.2.4"\n')
+        self.assert_stops("Version verschieden")
+
+    def test_tag_on_origin_stops(self):
+        self.git("push", "-q", "origin", "HEAD:refs/tags/testflight-1.2.3-7")
+        self.assert_stops("schon hochgeladen")
+
+    def test_wrong_archive_stops(self):
+        for environment, message in (
+            ({"APP": '{"UIDeviceFamily": [1, 2]}'}, "UIDeviceFamily in Amiscara Annotate.app ist [1, 2]"),
+            ({"APP": '{"ITSAppUsesNonExemptEncryption": null}'}, "ITSAppUsesNonExemptEncryption"),
+            ({"APP": '{"CFBundleVersion": "6"}'}, "CFBundleVersion"),
+            ({"APP": '{"MinimumOSVersion": "17.0"}'}, "MinimumOSVersion in Amiscara Annotate.app"),
+            ({"PDFIUM": '{"MinimumOSVersion": "17.0"}'}, "MinimumOSVersion in pdfium.framework"),
+            ({"REMOVE": "PrivacyInfo.xcprivacy"}, "PrivacyInfo.xcprivacy fehlt in Amiscara Annotate.app"),
+            ({"REMOVE": "Frameworks/pdfium.framework/PrivacyInfo.xcprivacy"}, "fehlt in pdfium.framework"),
+            ({"ADD": "Frameworks/Sparkle.framework"}, "Sparkle gehört nur in die Mac-App"),
+            ({"PATH_IN_LIBRARY": f"{self.environment['HOME']}/src"}, "Pfade unter"),
+        ):
+            with self.subTest(message):
+                self.assert_stops(message, built=True, **environment)
+
+    def test_missing_privacy_manifest_entry_stops(self):
+        (self.repo / "tools/privacy/check.py").write_text("raise SystemExit('Angabe fehlt')")
+        self.commit()
+        self.assert_stops("Angabe fehlt", built=True)
+
+    def test_options_keep_the_build_internal_and_its_number(self):
+        options = plistlib.loads((ROOT / "scripts/ExportOptions-TestFlight.plist").read_bytes())
+        self.assertIs(options["testFlightInternalTestingOnly"], True)
+        self.assertIs(options["manageAppVersionAndBuildNumber"], False)
+        self.assertEqual((options["method"], options["destination"]), ("app-store-connect", "upload"))
 
 
 class PublishSite(Scripts):
