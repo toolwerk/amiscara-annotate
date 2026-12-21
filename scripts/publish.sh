@@ -108,7 +108,11 @@ read -r -p "Zum Veröffentlichen die Version eintippen: " answer || true
 step "Tag $tag"
 if [ "$tagged" -eq 0 ]; then
   git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git tag -m "Amiscara Annotate $version" "$tag"
-  git push -q origin "refs/tags/$tag"
+  # Ein Tag nur auf diesem Mac hielte den nächsten Bau auf.
+  if ! git push -q origin "refs/tags/$tag"; then
+    git tag -d "$tag" >/dev/null
+    die "Tag $tag ließ sich nicht auf origin legen. Nichts veröffentlicht."
+  fi
 fi
 
 step "Release $tag"

@@ -314,6 +314,13 @@ class Publish(Scripts):
         done = self.publish()
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_tag_that_cannot_be_pushed_is_removed_again(self):
+        hook = self.folder / "origin.git/hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assert_nothing_published(self.publish(), "ließ sich nicht auf origin legen")
+        self.assertEqual(self.git("tag"), "")
+
     def test_first_run_needs_the_newest_main(self):
         built = self.git("rev-parse", "HEAD").strip()
         self.commit()
