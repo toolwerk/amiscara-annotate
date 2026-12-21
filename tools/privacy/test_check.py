@@ -2,6 +2,7 @@
 """Tests für check.py mit erfundenen Bundles und Symbollisten."""
 
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,7 +40,7 @@ class Bundle(unittest.TestCase):
         file = self.app / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(b"")
-        self.binaries[file] = (set(symbols), set(selectors))
+        self.binaries[file] = ({"_malloc", *symbols}, set(selectors))
 
     def declare(self, folder, data):
         (self.app / folder).mkdir(parents=True, exist_ok=True)
@@ -111,10 +112,37 @@ class Bundle(unittest.TestCase):
         self.add("Frameworks/Sparkle.framework/Sparkle", DEFAULTS)
         self.assertIn("Sparkle.framework: UserDefaults fehlt", self.check()[0][0])
 
-    def test_boot_time_is_allowed_on_the_mac_only(self):
+    def test_boot_time_fails_on_the_ipad(self):
         self.add("app", (), {"systemUptime"})
         self.declare(".", manifest())
         self.assertIn("SystemBootTime fehlt", self.check()[0][0])
+
+    def test_boot_time_is_allowed_on_the_mac_in_the_app_only(self):
+        self.add("Contents/MacOS/app", (), {"systemUptime"})
+        self.declare("Contents/Resources", manifest())
+        self.assertEqual(self.check(), ([], []))
+        self.add("Contents/Frameworks/pdfium.framework/Versions/A/pdfium", (), {"systemUptime"})
+        self.assertIn("pdfium.framework: SystemBootTime fehlt", self.check()[0][0])
+
+    def test_shared_call_needs_one_of_both_categories(self):
+        self.add("app", {"_getattrlist"})
+        self.declare(".", manifest())
+        self.assertIn("FileTimestamp oder DiskSpace fehlt", self.check()[0][0])
+        self.declare(".", manifest(DiskSpace=["E174.1"]))
+        self.assertEqual(self.check(), ([], []))
+
+    def test_category_twice_fails(self):
+        self.add("app", DEFAULTS)
+        data = manifest(UserDefaults=["CA92.1"])
+        data["NSPrivacyAccessedAPITypes"] *= 2
+        self.declare(".", data)
+        self.assertIn("UserDefaults doppelt", self.check()[0][0])
+
+    def test_unreadable_symbols_fail(self):
+        self.add("app")
+        self.binaries[self.app / "app"] = (set(), set())
+        self.declare(".", manifest())
+        self.assertIn("keine Symbole", self.check()[0][0])
 
     def test_empty_bundle_fails(self):
         self.assertIn("keine Programme", self.check()[0][0])
@@ -131,9 +159,53 @@ class Symbols(unittest.TestCase):
             self.found("_$s10Foundation17URLResourceValuesV23contentModificationDateAA0F0VSgvg"), {"FileTimestamp"}
         )
         self.assertEqual(self.found("_getattrlist"), {("FileTimestamp", "DiskSpace")})
+        self.assertEqual(self.found("_mach_absolute_time"), {"SystemBootTime"})
+        self.assertEqual(self.found("_$s7SwiftUI10AppStorageVMn"), {"UserDefaults"})
 
     def test_similar_names_do_not_count(self):
         self.assertEqual(self.found("_statistics", "_my_stat", "_OBJC_CLASS_$_NSDate", "_NSURLFileSizeKey"), set())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "braucht clang, nm und otool von Xcode")
+class RealProgram(unittest.TestCase):
+    """Ein gebautes Programm für beide Architekturen, gelesen wie in scripts/check.sh."""
+
+    SOURCE = """
+    #import <Foundation/Foundation.h>
+    #include <sys/stat.h>
+    int main(int argc, char **argv) {
+        struct stat info;
+        stat(argv[0], &info);
+        return [[NSProcessInfo processInfo] systemUptime] + info.st_size > 0;
+    }
+    """
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.app = Path(folder.name) / "Test.app"
+        self.app.mkdir()
+        source = Path(folder.name) / "app.m"
+        source.write_text(self.SOURCE)
+        subprocess.run(
+            ["xcrun", "clang", str(source), "-arch", "arm64", "-arch", "x86_64", "-framework", "Foundation"]
+            + ["-o", str(self.app / "app")],
+            check=True,
+        )
+
+    def run_check(self, **reasons):
+        (self.app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps(manifest(**reasons)))
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools/privacy/check.py"), str(self.app)], capture_output=True, text=True
+        )
+
+    def test_exit_code_with_and_without_the_reasons(self):
+        done = self.run_check(FileTimestamp=["C617.1"], SystemBootTime=["35F9.1"])
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        done = self.run_check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("app: stat)", done.stderr)
+        self.assertIn("app: systemUptime)", done.stderr)
 
 
 class OwnManifests(unittest.TestCase):

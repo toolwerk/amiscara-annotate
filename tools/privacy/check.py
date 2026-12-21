@@ -136,8 +136,12 @@ def check(app, read=read_binary, is_binary=is_binary):
     files = [path for path in sorted(app.rglob("*")) if is_binary(path)]
     if not files:
         return [f"{app}: keine Programme gefunden"], []
-    for path in files:
-        for category, names in categories(*read(path)).items():
+    contents = {path: read(path) for path in files}
+    # Jede App ruft etwas im System auf: Ohne ein einziges Symbol liest nm die Dateien nicht mehr.
+    if not any(symbols for symbols, _ in contents.values()):
+        return [f"{app}: nm nennt keine Symbole"], []
+    for path, content in contents.items():
+        for category, names in categories(*content).items():
             entry = used.setdefault(bundle_of(path, app), {}).setdefault(category, [])
             entry.append(f"{path.relative_to(app)}: {', '.join(sorted(names))}")
     for bundle, found in used.items():
