@@ -14,7 +14,7 @@ struct AutoEmbedJob {
     let embedder: any PDFEmbedder
     let ref: any MarkupDocumentRef
     let document: any OpenedDocument
-    /// Notizen und Textfelder, die das Schließen noch schreibt; der Lauf wartet auf sie.
+    /// Notizen, Textfelder und Striche, die das Schließen noch schreibt; der Lauf wartet auf sie.
     var pending: [Task<Void, Never>] = []
 }
 

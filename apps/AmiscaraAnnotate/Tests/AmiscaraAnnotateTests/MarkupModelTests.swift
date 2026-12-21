@@ -1090,7 +1090,7 @@ final class MarkupModelTests: XCTestCase {
         model.editNote("Gilt **nur** hier")
         XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("note") }, "noch in der Pause")
         await eventually(libraries.store.calls.contains("note \(id) Gilt **nur** hier []"))
-        XCTAssertEqual(model.markups.first?.note, "Gilt **nur** hier")
+        await eventually(model.markups.first?.note == "Gilt **nur** hier")
 
         model.editNote("Neu")
         model.closeNote()

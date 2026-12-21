@@ -1446,8 +1446,8 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen und Textfelder, die noch auf dem Weg ins Log sind.
-    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites].compactMap { $0 } }
+    /// Notizen, Textfelder und Striche, die noch auf dem Weg ins Log sind.
+    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen
 
@@ -1600,9 +1600,7 @@ final class MarkupModel {
             !creatingNotes.contains(current.markup)
         {
             creatingNotes.insert(current.markup)
-            let draft = note
-            let version = noteVersion
-            Task { await self.saveNote(draft, store: self.store, version: version) }
+            queueNote(note, store: store, version: noteVersion)
         }
         if let store { unwritten = (current.markup, Self.noteText(text), noteVersion, store) }
         noteTask?.cancel()
@@ -1691,34 +1689,32 @@ final class MarkupModel {
         guard noteTask != nil || emptied || noteVersion > writtenVersion else { return }
         noteTask?.cancel()
         noteTask = nil
-        let store = store
-        let version = noteVersion
-        let popup = isPopupNote(current)
-        let generation = generation
-        Task {
-            await self.saveNote(
-                current, store: store, version: version, closing: closing, popup: popup, generation: generation)
-        }
+        queueNote(current, store: store, version: noteVersion, closing: closing)
     }
 
-    /// Schreibt nach dem vorigen Schreiben einer Notiz, nie daneben. Ob sie eine
+    /// Schreibt `note` und wartet darauf.
+    private func saveNote(_ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = []) async {
+        await queueNote(note, store: store, dropping: dropping, version: noteVersion).value
+    }
+
+    /// Reiht das Schreiben einer Notiz sofort hinter dem vorigen ein, nie daneben. Ob sie eine
     /// Pop-up-Notiz ist, gilt wie beim Aufruf, auch wenn das Dokument danach wechselt.
-    private func saveNote(
-        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int? = nil,
-        closing: Bool = false, popup: Bool? = nil, generation: Int? = nil
-    ) async {
+    @discardableResult
+    private func queueNote(
+        _ note: NoteEditor?, store: (any MarkupStore)?, dropping: [String] = [], version: Int, closing: Bool = false
+    ) -> Task<Void, Never> {
         let previous = noteWrites
-        let version = version ?? noteVersion
-        let popup = popup ?? note.map(isPopupNote) ?? false
-        let generation = generation ?? self.generation
-        let write = Task { [weak self] in
+        let popup = note.map(isPopupNote) ?? false
+        let generation = generation
+        // Hält das Modell, bis geschrieben ist, auch wenn die Hälfte gleich danach schließt.
+        let write = Task {
             await previous?.value
-            await self?.writeNote(
+            await self.writeNote(
                 note, store: store, dropping: dropping, version: version, closing: closing, popup: popup,
                 generation: generation)
         }
         noteWrites = write
-        await write.value
+        return write
     }
 
     private func writeNote(

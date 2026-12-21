@@ -202,7 +202,8 @@ final class AutoEmbedTests: XCTestCase {
         await settle()
     }
 
-    func testTheNoteTypedLastIsWrittenBefore() async throws {
+    /// Eine Hälfte mit einer offenen Pop-up-Notiz, die schon im Log steht.
+    private func halfWithNote() async throws -> DocumentModel {
         let model = await half()
         let markups = model.markups
         markups.tool = .note
@@ -210,10 +211,25 @@ final class AutoEmbedTests: XCTestCase {
         for _ in 0..<200 where markups.note == nil { try await Task.sleep(for: .milliseconds(5)) }
         markups.editNote("Kurz")
         for _ in 0..<200 where markups.markups.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        markups.editNote("Kurz vor dem Schließen")
+        return model
+    }
+
+    func testTheNoteTypedLastIsWrittenBefore() async throws {
+        let model = try await halfWithNote()
+        model.markups.editNote("Kurz vor dem Schließen")
         model.close()
         await settle()
         let before = try XCTUnwrap(store.autoEmbeds.first)
         XCTAssertTrue(before.contains("Kurz vor dem Schließen"), before)
+    }
+
+    /// Geleert geht die Notiz erst beim Schließen in den Papierkorb: vor dem Einbetten.
+    func testAnEmptiedNoteIsDeletedBefore() async throws {
+        let model = try await halfWithNote()
+        model.markups.editNote("")
+        model.close()
+        await settle()
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertTrue(before.contains("delete "), before)
     }
 }
