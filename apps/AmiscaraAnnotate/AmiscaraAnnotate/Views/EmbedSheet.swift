@@ -91,7 +91,7 @@ struct EmbedSheet: View {
                                 set: { on in Task { await model.setAutoEmbed(on) } }))
                             .disabled(model.busy)
                     } footer: {
-                        Text("Gilt für alle Dokumente dieser Bibliothek.")
+                        Text("Gilt für alle Dokumente dieser Bibliothek.").foregroundStyle(.readableSecondary)
                     }
                 }
             }

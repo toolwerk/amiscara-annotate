@@ -23,12 +23,13 @@ struct LibrariesSettings: View {
             if let error = library.shelfError {
                 ContentUnavailableView(
                     "Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle",
-                    description: Text(verbatim: error))
+                    description: Text(verbatim: error).foregroundStyle(.readableSecondary))
             } else if WelcomeModel.shared.isShown {
                 // „Willkommen“ wählt die erste Bibliothek und wüsste von Änderungen hier nichts.
                 ContentUnavailableView(
                     "Noch keine Bibliothek", systemImage: "books.vertical",
-                    description: Text("Wähle deine erste Bibliothek in „Willkommen“."))
+                    description: Text("Wähle deine erste Bibliothek in „Willkommen“.")
+                        .foregroundStyle(.readableSecondary))
             } else if let entry {
                 Form {
                     Section { chooser(entry) }
@@ -95,6 +96,7 @@ struct LibrariesSettings: View {
                     Text(verbatim: entry.name).tag(entry.id)
                 }
             }
+            .readablePicker()
             Button {
                 add()
             } label: {
@@ -144,6 +146,7 @@ private struct LibraryPlaceSection: View {
                         .lineLimit(2)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                        .foregroundStyle(.readableSecondary)
                     Button("Ändern…", action: rechoose)
                 }
             }
@@ -213,15 +216,16 @@ private struct LibraryDataSections: View {
             }
             .disabled(model.state != .ready)
         } header: {
-            Text("Farbbedeutung")
+            Text("Farbbedeutung").foregroundStyle(.readableSecondary)
         } footer: {
             switch model.state {
             case .noCompanion:
                 Text("Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern.")
+                    .foregroundStyle(.readableSecondary)
             case .failed(let detail):
                 Text(verbatim: detail).foregroundStyle(.readableRed)
             case .loading, .ready:
-                Text("Gilt auf allen Geräten dieser Bibliothek.")
+                Text("Gilt auf allen Geräten dieser Bibliothek.").foregroundStyle(.readableSecondary)
             }
         }
     }
@@ -238,6 +242,7 @@ private struct LibraryDataSections: View {
                         Text("Nur auf Wunsch").tag(false)
                         Text("Automatisch beim Schließen").tag(true)
                     }
+                    .readablePicker()
                     .disabled(model.busy)
                 }
                 EmbedDeviceHint(
@@ -246,9 +251,10 @@ private struct LibraryDataSections: View {
                     await model.becomeEmbedDevice()
                 }
             } header: {
-                Text("Einbetten")
+                Text("Einbetten").foregroundStyle(.readableSecondary)
             } footer: {
                 Text("Nur das Einbett-Gerät schreibt ins Original, andere Geräte exportieren eine Kopie.")
+                    .foregroundStyle(.readableSecondary)
             }
         }
     }
@@ -282,7 +288,7 @@ private struct LibraryDataSections: View {
                 }
             }
         } header: {
-            Text("Export")
+            Text("Export").foregroundStyle(.readableSecondary)
         } footer: {
             if let unavailable = exports.unavailable {
                 Text(verbatim: unavailable).foregroundStyle(.readableRed)
@@ -307,7 +313,9 @@ private struct MeaningField: View {
 
     var body: some View {
         LabeledContent {
-            TextField(text: $draft.text, prompt: Text("Ohne Bedeutung")) { Text(verbatim: color.name) }
+            TextField(text: $draft.text, prompt: Text("Ohne Bedeutung").foregroundStyle(.readableSecondary)) {
+                Text(verbatim: color.name)
+            }
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .focused($focused)

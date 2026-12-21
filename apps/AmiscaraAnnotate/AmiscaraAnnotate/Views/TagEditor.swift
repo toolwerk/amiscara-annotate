@@ -41,7 +41,7 @@ struct TagEditor: View {
                     }
                 }
             }
-            TextField("Tag hinzufügen", text: $input)
+            TextField("Tag hinzufügen", text: $input, prompt: Text("Tag hinzufügen").foregroundStyle(.readableSecondary))
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { add(input) }

@@ -108,7 +108,9 @@ private struct TabItem: View {
         }
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .accessibilityElement(children: .combine)
+        // Nicht zusammengefasst: Sonst hieße der Tab „Skript.pdf, Tab schließen“.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, select)
         .accessibilityAction(named: "Tab schließen", close)

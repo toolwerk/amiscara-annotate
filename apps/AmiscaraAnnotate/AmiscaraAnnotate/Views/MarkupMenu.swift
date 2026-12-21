@@ -360,7 +360,7 @@ struct MarkupMenu: View {
             editing.map { String(localized: "Bedeutung von \($0.name)") } ?? "",
             isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })
         ) {
-            TextField("Bedeutung", text: $meaning)
+            TextField("Bedeutung", text: $meaning, prompt: Text("Bedeutung").foregroundStyle(.readableSecondary))
             Button("Sichern") {
                 if let color = editing { Task { await model.setMeaning(meaning, for: color) } }
                 editing = nil

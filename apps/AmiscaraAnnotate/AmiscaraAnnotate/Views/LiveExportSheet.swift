@@ -52,14 +52,16 @@ struct LiveExportSheet: View {
                                 Text(verbatim: name).tag(name)
                             }
                         }
+                        .readablePicker()
                         .disabled(settings == nil)
                     } footer: {
                         Text(
                             "Die App schreibt nur den Bereich zwischen den Markierungen der Datei. Eigener Text davor und danach bleibt."
                         )
+                        .foregroundStyle(.readableSecondary)
                     }
                     if let settings {
-                        Section("Stand") {
+                        TitledSection("Stand") {
                             if status.running {
                                 Label("Schreibt…", systemImage: "arrow.triangle.2.circlepath")
                             } else if let file = status.lastWritten, let at = status.lastWrittenAt {

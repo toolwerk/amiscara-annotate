@@ -183,13 +183,13 @@ struct LibraryView: View {
         List(selection: sidebarSelection) {
             Section {
                 Label("Zuletzt", systemImage: "clock")
-                    .badge(library.recent.count)
+                    .readableBadge(library.recent.count)
                     .tag(LibrarySelection.recent)
                 Label("Favoriten", systemImage: "star")
-                    .badge(library.favorites.count)
+                    .readableBadge(library.favorites.count)
                     .tag(LibrarySelection.favorites)
             }
-            Section("Bibliotheken") {
+            TitledSection("Bibliotheken") {
                 ForEach(library.libraries) { entry in
                     libraryRows(entry)
                 }
@@ -240,12 +240,12 @@ struct LibraryView: View {
             } icon: {
                 Image(systemName: "books.vertical")
             }
-            .badge(entry.documents.count)
+            .readableBadge(entry.documents.count)
             .tag(LibrarySelection.library(entry.id))
             .contextMenu { libraryMenu(entry) }
             ForEach(entry.folders, id: \.path) { folder in
                 Label(folder.name, systemImage: "folder")
-                    .badge(folder.count)
+                    .readableBadge(folder.count)
                     .padding(.leading, CGFloat(folder.depth + 1) * 14)
                     .tag(LibrarySelection.folder(id: entry.id, path: folder.path))
             }
@@ -269,7 +269,7 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(error)
+                Text(error).foregroundStyle(.readableSecondary)
             } actions: {
                 Button("PDF öffnen") { actions.openPDF() }
             }
@@ -292,6 +292,7 @@ struct LibraryView: View {
                 Label("Keine Bibliothek", systemImage: "books.vertical")
             } description: {
                 Text("Wähle einen Ordner mit PDFs als Bibliothek oder öffne ein einzelnes PDF.")
+                    .foregroundStyle(.readableSecondary)
             } actions: {
                 Button("Bibliothek wählen") { actions.addLibrary() }
                     .prominentButton()
@@ -323,7 +324,7 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("Keine Favoriten", systemImage: "star")
             } description: {
-                Text("Markiere ein Dokument über sein Kontextmenü als Favorit.")
+                Text("Markiere ein Dokument über sein Kontextmenü als Favorit.").foregroundStyle(.readableSecondary)
             }
         case .library(let id), .folder(let id, _):
             switch library.entry(id)?.status {
@@ -333,7 +334,7 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label("Bibliothek nicht erreichbar", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(reason)
+                    Text(reason).foregroundStyle(.readableSecondary)
                 } actions: {
                     Button("Ordner neu wählen…") { actions.rechoose(id) }
                 }
@@ -540,7 +541,10 @@ struct LibraryView: View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.readableSecondary)
-            TextField("In Bibliothek suchen", text: $search.text)
+            TextField(
+                "In Bibliothek suchen", text: $search.text,
+                prompt: Text("In Bibliothek suchen").foregroundStyle(.readableSecondary)
+            )
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .onKeyPress(.escape) {

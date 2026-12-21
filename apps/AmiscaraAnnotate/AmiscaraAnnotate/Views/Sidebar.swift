@@ -213,7 +213,7 @@ private struct OutlinePane: View {
             ContentUnavailableView {
                 Label("Inhalt nicht lesbar", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(message)
+                Text(message).foregroundStyle(.readableSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let outline) where outline.isEmpty:

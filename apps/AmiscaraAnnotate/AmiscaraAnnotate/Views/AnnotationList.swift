@@ -25,7 +25,7 @@ private struct AnnotationHint: View {
             ContentUnavailableView {
                 Label("Keine Annotationen", systemImage: "highlighter")
             } description: {
-                Text(text)
+                Text(text).foregroundStyle(.readableSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -67,7 +67,7 @@ struct AnnotationPane: View {
                     ContentUnavailableView {
                         Label("Keine Treffer", systemImage: "line.3.horizontal.decrease.circle")
                     } description: {
-                        Text("Keine Annotation passt zu den Filtern.")
+                        Text("Keine Annotation passt zu den Filtern.").foregroundStyle(.readableSecondary)
                     } actions: {
                         Button("Filter zurücksetzen") { list.reset() }
                     }
@@ -262,7 +262,7 @@ private struct AnnotationRows: View {
                         .contextMenu { menu(for: row) }
                     }
                 } header: {
-                    Text("Seite \(page + 1)")
+                    Text("Seite \(page + 1)").foregroundStyle(.readableSecondary)
                 }
             }
         }
@@ -376,7 +376,7 @@ struct BookmarkPane: View {
                 ContentUnavailableView {
                     Label("Keine Lesezeichen", systemImage: "bookmark")
                 } description: {
-                    Text("„+“ setzt ein Lesezeichen für die aktuelle Seite.")
+                    Text("„+“ setzt ein Lesezeichen für die aktuelle Seite.").foregroundStyle(.readableSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

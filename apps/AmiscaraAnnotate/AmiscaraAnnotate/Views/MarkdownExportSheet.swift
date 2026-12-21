@@ -145,6 +145,7 @@ struct MarkdownExportSheet: View {
                     Text(verbatim: name).tag(MarkdownExportModel.Choice.own(name))
                 }
             }
+            .readablePicker()
             .fixedSize()
             Spacer()
             Button("Neue Vorlage") { model.startNew() }

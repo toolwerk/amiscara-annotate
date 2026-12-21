@@ -181,7 +181,7 @@ private struct PaneView: View {
             ContentUnavailableView {
                 Label("PDF-Engine nicht verfügbar", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(error)
+                Text(error).foregroundStyle(.readableSecondary)
             }
         } else if let model, let document = model.document {
             DocumentCanvas(
@@ -307,7 +307,7 @@ private struct PaneView: View {
             ContentUnavailableView {
                 Label("Datei nicht gefunden: \(missing)", systemImage: "questionmark.folder")
             } description: {
-                if let reason = model?.missingReason { Text(reason) }
+                if let reason = model?.missingReason { Text(reason).foregroundStyle(.readableSecondary) }
             } actions: {
                 Button("PDF öffnen") { onImport(.pane(pane.id)) }
                     .prominentButton()

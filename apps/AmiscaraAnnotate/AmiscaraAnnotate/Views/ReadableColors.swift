@@ -55,6 +55,21 @@ extension Color {
 }
 
 extension View {
+    /// Zahl am Ende einer Zeile in lesbarem Grau, ohne Zahl bei 0 wie `badge(_: Int)`.
+    func readableBadge(_ count: Int) -> some View {
+        badge(count == 0 ? nil : Text(count, format: .number).foregroundStyle(.readableSecondary))
+    }
+
+    /// Der gewählte Wert einer Auswahl in einem Formular in lesbarem Grau; auf dem iPad hat er
+    /// sonst nur 3,4:1.
+    @ViewBuilder func readablePicker() -> some View {
+        #if os(iOS)
+        tint(ReadableStyle(kind: .secondary))
+        #else
+        self
+        #endif
+    }
+
     /// Hervorgehobener Knopf mit lesbarer Schrift; auf dem Mac in der Akzentfarbe des Nutzers.
     @ViewBuilder func prominentButton() -> some View {
         #if os(iOS)
@@ -88,6 +103,26 @@ struct DestructiveButton: View {
     var body: some View {
         Button(role: .destructive, action: action) {
             Text(title).foregroundStyle(isEnabled ? .readableRed : .readableSecondary)
+        }
+    }
+}
+
+/// Abschnitt mit einer Überschrift in lesbarem Grau; das Grau des Systems erreicht für
+/// Überschriften in Listen und Formularen nur 3,2:1.
+struct TitledSection<Content: View>: View {
+    let title: LocalizedStringKey
+    @ViewBuilder let content: Content
+
+    init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Section {
+            content
+        } header: {
+            Text(title).foregroundStyle(.readableSecondary)
         }
     }
 }
