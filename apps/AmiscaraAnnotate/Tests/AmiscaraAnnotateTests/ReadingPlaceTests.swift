@@ -421,6 +421,12 @@ final class DocumentModelReadingTests: XCTestCase {
             XCTAssertEqual(model.markups.selection?.range, 2..<5)
             model.currentPage = 1
             XCTAssertEqual(model.markups.selection != nil, keeps)
+            // Ein Schritt, der beim Blättern noch läuft, kommt nicht mehr auf der alten Seite an.
+            model.markups.clearSelection()
+            model.markups.extendSelection(.character(forward: true))
+            model.currentPage = 0
+            await model.markups.finishCaretSteps()
+            XCTAssertEqual(model.markups.selection != nil, keeps)
         }
     }
 

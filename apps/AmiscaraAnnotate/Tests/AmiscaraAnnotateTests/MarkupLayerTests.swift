@@ -76,6 +76,18 @@ final class MarkupLayerTests: XCTestCase {
         XCTAssertEqual(shapes[2].path?.boundingBoxOfPath, selection[0])
     }
 
+    /// Die Einfügestelle ist ein deckender Strich, breiter als ihr Rechteck, damit sie auffällt.
+    func testTheInsertionPointIsAnOpaqueStroke() throws {
+        let caret = CGRect(x: 72, y: 420, width: 1, height: 12)
+        let layer = try XCTUnwrap(
+            MarkupLayer.layer(
+                markups: [], selection: [caret], isCaret: true, size: CGSize(width: 612, height: 792)))
+        let shape = try XCTUnwrap(layer.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(shape.fillColor, MarkupLayer.caretColor)
+        XCTAssertEqual(shape.fillColor?.alpha, 1)
+        XCTAssertEqual(shape.path?.boundingBoxOfPath, CGRect(x: 71.5, y: 419, width: 2, height: 14))
+    }
+
     private func shape(_ type: MarkupType, _ geometry: ShapeGeometry, note: String? = nil) -> MarkupItem {
         MarkupItem(
             id: "s", type: type, color: "#0A84FF", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",

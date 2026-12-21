@@ -61,7 +61,8 @@ struct DocumentCanvas: NSViewRepresentable {
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     /// Ziehen von Notizen, Textfeldern und Formen.
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
-    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    /// Rückschritt oder Entf: löscht die ausgewählte Form oder die Markierung mit offenem Menü;
+    /// false ohne.
     var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
@@ -749,7 +750,7 @@ final class CanvasScrollView: NSScrollView {
             if !onEscape() { onSelect(.cancelled) }
             return
         }
-        // Rückschritt und Entf löschen die ausgewählte Form.
+        // Rückschritt und Entf löschen die ausgewählte Form oder die Markierung mit offenem Menü.
         if event.keyCode == 51 || event.keyCode == 117, onDeleteKey() { return }
         if let step = caretStep(event) {
             onExtend(step)
@@ -1155,7 +1156,8 @@ struct DocumentCanvas: UIViewRepresentable {
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     /// Ziehen von Notizen, Textfeldern und Formen.
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
-    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    /// Rückschritt oder Entf: löscht die ausgewählte Form oder die Markierung mit offenem Menü;
+    /// false ohne.
     var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }

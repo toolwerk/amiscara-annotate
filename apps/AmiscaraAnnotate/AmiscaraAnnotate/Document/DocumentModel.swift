@@ -974,11 +974,9 @@ final class DocumentModel {
         let spreads = TileLayout.spreads(pageCount: pageCount, mode: settings.mode, coverAlone: settings.coverAlone)
         let shown = spreads.first { $0.contains(currentPage) } ?? [currentPage]
         let pages = Set(shown)
-        if markups.readingPages != pages { markups.readingPages = pages }
-        // Weitergeblättert: Tasten und Befehle sollen nicht einer Auswahl gelten, die keiner sieht.
-        if settings.mode.isPaged, let selection = markups.selection, !pages.contains(selection.page) {
-            markups.clearSelection()
-        }
+        let changed = markups.readingPages != pages
+        if changed { markups.readingPages = pages }
+        if settings.mode.isPaged { markups.flipped(to: pages, changed: changed) }
     }
 
     /// Springt an die Lesestelle eines anderen Geräts (#40): auf ihre Seite, senkrecht in

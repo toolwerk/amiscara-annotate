@@ -389,11 +389,23 @@ final class CanvasKeyTests: XCTestCase {
     func testEscapeClosesTheNoteFirst() async {
         let model = await open(FakeLibraries())
         XCTAssertFalse(model.escapeNote())
-        await withWindow(model) { _, _ in
+        model.tool = .ink(.pen)
+        await withWindow(model) { window, canvas in
             model.editNote(of: "s1")
+            settle(window)
             XCTAssertNotNil(model.note)
-            XCTAssertTrue(model.escapeNote())
+            // Direkt an die Seite, wie auf dem iPad: vorbei am Knopf der Notiz, der ⎋ als Kürzel hat.
+            guard let scroll = canvas.enclosingScrollView as? CanvasScrollView,
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
+            else { return XCTFail("kein Ereignis") }
+            scroll.keyDown(with: event)
             XCTAssertNil(model.note)
+            XCTAssertEqual(model.tool, .ink(.pen), "nur die Notiz")
+            scroll.keyDown(with: event)
+            XCTAssertNil(model.tool)
         }
     }
 
@@ -555,14 +567,33 @@ final class CanvasKeyTests: XCTestCase {
                 return XCTFail("Einfügestelle: \(String(describing: model.selection))")
             }
             XCTAssertFalse(model.hasNoteTarget)
+            // Ohne Auswahl schaltet „Unterstreichen“ nur das Werkzeug.
+            model.mark(.underline)
+            XCTAssertEqual(model.tool, .text(.underline))
+            XCTAssertEqual(model.markups.count, 1)
+            model.tool = nil
             press(124, "\u{f703}", .shift, in: window)
             await eventually(model.selection?.range == start..<start + 1)
-            // Ohne ⇧ steht sie wieder am beweglichen Ende.
-            press(123, "\u{f702}", .option, in: window)
+            // Ohne ⇧ geht es vom beweglichen Ende weiter.
+            press(124, "\u{f703}", .option, in: window)
             await model.finishCaretSteps()
             XCTAssertEqual(model.selection?.isEmpty, true)
+            XCTAssertGreaterThan(model.selection?.focus ?? 0, start + 1)
             press(53, "\u{1b}", in: window)
             XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Nach dem Markieren geht die nächste Auswahl hinter der Markierung weiter.
+    func testTheNextSelectionStartsBehindTheMarkup() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            for _ in 0..<3 { press(124, "\u{f703}", .shift, in: window) }
+            await eventually(model.selection?.range == 0..<3)
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2 && model.selection == nil)
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 3..<4)
         }
     }
 

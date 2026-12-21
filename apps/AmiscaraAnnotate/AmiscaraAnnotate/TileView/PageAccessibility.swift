@@ -12,7 +12,7 @@ import UIKit
 
 /// Was eine Hilfstechnik in der Kachelansicht auslöst.
 enum CanvasAccessibilityEvent: Equatable {
-    /// Text ausgewählt (Mac); eine leere Auswahl hebt sie auf.
+    /// Text ausgewählt (Mac); eine leere Auswahl hebt sie auf und setzt die Einfügestelle.
     case select(page: Int, range: Range<Int>)
     /// Text in der Farbe `color` hervorheben, mit `note` danach die Notiz öffnen.
     case mark(page: Int, range: Range<Int>, color: String, note: Bool)
@@ -226,9 +226,16 @@ final class PageAccessibility {
     private(set) var markups: [Int: [MarkupItem]] = [:]
     private(set) var state = CanvasAccessibility()
     private(set) var selection: TextSelection? {
-        didSet { if selection != nil { insertion = nil } }
+        didSet {
+            if selection != nil {
+                insertion = nil
+            } else if let old = oldValue, !old.isEmpty {
+                insertion = (old.page, old.range.upperBound)
+            }
+        }
     }
-    /// Zuletzt gesetzte Einfügestelle, solange nichts ausgewählt ist.
+    /// Einfügestelle, solange nichts ausgewählt ist: die zuletzt gesetzte oder das Ende der
+    /// letzten Auswahl, wie im `MarkupModel`.
     private(set) var insertion: (page: Int, index: Int)?
     /// Gelesene Seiten.
     private var texts: [Int: ReadablePage] = [:]
@@ -249,6 +256,9 @@ final class PageAccessibility {
     #else
     private var headings: [Int: PageHeadingElement] = [:]
     private var lineElements: [Int: [PageLineElement]] = [:]
+    /// Lage der Seite, für die ihre Zeilen stehen; nur eine neue frischt sie auf, weil eine Seite
+    /// Zehntausende Zeilen haben kann.
+    private var lineFrames: [Int: CGRect] = [:]
     private var markupElements: [String: MarkupElement] = [:]
     /// Die Ansicht, in deren Koordinaten die Elemente liegen.
     weak var container: UIView?
@@ -269,6 +279,7 @@ final class PageAccessibility {
         #else
         headings = [:]
         lineElements = [:]
+        lineFrames = [:]
         #endif
         changed()
     }
@@ -665,9 +676,13 @@ extension PageAccessibility {
             lineElements[page] = text.lines.filter { !$0.isBlank }.map {
                 PageLineElement(page: page, line: $0, owner: self, container: container)
             }
+            lineFrames[page] = nil
         }
         let elements = lineElements[page] ?? []
-        for element in elements { element.refresh() }
+        if let frame = host?.pageFrame(page), lineFrames[page] != frame {
+            lineFrames[page] = frame
+            for element in elements { element.refresh() }
+        }
         return elements
     }
 

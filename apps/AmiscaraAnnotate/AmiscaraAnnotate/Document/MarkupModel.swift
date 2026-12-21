@@ -210,9 +210,16 @@ final class MarkupModel {
     @ObservationIgnored private var readingNowGeneration = -1
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
     private(set) var selection: TextSelection? {
-        didSet { if selection != nil { insertion = nil } }
+        didSet {
+            if selection != nil {
+                insertion = nil
+            } else if let old = oldValue, !old.isEmpty {
+                insertion = TextCaret(page: old.page, anchor: old.range.upperBound, focus: old.range.upperBound)
+            }
+        }
     }
-    /// Einfügestelle der Hilfstechnik ohne Auswahl; dort beginnt die Auswahl mit der Tastatur.
+    /// Einfügestelle ohne Auswahl, dort geht die Auswahl mit der Tastatur weiter: das Ende der
+    /// letzten Auswahl (etwa nach dem Markieren) oder die der Hilfstechnik.
     @ObservationIgnored private var insertion: TextCaret?
     /// Ob das PDF das Kopieren seines Texts erlaubt (#284). Bis die Antwort des Kerns da ist
     /// und wenn sie sich nicht lesen lässt, gilt es als verboten. Gesperrt ist nur Text aus
@@ -238,7 +245,10 @@ final class MarkupModel {
             if tool != .eraser { erasing = nil }
             if tool != nil {
                 placing = nil
+                // Die Einfügestelle gilt auch der Auswahl mit dem neuen Werkzeug.
+                let caret = selection.flatMap { $0.isEmpty ? TextCaret(page: $0.page, anchor: $0.focus, focus: $0.focus) : nil }
                 clearSelection()
+                if let caret { insertion = caret }
                 selectedShape = nil
                 if textBox != nil { closeTextBox() }
             }
@@ -2706,8 +2716,8 @@ final class MarkupModel {
 // MARK: Tastatur und Hilfstechnik
 
 extension MarkupModel {
-    /// ⇧ und Pfeil: erweitert die Auswahl um `step`, ohne Auswahl ab der ersten sichtbaren
-    /// Zeile der Seite. Schnelle Schritte laufen nacheinander; Escape verwirft wartende.
+    /// ⇧ und Pfeil: erweitert die Auswahl um `step`, ohne Auswahl ab der Einfügestelle, solange
+    /// ihre Seite zu sehen ist, sonst ab der ersten sichtbaren Zeile. Schnelle Schritte laufen nacheinander; Escape verwirft wartende.
     func extendSelection(_ step: CaretStep) { self.step(step, selecting: true) }
 
     /// ⌥ und Pfeil: versetzt die Einfügestelle, an der die nächste Auswahl beginnt; ohne
@@ -2726,6 +2736,12 @@ extension MarkupModel {
             guard generation == self.generation, round == self.beginQuery else { return }
             await self.extend(step, selecting: selecting, in: text)
         }
+    }
+
+    /// Weitergeblättert auf `pages`: Auswahl und wartende Schritte einer Seite, die nicht mehr zu
+    /// sehen ist, fallen weg, damit keine Taste und kein Befehl ihr gilt.
+    func flipped(to pages: Set<Int>, changed: Bool) {
+        if pendingSteps > 0 && changed || selection.map({ !pages.contains($0.page) }) == true { clearSelection() }
     }
 
     /// Wartet auf die Schritte der Tastatur (Tests).
@@ -2770,7 +2786,7 @@ extension MarkupModel {
             }
         } else {
             let part = canvas.source?.visiblePart ?? (0, .zero)
-            if let insertion, insertion.page == part.page || readingPages.contains(insertion.page) {
+            if let insertion, canvas.source?.isVisible(insertion.page) ?? readingPages.contains(insertion.page) {
                 start = insertion
             } else {
                 appears = !selecting

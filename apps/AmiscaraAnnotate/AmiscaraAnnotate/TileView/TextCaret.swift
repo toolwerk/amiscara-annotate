@@ -1,5 +1,5 @@
-// Auswahl im Text mit der Tastatur: ⇧ und Pfeile ab der Auswahl oder dem Anfang der
-// sichtbaren Seite (docs/barrierefreiheit.md, Abschnitt „Tastatur“). Ohne AppKit und UIKit,
+// Auswahl im Text mit der Tastatur: ⇧ und Pfeile ab der Auswahl oder Einfügestelle, die
+// ⌥ und Pfeile versetzen, sonst ab der ersten sichtbaren Zeile (docs/barrierefreiheit.md, Abschnitt „Tastatur“). Ohne AppKit und UIKit,
 // die Schritte selbst rechnet der Kern (`TextSelecting`).
 import CoreGraphics
 

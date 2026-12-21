@@ -71,6 +71,8 @@ protocol CanvasGeometrySource: AnyObject {
     var currentZoom: CGFloat { get }
     /// Der sichtbare Teil der aktuellen Seite in Punkten der Seite; nil ohne Dokument.
     var visiblePart: (page: Int, rect: CGRect)? { get }
+    /// Ob die Seite zu sehen ist, ganz oder teilweise.
+    func isVisible(_ page: Int) -> Bool
     /// Ein Punkt der Seite in der Kachelansicht (oben links 0); nil, wenn die Seite nicht im
     /// Layout steht.
     func location(page: Int, point: CGPoint) -> CGPoint?
