@@ -360,7 +360,22 @@ final class MarkupModel {
     /// Strich eine neue Datei als Dokument an.
     @ObservationIgnored private var inkWrites: Task<Void, Never>?
     @ObservationIgnored private var nextInk = 0
-    /// Geschriebene Striche: Kennung des Entwurfs zu der aus dem Kern.
+    /// Striche, die noch nicht geschrieben sind, der laufende mitgezählt.
+    @ObservationIgnored private var waitingInk = 0
+    /// Wohin die Striche verlassener Dokumente gehören, die beim Wechsel noch warteten (#328),
+    /// je Dokument (`generation`), bis alle geschrieben sind.
+    @ObservationIgnored private var leftInk: [Int: InkTarget] = [:]
+
+    /// Ort, Dokument und, sofern schon bekannt, Store und Datei wartender Striche.
+    private struct InkTarget {
+        let place: MarkupPlace
+        let document: any OpenedDocument
+        var store: (any MarkupStore)?
+        var ref: (any MarkupDocumentRef)?
+    }
+
+    /// Geschriebene Striche: Kennung des Entwurfs zu der aus dem Kern. Bleibt über einen Wechsel
+    /// des Dokuments, damit Notiz und Löschen eines wartenden Strichs ihn danach noch finden.
     @ObservationIgnored private var writtenInk: [String: String] = [:]
 
     /// `libraries` sind die Bibliotheken der App (ohne gibt es keine Markierungen),
@@ -457,6 +472,7 @@ final class MarkupModel {
     private func forget() {
         saveNoteNow(closing: true)
         closeTextBox()
+        leaveInk()
         generation += 1
         store = nil
         ref = nil
@@ -469,7 +485,6 @@ final class MarkupModel {
         shapeDrag = nil
         erasing = nil
         createdNotes = [:]
-        writtenInk = [:]
         message = nil
         imported = false
         orphans = []
@@ -553,6 +568,7 @@ final class MarkupModel {
             forget()
         } else {
             // Ein laufendes Laden zählt nicht mehr, sonst meldete es die Datei wieder bereit.
+            leaveInk()
             generation += 1
         }
         tool = nil
@@ -1223,8 +1239,8 @@ final class MarkupModel {
     private func delete(_ id: String) async {
         guard let store else { return }
         if id.hasPrefix(MarkupItem.inkDraftPrefix) {
-            // Erst nach dem Schreiben, und nur im Dokument, in dem der Strich entstand.
-            guard let written = await written(id), store === self.store else { return }
+            // Erst nach dem Schreiben, im Store des Dokuments, in dem der Strich entstand.
+            guard let written = await written(id) else { return }
             return await delete(written, in: store)
         }
         await delete(id, in: store)
@@ -1446,8 +1462,7 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder und der laufende Strich, die noch auf dem Weg ins Log sind. Striche,
-    /// die beim Schließen noch hinter ihm warten, verwirft `writeInk`.
+    /// Notizen, Textfelder und Striche, die noch auf dem Weg ins Log sind.
     var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen
@@ -1734,7 +1749,7 @@ final class MarkupModel {
         var id = createdNotes[note.markup] ?? note.markup
         if id.hasPrefix(MarkupItem.inkDraftPrefix) {
             // Notiz an einem Strich, den der Kern noch schreibt: danach unter seiner Kennung.
-            guard let written = await written(id), generation == self.generation else { return }
+            guard let written = await written(id) else { return }
             id = written
         }
         // Ein neuerer Text ist schon geschrieben (etwa beim Beenden): dieser ist veraltet.
@@ -2107,31 +2122,74 @@ final class MarkupModel {
             inkTool: style.tool)
         insert(draft)
         localChanges += 1
+        waitingInk += 1
         let previous = inkWrites
         let generation = generation
-        inkWrites = Task { [weak self] in
+        // Hält das Modell, bis geschrieben ist, wie bei der Notiz.
+        inkWrites = Task {
             await previous?.value
-            await self?.writeInk(draft, generation: generation)
+            await self.writeInk(draft, generation: generation)
         }
     }
 
-    private func writeInk(_ draft: MarkupItem, generation: Int) async {
-        defer { localChanges += 1 }
-        guard generation == self.generation, let document, let tool = draft.inkTool, let strokes = draft.ink else {
-            return
+    /// Merkt vor einem Wechsel des Dokuments, wohin die noch wartenden Striche gehören (#328).
+    private func leaveInk() {
+        guard waitingInk > 0, let place, let document else { return }
+        leftInk[generation] = InkTarget(place: place, document: document, store: store, ref: ref)
+    }
+
+    /// Wohin ein Strich des Dokuments `generation` geschrieben wird, auch wenn die Hälfte
+    /// inzwischen ein anderes oder keins mehr zeigt; nil, wenn die Datei keine Markierungen
+    /// bekommen kann.
+    private func inkTarget(_ generation: Int) async throws(MarkupFailure)
+        -> (store: any MarkupStore, ref: any MarkupDocumentRef, document: any OpenedDocument)?
+    {
+        if generation == self.generation {
+            guard let document else { return nil }
+            if let target = try await writableTarget() { return (target.store, target.ref, document) }
+            // Wechselte das Dokument währenddessen, gilt der gemerkte Ort.
+            guard generation != self.generation else { return nil }
         }
+        guard var left = leftInk[generation] else { return nil }
+        if left.store == nil {
+            left.store = try await libraries?.markupStore(for: left.place, create: true)
+            leftInk[generation] = left
+        }
+        guard let store = left.store else { return nil }
+        if left.ref == nil {
+            // Gemerkt, damit nur der erste Strich eine neue Datei anmeldet.
+            left.ref = try await Self.identify(left.place, with: store)
+            leftInk[generation] = left
+        }
+        guard let ref = left.ref, ref.state == .document || ref.state == .unknown else { return nil }
+        return (store, ref, left.document)
+    }
+
+    private func writeInk(_ draft: MarkupItem, generation: Int) async {
+        defer {
+            localChanges += 1
+            waitingInk -= 1
+            if waitingInk == 0, !leftInk.isEmpty {
+                leftInk = [:]
+                // Ist die Datei wieder offen, hier oder in einer anderen Hälfte, zeigt sie die
+                // Striche erst nach einem Laden.
+                libraries?.markupsChanged()
+            }
+        }
+        guard let tool = draft.inkTool, let strokes = draft.ink else { return }
         do throws(MarkupFailure) {
-            guard let target = try await writableTarget() else {
+            guard let target = try await inkTarget(generation) else {
                 markups.removeAll { $0.id == draft.id }
                 return
             }
             let created = try await target.store.createInk(
-                in: target.ref, document: document, page: draft.page, tool: tool, color: draft.color, strokes: strokes)
+                in: target.ref, document: target.document, page: draft.page, tool: tool, color: draft.color,
+                strokes: strokes)
             let item = created.item
+            writtenInk[draft.id] = item.id
             register(created.undo, String(localized: "Anlegen"), store: target.store)
             guard generation == self.generation else { return }
             // Der Strich bleibt, wo er ist; nur die Kennung und die Werte des Kerns kommen dazu.
-            writtenInk[draft.id] = item.id
             if let index = markups.firstIndex(where: { $0.id == draft.id }) {
                 markups[index] = item
             } else {
@@ -2148,15 +2206,20 @@ final class MarkupModel {
                     delta: drag.delta)
             }
         } catch {
-            guard generation == self.generation else { return }
             markups.removeAll { $0.id == draft.id }
+            guard generation == self.generation else {
+                // Nur die Meldung: Das Dokument der Hälfte ist inzwischen ein anderes.
+                Self.logger.error("Strich nach dem Schließen nicht geschrieben: \(error.message, privacy: .public)")
+                message = error.message
+                return
+            }
             if selectedShape == draft.id { selectedShape = nil }
             fail(error)
         }
     }
 
     /// Die Kennung, unter der der Kern einen Strich kennt: ein Entwurf wartet, bis er
-    /// geschrieben ist; nil, wenn er nie geschrieben wurde (gescheitert, Dokument gewechselt).
+    /// geschrieben ist; nil, wenn er nie geschrieben wurde (gescheitert).
     private func written(_ id: String) async -> String? {
         guard id.hasPrefix(MarkupItem.inkDraftPrefix) else { return id }
         await inkWrites?.value
