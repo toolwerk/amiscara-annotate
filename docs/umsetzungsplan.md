@@ -268,7 +268,7 @@ Mockups: `agenten`
 - XFDF-Import und -Export, HTML-Zusammenfassung, nur annotierte Seiten
 - Import vom reMarkable: Markierungen (mit markiertem Text) und Handschrift aus `.rmdoc` als Annotationen, Parser für das Format v6 in Rust
 - Mac App Store: zweiter Build in der Sandbox ohne MCP-Server, Befehl und Claude Code, Bibliothekszugriff über Security-Scoped Bookmarks
-- Datenschutzerklärung ergänzen (KI, WebDAV), App-Store-Einreichung (iPad, iPhone, Mac) mit Review-Notes, öffentliches Repo
+- Datenschutzerklärung ergänzen (KI, WebDAV), App-Store-Einreichung (iPad, iPhone, Mac) mit Review-Notes (das Repo ist schon öffentlich)
 
 ## 6. V2 und V3
 
