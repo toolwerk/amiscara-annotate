@@ -12,6 +12,8 @@ final class WelcomeModelTests: XCTestCase {
     private var added: [String: URL] = [:]
     private var opened: [String] = []
     private var failure: WelcomeFailure?
+    /// Ob sich eine Bibliothek aus dem Regal nehmen lässt.
+    private var removable = true
 
     override func setUp() async throws {
         suiteName = "WelcomeModelTests-\(UUID().uuidString)"
@@ -43,7 +45,11 @@ final class WelcomeModelTests: XCTestCase {
                 added[id] = folder
                 return .success(id)
             },
-            remove: { [unowned self] in added[$0] = nil },
+            remove: { [unowned self] in
+                guard removable else { return false }
+                added[$0] = nil
+                return true
+            },
             open: { [unowned self] in opened.append($0) })
     }
 
@@ -152,7 +158,7 @@ final class WelcomeModelTests: XCTestCase {
                 added["b\(count)"] = folder
                 return .success("b\(count)")
             },
-            remove: { added[$0] = nil }, open: { opened.append($0) })
+            remove: { added.removeValue(forKey: $0) != nil }, open: { opened.append($0) })
         model.skipDefaultApp()
         model.place = .local
         model.useDefaultFolder()
@@ -163,6 +169,24 @@ final class WelcomeModelTests: XCTestCase {
         XCTAssertEqual(model.message, "geht nicht")
         XCTAssertEqual(Array(added.values), first)
         model.useDefaultFolder()
+        model.authorEntered()
+        model.finish()
+        XCTAssertEqual(opened, Array(added.keys))
+    }
+
+    /// Lässt sich das Regal nicht ändern, bleibt die erste Bibliothek gewählt.
+    func testUnwritableShelfKeepsTheFirstFolder() {
+        let model = model()
+        model.skipDefaultApp()
+        model.useDefaultFolder()
+        model.back()
+        failure = WelcomeFailure(message: "voll")
+        removable = false
+        model.use(root)
+        XCTAssertEqual(model.message, "voll")
+        XCTAssertEqual(added.count, 1)
+        model.useDefaultFolder()
+        XCTAssertEqual(model.step, .author)
         model.authorEntered()
         model.finish()
         XCTAssertEqual(opened, Array(added.keys))

@@ -54,17 +54,18 @@ final class WelcomeModel {
     @ObservationIgnored private let documents: URL
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let add: (URL) -> Result<String, WelcomeFailure>
-    @ObservationIgnored private let remove: (String) -> Void
+    @ObservationIgnored private let remove: (String) -> Bool
     @ObservationIgnored private let open: (String) -> Void
     /// Die Bibliothek aus Schritt 2 mit ihrem Ordner.
     @ObservationIgnored private var chosen: (id: String, folder: URL)?
 
     /// `hasLibraries` sagt, ob das Regal schon einen Eintrag hat, nil, wenn es sich nicht lesen
     /// lässt: Dann zeigt das Fenster den Fehler statt des ersten Starts. `add` nimmt einen Ordner
-    /// als Bibliothek, `remove` nimmt sie wieder heraus, `open` wählt sie am Ende.
+    /// als Bibliothek, `remove` nimmt sie wieder heraus (false, wenn
+    /// das nicht ging), `open` wählt sie am Ende.
     init(
         hasLibraries: Bool?, cloud: CloudAccess, documents: URL, defaults: UserDefaults = .standard,
-        add: @escaping (URL) -> Result<String, WelcomeFailure>, remove: @escaping (String) -> Void,
+        add: @escaping (URL) -> Result<String, WelcomeFailure>, remove: @escaping (String) -> Bool,
         open: @escaping (String) -> Void
     ) {
         self.cloud = cloud
@@ -129,8 +130,7 @@ final class WelcomeModel {
         var result = add(folder)
         // Der neue Ordner kann den ersten enthalten oder in ihm liegen: erst nach dem Entfernen
         // passt er ins Regal. Geht es auch dann nicht, kommt der erste zurück.
-        if case .failure = result, let first = chosen {
-            remove(first.id)
+        if case .failure = result, let first = chosen, remove(first.id) {
             chosen = nil
             result = add(folder)
             if case .failure = result, case .success(let id) = add(first.folder) {
@@ -139,7 +139,7 @@ final class WelcomeModel {
         }
         switch result {
         case .success(let id):
-            if let chosen { remove(chosen.id) }
+            if let chosen { _ = remove(chosen.id) }
             chosen = (id, folder)
             go(to: .author)
         case .failure(let failure):

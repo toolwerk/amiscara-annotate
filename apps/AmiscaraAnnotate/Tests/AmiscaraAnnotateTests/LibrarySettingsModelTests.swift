@@ -82,6 +82,29 @@ final class LibrarySettingsModelTests: XCTestCase {
         XCTAssertTrue(draft.isChanged)
         draft.take(nil)
         XCTAssertFalse(draft.isChanged)
+
+        // Beim Verlassen: gleich wie gespeichert oder zurückgetippt heißt nichts zu sichern.
+        draft.text = "Neu"
+        XCTAssertEqual(draft.finish(stored: nil), "Neu")
+        XCTAssertNil(draft.finish(stored: "Neu"))
+        XCTAssertFalse(draft.isChanged)
+        draft.text = "Neu "
+        XCTAssertNil(draft.finish(stored: "Klausur"))
+        XCTAssertEqual(draft.text, "Klausur")
+    }
+
+    /// Lassen sich die Farben nicht lesen, wird keine geschrieben.
+    func testUnreadableColorsAreNotReplaced() async {
+        let store = FakeMarkupStore()
+        let model = model(store)
+        await model.load()
+        store.colorsFailure = .notDownloaded
+        model.setMeaning("Klausur", for: MarkupColor.defaults[0].id)
+        await model.finishWriting()
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(changes, 0)
+        let stored = await store.colors()
+        XCTAssertEqual(stored, MarkupColor.defaults)
     }
 
     func testAutoEmbedSwitches() async {

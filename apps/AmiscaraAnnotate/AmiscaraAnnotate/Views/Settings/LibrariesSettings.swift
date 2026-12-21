@@ -24,6 +24,11 @@ struct LibrariesSettings: View {
                 ContentUnavailableView(
                     "Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle",
                     description: Text(verbatim: error))
+            } else if WelcomeModel.shared.isShown {
+                // „Willkommen“ wählt die erste Bibliothek und wüsste von Änderungen hier nichts.
+                ContentUnavailableView(
+                    "Noch keine Bibliothek", systemImage: "books.vertical",
+                    description: Text("Wähle deine erste Bibliothek in „Willkommen“."))
             } else if let entry {
                 Form {
                     Section { chooser(entry) }
@@ -321,6 +326,6 @@ private struct MeaningField: View {
     }
 
     private func commit() {
-        if draft.isChanged { save(draft.text) }
+        if let text = draft.finish(stored: color.meaning) { save(text) }
     }
 }

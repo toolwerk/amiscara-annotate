@@ -526,6 +526,12 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func colors() async -> [MarkupColor] { lock.withLock { stored } }
+    /// Fehler beim Lesen der Farben, bevor sie geändert werden.
+    var colorsFailure: MarkupFailure?
+    func storedColors() async throws(MarkupFailure) -> [MarkupColor] {
+        if let colorsFailure { throw colorsFailure }
+        return await colors()
+    }
 
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
         try record("colors")

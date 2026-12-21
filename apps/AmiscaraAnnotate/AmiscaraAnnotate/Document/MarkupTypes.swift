@@ -764,8 +764,10 @@ protocol MarkupStore: AnyObject, Sendable {
     /// Pfad des Dokuments `doc` (UUID) in der Bibliothek, auch über eine zusammengelegte
     /// Kennung; nil für ein unbekanntes oder gelöschtes (#45).
     func documentPath(_ doc: String) async throws(MarkupFailure) -> String?
-    /// Farben der Bibliothek mit Bedeutung.
+    /// Farben der Bibliothek mit Bedeutung; ab Werk, wenn sie sich nicht lesen lassen.
     func colors() async -> [MarkupColor]
+    /// Wie `colors()`, mit dem Fehler beim Lesen: für das Ändern.
+    func storedColors() async throws(MarkupFailure) -> [MarkupColor]
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure)
     /// Übernimmt eine Kopie als eigenes Dokument; danach ist `ref` ein Dokument.
     func adoptCopy(_ ref: any MarkupDocumentRef) async throws(MarkupFailure)

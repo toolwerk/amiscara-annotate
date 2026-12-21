@@ -34,6 +34,14 @@ struct MeaningDraft: Equatable {
         if !isChanged || Self.clean(text) == meaning { self = MeaningDraft(meaning) }
     }
 
+    /// Beim Verlassen des Felds: der Text zum Sichern, wenn er von der gespeicherten Bedeutung
+    /// abweicht. Sonst zeigt das Feld wieder die gespeicherte.
+    mutating func finish(stored: String?) -> String? {
+        if isChanged, Self.clean(text) != stored { return text }
+        self = MeaningDraft(stored)
+        return nil
+    }
+
     /// Wie eine Bedeutung gespeichert wird: ohne Leerraum am Rand, höchstens 100 Unicode-Zeichen,
     /// gezählt wie im Kern; leer ist keine.
     static func clean(_ text: String) -> String? {
@@ -121,10 +129,13 @@ final class LibrarySettingsModel {
         guard let store else { return }
         let new = MeaningDraft.clean(meaning)
         // Der Stand von jetzt: Ein offenes Dokument kann eine andere Farbe geändert haben.
-        var current = await store.colors()
-        guard let index = current.firstIndex(where: { $0.id == id }), current[index].meaning != new else { return }
-        current[index].meaning = new
+        // Lässt er sich nicht lesen, wird nichts geschrieben: Die Vorgaben ersetzten sonst alle.
         do throws(MarkupFailure) {
+            var current = try await store.storedColors()
+            guard let index = current.firstIndex(where: { $0.id == id }), current[index].meaning != new else {
+                return
+            }
+            current[index].meaning = new
             try await store.setColors(current)
             colors = current
             changed()

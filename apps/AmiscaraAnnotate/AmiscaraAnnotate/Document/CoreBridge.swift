@@ -1495,11 +1495,15 @@ final class CoreMarkupStore: MarkupStore {
 
     func colors() async -> [MarkupColor] {
         do throws(MarkupFailure) {
-            return try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
+            return try await storedColors()
         } catch {
             Self.logger.error("Farben nicht lesbar: \(String(describing: error), privacy: .public)")
             return MarkupColor.defaults
         }
+    }
+
+    func storedColors() async throws(MarkupFailure) -> [MarkupColor] {
+        try await run { try $0.colors() }.map { MarkupColor(hex: $0.color, meaning: $0.meaning) }
     }
 
     func setColors(_ colors: [MarkupColor]) async throws(MarkupFailure) {
