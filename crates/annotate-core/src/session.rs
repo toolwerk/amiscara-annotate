@@ -258,6 +258,27 @@ struct DocumentInner {
 /// Longest text of a [`LinkEntry`], in characters.
 const MAX_LINK_TEXT: usize = 200;
 
+/// The links the app opens with their text from `text`; see [`Document::links`].
+fn link_entries(links: &[PageLink], text: &PageText) -> Vec<LinkEntry> {
+    let mut entries: Vec<LinkEntry> = Vec::new();
+    for link in links.iter().filter(|link| opens(&link.target)) {
+        let part = link_text(text, &link.rect);
+        match entries.last_mut() {
+            Some(last) if last.target == link.target => {
+                let room = MAX_LINK_TEXT.saturating_sub(last.text.chars().count());
+                let gap = (!part.is_empty() && !last.text.is_empty()).then_some(' ');
+                last.text
+                    .extend(gap.into_iter().chain(part.chars()).take(room));
+            }
+            _ => entries.push(LinkEntry {
+                text: part,
+                target: link.target.clone(),
+            }),
+        }
+    }
+    entries
+}
+
 /// Characters whose middle lies in `rect`, with single spaces, at most `MAX_LINK_TEXT`.
 fn link_text(text: &PageText, rect: &Rect) -> String {
     let part: String = text
@@ -671,24 +692,7 @@ impl Document {
     pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, EngineError> {
         let links = self.page_links(page)?;
         let text = self.page_text(page)?;
-        let mut entries: Vec<LinkEntry> = Vec::new();
-        for link in links.iter().filter(|link| opens(&link.target)) {
-            let part = link_text(&text, &link.rect);
-            match entries.last_mut() {
-                Some(last) if last.target == link.target => {
-                    let room = MAX_LINK_TEXT.saturating_sub(last.text.chars().count());
-                    if !part.is_empty() && !last.text.is_empty() && room > 0 {
-                        last.text.push(' ');
-                    }
-                    last.text.extend(part.chars().take(room));
-                }
-                _ => entries.push(LinkEntry {
-                    text: part,
-                    target: link.target.clone(),
-                }),
-            }
-        }
-        Ok(entries)
+        Ok(link_entries(&links, &text))
     }
 
     /// Links of `page`, from the cache or the engine.
@@ -797,6 +801,7 @@ fn distance(rect: &Rect, x: f32, y: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::ops::Range;
     use std::path::PathBuf;
     use std::thread;
 
@@ -992,42 +997,72 @@ mod tests {
         cleanup(document, path)
     }
 
-    #[test]
-    fn a_link_text_is_what_lies_in_its_area_and_ends() -> TestResult {
-        let path = link_file("text")?;
+    /// A page of characters of 10 x 10 points, one row per line.
+    fn grid(lines: &[&str]) -> Result<PageText, Box<dyn Error>> {
+        let path = link_file("grid")?;
         let document = session()?.open(&path, None)?;
         let mut text = document.page_text(0)?.as_ref().clone();
-        text.chars = "ab  cd"
-            .chars()
-            .chain(std::iter::repeat_n('x', 1000))
-            .zip(0u16..)
-            .map(|(ch, column)| {
-                let left = 10.0 * f32::from(column);
-                TextChar {
+        text.chars.clear();
+        for (row, line) in (0u16..).zip(lines) {
+            for (column, ch) in (0u16..).zip(line.chars()) {
+                let (left, top) = (10.0 * f32::from(column), 10.0 * f32::from(row));
+                text.chars.push(TextChar {
                     ch,
                     bounds: Some(Rect {
                         left,
-                        top: 0.0,
+                        top,
                         right: left + 10.0,
-                        bottom: 10.0,
+                        bottom: top + 10.0,
                     }),
                     generated: false,
-                }
-            })
-            .collect();
-        let area = |right| Rect {
-            left: 9.0,
-            top: 0.0,
-            right,
-            bottom: 10.0,
-        };
-        assert_eq!(link_text(&text, &area(56.0)), "b cd");
-        assert_eq!(
-            link_text(&text, &area(20_000.0)).chars().count(),
-            MAX_LINK_TEXT - 1,
-            "two spaces are one"
+                });
+            }
+        }
+        cleanup(document, path)?;
+        Ok(text)
+    }
+
+    /// A link over the characters `columns` of line `row` to `uri`.
+    fn grid_link(row: u16, columns: Range<u16>, uri: &str) -> PageLink {
+        PageLink {
+            rect: Rect {
+                left: 10.0 * f32::from(columns.start) + 1.0,
+                top: 10.0 * f32::from(row),
+                right: 10.0 * f32::from(columns.end) - 1.0,
+                bottom: 10.0 * f32::from(row) + 10.0,
+            },
+            target: LinkTarget::Uri(uri.into()),
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_link_are_one_entry_with_its_text() -> TestResult {
+        let text = grid(&["see the  first", "part and more"])?;
+        let entries = link_entries(
+            &[
+                grid_link(0, 4..14, "https://a.example"),
+                grid_link(1, 0..4, "https://a.example"),
+                grid_link(1, 4..8, "javascript:alert(1)"),
+                grid_link(1, 9..13, "https://b.example"),
+                grid_link(5, 0..4, "https://c.example"),
+            ],
+            &text,
         );
-        cleanup(document, path)
+        let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(texts, ["the first part", "more", ""]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_text_ends_also_over_its_parts() -> TestResult {
+        let long = "x".repeat(150);
+        let text = grid(&[&long, &long, &long])?;
+        let link = |row| grid_link(row, 0..150, "https://a.example");
+        let entries = link_entries(&[link(0), link(1), link(2)], &text);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text.chars().count(), MAX_LINK_TEXT);
+        assert!(entries[0].text.starts_with(&format!("{long} x")));
+        Ok(())
     }
 
     #[test]
