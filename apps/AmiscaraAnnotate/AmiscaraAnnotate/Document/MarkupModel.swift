@@ -615,8 +615,8 @@ final class MarkupModel {
         }
     }
 
-    /// Nach dem Laden und nach jedem Anlegen: Die erste Annotation macht die Datei zum Dokument,
-    /// ohne neu zu laden (#331).
+    /// Nach dem Laden und nach allem, was die Datei ohne neues Laden zum Dokument macht (#331):
+    /// eine Annotation, eine Lesestelle, das Übernehmen einer Kopie.
     private func updateCanEmbed() {
         let embeddable = ref?.state == .document && store is any PDFEmbedder
         if canEmbed != embeddable { canEmbed = embeddable }
@@ -786,6 +786,7 @@ final class MarkupModel {
                 else { return }
                 let wrote = try await store.setReading(in: ref, place: place, final: final, moved: moved)
                 guard wrote, generation == self.generation else { return }
+                self.updateCanEmbed()
                 await self.loadReadingNews(store: store, ref: ref, generation: generation)
             } catch {
                 Self.readingLogger.notice("Lesestelle nicht im Log: \(error.message, privacy: .public)")

@@ -2459,6 +2459,15 @@ final class MarkupModelTests: XCTestCase {
         }
     }
 
+    /// Auch eine Lesestelle macht die Datei einer Bibliothek zum Dokument (#331).
+    func testTheFirstReadingPlaceAllowsEmbedding() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        XCTAssertFalse(model.canEmbed, "noch kein Dokument")
+        model.saveReading(place(2), final: false)
+        await eventually(model.canEmbed)
+    }
+
     // MARK: Neue Fassung (#37)
 
     private func orphan(_ id: String, quote: String?, suggestion: OrphanItem.Suggestion? = nil) -> OrphanItem {
