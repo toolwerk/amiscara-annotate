@@ -128,5 +128,6 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Security
 
+- Die Mac-App verlangt einen signierten Update-Feed (`SURequireSignedFeed`): `scripts/sparkle-feed.sh` signiert `appcast.xml` mit demselben Schlüssel wie das Zip, `scripts/publish.sh` prüft die Signatur vor dem Veröffentlichen (#357)
 - Die ausgelieferte App enthält keine Pfade des Rechners mehr, auf dem sie gebaut wurde, und damit keinen Benutzernamen: `scripts/build-ffi.sh` ersetzt sie im Release-Profil, `scripts/release.sh` bricht ab, wenn noch einer in der App steht (#346)
 - serde_json auf 1.0.157 wegen RUSTSEC-2026-0649 und RUSTSEC-2026-0650, damit `cargo deny` wieder besteht (#42)

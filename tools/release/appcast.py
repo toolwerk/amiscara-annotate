@@ -5,6 +5,7 @@
                    --signature … --notes … --feed …
   appcast.py check <feed.xml> --version … --build … --url … --zip …
                    Exit 1, wenn der Feed nicht zu dieser Version und diesem Zip gehört
+                   oder nicht signiert ist
   appcast.py build <feed.xml>
                    gibt die Build-Nummer aus
 
@@ -12,12 +13,16 @@ Nur Standardbibliothek, ab Python 3.9.
 """
 
 import argparse
+import re
 import sys
 from email.utils import formatdate
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+# Block, den Sparkles sign_update an einen Feed anhängt (#357). Die Signatur selbst prüft
+# sign_update --verify mit dem Schlüssel, hier nur Form und Länge.
+SIGNATURES = b"<!-- sparkle-signatures:\n"
 ET.register_namespace("sparkle", SPARKLE)
 
 
@@ -87,6 +92,27 @@ def check(options):
             raise Failure(f"{options.target}: {name} ist {have}, erwartet {want}.")
     if not found.get(tag("edSignature")):
         raise Failure(f"{options.target}: ohne Signatur.")
+    signed_feed(options.target)
+
+
+def signed_feed(path):
+    """Bricht ab, wenn der Feed keinen vollständigen Signaturblock trägt (SURequireSignedFeed)."""
+    data = Path(path).read_bytes()
+    start = data.rfind(SIGNATURES)
+    if start < 0:
+        raise Failure(f"{path}: Feed ohne Signatur, die App nähme ihn nicht an.")
+    end = data.find(b"-->", start)
+    fields = {}
+    for line in data[start + len(SIGNATURES) : max(end, start)].decode("utf-8", "replace").splitlines():
+        name, _, value = line.partition(":")
+        fields[name.strip()] = value.strip()
+    if (
+        end < 0
+        or data[end + 3 :].strip()
+        or not re.fullmatch(r"[A-Za-z0-9+/]{86}==", fields.get("edSignature", ""))
+        or fields.get("length") != str(start)
+    ):
+        raise Failure(f"{path}: Signatur des Feeds unvollständig oder für einen anderen Inhalt.")
 
 
 def main(arguments):

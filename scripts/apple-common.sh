@@ -18,6 +18,8 @@ sparkle_account=amiscara-annotate
 # Sparkle steckt in der App und liest beim Signieren den Schlüssel. Mit der Version nachziehen:
 # git ls-remote https://github.com/sparkle-project/Sparkle refs/tags/<version>
 sparkle_commit=bef2743ccad93e1c04e70c44cd80252d90d2637f
+# Sparkles Werkzeuge (sign_update, generate_keys) aus dem Bau von scripts/release.sh.
+sparkle_bin=$release_out/derived/SourcePackages/artifacts/sparkle/Sparkle/bin
 
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
 step() { echo "==> $*"; }
@@ -65,6 +67,17 @@ require_sparkle_key() {
     die "SUPublicEDKey in $spec ist noch der Platzhalter. Schlüssel nach docs/release.md, Schritt 1, erzeugen und den öffentlichen Teil dort eintragen."
   fi
   [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "SUPublicEDKey in $spec ist kein öffentlicher Schlüssel (44 Zeichen Base64)."
+}
+
+# Bricht ab, wenn Sparkles Werkzeuge fehlen oder der Schlüssel im Schlüsselbund nicht zu
+# SUPublicEDKey passt. generate_keys -p zeigt nur den öffentlichen Teil.
+require_keychain_key() {
+  local have
+  [ -x "$sparkle_bin/sign_update" ] && [ -x "$sparkle_bin/generate_keys" ] \
+    || die "Sparkles Werkzeuge fehlen in $sparkle_bin, zuerst scripts/release.sh."
+  have=$("$sparkle_bin/generate_keys" --account "$sparkle_account" -p) \
+    || die "Schlüssel für die Updates fehlt im Schlüsselbund (Konto $sparkle_account), docs/release.md, Schritt 1."
+  [ "$have" = "$(sparkle_public_key)" ] || die "Der Schlüssel im Schlüsselbund passt nicht zu SUPublicEDKey in $spec."
 }
 
 # Bricht ab, solange in site/ Platzhalter stehen: Angaben fehlen oder die Texte sind nicht freigegeben.

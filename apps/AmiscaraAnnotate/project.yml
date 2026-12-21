@@ -113,6 +113,9 @@ targets:
         SUAutomaticallyUpdate: true
         SUScheduledCheckInterval: 86400
         SUVerifyUpdateBeforeExtraction: true
+        # Nur signierte Feeds (#357, ab Sparkle 2.9 geprüft): scripts/sparkle-feed.sh signiert
+        # appcast.xml mit demselben Schlüssel wie das Zip. Verlangt die Zeile darüber.
+        SURequireSignedFeed: true
     dependencies:
       - target: AnnotateFFI
       - framework: Generated/AnnotateFFI.xcframework
