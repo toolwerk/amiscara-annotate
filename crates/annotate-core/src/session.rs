@@ -479,6 +479,49 @@ impl Document {
             .to_owned())
     }
 
+    /// The lines of the text of `page` with their boxes and characters (see
+    /// [`annotate_anchor::page_lines`]); empty for a page without text.
+    pub fn page_lines(&self, page: u32) -> Result<Vec<annotate_anchor::TextLine>, EngineError> {
+        Ok(annotate_anchor::page_lines(&*self.page_text(page)?))
+    }
+
+    /// The next stop of a cursor in the text of `page` after or before `index` (see
+    /// [`annotate_anchor::char_boundary`]).
+    pub fn char_boundary(&self, page: u32, index: u32, forward: bool) -> Result<u32, EngineError> {
+        Ok(annotate_anchor::char_boundary(
+            &*self.page_text(page)?,
+            index,
+            forward,
+        ))
+    }
+
+    /// The end of the next or the start of the previous word in the text of `page` (see
+    /// [`annotate_anchor::word_boundary`]).
+    pub fn word_boundary(&self, page: u32, index: u32, forward: bool) -> Result<u32, EngineError> {
+        Ok(annotate_anchor::word_boundary(
+            &*self.page_text(page)?,
+            index,
+            forward,
+        ))
+    }
+
+    /// The position one line below or above `index` in the text of `page` (see
+    /// [`annotate_anchor::line_neighbor`]).
+    pub fn line_neighbor(
+        &self,
+        page: u32,
+        index: u32,
+        down: bool,
+        x: Option<f32>,
+    ) -> Result<Option<annotate_anchor::LineStep>, EngineError> {
+        Ok(annotate_anchor::line_neighbor(
+            &*self.page_text(page)?,
+            index,
+            down,
+            x,
+        ))
+    }
+
     /// The annotations that stand in the PDF on `page` (see
     /// [`annotate_engine::PdfEngine::page_annotations`]), places in PDF page space. One
     /// worker request for this page only, so tiles of other pages go on in between.
@@ -979,6 +1022,26 @@ mod tests {
             document.text_rects(1, 0, 4),
             Err(EngineError::PageOutOfRange)
         );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn steps_through_lines_and_words() -> TestResult {
+        let path = text_file("lines", &["Ein Wort hier", "Zweite Seite", ""])?;
+        let document = session()?.open(&path, None)?;
+        let lines = document.page_lines(0)?;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!((lines[0].start, lines[0].end), (0, 13));
+        assert_eq!(lines[0].text, "Ein Wort hier");
+        assert_eq!(lines[0].rect, document.text_rects(0, 0, 13)?[0]);
+        assert_eq!(document.char_boundary(0, 3, true)?, 4);
+        assert_eq!(document.word_boundary(0, 3, true)?, 8);
+        assert_eq!(document.word_boundary(1, 12, false)?, 7);
+        assert_eq!(document.line_neighbor(0, 4, true, None)?, None);
+        // A page without text is no error.
+        assert!(document.page_lines(2)?.is_empty());
+        assert_eq!(document.word_boundary(2, 4, true)?, 0);
+        assert_eq!(document.page_lines(3), Err(EngineError::PageOutOfRange));
         cleanup(document, path)
     }
 

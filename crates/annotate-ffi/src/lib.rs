@@ -403,6 +403,46 @@ impl From<annotate_core::Rect> for PageRect {
     }
 }
 
+/// A line of the page text, mirrors `annotate_core::TextLine`: one character in `text` and
+/// two values in `edges` (left, right) for each character `start..end`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PageLine {
+    pub start: u32,
+    pub end: u32,
+    pub rect: PageRect,
+    pub text: String,
+    pub edges: Vec<f32>,
+}
+
+impl From<annotate_core::TextLine> for PageLine {
+    fn from(line: annotate_core::TextLine) -> Self {
+        Self {
+            start: line.start,
+            end: line.end,
+            rect: line.rect.into(),
+            text: line.text,
+            edges: line.edges,
+        }
+    }
+}
+
+/// Where a step of one line ends, mirrors `annotate_core::LineStep`: `x` goes to the next
+/// step.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct LineStep {
+    pub index: u32,
+    pub x: f32,
+}
+
+impl From<annotate_core::LineStep> for LineStep {
+    fn from(step: annotate_core::LineStep) -> Self {
+        Self {
+            index: step.index,
+            x: step.x,
+        }
+    }
+}
+
 /// A page rendered whole with the boxes of a hit, mirrors `annotate_core::PagePreview`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PagePreview {
@@ -532,6 +572,52 @@ impl AnnotateDocument {
     /// selection is copied.
     pub fn selection_text(&self, page: u32, start: u32, end: u32) -> Result<String, AnnotateError> {
         Ok(self.inner.selection_text(page, start, end)?)
+    }
+
+    /// The lines of the text of `page`, for VoiceOver; empty for a page without text.
+    pub fn page_lines(&self, page: u32) -> Result<Vec<PageLine>, AnnotateError> {
+        Ok(self
+            .inner
+            .page_lines(page)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The next stop of a cursor in the text of `page` after `index` (`forward`) or before
+    /// it, for selecting with the keyboard.
+    pub fn char_boundary(
+        &self,
+        page: u32,
+        index: u32,
+        forward: bool,
+    ) -> Result<u32, AnnotateError> {
+        Ok(self.inner.char_boundary(page, index, forward)?)
+    }
+
+    /// The end of the next word (`forward`) or the start of the previous one.
+    pub fn word_boundary(
+        &self,
+        page: u32,
+        index: u32,
+        forward: bool,
+    ) -> Result<u32, AnnotateError> {
+        Ok(self.inner.word_boundary(page, index, forward)?)
+    }
+
+    /// The position one line below (`down`) or above, nearest to `x`, the value of the step
+    /// before; `None` at the edge of the page.
+    pub fn line_neighbor(
+        &self,
+        page: u32,
+        index: u32,
+        down: bool,
+        x: Option<f32>,
+    ) -> Result<Option<LineStep>, AnnotateError> {
+        Ok(self
+            .inner
+            .line_neighbor(page, index, down, x)?
+            .map(Into::into))
     }
 
     /// Whether the PDF allows copying its text (bit 5 of `/P`; opened with the owner

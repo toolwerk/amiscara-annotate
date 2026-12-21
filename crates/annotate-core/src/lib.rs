@@ -18,6 +18,7 @@ pub mod style;
 mod testing;
 pub mod tools;
 
+pub use annotate_anchor::{LineStep, TextLine};
 pub use annotate_engine::{
     EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
     TileRequest,
