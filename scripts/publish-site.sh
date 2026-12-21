@@ -11,8 +11,7 @@ source scripts/apple-common.sh
 
 require_site_texts
 require_clean_tree
-git fetch -q origin main || die "origin ist nicht erreichbar."
-[ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || die "HEAD ist nicht der Stand von origin/main."
+require_origin_main
 
 # Der Branch enthält nur den Ordner site/ als Wurzel, mit eigener Historie.
 tree=$(git rev-parse HEAD:site)

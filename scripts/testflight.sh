@@ -39,8 +39,7 @@ if [ "$upload" -eq 1 ]; then
     auth=(-authenticationKeyPath "$key_path" -authenticationKeyID "$APPLE_API_KEY_ID" -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID")
   fi
   require_clean_tree
-  git fetch -q origin main || die "origin ist nicht erreichbar."
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || die "HEAD ist nicht der Stand von origin/main."
+  require_origin_main
   rc=0
   git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "origin ist nicht erreichbar, Tag $tag nicht geprüft."

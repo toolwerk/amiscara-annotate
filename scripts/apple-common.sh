@@ -139,6 +139,12 @@ require_clean_tree() {
   [ -z "$changes" ] || die "Arbeitsordner nicht sauber, zuerst einchecken oder wegräumen:"$'\n'"$changes"
 }
 
+# Gebaut und veröffentlicht wird nur der neueste Stand von main.
+require_origin_main() {
+  git fetch -q origin main || die "origin ist nicht erreichbar."
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || die "HEAD ist nicht der Stand von origin/main."
+}
+
 # Build-Nummer im Commit eines Tags, leer ohne project.yml.
 build_of_tag() {
   git show "$1^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1

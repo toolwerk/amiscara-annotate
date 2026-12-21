@@ -21,7 +21,8 @@ SITE = "https://toolwerk.github.io/amiscara-annotate/"
 URL = "https://github.com/toolwerk/amiscara-annotate/releases/download/v1.2.3/Amiscara-Annotate-1.2.3-7.zip"
 
 # Eine Attrappe für alle Werkzeuge, die GitHub, Apple oder das Netz ansprechen. Der Zustand
-# (Releases mit Dateien) liegt als Ordner in $STATE, jeder ändernde Aufruf steht in $STATE/log.
+# (Releases mit Dateien) liegt als Ordner in $STATE, jeder ändernde Aufruf steht in $STATE/log,
+# die Schritte des Baus in $STATE/build.
 STUB = r'''#!/usr/bin/env python3
 import hashlib, json, os, plistlib, shutil, subprocess, sys
 from pathlib import Path
@@ -78,6 +79,10 @@ elif name == "xcodebuild":
             shutil.copy(sys.argv[0], tools / tool)
     elif args[0] == "archive" and "generic/platform=iOS" in args:
         log("signed" if "CODE_SIGNING_ALLOWED=NO" not in args else "unsigned")
+        with open(state / "build", "a") as file:
+            file.write("archive " + args[args.index("-configuration") + 1] + "\n")
+        # DURING_BUILD ist ein Befehl, der während des Baus den Stand ändert.
+        subprocess.run(os.environ.get("DURING_BUILD", "true"), shell=True, check=True)
         app = Path(args[args.index("-archivePath") + 1]) / "Products/Applications/Amiscara Annotate.app"
         framework = app / "Frameworks/pdfium.framework"
         framework.mkdir(parents=True)
@@ -93,11 +98,12 @@ elif name == "xcodebuild":
             (bundle / "Info.plist").write_bytes(plistlib.dumps(values))
             (bundle / "PrivacyInfo.xcprivacy").touch()
         (app / "app").write_text("Programm" + os.environ.get("PATH_IN_LIBRARY", ""))
-        # ADD und REMOVE nennen eine Datei der App.
+        # ADD und REMOVE nennen eine Datei oder einen Ordner der App.
         if "ADD" in os.environ:
             (app / os.environ["ADD"]).mkdir()
         if "REMOVE" in os.environ:
-            (app / os.environ["REMOVE"]).unlink()
+            gone = app / os.environ["REMOVE"]
+            shutil.rmtree(gone) if gone.is_dir() else gone.unlink()
     elif args[0] == "-exportArchive" and args[args.index("-exportOptionsPlist") + 1].endswith("TestFlight.plist"):
         log("upload " + " ".join(args[args.index("-allowProvisioningUpdates") + 1 :]))
         print("Protokoll von Apple")
@@ -112,7 +118,10 @@ elif name == "xcodebuild":
         library.write_bytes(b"\0" + os.environ.get("PATH_IN_LIBRARY", "").encode() + b"\0")
         if os.environ.get("UNREADABLE"):
             library.chmod(0)
-elif name in ("cargo", "xcodegen", "spctl"):
+elif name == "xcodegen":
+    with open(state / "build", "a") as file:
+        file.write(" ".join([name, *args]) + "\n")
+elif name in ("cargo", "spctl"):
     pass
 elif name == "curl" and any(a.startswith("https://toolwerk.github.io/amiscara-annotate/") for a in args):
     page = next(a for a in args if a.startswith("https://")).split("?")[0].rsplit("/", 1)[1]
@@ -233,7 +242,7 @@ class Scripts(Folder):
         for name in ("publish.sh", "publish-site.sh", "release.sh", "testflight.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts")
         for name in ("licenses.sh", "fetch-pdfium.sh", "build-ffi.sh"):
-            (self.repo / "scripts" / name).write_text("#!/bin/sh\n")
+            (self.repo / "scripts" / name).write_text(f'#!/bin/sh\necho "{name} $*" >>"$STATE/build"\n')
             (self.repo / "scripts" / name).chmod(0o755)
         shutil.copy(ROOT / "tools/release/appcast.py", self.repo / "tools/release")
         (self.repo / "tools/privacy").mkdir()
@@ -562,6 +571,10 @@ class TestFlight(Scripts):
         done = self.start()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.log(), ["xcodebuild archive", "signed", "xcodebuild -exportArchive", "upload "])
+        self.assertEqual(
+            (self.state / "build").read_text().splitlines(),
+            ["licenses.sh --check", "fetch-pdfium.sh ", "build-ffi.sh release", "xcodegen generate --quiet", "archive Release"],
+        )
         self.assertEqual(self.git("rev-parse", "testflight-1.2.3-7^{commit}"), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
         self.assertIn("git push origin refs/tags/testflight-1.2.3-7", done.stdout)
@@ -580,6 +593,25 @@ class TestFlight(Scripts):
     def test_nothing_goes_to_apple_without_the_build_number(self):
         for answer in ("", "j\n", "1.2.3\n"):
             self.assert_stops("Nichts hochgeladen", built=True, answer=answer)
+
+    def test_change_during_the_build_stops(self):
+        self.assert_stops("nicht sauber", built=True, DURING_BUILD="touch neu.txt")
+        (self.repo / "neu.txt").unlink()
+        self.assert_stops("während des Baus geändert", built=True, DURING_BUILD="git commit -q --allow-empty -m neu")
+
+    def test_tag_that_fails_after_the_upload_comes_with_the_command(self):
+        # Ein Ordner mit dem Namen des Tags hält Git vom Anlegen ab.
+        done = self.start(DURING_BUILD="git update-ref refs/tags/testflight-1.2.3-7/x HEAD")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.log()[-1], "upload ")
+        commit = self.git("rev-parse", "HEAD").strip()
+        self.assertIn(f"git tag -m TestFlight testflight-1.2.3-7 {commit}", done.stderr)
+
+    def test_unknown_argument_stops(self):
+        done = self.start(argument="--nur-archive")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Aufruf: scripts/testflight.sh", done.stderr)
+        self.assertEqual(self.log(), [])
 
     def test_api_key_goes_along_with_a_full_path(self):
         (self.repo / "target/key.p8").write_text("x")
@@ -632,6 +664,10 @@ class TestFlight(Scripts):
             ({"APP": '{"UIDeviceFamily": [1, 2]}'}, "UIDeviceFamily in Amiscara Annotate.app ist [1, 2]"),
             ({"APP": '{"ITSAppUsesNonExemptEncryption": null}'}, "ITSAppUsesNonExemptEncryption"),
             ({"APP": '{"CFBundleVersion": "6"}'}, "CFBundleVersion"),
+            ({"APP": '{"CFBundleShortVersionString": "1.2.2"}'}, "CFBundleShortVersionString"),
+            ({"APP": '{"CFBundleIdentifier": "net.staude.amiscara.annotate.bench"}'}, "CFBundleIdentifier"),
+            ({"PDFIUM": '{"CFBundleSupportedPlatforms": ["iPhoneSimulator"]}'}, "CFBundleSupportedPlatforms"),
+            ({"REMOVE": "Frameworks/pdfium.framework"}, "pdfium.framework fehlt in der App"),
             ({"APP": '{"MinimumOSVersion": "17.0"}'}, "MinimumOSVersion in Amiscara Annotate.app"),
             ({"PDFIUM": '{"MinimumOSVersion": "17.0"}'}, "MinimumOSVersion in pdfium.framework"),
             ({"REMOVE": "PrivacyInfo.xcprivacy"}, "PrivacyInfo.xcprivacy fehlt in Amiscara Annotate.app"),

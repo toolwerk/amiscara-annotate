@@ -61,7 +61,7 @@ Vor jedem Release vergleicht `scripts/release.sh` die veröffentlichten Seiten m
 
 1. **Vorbereiten, per PR:**
    - Version in `MARKETING_VERSION` (`apps/AmiscaraAnnotate/project.yml`) und `version` (`Cargo.toml`, danach `cargo check` für `Cargo.lock`) gleich setzen, die erste ist `0.1.0`.
-   - `scripts/bump-build.sh` zählt die Build-Nummer hoch. Sparkle vergleicht nur sie, jede Version braucht deshalb eine höhere. Bei der allerersten kann sie bleiben.
+   - `scripts/bump-build.sh` zählt die Build-Nummer hoch. Sparkle vergleicht nur sie, jede Version braucht deshalb eine höhere. Bei der allerersten kann sie bleiben, außer sie liegt schon aus einem anderen Commit bei TestFlight.
    - `docs/versionshinweise/<version>.md`: kurze Hinweise für Nutzer in Markdown, ohne Nummern von Issues. Sie stehen im Fenster des Updates und am Release.
    - `scripts/bench.sh --bericht` trägt die Messwerte in `docs/messwerte.md` ein.
    - `CHANGELOG.md`: „Unreleased“ zur Version machen.
@@ -88,7 +88,7 @@ Dazu gehört das Zertifikat „Apple Distribution“ des Teams im Anmelde-Schlü
 
 ### Einen Build hochladen
 
-1. Jeder Upload braucht eine neue Build-Nummer: `scripts/bump-build.sh`, per PR einchecken. Bleiben kann sie beim allerersten und wenn die Mac-App mit dieser Nummer aus demselben Commit kommt.
+1. Jeder Upload braucht eine neue Build-Nummer: `scripts/bump-build.sh`, per PR einchecken. Beim allerersten kann sie bleiben, außer die Mac-App trägt sie schon aus einem anderen Commit.
 2. Auf dem Stand von `main` `scripts/testflight.sh` starten. Es prüft das Archiv und zeigt Version, Build und Commit. Erst nach dem Eintippen der Build-Nummer geht etwas an Apple; Xcode legt dabei das Profil für den Store an, falls es fehlt.
 3. Den lokalen Tag `testflight-<version>-<build>` mit dem gezeigten Befehl sichern. An ihm erkennt das Skript verbrauchte Nummern.
 4. Auf die E-Mail von Apple warten, meist nach einigen Minuten. Danach steht der Build unter „TestFlight“ und geht von selbst an die Gruppe.
