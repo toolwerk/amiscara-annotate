@@ -298,6 +298,23 @@ final class AutoEmbedTests: XCTestCase {
         withExtendedLifetime(model) {}
     }
 
+    /// Das Einbetten wartet auch auf eine Form, die beim Schließen noch geschrieben wird (#353).
+    func testAShapeBeingWrittenBeforeClosingIsAwaited() async throws {
+        let model = await half()
+        store.holdAnswers()
+        model.markups.tool = .shape(.arrow)
+        XCTAssertTrue(
+            model.markups.tapped(page: 0, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero))
+        for _ in 0..<200 where store.answersWaitingCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(store.answersWaitingCount, 1)
+        model.close()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.autoEmbeds, [], "der Lauf wartet auf die Form")
+        store.releaseAnswers()
+        await settle()
+        XCTAssertEqual(store.autoEmbeds.count, 1)
+    }
+
     /// Radiert man einen Strich, der noch auf das Schreiben wartet, wartet das Einbetten auch auf
     /// das Löschen; sonst stünde er noch im PDF (#328).
     func testAWaitingStrokeErasedBeforeClosingIsNotEmbedded() async throws {

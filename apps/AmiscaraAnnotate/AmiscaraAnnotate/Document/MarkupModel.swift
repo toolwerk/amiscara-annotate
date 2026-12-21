@@ -315,7 +315,20 @@ final class MarkupModel {
     @ObservationIgnored private let copyText: @MainActor (String) -> Void
     @ObservationIgnored private var document: (any OpenedDocument)?
     @ObservationIgnored private var url: URL?
-    @ObservationIgnored private var place: MarkupPlace?
+    @ObservationIgnored private var place: MarkupPlace? {
+        didSet {
+            if place == .unreachable {
+                away = true
+            } else if away, place != nil {
+                away = false
+                returns += 1
+            }
+        }
+    }
+    /// Ob die Bibliothek zuletzt nicht erreichbar war, und wie oft sie seitdem zurückkam: Der
+    /// Fehler eines Aufrufs von davor sperrt das Dokument nicht noch einmal (#353).
+    @ObservationIgnored private var away = false
+    @ObservationIgnored private var returns = 0
     @ObservationIgnored private var store: (any MarkupStore)?
     @ObservationIgnored private var ref: (any MarkupDocumentRef)?
     /// Steigt mit jedem Dokument; Antworten zu einem früheren zählen nicht.
@@ -380,8 +393,8 @@ final class MarkupModel {
     @ObservationIgnored private var textTask: Task<Void, Never>?
     /// Ob das Textfeld Getipptes hat, das noch nicht im Log steht.
     @ObservationIgnored private var textDirty = false
-    /// Ob gerade eine Form entsteht; ein zweiter Klick legt keine zweite an.
-    @ObservationIgnored private var creatingShape = false
+    /// Anlegen von Formen, Textfeldern und Pop-up-Notizen, eins nach dem anderen (#353).
+    @ObservationIgnored private var shapeWrites: Task<Void, Never>?
     /// Schreiben der Striche der Freihand, einer nach dem anderen: so meldet nur der erste
     /// Strich eine neue Datei als Dokument an.
     @ObservationIgnored private var inkWrites: Task<Void, Never>?
@@ -613,8 +626,10 @@ final class MarkupModel {
     /// den Hinweis wechseln (#238). Mit `store` nur, wenn das der Store der offenen Datei ist:
     /// Schreibt eine Notiz nach einem Wechsel des Dokuments noch in den alten, bleibt das neue
     /// Dokument, wie es ist. Ohne `store` gilt der Aufruf der offenen Datei (Öffnen, Erkennen).
-    private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)? = nil) {
-        if error == .unreachable, failed == nil || failed === store { becomeUnreachable() }
+    /// `since` ist `returns` vor dem Aufruf: Kam die Bibliothek seitdem zurück, ist der Fehler
+    /// überholt und zeigt nur seine Meldung (#353).
+    private func fail(_ error: MarkupFailure, store failed: (any MarkupStore)? = nil, since: Int) {
+        if error == .unreachable, since == returns, failed == nil || failed === store { becomeUnreachable() }
         message = error.message
     }
 
@@ -932,6 +947,7 @@ final class MarkupModel {
         guard let store, let ref, let document, canMark else { return }
         let generation = generation
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             try await store.placeOrphan(orphan.id, of: ref, in: document, page: page, range: range)
             localChanges += 1
@@ -948,7 +964,7 @@ final class MarkupModel {
             reload()
         } catch {
             guard generation == self.generation else { return }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -959,6 +975,7 @@ final class MarkupModel {
         guard let store, let ref, let document, canMark, orphan.quote != nil else { return }
         let generation = generation
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.keepOrphanAsNote(orphan.id, of: ref, in: document)
             localChanges += 1
@@ -970,7 +987,7 @@ final class MarkupModel {
             reload()
         } catch {
             guard generation == self.generation else { return }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1321,6 +1338,7 @@ final class MarkupModel {
         }
         if selectedShape == id { selectedShape = nil }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.delete(id)
             localChanges += 1
@@ -1333,7 +1351,7 @@ final class MarkupModel {
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1380,6 +1398,7 @@ final class MarkupModel {
         creating = true
         defer { creating = false }
         let generation = generation
+        let returns = returns
         do throws(MarkupFailure) {
             guard let target = try await writableTarget() else { return nil }
             let (store, ref) = target
@@ -1404,7 +1423,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, since: returns)
             return nil
         }
     }
@@ -1428,6 +1447,7 @@ final class MarkupModel {
         let color = color ?? item.color
         guard type != item.type || color != item.color else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.setStyle(id, type: type, color: color)
             localChanges += 1
@@ -1440,7 +1460,7 @@ final class MarkupModel {
             markups[index].opacity = type == .ink ? (markups[index].inkTool ?? .pen).opacity : type.opacity
             markups[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1533,8 +1553,8 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder, Striche und Löschungen, die noch auf dem Weg ins Log sind.
-    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, inkWrites, deletions].compactMap { $0 } }
+    /// Notizen, Textfelder, Formen, Striche und Löschungen, die noch auf dem Weg ins Log sind.
+    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, shapeWrites, inkWrites, deletions].compactMap { $0 } }
 
     // MARK: Tags und Lesezeichen
 
@@ -1564,13 +1584,14 @@ final class MarkupModel {
         guard let tag = store.normalizeTag(input, known: documentTags) else { return }
         guard !tags(of: id).contains(tag) else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.addTag(id, tag: tag)
             localChanges += 1
             register(step, String(localized: "Tag hinzufügen"), store: store)
             changeTags(of: id) { tags in if !tags.contains(tag) { tags.append(tag) } }
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1578,13 +1599,14 @@ final class MarkupModel {
     func removeTag(_ tag: String, from id: String) async {
         guard let id = await written(id), let store, tags(of: id).contains(tag) else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.removeTag(id, tag: tag)
             localChanges += 1
             register(step, String(localized: "Tag entfernen"), store: store)
             changeTags(of: id) { tags in tags.removeAll { $0 == tag } }
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1608,6 +1630,7 @@ final class MarkupModel {
         creating = true
         defer { creating = false }
         let generation = generation
+        let returns = returns
         do throws(MarkupFailure) {
             guard let target = try await writableTarget() else { return nil }
             localChanges += 1
@@ -1622,7 +1645,7 @@ final class MarkupModel {
             return created.item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, since: returns)
             return nil
         }
     }
@@ -1634,6 +1657,7 @@ final class MarkupModel {
             bookmarks[index].name != name
         else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.renameBookmark(id, name: name)
             localChanges += 1
@@ -1642,7 +1666,7 @@ final class MarkupModel {
             bookmarks[index].name = name
             bookmarks[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -1844,6 +1868,7 @@ final class MarkupModel {
             return
         }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             try await store.setNote(id, text: text, dropping: dropping)
             localChanges += 1
@@ -1854,7 +1879,7 @@ final class MarkupModel {
             markups[index].otherNotes.removeAll { dropping.contains($0.version) }
             markups[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2137,16 +2162,31 @@ final class MarkupModel {
     private func createShape(page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?)
         async -> MarkupItem?
     {
-        guard let document, !creatingShape else { return nil }
-        creatingShape = true
-        defer { creatingShape = false }
+        let previous = shapeWrites
         let generation = generation
+        // Wie die Farbe: die Breite von jetzt, nicht die nach dem Warten.
+        let width = ToolChoice(shape: type).flatMap(toolBox.width(for:))
+        let write = Task {
+            await previous?.value
+            return await self.writeShape(
+                page: page, type: type, geometry: geometry, color: color, text: text, width: width, generation: generation)
+        }
+        shapeWrites = Task { _ = await write.value }
+        return await write.value
+    }
+
+    private func writeShape(
+        page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?,
+        generation: Int
+    ) async -> MarkupItem? {
+        guard let document, generation == self.generation else { return nil }
+        let returns = returns
         do throws(MarkupFailure) {
             guard let target = try await writableTarget() else { return nil }
             localChanges += 1
             let created = try await target.store.createShape(
                 in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text,
-                width: ToolChoice(shape: type).flatMap(toolBox.width(for:)))
+                width: width)
             let item = created.item
             localChanges += 1
             register(created.undo, String(localized: "Anlegen"), store: target.store)
@@ -2159,7 +2199,7 @@ final class MarkupModel {
             return item
         } catch {
             guard generation == self.generation else { return nil }
-            fail(error)
+            fail(error, since: returns)
             return nil
         }
     }
@@ -2172,6 +2212,7 @@ final class MarkupModel {
         guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
         markups[index].geometry = geometry
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.setGeometry(id, document: document, geometry: geometry)
             localChanges += 1
@@ -2179,7 +2220,7 @@ final class MarkupModel {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].geometry = original }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2259,6 +2300,7 @@ final class MarkupModel {
             }
         }
         guard let tool = draft.inkTool, let strokes = draft.ink else { return }
+        let returns = returns
         do throws(MarkupFailure) {
             guard let target = try await inkTarget(generation) else {
                 markups.removeAll { $0.id == draft.id }
@@ -2297,7 +2339,7 @@ final class MarkupModel {
                 return
             }
             if selectedShape == draft.id { selectedShape = nil }
-            fail(error)
+            fail(error, since: returns)
         }
     }
 
@@ -2316,6 +2358,7 @@ final class MarkupModel {
         guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool, let store else { return }
         guard let id = await written(item.id), store === self.store else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.setInkTool(id, tool: inkTool)
             localChanges += 1
@@ -2325,7 +2368,7 @@ final class MarkupModel {
             markups[index].opacity = inkTool.opacity
             markups[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2338,6 +2381,7 @@ final class MarkupModel {
         else { return }
         markups[index].ink = original.map { $0.moved(by: delta) }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.moveInk(id, document: document, by: delta)
             localChanges += 1
@@ -2345,7 +2389,7 @@ final class MarkupModel {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
         } catch {
             if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2359,6 +2403,7 @@ final class MarkupModel {
         let width = base * weight.factor
         guard item.lineWidth != width else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.setWidth(item.id, width: width)
             localChanges += 1
@@ -2367,7 +2412,7 @@ final class MarkupModel {
             markups[index].lineWidth = width
             markups[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2433,6 +2478,7 @@ final class MarkupModel {
         markups.removeAll { ids.contains($0.id) || current.hits.contains($0.id) }
         guard !ids.isEmpty else { return }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             let step = try await store.deleteAll(ids)
             localChanges += 1
@@ -2441,7 +2487,7 @@ final class MarkupModel {
             // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
             // Stand des Logs, bis dahin stehen alle wieder da.
             for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
             reload()
         }
     }
@@ -2603,6 +2649,7 @@ final class MarkupModel {
             return
         }
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             try await store.setText(id, document: document, text: text, geometry: .rect(editor.rect))
             localChanges += 1
@@ -2612,7 +2659,7 @@ final class MarkupModel {
             markups[index].geometry = .rect(editor.rect)
             markups[index].time = Date()
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2636,11 +2683,12 @@ final class MarkupModel {
             message = String(localized: "Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern.")
             return
         }
+        let returns = returns
         do throws(MarkupFailure) {
             guard let changed = try await store.changeMeaning(meaning, of: color.id) else { return }
             colors = changed
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2651,6 +2699,7 @@ final class MarkupModel {
         defer { adopting = false }
         let generation = generation
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             // Vielleicht hat die andere Hälfte oder ein anderes Gerät sie schon übernommen;
             // dann gilt deren Dokument, sonst entstünde ein zweites mit denselben Markierungen.
@@ -2667,7 +2716,7 @@ final class MarkupModel {
             updateCanEmbed()
             availability = Self.availability(of: fresh.state)
         } catch {
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2677,6 +2726,7 @@ final class MarkupModel {
     func showCandidates() async {
         guard availability == .ambiguous, let store, let ref else { return }
         let generation = generation
+        let returns = returns
         do throws(MarkupFailure) {
             let found = try await store.candidates(of: ref)
             guard generation == self.generation else { return }
@@ -2685,7 +2735,7 @@ final class MarkupModel {
             showsCandidates = true
         } catch {
             guard generation == self.generation else { return }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 
@@ -2698,6 +2748,7 @@ final class MarkupModel {
         defer { choosing = false }
         let generation = generation
         localChanges += 1
+        let returns = returns
         do throws(MarkupFailure) {
             try await store.choose(candidate, in: ref)
             localChanges += 1
@@ -2708,7 +2759,7 @@ final class MarkupModel {
             reload()
         } catch {
             guard generation == self.generation else { return }
-            fail(error, store: store)
+            fail(error, store: store, since: returns)
         }
     }
 }

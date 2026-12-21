@@ -98,6 +98,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die V
 
 ### Fixed
 
+- Bibliothek: War ihr Ordner kurz weg und meldet ein altes Schreiben seinen Fehler erst nach der Rückkehr, bleibt das Dokument bereit, statt bis zum nächsten Einlesen als nicht erreichbar zu gelten (#353)
+- Formen: Eine zweite Form, die beginnt, während die erste noch geschrieben wird, entsteht danach, statt zu entfallen, solange das Dokument offen und die Bibliothek erreichbar bleibt (#353)
 - Einbetten: „In PDF schreiben…“ geht gleich nach der ersten Annotation einer Datei, nicht erst nach dem nächsten Öffnen (#331)
 - Einbetten: Scheitert nach dem Ersetzen des PDFs noch etwas, etwa auf einer vollen Platte, meldet die App keinen Fehler mehr, obwohl die Datei schon geschrieben ist; eine offene Ansicht lädt sie neu, und das nächste Öffnen trägt die Fassung nach (#329)
 - Freihand: Schnell gezeichnete Striche, die beim Schließen, Beenden oder Neuladen eines Dokuments noch auf das Schreiben warten, gehen nicht mehr verloren; sie kommen noch in die Begleitdaten, auch bei einer Einzeldatei, und das Beenden wartet darauf (#328)
