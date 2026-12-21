@@ -25,7 +25,7 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 
 | Taste | Wirkung |
 |---|---|
-| ⇧← ⇧→ | Auswahl um ein Zeichen, ohne Auswahl ab der ersten sichtbaren Zeile |
+| ⇧← ⇧→ | Auswahl um ein Zeichen, ohne Auswahl ab der Einfügestelle von VoiceOver (Mac), sonst ab der ersten sichtbaren Zeile |
 | ⇧⌥← ⇧⌥→ | Auswahl um ein Wort |
 | ⇧↑ ⇧↓ | Auswahl um eine Zeile; an der letzten bis zum Ende der Seite, an der ersten bis zum Anfang |
 | Eingabetaste | Menü der Auswahl oder der Annotation, zu der die Liste zuletzt gesprungen ist; mit einem Werkzeug zum Markieren gleich die Markierung; mit Notiz, Textfeld oder Form dieses in der Mitte der sichtbaren Seite |
@@ -47,7 +47,7 @@ Alles, was ein Menü mit Kürzel hat, steht in der Menüleiste (auf dem iPad bei
 
 Eine Art aus „Markieren“ gilt der Auswahl oder der Annotation mit offenem Menü, ohne beides schaltet sie das Werkzeug zum Markieren. Eine Farbe markiert ebenso die Auswahl oder färbt die Annotation mit offenem Menü und gilt immer auch der nächsten Markierung. Ein Befehl direkt nach den Pfeiltasten wartet, bis die Auswahl steht.
 
-„Links auf der Seite…“ zeigt die Links der aktuellen Seite, die die App öffnet, mit Text und Ziel (`Document::links` im Kern, `PageLinksSheet`); die Eingabetaste folgt dem gewählten. Webadressen fragen wie beim Klick erst nach.
+„Links auf der Seite…“ zeigt die Links der aktuellen Seite (in der Doppelseite beider), die die App öffnet, mit Text (höchstens 200 Zeichen) und Ziel (`Document::links` im Kern, `PageLinksSheet`); die Eingabetaste folgt dem gewählten. Webadressen fragen wie beim Klick erst nach.
 
 ### Außerhalb der Seite
 
@@ -81,6 +81,8 @@ Gemessen gegen Weiß, `#F2F2F7`, `#ECECEC`, `#E5E5EA` und eine gewählte Fläche
 - Links auf der Seite sind für VoiceOver keine eigenen Elemente; erreichbar sind sie über „Gehe zu“ › „Links auf der Seite…“.
 - Verbietet ein PDF das Kopieren, bleibt „Kopieren“ gesperrt (`docs/app.md`, Abschnitt „Markierungen“), Hilfstechniken bekommen den Text der Seite trotzdem: Vorlesen ist kein Kopieren. Eine andere App mit der Freigabe für Bedienungshilfen kann ihn auf dem Mac so ebenfalls lesen.
 - Die Lesereihenfolge ist die der Textebene. Ein PDF mit falscher Reihenfolge liest sich so auch vor, Tags des PDFs wertet die App nicht aus. Eine Auswahl geht nicht über das Ende der Seite.
+- In der Doppelseite gelten die Tasten der linken Seite, solange auf ihr Text steht; für die rechte hilft „Einzelseite“ oder „Fortlaufend“.
+- Im Raster der Bibliothek wählen und öffnen die Tasten; das Kontextmenü eines Dokuments (Favorit, „Im Finder zeigen“ und weitere) erreichen dort Zeiger und VoiceOver, mit der Tastatur die Listenansicht.
 - Auf dem iPad markiert VoiceOver ganze Zeilen; mit der Tastatur geht jede Auswahl.
 - Die Farben der Markierungen auf der Seite sind Inhalt und nicht geprüft. Das gilt auch für die Farbpunkte.
 - Der Mac behält die Akzentfarbe des Nutzers; bei einer hellen (etwa Gelb) liegt der Kontrast ihrer Knöpfe beim System. Ausgegraute Bedienelemente, Rückfragen und Menüs des Systems bleiben, wie sie sind.
