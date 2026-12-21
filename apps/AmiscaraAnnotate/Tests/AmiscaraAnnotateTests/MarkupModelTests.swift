@@ -2643,6 +2643,32 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(libraries.store.current.first?.color, MarkupColor.defaults[0].hex, "der Strich bleibt, wie er war")
     }
 
+    /// Wartet das Löschen eines Strichs auf eine Änderung und scheitert es erst nach dem Wechsel,
+    /// bleibt das neue Dokument derselben Bibliothek bereit (#337).
+    func testADeletionFailingAfterTheDocumentChangedLeavesTheNewOneReady() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let ink = MarkupItem(
+            id: "x1", type: .ink, color: "#1C1C1E", opacity: 1, page: 0, corners: [], chars: 0..<0, quote: "",
+            note: nil, time: nil, author: nil, own: true, ink: [stroke(from: CGPoint(x: 100, y: 100))], inkTool: .pen)
+        libraries.store.add(ink)
+        let model = await ready(libraries)
+        await eventually(model.markups.count == 1)
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        libraries.store.holdAnswers()
+        let changed = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        await eventually(libraries.store.answersWaitingCount == 1)
+        XCTAssertTrue(model.deleteSelectedShape())
+        model.setDocument(FakeRenderer(pages: 3), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(model.availability == .ready)
+        libraries.store.failure = .unreachable
+        libraries.store.releaseAnswers()
+        await changed.value
+        await eventually(libraries.store.calls.contains("delete x1"))
+        await eventually(model.message != nil)
+        XCTAssertEqual(model.availability, .ready)
+    }
+
     /// Beim allerersten Strich einer Bibliothek gibt es den Begleitordner noch nicht: Stiftart
     /// und Löschen gelten trotzdem (#337).
     func testPenKindAndDeletionOfTheFirstStrokeWithoutCompanionFolder() async {

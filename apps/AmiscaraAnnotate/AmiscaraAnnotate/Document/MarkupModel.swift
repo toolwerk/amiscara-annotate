@@ -1316,9 +1316,10 @@ final class MarkupModel {
 
     @discardableResult
     private func startDeletion(_ id: String) -> Task<Void, Never>? {
+        let generation = generation
         guard markups.first(where: { $0.id == id })?.type == .ink else {
             guard let store else { return nil }
-            return trackDeletion { await self.delete(id, in: store) }
+            return trackDeletion { await self.delete(id, in: store, generation: generation) }
         }
         // Ein Strich erst nach seinem Schreiben und nach den Änderungen davor, im Store des
         // Dokuments, in dem er entstand; beim ersten Strich legt das Schreiben den Store erst an.
@@ -1327,7 +1328,7 @@ final class MarkupModel {
         return trackDeletion {
             await changes?.value
             guard let target = await locate() else { return }
-            await self.delete(target.id, in: target.store)
+            await self.delete(target.id, in: target.store, generation: generation)
         }
     }
 
@@ -1343,8 +1344,22 @@ final class MarkupModel {
         return task
     }
 
-    /// Löscht `id` in `store`, auch wenn das Dokument der Hälfte inzwischen ein anderes ist.
-    private func delete(_ id: String, in store: any MarkupStore) async {
+    /// Löscht `id` in `store`, auch wenn das Dokument der Hälfte inzwischen ein anderes ist. Ist
+    /// es ein anderes als zu `generation` (ohne: als jetzt), bleibt das neue, wie es ist, und ein
+    /// Fehler zeigt nur seine Meldung (#337).
+    private func delete(_ id: String, in store: any MarkupStore, generation: Int? = nil) async {
+        let generation = generation ?? self.generation
+        guard generation == self.generation else {
+            do throws(MarkupFailure) {
+                let step = try await store.delete(id)
+                register(step, String(localized: "Löschen"), store: store)
+                libraries?.markupsChanged()
+            } catch {
+                Self.logger.error("Nach dem Schließen nicht gelöscht: \(error.message, privacy: .private)")
+                message = error.message
+            }
+            return
+        }
         menu = nil
         if note?.markup == id {
             noteTask?.cancel()
@@ -1372,6 +1387,11 @@ final class MarkupModel {
                 step, bookmark ? String(localized: "Lesezeichen entfernen") : String(localized: "Löschen"),
                 store: store)
         } catch {
+            guard generation == self.generation else {
+                Self.logger.error("Nach dem Schließen nicht gelöscht: \(error.message, privacy: .private)")
+                message = error.message
+                return
+            }
             fail(error, store: store, since: returns)
         }
     }
