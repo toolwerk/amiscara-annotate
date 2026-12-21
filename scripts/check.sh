@@ -133,6 +133,7 @@ step "Workflows" check_workflows
 step "fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
 # Die Engine-Tests brauchen PDFium (vendor/pdfium-<paket>/lib).
+step "PDFium laden (Test)" python3 tools/pdfium/test_fetch.py
 step "PDFium" scripts/fetch-pdfium.sh
 if [ "$(uname -s)" = "Darwin" ]; then
   step "Mac: Kern als XCFramework" scripts/build-ffi.sh debug

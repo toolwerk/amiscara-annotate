@@ -10,7 +10,7 @@ PDFium für Mac und iPad bauen wir selbst aus den Quellen (`https://pdfium.googl
 
 `scripts/fetch-pdfium.sh` (läuft auf macOS und Linux, `./setup.sh`, `scripts/check.sh` und `scripts/test-linux.sh` rufen es auf):
 
-1. lädt die Pakete nach `vendor/download/` und prüft sha256 (vorhandene, passende Dateien werden nicht neu geladen), unter Linux nur `pdfium-linux-<arm64|x64>` passend zu `uname -m`. Alle Pakete lädt es mit `curl` von der Release-Adresse ihrer Quelle, ohne Anmeldung bei GitHub. Weicht eine Prüfsumme ab, bricht es ab und behält die Datei nicht,
+1. lädt die Pakete nach `vendor/download/` und prüft sha256 (vorhandene, passende Dateien werden nicht neu geladen), unter Linux nur `pdfium-linux-<arm64|x64>` passend zu `uname -m`. Alle Pakete lädt es mit `curl` von der Release-Adresse ihrer Quelle, ohne Anmeldung bei GitHub. Weicht eine Prüfsumme ab, bricht es ab und behält die Datei nicht (Test mit Attrappe: `tools/pdfium/test_fetch.py`, in `scripts/check.sh`),
 2. entpackt sie nach `vendor/pdfium-<paket>/` und bricht ab, wenn `BUILD` in `VERSION` nicht zu `tag` passt oder `args.gn` V8 oder XFA nicht ausschaltet. Bei den eigenen Paketen müssen zusätzlich die Lizenztexte zu dieser Kopie passen (dieselben Dateien mit gleichem Inhalt, nachdem `// ` am Zeilenanfang auf beiden Seiten entfernt ist),
 3. baut aus der Mac-Dylib ein `pdfium.framework` (`net.staude.amiscara.annotate.pdfium`, ad-hoc signiert) und
 4. erzeugt `vendor/pdfium.xcframework` mit den Slices `macos-arm64_x86_64`, `ios-arm64` und `ios-arm64-simulator`.
