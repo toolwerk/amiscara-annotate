@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Lädt PDFium in der Version aus vendor/pdfium.lock und prüft die Prüfsummen.
-# Mac und iPad: eigener Bau (scripts/build-pdfium.sh) als Release im eigenen Repo, geladen mit gh.
-# Linux: Pakete für die Engine-Tests aus der Quelle im Lock, geladen mit curl.
+# Mac und iPad: eigener Bau (scripts/build-pdfium.sh) als Release im eigenen Repo.
+# Linux: Pakete für die Engine-Tests aus der Quelle im Lock.
+# Geladen wird mit curl ohne Anmeldung, verbindlich ist die sha256 aus dem Lock.
 # macOS: alle Pakete, dazu vendor/pdfium.xcframework (macOS, iOS-Gerät, iOS-Simulator).
 # Linux: nur das Paket für die eigene Architektur, für die Tests der Engine.
 set -euo pipefail
@@ -162,22 +163,11 @@ for i in "${!assets[@]}"; do
   repo=${repos[$i]}
   rtag=${tags[$i]}
   tmp=$(mktemp "$download/.tmp.XXXXXX")
-  if [ "$repo" = "$own_repo" ]; then
-    # Das Repo ist privat: Download mit der Anmeldung von gh.
-    command -v gh >/dev/null 2>&1 || { rm -f "$tmp"; die "gh fehlt, für $name aus $repo nötig: brew install gh"; }
-    gh auth status --hostname github.com --active >/dev/null 2>&1 || { rm -f "$tmp"; die "gh ist nicht angemeldet, für $name aus $repo nötig: gh auth login"; }
-    echo "$name: lade $repo, Release $rtag"
-    if ! gh release download "$rtag" -R "$repo" -p "$name" -O "$tmp" --clobber; then
-      rm -f "$tmp"
-      die "$name: Download fehlgeschlagen."
-    fi
-  else
-    url="https://github.com/$repo/releases/download/${rtag//\//%2F}/$name"
-    echo "$name: lade $url"
-    if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
-      rm -f "$tmp"
-      die "$name: Download fehlgeschlagen."
-    fi
+  url="https://github.com/$repo/releases/download/${rtag//\//%2F}/$name"
+  echo "$name: lade $url"
+  if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
+    rm -f "$tmp"
+    die "$name: Download fehlgeschlagen."
   fi
   got=$(sha_of "$tmp")
   if [ "$got" != "$want" ]; then
