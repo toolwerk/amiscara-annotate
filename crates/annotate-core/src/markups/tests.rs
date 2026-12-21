@@ -6731,6 +6731,7 @@ fn settings_from_before_the_field_name_the_device_of_their_put() -> TestResult {
         data: Some(to_map(&LibrarySettings {
             colors: Some(colors),
             embed_device: None,
+            auto_embed: None,
             extra: Map::new(),
         })?),
     })?;
@@ -6874,5 +6875,140 @@ fn bench_other_device_visible() -> TestResult {
     println!(
         "Änderung eines anderen Geräts gelesen: Median {median:.1} ms, Maximum {maximum:.1} ms ({COUNT} Markierungen)"
     );
+    Ok(())
+}
+
+/// Lines of kind `embed` in the error log of `device`.
+fn embed_hints(device: &Annotator) -> usize {
+    fs::read_to_string(device.error_log()).map_or(0, |log| {
+        log.lines()
+            .filter(|line| {
+                line.contains("\"kind\":\"embed\"") && line.contains("\"level\":\"hint\"")
+            })
+            .count()
+    })
+}
+
+#[test]
+fn closing_embeds_only_once_the_library_asks_for_it() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let a = fixture.device("a")?;
+    let first = library(fixture.open(&a, "a-cache", true)?)?;
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    first.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let original = fs::read(&path)?;
+    assert!(!first.auto_embed()?, "off by default");
+    assert_eq!(
+        first.auto_embed_original(&handle, &document),
+        AutoEmbedded::Off
+    );
+    assert_eq!(fs::read(&path)?, original);
+
+    first.set_auto_embed(true)?;
+    assert!(first.auto_embed()?);
+    // Another device reads the setting and leaves the file to the embedding device.
+    let b = fixture.device("b")?;
+    let second = library(fixture.open(&b, "b-cache", false)?)?;
+    assert!(second.auto_embed()?);
+    let handle_b = second.identify(&fixture.session, "Skript.pdf")?;
+    assert_eq!(
+        second.auto_embed_original(&handle_b, &document),
+        AutoEmbedded::Elsewhere
+    );
+    assert_eq!(fs::read(&path)?, original);
+
+    assert_eq!(
+        first.auto_embed_original(&handle, &document),
+        AutoEmbedded::Written(1)
+    );
+    let embedded = fs::read(&path)?;
+    assert!(embedded.starts_with(&original) && contains_nm(&embedded));
+    let handle = first.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    assert_eq!(
+        first.auto_embed_original(&handle, &document),
+        AutoEmbedded::Nothing
+    );
+    assert_eq!(fs::read(&path)?, embedded);
+
+    // It stays with the library when another device becomes the embedding device.
+    second.set_embed_device()?;
+    assert!(second.auto_embed()?);
+    second.set_auto_embed(false)?;
+    assert!(second.embed_device()?.this_device, "only its own field");
+    assert_eq!(
+        second.auto_embed_original(&handle_b, &document),
+        AutoEmbedded::Off
+    );
+    assert_eq!(embed_hints(&a) + embed_hints(&b), 0);
+    Ok(())
+}
+
+#[test]
+fn closing_a_signed_or_encrypted_pdf_is_passed_over_silently() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("Signiert.pdf"),
+        pdf_with(&[], None, "/AcroForm << /SigFlags 3 /Fields [] >> "),
+    )?;
+    // Only the rights are restricted, so it opens without a password.
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../annotate-engine/tests/fixtures/owner-only.pdf"
+        ),
+        fixture.root.join("Geschützt.pdf"),
+    )?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    markups.set_auto_embed(true)?;
+    for name in ["Signiert.pdf", "Geschützt.pdf"] {
+        let handle = markups.identify(&fixture.session, name)?;
+        let document = fixture.document(name)?;
+        markups.create_shape(
+            &handle,
+            &document,
+            0,
+            StyleKind::Note,
+            ShapeGeometry::Point { x: 100.0, y: 50.0 },
+            "#BF5AF2",
+            Some("Notiz"),
+            None,
+        )?;
+        let original = fs::read(fixture.root.join(name))?;
+        assert_eq!(
+            markups.auto_embed_original(&handle, &document),
+            AutoEmbedded::Skipped,
+            "{name}"
+        );
+        assert_eq!(fs::read(fixture.root.join(name))?, original);
+    }
+    assert_eq!(embed_hints(&device), 0);
+    Ok(())
+}
+
+#[test]
+fn closing_a_file_changed_meanwhile_leaves_a_hint() -> TestResult {
+    let fixture = Fixture::new()?;
+    let path = fixture.root.join("Skript.pdf");
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    markups.set_auto_embed(true)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    let mut changed = fs::read(&path)?;
+    changed.extend_from_slice(b"% saved meanwhile\n");
+    fs::write(&path, &changed)?;
+    assert_eq!(
+        markups.auto_embed_original(&handle, &document),
+        AutoEmbedded::Failed
+    );
+    assert_eq!(fs::read(&path)?, changed);
+    assert_eq!(embed_hints(&device), 1);
+    let log = fs::read_to_string(device.error_log())?;
+    assert!(log.contains("\"path\":\"Skript.pdf\""), "{log}");
     Ok(())
 }

@@ -5,7 +5,7 @@
 //! merged one by one like those of any other object ([`crate::merge`]): `colors` is one
 //! field, so changing the meanings on two devices at the same time keeps one list as a
 //! whole. Further settings (limit for AI) come as new optional fields without a new format
-//! version, as `embed_device` did (#48).
+//! version, as `embed_device` (#48) and `auto_embed` (#49) did.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -20,6 +20,10 @@ pub const COLORS: &str = "colors";
 
 /// Field of the library settings with the embedding device (data concept 5.4, #48).
 pub const EMBED_DEVICE: &str = "embed_device";
+
+/// Field of the library settings whether the embedding device embeds when a document closes
+/// (data concept 5.4, #49).
+pub const AUTO_EMBED: &str = "auto_embed";
 
 /// Most colors a library has.
 pub const MAX_COLORS: usize = 12;
@@ -46,6 +50,14 @@ pub struct LibrarySettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub embed_device: Option<String>,
+    /// Whether the embedding device embeds into the file of a document when it is closed
+    /// (data concept 5.4, #49). Missing: no.
+    #[serde(
+        default,
+        deserialize_with = "not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_embed: Option<bool>,
     /// Fields of a newer version, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -157,7 +169,8 @@ impl LibrarySettings {
     }
 
     /// Checks `data` of a `patch` of the library settings: `colors` as above or `null`
-    /// (removed), `embed_device` as above, never `null`. Unknown fields pass.
+    /// (removed), `embed_device` as above and `auto_embed` as a bool, both never `null`.
+    /// Unknown fields pass.
     ///
     /// # Errors
     ///
@@ -176,6 +189,11 @@ impl LibrarySettings {
                 .as_str()
                 .ok_or_else(|| invalid(format!("{EMBED_DEVICE} is no text")))?;
             validate_embed_device(device)?;
+        }
+        if let Some(value) = data.get(AUTO_EMBED)
+            && !value.is_boolean()
+        {
+            return Err(invalid(format!("{AUTO_EMBED} is no bool")));
         }
         Ok(())
     }
@@ -199,6 +217,7 @@ mod tests {
             LibrarySettings {
                 colors: Some(colors),
                 embed_device: None,
+                auto_embed: None,
                 extra: Map::new(),
             }
             .validate()
@@ -288,11 +307,29 @@ mod tests {
         assert!(wrong.validate().is_err());
     }
 
+    #[test]
+    fn embedding_on_close_is_a_bool() {
+        let patch = |text: &str| {
+            let data: Map<String, Value> = serde_json::from_str(text).expect("data");
+            LibrarySettings::validate_patch(&data)
+        };
+        assert!(patch(r#"{"auto_embed":true}"#).is_ok());
+        assert!(patch(r#"{"auto_embed":false}"#).is_ok());
+        assert!(patch(r#"{"auto_embed":null}"#).is_err(), "removed");
+        assert!(patch(r#"{"auto_embed":1}"#).is_err());
+        let text = r#"{"auto_embed":true}"#;
+        let settings: LibrarySettings = serde_json::from_str(text).expect("settings");
+        assert_eq!(settings.auto_embed, Some(true));
+        assert_eq!(serde_json::to_string(&settings).expect("json"), text);
+        assert!(serde_json::from_str::<LibrarySettings>(r#"{"auto_embed":null}"#).is_err());
+    }
+
     impl LibrarySettings {
         fn default_empty() -> Self {
             Self {
                 colors: None,
                 embed_device: None,
+                auto_embed: None,
                 extra: Map::new(),
             }
         }

@@ -784,6 +784,14 @@ do {
     guard embedded.written > 0, FileManager.default.fileExists(atPath: copy.path) else {
         fail("Kopie \(embedded)")
     }
+    // Beim Schließen einbetten (#49): Standard aus, ein, wieder aus.
+    guard try !library.autoEmbed(), library.autoEmbedOriginal(handle: handle, document: document) == .off else {
+        fail("Automatisch einbetten ist nicht aus")
+    }
+    _ = try library.setAutoEmbed(on: true)
+    guard try library.autoEmbed() else { fail("Automatisch einbetten ging nicht ein") }
+    _ = try library.setAutoEmbed(on: false)
+    guard try !library.autoEmbed() else { fail("Automatisch einbetten ging nicht aus") }
 
     // Links aus dem Export (#45): lesen, Bibliothek und Pfad des Dokuments.
     guard case .document(let docID) = handle.status(), let libID = library.libraryUuid() else {

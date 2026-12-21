@@ -413,6 +413,11 @@ const INVALID: &[(&str, Error, Schema)] = &[
         Schema::Rejects,
     ),
     (
+        "patch-library-auto-embed-null",
+        Error::Invalid,
+        Schema::Rejects,
+    ),
+    (
         "patch-library-embed-device-null",
         Error::Invalid,
         Schema::Rejects,

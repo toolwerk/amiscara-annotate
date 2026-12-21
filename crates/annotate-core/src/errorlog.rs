@@ -51,8 +51,8 @@ pub struct ErrorEntry {
     /// Id of the library, empty if it has none.
     pub library: String,
     pub level: ErrorLevel,
-    /// `quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt` (#186) or
-    /// `backup` (#255).
+    /// `quarantine`, `unreadable`, `device-entry`, `gap`, `adopted`, `adopt` (#186),
+    /// `backup` (#255) or `embed` (#49).
     pub kind: &'static str,
     /// The file or folder, relative to the root of the library.
     pub path: String,
