@@ -78,14 +78,14 @@ Gemessen gegen Weiß, `#F2F2F7`, `#ECECEC`, `#E5E5EA` und eine gewählte Fläche
 ## Grenzen
 
 - Freihand, das Aufziehen, Verschieben und die Größe von Formen gehen nur mit Maus, Finger oder Stift. Eine Form entsteht mit der Eingabetaste in Standardgröße in der Mitte der Seite.
-- Links auf der Seite sind für VoiceOver keine eigenen Elemente; erreichbar sind sie über „Gehe zu“ › „Links auf der Seite…“.
+- Links auf der Seite sind für VoiceOver keine eigenen Elemente; erreichbar sind sie über „Gehe zu“ › „Links auf der Seite…“, auf dem iPad also mit einer Tastatur oder der Menüleiste des Systems.
 - Verbietet ein PDF das Kopieren, bleibt „Kopieren“ gesperrt (`docs/app.md`, Abschnitt „Markierungen“), Hilfstechniken bekommen den Text der Seite trotzdem: Vorlesen ist kein Kopieren. Eine andere App mit der Freigabe für Bedienungshilfen kann ihn auf dem Mac so ebenfalls lesen.
 - Die Lesereihenfolge ist die der Textebene. Ein PDF mit falscher Reihenfolge liest sich so auch vor, Tags des PDFs wertet die App nicht aus. Eine Auswahl geht nicht über das Ende der Seite.
 - In der Doppelseite gelten die Tasten der linken Seite, solange auf ihr Text steht; für die rechte hilft „Einzelseite“ oder „Fortlaufend“.
 - Im Raster der Bibliothek wählen und öffnen die Tasten; das Kontextmenü eines Dokuments (Favorit, „Im Finder zeigen“ und weitere) erreichen dort Zeiger und VoiceOver, mit der Tastatur die Listenansicht.
 - Auf dem iPad markiert VoiceOver ganze Zeilen; mit der Tastatur geht jede Auswahl.
 - Die Farben der Markierungen auf der Seite sind Inhalt und nicht geprüft. Das gilt auch für die Farbpunkte.
-- Der Mac behält die Akzentfarbe des Nutzers; bei einer hellen (etwa Gelb) liegt der Kontrast ihrer Knöpfe beim System. Ausgegraute Bedienelemente, Rückfragen und Menüs des Systems bleiben, wie sie sind.
+- Der Mac behält die Akzentfarbe des Nutzers; bei einer hellen (etwa Gelb) liegt der Kontrast ihrer Knöpfe beim System. Ausgegraute Bedienelemente, Rückfragen, Menüs und das Suchfeld (Lizenzliste) des Systems bleiben, wie sie sind.
 
 ## Prüfung
 
