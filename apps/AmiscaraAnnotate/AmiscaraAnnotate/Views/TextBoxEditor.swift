@@ -46,7 +46,7 @@ struct TextBoxEditorView: View {
             }
             .overlay {
                 // Nur beim Tippen ein feiner Rahmen, damit das Feld zu finden ist.
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
             .offset(x: editor.origin.x, y: top)
             .focused($focused)

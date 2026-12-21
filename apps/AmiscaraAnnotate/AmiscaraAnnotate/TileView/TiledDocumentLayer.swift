@@ -228,7 +228,7 @@ final class TiledDocumentLayer: TileJobSource {
         let scale = inkScale
         page.setMarkups(
             MarkupLayer.layer(
-                markups: markups[index] ?? [], selection: rects, size: page.layer.bounds.size, selected: selectedShape,
+                markups: markups[index] ?? [], selection: rects, isCaret: selection?.isEmpty == true, size: page.layer.bounds.size, selected: selectedShape,
                 inkImage: { images.image(for: $0, scale: scale, now: now.contains($0.id)) }))
     }
 

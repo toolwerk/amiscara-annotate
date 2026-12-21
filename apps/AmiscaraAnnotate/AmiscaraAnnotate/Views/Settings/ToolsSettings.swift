@@ -13,15 +13,16 @@ struct ToolsSettings: View {
         Form {
             Section {
                 if toolBox.presets.isEmpty {
-                    Text("Keine Favoriten").foregroundStyle(.secondary)
+                    Text("Keine Favoriten").foregroundStyle(.readableSecondary)
                 }
                 ForEach(toolBox.presets) { preset in favorite(preset) }
             } header: {
-                Text("Favoriten")
+                Text("Favoriten").foregroundStyle(.readableSecondary)
             } footer: {
                 Text("Neue Favoriten sicherst du mit dem Werkzeug im Menü „Favoriten“ eines Dokuments.")
+                    .foregroundStyle(.readableSecondary)
             }
-            Section("Breite") {
+            TitledSection("Breite") {
                 ForEach(ToolChoice.allCases.filter { $0.baseWidth != nil }, id: \.self) { tool in
                     let (title, symbol) = ToolLabel.of(tool.tool)
                     Picker(
@@ -32,15 +33,17 @@ struct ToolsSettings: View {
                     } label: {
                         Label(title, systemImage: symbol)
                     }
+                    .readablePicker()
                 }
             }
             #if os(iOS)
-            Section("Palette") {
+            TitledSection("Palette") {
                 Picker("Lage", selection: $paletteEdge) {
                     ForEach(PaletteEdge.allCases, id: \.rawValue) { edge in
                         Text(edge.title).tag(edge.rawValue)
                     }
                 }
+                .readablePicker()
                 Toggle("Eingeklappt", isOn: $paletteCollapsed)
             }
             #endif
@@ -54,7 +57,7 @@ struct ToolsSettings: View {
                 .frame(width: 24)
             Text(verbatim: ToolLabel.of(preset))
             if preset.tool.baseWidth != nil {
-                Text(verbatim: preset.weight.title).foregroundStyle(.secondary)
+                Text(verbatim: preset.weight.title).foregroundStyle(.readableSecondary)
             }
             Spacer()
             button("Nach oben", "chevron.up") { toolBox.movePreset(preset, by: -1) }

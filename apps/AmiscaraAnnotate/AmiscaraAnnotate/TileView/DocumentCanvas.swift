@@ -61,7 +61,8 @@ struct DocumentCanvas: NSViewRepresentable {
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     /// Ziehen von Notizen, Textfeldern und Formen.
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
-    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    /// Rückschritt oder Entf: löscht die ausgewählte Form oder die Markierung mit offenem Menü;
+    /// false ohne.
     var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
@@ -73,6 +74,20 @@ struct DocumentCanvas: NSViewRepresentable {
     /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
     /// Wert vergisst, kein Kopierverbot aufhebt.
     var canCopy: () -> Bool = { false }
+    /// Farben und Zustand für die Hilfstechnik (docs/barrierefreiheit.md).
+    var accessibility = CanvasAccessibility()
+    /// Was eine Hilfstechnik auf der Seite auslöst.
+    var onAccessibility: (CanvasAccessibilityEvent) -> Void = { _ in }
+    /// Verweis des Modells auf diese Ansicht, für Menü und Tasten.
+    var geometry: CanvasGeometry? = nil
+    /// ⇧ und Pfeil: die Auswahl im Text einen Schritt weiter.
+    var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
+    /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
+    var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
+    /// Buchstabe eines Werkzeugs; false, wenn er keins ist.
+    var onToolKey: (Character) -> Bool = { _ in false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -115,10 +130,18 @@ struct DocumentCanvas: NSViewRepresentable {
         view.pointer = pointer
         view.onErase = onErase
         view.history = history
+        view.onExtend = onExtend
+        view.onMoveInsertion = onMoveInsertion
+        view.onConfirm = onConfirm
+        view.onEscape = onEscape
+        view.onToolKey = onToolKey
+        view.reader.onEvent = onAccessibility
+        geometry?.source = view
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
             pdfRevision: pdfRevision, navigation: navigation)
+        view.reader.update(markups: markups, selection: selection, state: accessibility)
     }
 }
 
@@ -138,6 +161,13 @@ final class CanvasScrollView: NSScrollView {
     private var gestureFlipped = false
     private var ignoreMomentum = false
     private var lastWheelFlip: TimeInterval = 0
+    /// Seitentext und Annotationen für die Hilfstechnik.
+    let reader = PageAccessibility()
+    var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
+    var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
+    var onToolKey: (Character) -> Bool = { _ in false }
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
     /// Beginnt inaktiv, damit eine neue inaktive Hälfte beim Einhängen keinen Fokus nimmt;
@@ -223,6 +253,7 @@ final class CanvasScrollView: NSScrollView {
         self.controller = controller
         canvas = CanvasDocumentView(root: controller.tiled.root)
         super.init(frame: .zero)
+        reader.host = self
         contentView = CenteringClipView()
         hasVerticalScroller = true
         hasHorizontalScroller = true
@@ -246,6 +277,7 @@ final class CanvasScrollView: NSScrollView {
         center.addObserver(
             self, selector: #selector(liveMagnifyDidEnd),
             name: NSScrollView.didEndLiveMagnifyNotification, object: self)
+        canvas.accessibilityElements = { [weak self] in self?.reader.elements ?? [] }
         canvas.onBackingChange = { [weak self] in self?.refresh() }
         canvas.onClick = { [weak self] point in self?.clicked(at: point) }
         canvas.onHover = { [weak self] point in self?.hovered(at: point) }
@@ -281,6 +313,7 @@ final class CanvasScrollView: NSScrollView {
         }
         if controller.setDocument(document, settings: settings, page: startPage, start: start) {
             self.document = document
+            reader.setDocument(document as? TextSelecting, pageCount: document.pageSizes.count)
             canvas.cursor = .arrow
             selectionPage = nil
             controller.skip(navigation)
@@ -693,6 +726,7 @@ final class CanvasScrollView: NSScrollView {
         controller.viewportChanged(
             displayScale: displayScale, zoom: magnification, visible: visible,
             liveZoom: liveZoom)
+        reader.changed()
     }
 
     // MARK: Blättern
@@ -710,15 +744,28 @@ final class CanvasScrollView: NSScrollView {
     }
 
     override func keyDown(with event: NSEvent) {
-        // Escape schließt Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
+        // Escape schließt eine offene Notiz, sonst Auswahl und Menü, legt das Werkzeug ab und hebt die Auswahl einer
         // Form auf.
         if event.keyCode == 53 {
-            onSelect(.cancelled)
+            if !onEscape() { onSelect(.cancelled) }
             return
         }
-        // Rückschritt und Entf löschen die ausgewählte Form.
+        // Rückschritt und Entf löschen die ausgewählte Form oder die Markierung mit offenem Menü.
         if event.keyCode == 51 || event.keyCode == 117, onDeleteKey() { return }
+        if let step = caretStep(event) {
+            onExtend(step)
+            return
+        }
+        if let step = insertionStep(event) {
+            onMoveInsertion(step)
+            return
+        }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
+        if modifiers.isEmpty, !event.modifierFlags.contains(.shift) {
+            // Eingabetaste und Enter: Werkzeug setzen oder Menü öffnen.
+            if event.keyCode == 36 || event.keyCode == 76, onConfirm() { return }
+            if let key = event.charactersIgnoringModifiers?.first, key.isLetter, onToolKey(key) { return }
+        }
         guard controller.isPaged, modifiers.isEmpty else { return super.keyDown(with: event) }
         switch event.specialKey {
         case .leftArrow?, .pageUp?: flip(by: -1, anchor: .top)
@@ -730,6 +777,53 @@ final class CanvasScrollView: NSScrollView {
                 super.keyDown(with: event)
             }
         }
+    }
+
+    /// ⇧ mit Pfeil: die Auswahl zeichen- und zeilenweise, mit ⌥ dazu wortweise.
+    private func caretStep(_ event: NSEvent) -> CaretStep? {
+        let flags = event.modifierFlags
+        guard flags.contains(.shift), flags.isDisjoint(with: [.command, .control]) else { return nil }
+        let word = flags.contains(.option)
+        switch event.specialKey {
+        case .leftArrow?: return word ? .word(forward: false) : .character(forward: false)
+        case .rightArrow?: return word ? .word(forward: true) : .character(forward: true)
+        case .upArrow? where !word: return .line(down: false)
+        case .downArrow? where !word: return .line(down: true)
+        default: return nil
+        }
+    }
+
+    /// ⌥ mit Pfeil: die Einfügestelle wort- und zeilenweise.
+    private func insertionStep(_ event: NSEvent) -> CaretStep? {
+        guard event.modifierFlags.intersection([.shift, .command, .control, .option]) == .option else { return nil }
+        switch event.specialKey {
+        case .leftArrow?: return .word(forward: false)
+        case .rightArrow?: return .word(forward: true)
+        case .upArrow?: return .line(down: false)
+        case .downArrow?: return .line(down: true)
+        default: return nil
+        }
+    }
+
+    // MARK: Hilfstechnik
+
+    /// Zeiger von VoiceOver und Prüfwerkzeugen: das Element unter dem Bildschirmpunkt. AppKit
+    /// fragt nur im Hauptthread, auch wenn die Methoden dafür nicht ausgezeichnet sind.
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        nonisolated(unsafe) var hit: NSAccessibilityElement?
+        MainActor.assumeIsolated {
+            guard let window else { return }
+            let inside = contentView.convert(window.convertPoint(fromScreen: point), from: nil)
+            if contentView.bounds.contains(inside) { hit = reader.element(at: point) }
+        }
+        return hit ?? super.accessibilityHitTest(point)
+    }
+
+    /// Mit dem Fokus der Tasten steht VoiceOver auf der Seite der Auswahl.
+    override var accessibilityFocusedUIElement: Any? {
+        nonisolated(unsafe) var focused: NSAccessibilityElement?
+        MainActor.assumeIsolated { focused = reader.focusedElement }
+        return focused ?? super.accessibilityFocusedUIElement
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -854,6 +948,8 @@ final class CanvasDocumentView: NSView {
 
     private let root: CALayer
     var onBackingChange: () -> Void = {}
+    /// Seiten und Annotationen für die Hilfstechnik (`PageAccessibility`).
+    var accessibilityElements: () -> [NSAccessibilityElement] = { [] }
     /// Einfacher Klick ohne Ziehen, Punkt im Dokument.
     var onClick: (CGPoint) -> Void = { _ in }
     /// Der Zeiger bewegt sich über dem Dokument, Punkt im Dokument.
@@ -894,6 +990,8 @@ final class CanvasDocumentView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not available") }
 
     override var isFlipped: Bool { true }
+
+    override func accessibilityChildren() -> [Any]? { accessibilityElements() }
 
     override func layout() {
         super.layout()
@@ -1058,7 +1156,8 @@ struct DocumentCanvas: UIViewRepresentable {
     var claimsShapeDrag: (Int, CGPoint, CGFloat, CGFloat, Bool) -> Bool = { _, _, _, _, _ in false }
     /// Ziehen von Notizen, Textfeldern und Formen.
     var onShape: (CanvasShapeEvent) -> Void = { _ in }
-    /// Rückschritt oder Entf: löscht die ausgewählte Form; false ohne.
+    /// Rückschritt oder Entf: löscht die ausgewählte Form oder die Markierung mit offenem Menü;
+    /// false ohne.
     var onDeleteKey: () -> Bool = { false }
     /// Rechtsklick (Mac) in eine Seite: öffnet das Menü einer Markierung.
     var onSecondaryClick: (CanvasTap) -> Void = { _ in }
@@ -1070,6 +1169,20 @@ struct DocumentCanvas: UIViewRepresentable {
     /// gehen (PDF mit Kopierverbot, #284). Ohne Angabe gesperrt, damit eine Stelle, die den
     /// Wert vergisst, kein Kopierverbot aufhebt.
     var canCopy: () -> Bool = { false }
+    /// Farben und Zustand für die Hilfstechnik (docs/barrierefreiheit.md).
+    var accessibility = CanvasAccessibility()
+    /// Was eine Hilfstechnik auf der Seite auslöst.
+    var onAccessibility: (CanvasAccessibilityEvent) -> Void = { _ in }
+    /// Verweis des Modells auf diese Ansicht, für Menü und Tasten.
+    var geometry: CanvasGeometry? = nil
+    /// ⇧ und Pfeil: die Auswahl im Text einen Schritt weiter.
+    var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
+    /// Eingabetaste: setzt das Werkzeug auf die Seite oder öffnet das Menü; false ohne Ziel.
+    var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
+    /// Buchstabe eines Werkzeugs; false, wenn er keins ist.
+    var onToolKey: (Character) -> Bool = { _ in false }
 
     func makeCoordinator() -> CanvasController { CanvasController(queue: queue) }
 
@@ -1112,20 +1225,35 @@ struct DocumentCanvas: UIViewRepresentable {
         view.pointer = pointer
         view.onErase = onErase
         view.history = history
+        view.onExtend = onExtend
+        view.onMoveInsertion = onMoveInsertion
+        view.onConfirm = onConfirm
+        view.onEscape = onEscape
+        view.onToolKey = onToolKey
+        view.reader.onEvent = onAccessibility
+        geometry?.source = view
         view.show(
             document, settings: settings, style: style, startPage: startPage, start: start,
             highlight: highlight, markups: markups, selection: selection, selectedShape: selectedShape,
             pdfRevision: pdfRevision, navigation: navigation)
+        view.reader.update(markups: markups, selection: selection, state: accessibility)
     }
 }
 
 final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     private let controller: CanvasController
-    private let canvas = UIView()
+    private let canvas = CanvasContentView()
     private let swipeGate = SwipeGate()
     private let tapGate = TapGate()
     private var refreshing = false
     private var liveZoom = false
+    /// Seitentext und Annotationen für die Hilfstechnik.
+    let reader = PageAccessibility()
+    var onExtend: (CaretStep) -> Void = { _ in }
+    var onMoveInsertion: (CaretStep) -> Void = { _ in }
+    var onConfirm: () -> Bool = { false }
+    var onEscape: () -> Bool = { false }
+    var onToolKey: (Character) -> Bool = { _ in false }
     var onActivate: () -> Void = {}
     /// Die aktive Hälfte nimmt den Fokus, sobald sie es wird.
     /// Beginnt inaktiv, damit eine neue inaktive Hälfte beim Einhängen keinen Fokus nimmt;
@@ -1218,6 +1346,12 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     init(controller: CanvasController) {
         self.controller = controller
         super.init(frame: .zero)
+        reader.host = self
+        reader.container = canvas
+        canvas.provider = { [weak self] in
+            guard let self else { return [] }
+            return self.reader.elements(turnsPages: self.controller.isPaged)
+        }
         backgroundColor = .systemGroupedBackground
         alwaysBounceVertical = true
         showsHorizontalScrollIndicator = true
@@ -1306,6 +1440,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
             backgroundColor = style.canvasColor.map(UIColor.init(cgColor:)) ?? .systemGroupedBackground
         }
         if controller.setDocument(document, settings: settings, page: startPage, start: start) {
+            reader.setDocument(document as? TextSelecting, pageCount: document.pageSizes.count)
             controller.skip(navigation)
             relayout(anchor: controller.startAnchor)
             if isActive, window != nil { becomeFirstResponder() }
@@ -1654,6 +1789,7 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
         controller.viewportChanged(
             displayScale: traitCollection.displayScale, zoom: zoomScale,
             visible: convert(bounds, to: canvas), liveZoom: liveZoom)
+        reader.changed()
         if inkCapture.isActive {
             inkCapture.update(
                 layout: layout, visible: convert(bounds, to: canvas), zoom: zoomScale,
@@ -1666,7 +1802,92 @@ final class CanvasScrollView: UIScrollView, UIScrollViewDelegate {
     override var canBecomeFirstResponder: Bool { true }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard controller.isPaged else { return super.keyCommands }
+        pagingCommands + editingCommands + (super.keyCommands ?? [])
+    }
+
+    /// Auswahl, Bestätigen, Schließen, Löschen und die Buchstaben der Werkzeuge. Sie gelten
+    /// nur, solange die Seite den Fokus hat, nicht beim Tippen in einem Feld.
+    private var editingCommands: [UIKeyCommand] {
+        var commands: [UIKeyCommand] = []
+        func add(_ input: String, _ flags: UIKeyModifierFlags, _ action: Selector, title: String? = nil) {
+            let command = UIKeyCommand(input: input, modifierFlags: flags, action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            command.discoverabilityTitle = title
+            commands.append(command)
+        }
+        for input in [
+            UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
+        ] {
+            add(input, .shift, #selector(extendKey))
+            add(input, .alternate, #selector(insertionKey))
+        }
+        for input in [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow] {
+            add(input, [.shift, .alternate], #selector(extendKey))
+        }
+        add("\r", [], #selector(confirmKey))
+        add(UIKeyCommand.inputEscape, [], #selector(cancelKey))
+        add("\u{8}", [], #selector(deleteKey))
+        add(UIKeyCommand.inputDelete, [], #selector(deleteKey))
+        for key in ToolKey.all { add(String(key.key).lowercased(), [], #selector(toolKey), title: ToolLabel.of(key.tool).0) }
+        return commands
+    }
+
+    @objc private func extendKey(_ command: UIKeyCommand) {
+        let word = command.modifierFlags.contains(.alternate)
+        switch command.input {
+        case UIKeyCommand.inputLeftArrow: onExtend(word ? .word(forward: false) : .character(forward: false))
+        case UIKeyCommand.inputRightArrow: onExtend(word ? .word(forward: true) : .character(forward: true))
+        case UIKeyCommand.inputUpArrow: onExtend(.line(down: false))
+        default: onExtend(.line(down: true))
+        }
+    }
+
+    @objc private func insertionKey(_ command: UIKeyCommand) {
+        switch command.input {
+        case UIKeyCommand.inputLeftArrow: onMoveInsertion(.word(forward: false))
+        case UIKeyCommand.inputRightArrow: onMoveInsertion(.word(forward: true))
+        case UIKeyCommand.inputUpArrow: onMoveInsertion(.line(down: false))
+        default: onMoveInsertion(.line(down: true))
+        }
+    }
+
+    @objc private func confirmKey() { _ = onConfirm() }
+
+    /// Escape kommt hier vor dem Schließen-Knopf einer offenen Notiz an und schließt sie zuerst.
+    @objc private func cancelKey() {
+        if !onEscape() { onSelect(.cancelled) }
+    }
+
+    @objc private func deleteKey() { _ = onDeleteKey() }
+
+    @objc private func toolKey(_ command: UIKeyCommand) {
+        if let key = command.input?.first { _ = onToolKey(key) }
+    }
+
+    // MARK: Hilfstechnik
+
+    /// VoiceOver blättert: mit drei Fingern oder beim Vorlesen am Ende der Seite. Gemeldet wird
+    /// erst mit dem Text der neuen Seite, damit das Vorlesen dort weitergeht.
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard controller.isPaged else { return super.accessibilityScroll(direction) }
+        let delta: Int
+        switch direction {
+        case .left, .next, .up: delta = 1
+        case .right, .previous, .down: delta = -1
+        default: return super.accessibilityScroll(direction)
+        }
+        guard controller.flip(by: delta) else { return false }
+        relayout(anchor: .top)
+        let page = controller.currentPage
+        Task { [reader] in
+            await reader.load(reader.host?.readablePages ?? [])
+            UIAccessibility.post(notification: .pageScrolled, argument: reader.pageLabel(page))
+        }
+        return true
+    }
+
+    private var pagingCommands: [UIKeyCommand] {
+        guard controller.isPaged else { return [] }
         let inputs: [(String, UIKeyModifierFlags)] = [
             (UIKeyCommand.inputLeftArrow, []), (UIKeyCommand.inputRightArrow, []),
             (UIKeyCommand.inputPageUp, []), (UIKeyCommand.inputPageDown, []),
@@ -1737,6 +1958,131 @@ private final class SwipeGate: NSObject, UIGestureRecognizerDelegate {
     }
 }
 #endif
+
+#if os(iOS)
+/// Inhalt der Scroll-Ansicht; seine Elemente für VoiceOver liefert `PageAccessibility`.
+final class CanvasContentView: UIView {
+    var provider: () -> [UIAccessibilityElement] = { [] }
+
+    override var isAccessibilityElement: Bool {
+        get { false }
+        set {}
+    }
+
+    override var accessibilityElements: [Any]? {
+        get { provider() }
+        set {}
+    }
+}
+#endif
+
+/// Was Menü, Tasten und Hilfstechnik von der Ansicht brauchen, auf beiden Plattformen.
+extension CanvasScrollView: CanvasGeometrySource, PageAccessibility.Host {
+    var visiblePart: (page: Int, rect: CGRect)? { controller.visiblePart }
+    var readablePages: [Int] { controller.readablePages }
+    func pageFrame(_ page: Int) -> CGRect? { controller.layout?.pageFrames[page] }
+    func isVisible(_ page: Int) -> Bool { controller.isVisible(page) }
+
+    func turnPage(by delta: Int) {
+        guard controller.turn(by: delta) else { return }
+        relayout(anchor: .top)
+    }
+
+    func reveal(page: Int, rect: CGRect) {
+        guard let frame = pageFrame(page) else { return }
+        reveal(rect.offsetBy(dx: frame.minX, dy: frame.minY))
+    }
+
+    /// Abstand zum Rand des Ausschnitts beim Hereinscrollen, in Punkten des Dokuments.
+    private static let revealMargin: CGFloat = 24
+
+    #if os(macOS)
+    var currentZoom: CGFloat { max(magnification, 0.01) }
+
+    func location(page: Int, point: CGPoint) -> CGPoint? {
+        pageFrame(page).map { location(of: CGPoint(x: $0.minX + point.x, y: $0.minY + point.y)) }
+    }
+
+    func reveal(_ rect: CGRect) {
+        guard !canvas.visibleRect.contains(rect) else { return }
+        canvas.scrollToVisible(rect.insetBy(dx: -Self.revealMargin, dy: -Self.revealMargin).intersection(canvas.bounds))
+    }
+
+    /// Erst im nächsten Durchlauf: Das schließende Feld gibt seinen Fokus noch selbst ab.
+    func takeFocusBack() {
+        Task { [weak self] in
+            guard let self, self.isActive, let window = self.window else { return }
+            if window.firstResponder is NSText || window.firstResponder is NSTableView { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
+    var hasKeyFocus: Bool { window?.firstResponder === self }
+    func takeKeyFocus() { window?.makeFirstResponder(self) }
+
+    func screenRect(_ rect: CGRect) -> CGRect {
+        guard let window else { return .zero }
+        return window.convertToScreen(canvas.convert(rect, to: nil))
+    }
+
+    func documentPoint(_ point: CGPoint) -> CGPoint {
+        guard let window else { return .zero }
+        return canvas.convert(window.convertPoint(fromScreen: point), from: nil)
+    }
+
+    func elementsChanged() {
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+    #else
+    var currentZoom: CGFloat { max(zoomScale, 0.01) }
+
+    func location(page: Int, point: CGPoint) -> CGPoint? {
+        guard let frame = pageFrame(page) else { return nil }
+        let place = convert(CGPoint(x: frame.minX + point.x, y: frame.minY + point.y), from: canvas)
+        return CGPoint(x: place.x - bounds.minX, y: place.y - bounds.minY)
+    }
+
+    func reveal(_ rect: CGRect) {
+        let target = convert(rect.insetBy(dx: -Self.revealMargin, dy: -Self.revealMargin), from: canvas)
+        let shown = bounds.inset(by: systemInsets)
+        guard !shown.contains(convert(rect, from: canvas)), shown.width > 0, shown.height > 0 else { return }
+        var offset = contentOffset
+        // Breiter oder höher als der Ausschnitt: sein Anfang.
+        if target.minX < shown.minX || target.width > shown.width {
+            offset.x += target.minX - shown.minX
+        } else if target.maxX > shown.maxX {
+            offset.x += target.maxX - shown.maxX
+        }
+        if target.minY < shown.minY || target.height > shown.height {
+            offset.y += target.minY - shown.minY
+        } else if target.maxY > shown.maxY {
+            offset.y += target.maxY - shown.maxY
+        }
+        contentOffset = clampedOffset(offset)
+    }
+
+    func takeFocusBack() {
+        Task { [weak self] in
+            guard let self, self.isActive, let window = self.window, !Self.isTyping(in: window) else { return }
+            self.becomeFirstResponder()
+        }
+    }
+
+    /// Ob ein Textfeld in `view` den Fokus hat.
+    private static func isTyping(in view: UIView) -> Bool {
+        (view.isFirstResponder && view is any UITextInput) || view.subviews.contains(where: isTyping)
+    }
+
+    var hasKeyFocus: Bool { isFirstResponder }
+    func takeKeyFocus() { becomeFirstResponder() }
+    func screenRect(_ rect: CGRect) -> CGRect { rect }
+    func documentPoint(_ point: CGPoint) -> CGPoint { point }
+
+    func elementsChanged() {
+        UIAccessibility.post(notification: .layoutChanged, argument: nil)
+    }
+    #endif
+}
 
 #if os(macOS)
 extension CanvasScrollView: NSMenuItemValidation {

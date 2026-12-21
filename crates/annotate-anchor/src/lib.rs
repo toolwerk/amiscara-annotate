@@ -10,6 +10,7 @@
 //! The rules for quote, context and quads are in `docs/anker.md`; the anchor itself in
 //! `docs/datenkonzept.md`, section 5.2.
 
+mod lines;
 mod locate;
 mod quads;
 mod search;
@@ -22,6 +23,7 @@ use annotate_model::TextQuoteSelector;
 use annotate_model::{Anchor, AnchorSource, FragmentSelector, InvalidAnchor, ObjectId};
 use serde_json::Map;
 
+pub use lines::{LineStep, TextLine, char_boundary, line_neighbor, page_lines, word_boundary};
 pub use locate::{How, Located, PageSource, SIMILAR_PAGES, anchor_at, locate};
 pub use quads::{line_rects, quads, same_line};
 pub use search::{

@@ -49,6 +49,8 @@ final class MarkupModel {
     struct Menu: Equatable {
         let target: MenuTarget
         let location: CGPoint
+        /// Mit der Tastatur geöffnet: der Fokus geht auf den ersten Knopf.
+        var fromKeyboard = false
     }
 
     /// Wo eine Pop-up-Notiz entsteht, bevor ihr erstes Zeichen sie anlegt.
@@ -207,7 +209,18 @@ final class MarkupModel {
     @ObservationIgnored private var readingNowVersion = 0
     @ObservationIgnored private var readingNowGeneration = -1
     private(set) var colors: [MarkupColor] = MarkupColor.defaults
-    private(set) var selection: TextSelection?
+    private(set) var selection: TextSelection? {
+        didSet {
+            if selection != nil {
+                insertion = nil
+            } else if let old = oldValue, !old.isEmpty {
+                insertion = TextCaret(page: old.page, anchor: old.range.upperBound, focus: old.range.upperBound)
+            }
+        }
+    }
+    /// Einfügestelle ohne Auswahl, dort geht die Auswahl mit der Tastatur weiter: das Ende der
+    /// letzten Auswahl (etwa nach dem Markieren) oder die der Hilfstechnik.
+    @ObservationIgnored private var insertion: TextCaret?
     /// Ob das PDF das Kopieren seines Texts erlaubt (#284). Bis die Antwort des Kerns da ist
     /// und wenn sie sich nicht lesen lässt, gilt es als verboten. Gesperrt ist nur Text aus
     /// dem PDF (Auswahl, Zitat einer Markierung), nicht eigener Text in Notizen und Textfeldern.
@@ -232,7 +245,10 @@ final class MarkupModel {
             if tool != .eraser { erasing = nil }
             if tool != nil {
                 placing = nil
+                // Die Einfügestelle gilt auch der Auswahl mit dem neuen Werkzeug.
+                let caret = selection.flatMap { $0.isEmpty ? TextCaret(page: $0.page, anchor: $0.focus, focus: $0.focus) : nil }
                 clearSelection()
+                if let caret { insertion = caret }
                 selectedShape = nil
                 if textBox != nil { closeTextBox() }
             }
@@ -254,6 +270,16 @@ final class MarkupModel {
     @ObservationIgnored weak var undoManager: UndoManager?
     @ObservationIgnored private let undo: MarkupUndo
     @ObservationIgnored private var nextErasing = 0
+    /// Die Kachelansicht der Hälfte, für Menü, Tasten und Hilfstechnik (docs/barrierefreiheit.md).
+    @ObservationIgnored let canvas = CanvasGeometry()
+    /// Schritte der Auswahl mit der Tastatur, nacheinander.
+    @ObservationIgnored private var caretSteps: Task<Void, Never>?
+    /// Schritte, die noch laufen.
+    @ObservationIgnored private var pendingSteps = 0
+    /// Stelle nach dem letzten Schritt; hält die waagerechte Lage von Zeile zu Zeile.
+    @ObservationIgnored private var lastCaret: TextCaret?
+    /// Zuletzt aus der Liste gezeigte Annotation; die Eingabetaste öffnet ihr Menü.
+    @ObservationIgnored private(set) var shownFromList: String?
 
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
@@ -483,11 +509,14 @@ final class MarkupModel {
         markups = []
         bookmarks = []
         clearSelection()
+        insertion = nil
         note = nil
         tool = nil
         selectedShape = nil
         shapeDrag = nil
         erasing = nil
+        lastCaret = nil
+        shownFromList = nil
         createdNotes = [:]
         message = nil
         imported = false
@@ -1066,6 +1095,8 @@ final class MarkupModel {
         pendingEnd = nil
         selection = nil
         menu = nil
+        lastCaret = nil
+        shownFromList = nil
     }
 
     /// Die Ansicht hat sich bewegt: das Menü und das offene Textfeld passen nicht mehr zur
@@ -1239,11 +1270,11 @@ final class MarkupModel {
         await delete(item.id)
     }
 
-    /// Rückschritt oder Entf (Mac): die ausgewählte Notiz, das Textfeld oder die Form geht in
-    /// den Papierkorb. false ohne Auswahl.
+    /// Rückschritt oder Entf: die ausgewählte Notiz, das Textfeld oder die Form geht in den
+    /// Papierkorb, ebenso eine Markierung, deren Menü offen ist. false ohne beides.
     @discardableResult
     func deleteSelectedShape() -> Bool {
-        guard let id = selectedShape, textBox == nil, note == nil else { return false }
+        guard let id = selectedShape ?? menuMarkup?.id, textBox == nil, note == nil else { return false }
         startDeletion(id)
         return true
     }
@@ -1368,6 +1399,8 @@ final class MarkupModel {
             insert(item)
             self.selection = nil
             menu = nil
+            let name = [MarkupColor(hex: item.color).name, MarkupMenu.label(of: item.type).0].joined(separator: ", ")
+            Announcer.say(String(localized: "Markiert: \(name)"))
             return item
         } catch {
             guard generation == self.generation else { return nil }
@@ -2676,6 +2709,274 @@ final class MarkupModel {
         } catch {
             guard generation == self.generation else { return }
             fail(error, store: store)
+        }
+    }
+}
+
+// MARK: Tastatur und Hilfstechnik
+
+extension MarkupModel {
+    /// ⇧ und Pfeil: erweitert die Auswahl um `step`, ohne Auswahl ab der Einfügestelle, solange
+    /// ihre Seite zu sehen ist, sonst ab der ersten sichtbaren Zeile. Schnelle Schritte laufen nacheinander; Escape verwirft wartende.
+    func extendSelection(_ step: CaretStep) { self.step(step, selecting: true) }
+
+    /// ⌥ und Pfeil: versetzt die Einfügestelle, an der die nächste Auswahl beginnt; ohne
+    /// Auswahl erscheint sie zuerst an der ersten sichtbaren Zeile.
+    func moveInsertion(_ step: CaretStep) { self.step(step, selecting: false) }
+
+    private func step(_ step: CaretStep, selecting: Bool) {
+        guard textBox == nil, let text = document as? TextSelecting else { return }
+        let previous = caretSteps
+        let generation = generation
+        let round = beginQuery
+        pendingSteps += 1
+        caretSteps = Task {
+            defer { self.pendingSteps -= 1 }
+            await previous?.value
+            guard generation == self.generation, round == self.beginQuery else { return }
+            await self.extend(step, selecting: selecting, in: text)
+        }
+    }
+
+    /// Weitergeblättert auf `pages`: Auswahl und wartende Schritte einer Seite, die nicht mehr zu
+    /// sehen ist, fallen weg, damit keine Taste und kein Befehl ihr gilt.
+    func flipped(to pages: Set<Int>, changed: Bool) {
+        if pendingSteps > 0 && changed || selection.map({ !pages.contains($0.page) }) == true { clearSelection() }
+    }
+
+    /// Wartet auf die Schritte der Tastatur (Tests).
+    func finishCaretSteps() async { await caretSteps?.value }
+
+    /// Laufen noch Schritte der Auswahl, kommt `action` danach und gilt so der ganzen
+    /// Auswahl; Escape dazwischen verwirft auch sie. false ohne laufende Schritte.
+    private func afterSteps(_ action: @escaping @MainActor () -> Void) -> Bool {
+        guard pendingSteps > 0, let steps = caretSteps else { return false }
+        let generation = generation
+        let round = beginQuery
+        Task {
+            await steps.value
+            guard generation == self.generation, round == self.beginQuery else { return }
+            action()
+        }
+        return true
+    }
+
+    /// Die Liste hat zur Annotation `id` gesprungen; die Eingabetaste gilt jetzt ihr, nicht
+    /// mehr einer Auswahl oder Form von vorher.
+    func shown(fromList id: String) {
+        clearSelection()
+        selectedShape = nil
+        shownFromList = id
+    }
+
+    private func extend(_ step: CaretStep, selecting: Bool, in text: any TextSelecting) async {
+        moveQuery += 1
+        let query = moveQuery
+        let generation = generation
+        let start: TextCaret?
+        /// Noch keine Stelle: Die Einfügestelle erscheint erst einmal dort.
+        var appears = false
+        if let selection {
+            if let lastCaret, lastCaret.page == selection.page, lastCaret.anchor == selection.anchor,
+                lastCaret.focus == selection.focus
+            {
+                start = lastCaret
+            } else {
+                start = TextCaret(page: selection.page, anchor: selection.anchor, focus: selection.focus)
+            }
+        } else {
+            let part = canvas.source?.visiblePart ?? (0, .zero)
+            if let insertion, canvas.source?.isVisible(insertion.page) ?? readingPages.contains(insertion.page) {
+                start = insertion
+            } else {
+                appears = !selecting
+                let lines = await text.pageLines(page: part.page)
+                var found = TextCaret.start(page: part.page, top: part.rect.minY, lines: lines)
+                // Doppelseite: ohne Text auf der linken Seite die daneben.
+                for page in readingPages.sorted() where found == nil && page != part.page {
+                    found = TextCaret.start(page: page, top: 0, lines: await text.pageLines(page: page))
+                }
+                start = found
+            }
+        }
+        guard let start, let document else { return }
+        var caret = appears ? start : await start.moved(step, in: text)
+        if !selecting { caret.anchor = caret.focus }
+        let range = min(caret.anchor, caret.focus)..<max(caret.anchor, caret.focus)
+        let rects =
+            range.isEmpty
+            ? [ReadablePage(lines: await text.pageLines(page: caret.page)).rect(range)].compactMap { $0 }
+            : await document.textRects(page: caret.page, start: range.lowerBound, count: range.count)
+        guard query == moveQuery, generation == self.generation else { return }
+        menu = nil
+        selectedShape = nil
+        shownFromList = nil
+        lastCaret = caret
+        selection = TextSelection(page: caret.page, anchor: caret.anchor, focus: caret.focus, rects: rects)
+        // Das bewegliche Ende bleibt im Ausschnitt.
+        if let end = caret.focus >= caret.anchor ? rects.last : rects.first {
+            let x = caret.focus >= caret.anchor ? end.maxX : end.minX
+            canvas.source?.reveal(page: caret.page, rect: CGRect(x: x, y: end.minY, width: 1, height: end.height))
+        }
+    }
+
+    /// Eingabetaste: ein Werkzeug für Notiz, Textfeld oder Form setzt es in die Mitte der
+    /// sichtbaren Seite, eine Auswahl bekommt ihr Menü (mit einem Werkzeug zum Markieren gleich
+    /// die Markierung), sonst öffnet das Menü der ausgewählten oder zuletzt aus der Liste
+    /// gezeigten Annotation. false ohne Ziel.
+    func confirm() -> Bool {
+        if afterSteps({ _ = self.confirm() }) { return true }
+        if let tool, tool.placedType != nil { return placeInMiddle(tool) }
+        if let selection, !selection.isEmpty {
+            let end = selection.rects.last ?? .zero
+            let location = canvas.source?.location(page: selection.page, point: CGPoint(x: end.midX, y: end.minY))
+            endSelection(at: location ?? .zero)
+            menu?.fromKeyboard = true
+            return true
+        }
+        guard let id = selectedShape ?? shownFromList, markups.contains(where: { $0.id == id }) else { return false }
+        openMenu(for: id, fromKeyboard: true)
+        return true
+    }
+
+    /// Setzt `tool` in die Mitte des sichtbaren Teils der aktuellen Seite.
+    @discardableResult
+    private func placeInMiddle(_ tool: Tool) -> Bool {
+        guard canMark, let source = canvas.source, let part = source.visiblePart else { return false }
+        let middle = CGPoint(x: part.rect.midX, y: part.rect.midY)
+        guard let location = source.location(page: part.page, point: middle) else { return false }
+        let zoom = source.currentZoom
+        Task { await place(tool: tool, page: part.page, at: middle, location: location, zoom: zoom) }
+        return true
+    }
+
+    /// Öffnet das Menü der Annotation `id` an ihrer Stelle, ohne Klick.
+    func openMenu(for id: String, fromKeyboard: Bool = false) {
+        guard let item = markups.first(where: { $0.id == id }), let source = canvas.source else { return }
+        let bounds = MarkupSpeech.bounds(item)
+        source.reveal(page: item.page, rect: bounds)
+        let point = CGPoint(x: bounds.midX, y: bounds.minY)
+        guard let location = source.location(page: item.page, point: point) else { return }
+        selection = nil
+        selectedShape = item.geometry != nil || item.ink != nil ? item.id : nil
+        menuTap = (item.page, point, location, source.currentZoom)
+        menu = Menu(target: .markup(id), location: location, fromKeyboard: fromKeyboard)
+    }
+
+    /// „Hervorheben“ und die übrigen Arten im Menü „Markieren“: markiert die Auswahl oder
+    /// ändert die Annotation mit offenem Menü; ohne beides schaltet es das Werkzeug.
+    func mark(_ type: MarkupType) {
+        if afterSteps({ self.mark(type) }) { return }
+        if menuMarkup.map({ !$0.type.isShape && $0.type != .ink }) ?? false {
+            Task { await choose(type: type) }
+        } else if let selection, !selection.isEmpty {
+            lastType = type
+            let color = lastColor
+            Task { _ = await create(type: type, color: color) }
+        } else {
+            tool = tool == .text(type) ? nil : .text(type)
+        }
+    }
+
+    /// Farbe Nummer `index` der Bibliothek: für das nächste Werkzeug, dazu markiert sie die
+    /// Auswahl oder färbt die Annotation mit offenem Menü.
+    func chooseColor(at index: Int) {
+        if afterSteps({ self.chooseColor(at: index) }) { return }
+        guard colors.indices.contains(index) else { return }
+        let color = colors[index]
+        if menu == nil, let selection, !selection.isEmpty {
+            toolBox.color = color.hex
+            let type = lastType
+            Task { _ = await create(type: type, color: color.hex) }
+        } else {
+            Task { await choose(color: color) }
+        }
+    }
+
+    /// „Notiz“ im Menü „Markieren“: an der Auswahl oder der Annotation mit offenem Menü, sonst
+    /// eine Pop-up-Notiz auf der Seite.
+    func writeNote() {
+        if afterSteps({ self.writeNote() }) { return }
+        if let item = menuMarkup {
+            editNote(of: item.id)
+        } else if let selection, !selection.isEmpty {
+            let color = lastColor
+            mark(page: selection.page, range: selection.range, color: color, note: true)
+        } else {
+            placeInMiddle(.note)
+        }
+    }
+
+    /// „Textfeld auf der Seite“.
+    func writeTextBox() { placeInMiddle(.textbox) }
+
+    /// Ob Menü, Notiz oder Textfeld über der Seite offen ist.
+    var hasOverlay: Bool { menu != nil || note != nil || textBox != nil }
+
+    /// Ob es etwas gibt, dem „Notiz“ gilt: „Notiz zur Auswahl“ statt „Notiz auf der Seite“.
+    var hasNoteTarget: Bool { menuMarkup != nil || selection?.isEmpty == false }
+
+    /// Öffnet die Notiz einer Annotation, an einem Textfeld das Feld zum Tippen.
+    func editNote(of id: String) {
+        openMenu(for: id)
+        guard let item = menuMarkup, let location = menu?.location else { return }
+        if item.type == .textbox {
+            editTextBox()
+        } else {
+            openNote(for: id, at: location)
+            note?.editing = true
+        }
+    }
+
+    /// Hebt `range` der Seite in `color` hervor, mit `note` öffnet danach die Notiz.
+    private func mark(page: Int, range: Range<Int>, color: String, note: Bool) {
+        guard canMark, !range.isEmpty else { return }
+        clearSelection()
+        selection = TextSelection(page: page, anchor: range.lowerBound, focus: range.upperBound)
+        toolBox.color = color
+        Task {
+            guard let item = await create(type: .highlight, color: color) else { return }
+            if note { editNote(of: item.id) }
+        }
+    }
+
+    /// Was VoiceOver auf der Seite auslöst.
+    func perform(_ event: CanvasAccessibilityEvent) {
+        switch event {
+        case .select(let page, let range): select(page: page, range: range)
+        case .mark(let page, let range, let color, let note): mark(page: page, range: range, color: color, note: note)
+        case .openMenu(let id): openMenu(for: id, fromKeyboard: true)
+        case .editNote(let id): editNote(of: id)
+        case .delete(let id):
+            Task {
+                await delete(id)
+                if !markups.contains(where: { $0.id == id }) { Announcer.say(String(localized: "Gelöscht")) }
+            }
+        }
+    }
+
+    /// Escape bei einer offenen Notiz schließt sie; false ohne Notiz.
+    func escapeNote() -> Bool {
+        guard note != nil else { return false }
+        closeNote()
+        return true
+    }
+
+    /// Auswahl von VoiceOver, leer die Einfügestelle; ihre Rechtecke kommen nach.
+    private func select(page: Int, range: Range<Int>) {
+        clearSelection()
+        guard !range.isEmpty else {
+            insertion = TextCaret(page: page, anchor: range.lowerBound, focus: range.lowerBound)
+            return
+        }
+        guard let document else { return }
+        let query = moveQuery
+        let generation = generation
+        selection = TextSelection(page: page, anchor: range.lowerBound, focus: range.upperBound)
+        Task {
+            let rects = await document.textRects(page: page, start: range.lowerBound, count: range.count)
+            guard query == moveQuery, generation == self.generation, selection?.range == range else { return }
+            selection?.rects = rects
         }
     }
 }

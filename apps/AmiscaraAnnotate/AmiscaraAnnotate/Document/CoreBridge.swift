@@ -238,22 +238,41 @@ final class CoreDocument: TileRenderer {
                 let target = try document.linkAt(
                     page: UInt32(page), x: Float(point.x), y: Float(point.y),
                     tolerance: Float(tolerance))
-                switch target {
-                case .none: return nil
-                case .page(let page, let left, let top):
-                    return .page(Int(page), left: left.map { CGFloat($0) }, top: top.map { CGFloat($0) })
-                case .web(let uri):
-                    guard let url = URL(string: uri) else {
-                        Self.logger.notice("Link mit ungültiger Adresse übergangen")
-                        return nil
-                    }
-                    return .web(url)
-                }
+                return target.flatMap(Self.coreLink)
             } catch {
                 Self.logger.error("Link nicht lesbar: \(String(describing: error), privacy: .public)")
                 return nil
             }
         }.value
+    }
+
+    /// Links der Seite, die die App öffnet, je mit ihrem Text; leer bei einem Fehler.
+    func links(page: Int) async -> [(text: String, link: CoreLink)] {
+        guard page >= 0, page <= Int(UInt32.max) else { return [] }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> [(text: String, link: CoreLink)] in
+            do {
+                return try document.links(page: UInt32(page)).compactMap { entry in
+                    Self.coreLink(entry.target).map { (entry.text, $0) }
+                }
+            } catch {
+                Self.logger.error("Links nicht lesbar: \(String(describing: error), privacy: .public)")
+                return []
+            }
+        }.value
+    }
+
+    private static func coreLink(_ target: LinkTarget) -> CoreLink? {
+        switch target {
+        case .page(let page, let left, let top):
+            return .page(Int(page), left: left.map { CGFloat($0) }, top: top.map { CGFloat($0) })
+        case .web(let uri):
+            guard let url = URL(string: uri) else {
+                logger.notice("Link mit ungültiger Adresse übergangen")
+                return nil
+            }
+            return .web(url)
+        }
     }
 
     private static func pageStyle(_ style: TileStyle) -> PageStyle {
@@ -938,6 +957,53 @@ extension CoreDocument: TextSelecting {
                 return ""
             }
         }.value
+    }
+
+    /// Fragt den Kern außerhalb des Main Actors nach dem Text der Seite `page`; `fallback` für
+    /// eine unmögliche Seite und bei einem Fehler (steht im Log).
+    private func readText<Value: Sendable>(
+        page: Int, fallback: Value, _ read: @escaping @Sendable (AnnotateDocument, UInt32) throws -> Value
+    ) async -> Value {
+        guard page >= 0, page <= Int(UInt32.max) else { return fallback }
+        let document = document
+        return await Task.detached(priority: .userInitiated) { () -> Value in
+            do {
+                return try read(document, UInt32(page))
+            } catch {
+                CoreMarkupStore.logger.error("Text nicht lesbar: \(String(describing: error), privacy: .public)")
+                return fallback
+            }
+        }.value
+    }
+
+    func pageLines(page: Int) async -> [PageTextLine] {
+        await readText(page: page, fallback: []) { document, page in
+            try document.pageLines(page: page).map { line in
+                PageTextLine(
+                    range: Int(line.start)..<Int(line.end), rect: line.rect.cgRect, text: line.text,
+                    edges: line.edges.map { CGFloat($0) })
+            }
+        }
+    }
+
+    func charBoundary(page: Int, index: Int, forward: Bool) async -> Int {
+        await readText(page: page, fallback: index) { document, page in
+            Int(try document.charBoundary(page: page, index: UInt32(clamping: index), forward: forward))
+        }
+    }
+
+    func wordBoundary(page: Int, index: Int, forward: Bool) async -> Int {
+        await readText(page: page, fallback: index) { document, page in
+            Int(try document.wordBoundary(page: page, index: UInt32(clamping: index), forward: forward))
+        }
+    }
+
+    func lineNeighbor(page: Int, index: Int, down: Bool, x: CGFloat?) async -> (index: Int, x: CGFloat)? {
+        await readText(page: page, fallback: nil) { document, page in
+            try document.lineNeighbor(
+                page: page, index: UInt32(clamping: index), down: down, x: x.map { Float($0) }
+            ).map { (index: Int($0.index), x: CGFloat($0.x)) }
+        }
     }
 
     func copyAllowed() async -> Bool {

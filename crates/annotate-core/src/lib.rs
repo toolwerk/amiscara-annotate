@@ -18,6 +18,7 @@ pub mod style;
 mod testing;
 pub mod tools;
 
+pub use annotate_anchor::{LineStep, TextLine};
 pub use annotate_engine::{
     EngineError, JobError, LinkTarget, OutlineEntry, OutlineTarget, PageSize, Priority, Rect, Tile,
     TileRequest,
@@ -65,7 +66,7 @@ pub use reading::{
     ReadingStore, ReadingView, ReadingZoom,
 };
 pub use removed_devices::{REMOVED_DEVICES_FILE, RemovedDevice, RemovedDevices};
-pub use session::{Document, PagePreview, Session, TileJob};
+pub use session::{Document, LinkEntry, PagePreview, Session, TileJob};
 pub use settings::{MAX_AUTHOR_CHARS, SETTINGS_FILE, SettingsError, SettingsStore};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;

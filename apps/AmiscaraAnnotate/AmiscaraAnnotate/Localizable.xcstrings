@@ -1712,6 +1712,198 @@
     },
     "„%@“ entfernen?" : {
 
+    },
+    "%@ markieren" : {
+
+    },
+    "%lld von %lld" : {
+
+    },
+    "1 bis %lld" : {
+
+    },
+    "Andere" : {
+
+    },
+    "Andere Hälfte" : {
+
+    },
+    "Annotation" : {
+
+    },
+    "Annotationen" : {
+
+    },
+    "Annotationen gibt es nur für Dokumente einer Bibliothek." : {
+
+    },
+    "Art" : {
+
+    },
+    "Autor" : {
+
+    },
+    "Diese Datei ist eine Kopie. Annotationen gibt es, sobald sie als eigenes Dokument übernommen ist." : {
+
+    },
+    "Diese Seite hat schon ein Lesezeichen" : {
+
+    },
+    "Farbe" : {
+
+    },
+    "Favorit" : {
+
+    },
+    "Filter" : {
+
+    },
+    "Filter %@ entfernen" : {
+
+    },
+    "Filter zurücksetzen" : {
+
+    },
+    "Form" : {
+
+    },
+    "Gehe zu Seite" : {
+
+    },
+    "Gelöscht" : {
+
+    },
+    "Keine Annotation passt zu den Filtern." : {
+
+    },
+    "Keine Annotationen" : {
+
+    },
+    "Keine Lesezeichen" : {
+
+    },
+    "Lesezeichen" : {
+
+    },
+    "Lesezeichen benennen" : {
+
+    },
+    "Lesezeichen dieser Seite entfernen (⌘D)" : {
+
+    },
+    "Lesezeichen entfernen" : {
+
+    },
+    "Lesezeichen für die aktuelle Seite setzen" : {
+
+    },
+    "Lesezeichen für diese Seite setzen (⌘D)" : {
+
+    },
+    "Lesezeichen setzen" : {
+
+    },
+    "Markieren" : {
+
+    },
+    "Markieren mit %@" : {
+
+    },
+    "Markiert: %@" : {
+
+    },
+    "Menü der Markierung" : {
+
+    },
+    "Nach Art, Farbe, Tag und Autor filtern" : {
+
+    },
+    "Noch keine Tags." : {
+
+    },
+    "Notiz auf der Seite" : {
+
+    },
+    "Notiz bearbeiten" : {
+
+    },
+    "Notiz zur Auswahl" : {
+
+    },
+    "Notiz: %@" : {
+
+    },
+    "Nächste Seite" : {
+
+    },
+    "Seite" : {
+
+    },
+    "Seite %lld von %lld" : {
+
+    },
+    "Seite %lld, ohne Text" : {
+
+    },
+    "Seite…" : {
+
+    },
+    "Tag" : {
+
+    },
+    "Tag %@ entfernen" : {
+
+    },
+    "Tag entfernen" : {
+
+    },
+    "Tag hinzufügen" : {
+
+    },
+    "Tags" : {
+
+    },
+    "Tags…" : {
+
+    },
+    "Textfeld auf der Seite" : {
+
+    },
+    "Trennlinie" : {
+
+    },
+    "Umbenennen" : {
+
+    },
+    "Umbenennen…" : {
+
+    },
+    "Vorige Seite" : {
+
+    },
+    "Vorschläge" : {
+
+    },
+    "Zurücksetzen" : {
+
+    },
+    "„+“ setzt ein Lesezeichen für die aktuelle Seite." : {
+
+    },
+    "Keine Links auf dieser Seite" : {
+
+    },
+    "Links auf Seite %lld" : {
+
+    },
+    "Links auf der Seite…" : {
+
+    },
+    "Schließen" : {
+
+    },
+    "Links auf Seite %lld und %lld" : {
+
     }
   },
   "version" : "1.0"

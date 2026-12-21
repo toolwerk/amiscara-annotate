@@ -38,10 +38,10 @@ struct SyncPopover: View {
             switch state {
             case .unreachable:
                 Text("Der Ordner der Bibliothek ist nicht erreichbar.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
             case .noData:
                 Text("Noch keine Begleitdaten. Sie entstehen mit der ersten Markierung.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 Button("Aus Sicherung wiederherstellen …") { recreating = true }
                     .controlSize(.small)
                     .disabled(working)
@@ -60,13 +60,13 @@ struct SyncPopover: View {
                     }
                 }
                 if let copyHint = snapshot.copyHint {
-                    hint(copyHint, symbol: "info.circle.fill", tint: .secondary) { EmptyView() }
+                    hint(copyHint, symbol: "info.circle.fill", tint: .readableSecondary) { EmptyView() }
                 }
                 devices
                 if let transfer = snapshot.transferLine {
                     Label(transfer, systemImage: "clock.arrow.circlepath")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                 }
                 quarantine
                 backupsSection
@@ -157,14 +157,14 @@ struct SyncPopover: View {
                 if list.isEmpty {
                     Text("Noch keine Sicherung. Das Gerät sichert jede Bibliothek einmal am Tag.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(list) { backup in
                     HStack(spacing: 6) {
                         if backup.earlier {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.readableOrange)
                                 .accessibilityLabel("Frühere Kennung")
                         }
                         Text(SyncSnapshot.backupLine(backup))
@@ -182,7 +182,7 @@ struct SyncPopover: View {
         } label: {
             Text("Sicherungen (\(list.count))")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .textCase(.uppercase)
         }
     }
@@ -222,7 +222,7 @@ struct SyncPopover: View {
             if let url = library.entry(id)?.url {
                 Text(Self.place(url))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -233,7 +233,7 @@ struct SyncPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Geräte")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .textCase(.uppercase)
             ForEach(snapshot.devices) { device in
                 deviceRow(device)
@@ -266,13 +266,13 @@ struct SyncPopover: View {
                 }
                 if device.silent || !device.gaps.isEmpty {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.readableOrange)
                         .accessibilityLabel("Hinweis")
                 }
                 Spacer()
                 Text(SyncSnapshot.activeText(device))
                     .font(.caption)
-                    .foregroundStyle(device.silent ? .orange : .secondary)
+                    .foregroundStyle(device.silent ? .readableOrange : .readableSecondary)
             }
             HStack(spacing: 12) {
                 Text("Änderungen \(device.bytes.formatted(.byteCount(style: .file)))")
@@ -281,7 +281,7 @@ struct SyncPopover: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.readableSecondary)
             .padding(.leading, 24)
         }
         .contextMenu {
@@ -292,7 +292,7 @@ struct SyncPopover: View {
     }
 
     private func hint<Action: View>(
-        _ text: String, symbol: String = "exclamationmark.triangle.fill", tint: Color = .orange,
+        _ text: String, symbol: String = "exclamationmark.triangle.fill", tint: ReadableStyle = .readableOrange,
         @ViewBuilder action: () -> Action
     ) -> some View {
         HStack(alignment: .top, spacing: 8) {
@@ -315,14 +315,14 @@ struct SyncPopover: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Quarantäne")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .textCase(.uppercase)
                 ForEach(snapshot.quarantine) { line in
                     Text(
                         "\(line.reason.text) · \(snapshot.name(ofID: line.device)) · seit \(Self.day(line.sinceMs))"
                     )
                     .font(.caption)
-                    .foregroundStyle(line.reason.needsAttention ? .primary : .secondary)
+                    .foregroundStyle(line.reason.needsAttention ? .readablePrimary : .readableSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -333,7 +333,7 @@ struct SyncPopover: View {
         HStack(alignment: .firstTextBaseline) {
             Text("Jedes Gerät schreibt nur seine eigene Änderungsdatei.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             #if os(macOS)
             if let log = library.errorLog, FileManager.default.fileExists(atPath: log.path) {

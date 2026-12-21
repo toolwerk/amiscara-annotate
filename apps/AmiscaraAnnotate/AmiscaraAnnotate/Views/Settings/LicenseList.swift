@@ -21,21 +21,21 @@ struct LicenseList: View {
                         ForEach(section.components) { component in
                             NavigationLink(value: AboutPage.component(component)) {
                                 LabeledContent {
-                                    Text(verbatim: component.license)
+                                    Text(verbatim: component.license).foregroundStyle(.readableSecondary)
                                 } label: {
                                     Text(verbatim: component.title)
                                 }
                             }
                         }
                     } header: {
-                        Text(Self.title(of: section.group))
+                        Text(Self.title(of: section.group)).foregroundStyle(.readableSecondary)
                     }
                 }
             }
             .overlay {
                 if sections.isEmpty { ContentUnavailableView.search(text: search) }
             }
-            .searchable(text: $search, prompt: Text("Suchen"))
+            .searchable(text: $search, prompt: Text("Suchen").foregroundStyle(.readableSecondary))
         } else {
             ContentUnavailableView("Lizenzen nicht lesbar", systemImage: "exclamationmark.triangle")
         }
@@ -66,11 +66,11 @@ struct LicenseDetail: View {
     var body: some View {
         LicenseText(paragraphs: paragraphs) {
             if !summary.isEmpty {
-                Text(verbatim: summary).foregroundStyle(.secondary)
+                Text(verbatim: summary).foregroundStyle(.readableSecondary)
             }
             if let url = component.url {
                 HStack(spacing: 4) {
-                    Text("Quelltext:").foregroundStyle(.secondary)
+                    Text("Quelltext:").foregroundStyle(.readableSecondary)
                     Link(destination: url) { Text(verbatim: url.absoluteString) }
                 }
             }

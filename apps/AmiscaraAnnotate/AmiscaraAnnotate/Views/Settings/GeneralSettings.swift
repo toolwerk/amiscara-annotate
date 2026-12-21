@@ -20,16 +20,22 @@ struct GeneralSettings: View {
         Form {
             Section {
                 LabeledContent("Autorname") {
-                    TextField("Autorname", text: $author.text, prompt: Text("Ohne Namen"))
+                    TextField(
+                        "Autorname", text: $author.text,
+                        prompt: Text("Ohne Namen").foregroundStyle(.readableSecondary)
+                    )
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                 }
-                LabeledContent("Gerät", value: ThisDevice.name)
+                LabeledContent("Gerät") {
+                    Text(verbatim: ThisDevice.name).foregroundStyle(.readableSecondary)
+                }
             } footer: {
                 if author.failed {
-                    Text("Der Name ließ sich nicht sichern.").foregroundStyle(.red)
+                    Text("Der Name ließ sich nicht sichern.").foregroundStyle(.readableRed)
                 } else {
                     Text("Der Name steht an jeder neuen Annotation, auch in Exporten und eingebettet im PDF. Bestehende bleiben, wie sie sind.")
+                        .foregroundStyle(.readableSecondary)
                 }
             }
             #if os(macOS)
@@ -53,26 +59,29 @@ struct GeneralSettings: View {
                         Text(theme.title).tag(theme)
                     }
                 }
+                .readablePicker()
             } footer: {
                 if themes.failed {
-                    Text("Das Erscheinungsbild ließ sich nicht sichern.").foregroundStyle(.red)
+                    Text("Das Erscheinungsbild ließ sich nicht sichern.").foregroundStyle(.readableRed)
                 } else {
                     Text("Gilt für die App und für jedes Dokument ohne eigenes Erscheinungsbild.")
+                        .foregroundStyle(.readableSecondary)
                 }
             }
             Section {
                 LabeledContent("Gemerkte Passwörter") {
                     HStack {
                         if let passwords { Text(passwords, format: .number).monospacedDigit() }
-                        Button("Alle vergessen", role: .destructive) { confirmForget = true }
+                        DestructiveButton("Alle vergessen") { confirmForget = true }
                             .disabled((passwords ?? 0) == 0)
                     }
                 }
             } footer: {
                 if passwordsUnreadable {
-                    Text("Der Schlüsselbund lässt sich nicht lesen.").foregroundStyle(.red)
+                    Text("Der Schlüsselbund lässt sich nicht lesen.").foregroundStyle(.readableRed)
                 } else {
                     Text("Passwörter geschützter PDFs, nur im Schlüsselbund dieses Geräts.")
+                        .foregroundStyle(.readableSecondary)
                 }
             }
         }

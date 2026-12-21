@@ -76,7 +76,16 @@ final class CanvasKeyTests: XCTestCase {
                         zoom: tap.zoom)
                 },
                 onCopy: { Task { await model.copy() } },
-                canCopy: { model.canCopy }
+                canCopy: { model.canCopy },
+                accessibility: CanvasAccessibility(
+                    colors: model.colors, lastColor: model.lastColor, canMark: model.canMark),
+                onAccessibility: { model.perform($0) },
+                geometry: model.canvas,
+                onExtend: { model.extendSelection($0) },
+                onMoveInsertion: { model.moveInsertion($0) },
+                onConfirm: { model.confirm() },
+                onEscape: { model.escapeNote() },
+                onToolKey: { ToolKey.choose($0, in: model) }
             )
             .overlay { MarkupOverlay(model: model) }
         }
@@ -180,10 +189,12 @@ final class CanvasKeyTests: XCTestCase {
     }
 
     /// Eine Taste wie vom System: erst als Tastenkürzel, sonst an den Erstantworter.
-    private func press(_ keyCode: UInt16, _ characters: String, in window: NSWindow) {
+    private func press(
+        _ keyCode: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow
+    ) {
         guard
             let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)
         else { return XCTFail("kein Ereignis") }
@@ -298,6 +309,330 @@ final class CanvasKeyTests: XCTestCase {
             _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
             settle(window)
             XCTAssertEqual(copied, [])
+        }
+    }
+
+    // MARK: Barrierefreiheit (docs/barrierefreiheit.md)
+
+    /// ⇧→ wählt ab dem Anfang der sichtbaren Zeile aus, ⌥⇧→ wortweise, ⇧↓ bis zum Ende der
+    /// Seite; Eingabetaste öffnet das Menü, „Hervorheben“ markiert die Auswahl.
+    func testShiftArrowsSelectAndReturnOpensTheMenu() async {
+        let libraries = FakeLibraries()
+        let model = await open(libraries)
+        await withWindow(model) { window, _ in
+            assertCanvasHasFocus(window)
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<1)
+            press(124, "\u{f703}", [.shift, .option], in: window)
+            await eventually(model.selection?.range == 0..<3)
+            press(123, "\u{f702}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<2)
+            press(125, "\u{f701}", .shift, in: window)
+            await eventually(model.selection?.range == 0..<40)
+            XCTAssertNil(model.menu)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .selection)
+            XCTAssertEqual(model.menu?.fromKeyboard, true)
+            model.mark(.underline)
+            await eventually(model.markups.contains { $0.type == .underline })
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Escape verwirft auch Schritte, die noch warten.
+    func testEscapeDropsWaitingSteps() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            for _ in 0..<5 { model.extendSelection(.character(forward: true)) }
+            press(53, "\u{1b}", in: window)
+            await model.finishCaretSteps()
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Befehle direkt nach den Tasten warten auf die Schritte und gelten der ganzen Auswahl.
+    func testCommandsWaitForTheSteps() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { _, _ in
+            for _ in 0..<3 { model.extendSelection(.character(forward: true)) }
+            model.mark(.highlight)
+            await eventually(model.markups.contains { $0.type == .highlight })
+            XCTAssertEqual(model.markups.first { $0.type == .highlight }?.chars, 0..<3)
+
+            for _ in 0..<2 { model.extendSelection(.character(forward: true)) }
+            XCTAssertTrue(model.confirm())
+            await eventually(model.menu?.target == .selection)
+            XCTAssertEqual(model.selection?.range.count, 2)
+        }
+    }
+
+    /// Eine leere Auswahl der Hilfstechnik ist ihre Einfügestelle: Sie liest sich zurück, und ⇧→
+    /// beginnt dort.
+    func testTheSelectionStartsAtTheInsertionPoint() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let page = canvas.accessibilityChildren()?.first as? PageTextElement else {
+                return XCTFail("keine Seite")
+            }
+            page.setAccessibilitySelectedTextRange(NSRange(location: 12, length: 0))
+            settle(window)
+            XCTAssertNil(model.selection)
+            XCTAssertEqual(page.accessibilitySelectedTextRange(), NSRange(location: 12, length: 0))
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 12..<13)
+        }
+    }
+
+    /// Escape mit offener Notiz schließt nur sie (auf dem iPad kommt die Taste bei der Seite an).
+    func testEscapeClosesTheNoteFirst() async {
+        let model = await open(FakeLibraries())
+        XCTAssertFalse(model.escapeNote())
+        model.tool = .ink(.pen)
+        await withWindow(model) { window, canvas in
+            model.editNote(of: "s1")
+            settle(window)
+            XCTAssertNotNil(model.note)
+            // Direkt an die Seite, wie auf dem iPad: vorbei am Knopf der Notiz, der ⎋ als Kürzel hat.
+            guard let scroll = canvas.enclosingScrollView as? CanvasScrollView,
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
+            else { return XCTFail("kein Ereignis") }
+            scroll.keyDown(with: event)
+            XCTAssertNil(model.note)
+            XCTAssertEqual(model.tool, .ink(.pen), "nur die Notiz")
+            scroll.keyDown(with: event)
+            XCTAssertNil(model.tool)
+        }
+    }
+
+    /// Eine Farbe markiert die Auswahl, auch ohne offenes Menü.
+    func testAColorMarksTheSelectionWithoutAMenu() async {
+        let model = await open(FakeLibraries())
+        guard model.colors.count > 1 else { return XCTFail("Farben: \(model.colors)") }
+        await withWindow(model) { _, _ in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            XCTAssertNil(model.menu)
+            model.chooseColor(at: 1)
+            await eventually(model.markups.count == 2)
+            XCTAssertEqual(model.markups.first { $0.id != "s1" }?.color, model.colors[1].hex)
+        }
+    }
+
+    /// Nach einem Sprung aus der Liste öffnet die Eingabetaste das Menü dieser Annotation, nicht
+    /// das einer vorher ausgewählten Form.
+    func testReturnOpensTheMarkupShownFromTheList() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, canvas in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2)
+            guard let id = model.markups.first(where: { $0.id != "s1" })?.id else {
+                return XCTFail("keine Markierung")
+            }
+            await mouse([CGPoint(x: 100, y: 175), CGPoint(x: 100, y: 175)], in: canvas, window: window)
+            XCTAssertEqual(model.selectedShape, "s1")
+            model.shown(fromList: id)
+            XCTAssertNil(model.selectedShape)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .markup(id))
+        }
+    }
+
+    /// Zeile der Linkliste: der Text, ohne Text das Ziel.
+    func testLinkListTitles() {
+        let page = PageLinkEntry(text: "", target: .page(4, left: nil, top: nil))
+        XCTAssertEqual(page.title, "Seite 5")
+        XCTAssertEqual(PageLinkEntry(text: "Kapitel 2", target: page.target).title, "Kapitel 2")
+    }
+
+    /// Buchstaben wählen Werkzeuge; mit „N“ setzt die Eingabetaste eine Notiz in die Mitte der
+    /// sichtbaren Seite. Nach dem Schließen hat die Seite die Tasten wieder.
+    func testLettersChooseToolsAndReturnPlacesANote() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            press(35, "p", in: window)
+            XCTAssertEqual(model.tool, .ink(.pen))
+            press(9, "v", in: window)
+            XCTAssertNil(model.tool)
+            press(45, "n", in: window)
+            XCTAssertEqual(model.tool, .note)
+            press(36, "\r", in: window)
+            await eventually(model.note != nil)
+            XCTAssertEqual(model.note?.place?.page, 0)
+            settle(window)
+            window.makeFirstResponder(nil)
+            XCTAssertFalse(window.firstResponder is CanvasScrollView)
+            model.closeNote()
+            settle(window)
+            await eventually(window.firstResponder is CanvasScrollView)
+        }
+    }
+
+    /// Seite als Textbereich mit Auswahl, dahinter die Form als Knopf mit ihren Aktionen.
+    func testPagesAndMarkupsAreAccessible() async throws {
+        let libraries = FakeLibraries()
+        let model = await open(libraries)
+        await withWindow(model) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            let children = canvas.accessibilityChildren() ?? []
+            guard let page = children.first as? PageTextElement, let shape = children.dropFirst().first as? MarkupElement
+            else { return XCTFail("Elemente: \(children)") }
+            XCTAssertEqual(page.accessibilityLabel(), "Seite 1 von 2")
+            XCTAssertEqual(page.accessibilityValue() as? String, FakeRenderer.line)
+            XCTAssertEqual(page.accessibilityString(for: NSRange(location: 4, length: 7)), "Varianz")
+            XCTAssertEqual(shape.accessibilityLabel(), "Rechteck, Rot, Widerspruch")
+            XCTAssertEqual(shape.accessibilityCustomActions()?.map(\.name), ["Notiz bearbeiten", "Löschen"])
+
+            // Rahmen in Bildschirmkoordinaten: Das Zeichen unter seiner Mitte ist wieder dasselbe.
+            let frame = page.accessibilityFrame(for: NSRange(location: 4, length: 1))
+            assertFrame(frame, ofPagePoint: CGRect(x: 112, y: 396, width: 10, height: 12), in: canvas)
+            XCTAssertEqual(
+                page.accessibilityRange(for: NSPoint(x: frame.midX, y: frame.midY)), NSRange(location: 4, length: 1))
+
+            page.setAccessibilitySelectedTextRange(NSRange(location: 4, length: 7))
+            XCTAssertEqual(model.selection?.range, 4..<11)
+            settle(window)
+            XCTAssertEqual(page.accessibilitySelectedText(), "Varianz")
+            model.mark(.highlight)
+            await eventually(model.markups.contains { $0.type == .highlight })
+
+            XCTAssertTrue(shape.accessibilityPerformPress())
+            XCTAssertEqual(model.menu?.target, .markup("s1"))
+            _ = shape.accessibilityCustomActions()?.last?.handler?()
+            await eventually(!model.markups.contains { $0.id == "s1" })
+        }
+    }
+
+    /// Vergleicht `frame` auf dem Bildschirm mit dem Rechteck `rect` der ersten Seite, hier über
+    /// die Ansicht selbst gerechnet: Rand, Zoom und Ausschnitt stecken in ihrer Umrechnung.
+    private func assertFrame(
+        _ frame: NSRect, ofPagePoint rect: CGRect, in canvas: CanvasDocumentView, line: UInt = #line
+    ) {
+        guard let window = canvas.window, let scroll = canvas.enclosingScrollView, let content = window.contentView else {
+            return XCTFail("kein Fenster", line: line)
+        }
+        let zoom = scroll.magnification
+        let visible = scroll.contentView.bounds.origin
+        let clip = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+        // Von Hand: Abstand zur Ecke oben links des Ausschnitts, im Fenster von unten gezählt.
+        let left = clip.minX + (TileLayout.margin + rect.minX - visible.x) * zoom
+        let top = clip.maxY - (TileLayout.margin + rect.minY - visible.y) * zoom
+        XCTAssertGreaterThan(content.frame.height, 0, line: line)
+        XCTAssertEqual(frame.minX, window.frame.minX + left, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.maxY, window.frame.minY + top, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.width, rect.width * zoom, accuracy: 0.6, line: line)
+        XCTAssertEqual(frame.height, rect.height * zoom, accuracy: 0.6, line: line)
+    }
+
+    /// Der Rahmen von VoiceOver stimmt auch gezoomt und gescrollt.
+    func testFramesFollowZoomAndScrolling() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model, settings: ViewSettings(zoom: .free(1.5))) { window, canvas in
+            _ = canvas.accessibilityChildren()
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let page = canvas.accessibilityChildren()?.first as? PageTextElement,
+                let clip = canvas.enclosingScrollView?.contentView
+            else { return XCTFail("keine Seite") }
+            let rect = CGRect(x: 112, y: 396, width: 70, height: 12)
+            let range = NSRange(location: 4, length: 7)
+            assertFrame(page.accessibilityFrame(for: range), ofPagePoint: rect, in: canvas)
+            let before = page.accessibilityFrame(for: range)
+            clip.scroll(to: NSPoint(x: clip.bounds.minX + 20, y: clip.bounds.minY + 100))
+            canvas.enclosingScrollView?.reflectScrolledClipView(clip)
+            settle(window)
+            assertFrame(page.accessibilityFrame(for: range), ofPagePoint: rect, in: canvas)
+            XCTAssertNotEqual(page.accessibilityFrame(for: range), before)
+        }
+    }
+
+    /// ⌥ und Pfeile versetzen die Einfügestelle, ⇧ wählt ab dort aus: ein Wort mitten in der
+    /// Zeile. Ohne Auswahl markiert kein Befehl etwas.
+    func testOptionArrowsMoveTheInsertionPoint() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            press(124, "\u{f703}", .option, in: window)
+            await eventually(model.selection?.range == 0..<0)
+            XCTAssertEqual(model.selection?.rects, [CGRect(x: 72, y: 396, width: 1, height: 12)])
+            press(124, "\u{f703}", .option, in: window)
+            press(124, "\u{f703}", .option, in: window)
+            await model.finishCaretSteps()
+            guard let start = model.selection?.focus, model.selection?.isEmpty == true, start > 0 else {
+                return XCTFail("Einfügestelle: \(String(describing: model.selection))")
+            }
+            XCTAssertFalse(model.hasNoteTarget)
+            // Ohne Auswahl schaltet „Unterstreichen“ nur das Werkzeug.
+            model.mark(.underline)
+            XCTAssertEqual(model.tool, .text(.underline))
+            XCTAssertEqual(model.markups.count, 1)
+            model.tool = nil
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == start..<start + 1)
+            // Ohne ⇧ geht es vom beweglichen Ende weiter.
+            press(124, "\u{f703}", .option, in: window)
+            await model.finishCaretSteps()
+            XCTAssertEqual(model.selection?.isEmpty, true)
+            XCTAssertGreaterThan(model.selection?.focus ?? 0, start + 1)
+            press(53, "\u{1b}", in: window)
+            XCTAssertNil(model.selection)
+        }
+    }
+
+    /// Nach dem Markieren geht die nächste Auswahl hinter der Markierung weiter.
+    func testTheNextSelectionStartsBehindTheMarkup() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            for _ in 0..<3 { press(124, "\u{f703}", .shift, in: window) }
+            await eventually(model.selection?.range == 0..<3)
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2 && model.selection == nil)
+            press(124, "\u{f703}", .shift, in: window)
+            await eventually(model.selection?.range == 3..<4)
+        }
+    }
+
+    /// Was VoiceOver auf dem iPad an einer Zeile auslöst: hervorheben in der gewählten Farbe,
+    /// „Notiz“ öffnet dazu die Notiz.
+    func testAssistiveMarksUseTheirColorAndOpenTheNote() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { _, _ in
+            guard let line = await FakeRenderer(pages: 1).pageLines(page: 0).first else { return XCTFail("keine Zeile") }
+            let state = CanvasAccessibility(colors: model.colors, lastColor: model.lastColor, canMark: true)
+            let actions = state.actions(for: line, page: 0)
+            guard actions.count > 2, let note = actions.last else { return XCTFail("Aktionen: \(actions)") }
+            model.perform(actions[1].1)
+            await eventually(model.markups.count == 2)
+            let marked = model.markups.first { $0.id != "s1" }
+            XCTAssertEqual(marked?.color, model.colors.first { $0.hex != state.lastColor }?.hex)
+            XCTAssertEqual(marked?.chars, 0..<40)
+            XCTAssertNil(model.note)
+            model.perform(note.1)
+            await eventually(model.note != nil)
+        }
+    }
+
+    /// Rückschritt löscht auch eine Markierung an Text, solange ihr Menü offen ist, sonst nichts.
+    func testBackspaceDeletesTheMarkupOfAnOpenMenu() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, _ in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2)
+            guard let id = model.markups.first(where: { $0.id != "s1" })?.id else { return XCTFail("keine Markierung") }
+            press(51, "\u{7f}", in: window)
+            XCTAssertFalse(model.deleteSelectedShape())
+            model.shown(fromList: id)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .markup(id))
+            press(51, "\u{7f}", in: window)
+            await eventually(model.markups.map(\.id) == ["s1"])
         }
     }
 

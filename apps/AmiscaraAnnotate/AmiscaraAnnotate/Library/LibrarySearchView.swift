@@ -61,7 +61,7 @@ struct LibrarySearchView: View {
         HStack(spacing: 8) {
             Text(summaryText)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .lineLimit(1)
             if search.outcome?.busy == true { ProgressView().controlSize(.small) }
             Spacer(minLength: 8)
@@ -104,7 +104,7 @@ struct LibrarySearchView: View {
             ContentUnavailableView {
                 Label("Suche nicht möglich", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(error)
+                Text(error).foregroundStyle(.readableSecondary)
             }
         } else if let outcome = search.outcome {
             if outcome.groups.isEmpty {
@@ -113,6 +113,7 @@ struct LibrarySearchView: View {
                         Label("Die Bibliothek wird noch gelesen", systemImage: "hourglass")
                     } description: {
                         Text("Treffer erscheinen, sobald die ersten PDFs gelesen sind.")
+                            .foregroundStyle(.readableSecondary)
                     }
                 } else {
                     ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass")
@@ -165,7 +166,7 @@ struct LibrarySearchView: View {
                 Spacer(minLength: 8)
                 Text(Self.pages(group.hits.pageCount))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                     .monospacedDigit()
             }
             .padding(.top, 8)
@@ -193,7 +194,7 @@ struct LibrarySearchView: View {
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("S. \(hit.page + 1)")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
                 .monospacedDigit()
                 .frame(minWidth: 44, alignment: .trailing)
             Text(Self.snippet(hit))
@@ -203,9 +204,7 @@ struct LibrarySearchView: View {
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(isChosen ? Color.accentColor.opacity(0.18) : Color.clear))
+        .chosenBackground(isChosen, cornerRadius: 4)
         .contentShape(Rectangle())
         #if os(macOS)
         .onTapGesture(count: 2) { open(group, hit) }
@@ -297,7 +296,7 @@ struct LibrarySearchView: View {
         ContentUnavailableView {
             Label("Nicht geladen", systemImage: "icloud.and.arrow.down")
         } description: {
-            Text("Das PDF liegt noch nicht auf diesem Gerät.")
+            Text("Das PDF liegt noch nicht auf diesem Gerät.").foregroundStyle(.readableSecondary)
         } actions: {
             if downloading {
                 ProgressView()
@@ -334,7 +333,7 @@ private struct SearchPreviewPage: View {
                 ContentUnavailableView {
                     Label("Keine Vorschau", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(DocumentModel.message(for: error))
+                    Text(DocumentModel.message(for: error)).foregroundStyle(.readableSecondary)
                 }
             case nil:
                 ProgressView()

@@ -183,13 +183,13 @@ struct LibraryView: View {
         List(selection: sidebarSelection) {
             Section {
                 Label("Zuletzt", systemImage: "clock")
-                    .badge(library.recent.count)
+                    .readableBadge(library.recent.count)
                     .tag(LibrarySelection.recent)
                 Label("Favoriten", systemImage: "star")
-                    .badge(library.favorites.count)
+                    .readableBadge(library.favorites.count)
                     .tag(LibrarySelection.favorites)
             }
-            Section("Bibliotheken") {
+            TitledSection("Bibliotheken") {
                 ForEach(library.libraries) { entry in
                     libraryRows(entry)
                 }
@@ -225,7 +225,7 @@ struct LibraryView: View {
                 Label(entry.name, systemImage: "exclamationmark.triangle")
                 Text("nicht erreichbar: \(reason)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
                 Button("Ordner neu wählen…") { actions.rechoose(entry.id) }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -240,12 +240,12 @@ struct LibraryView: View {
             } icon: {
                 Image(systemName: "books.vertical")
             }
-            .badge(entry.documents.count)
+            .readableBadge(entry.documents.count)
             .tag(LibrarySelection.library(entry.id))
             .contextMenu { libraryMenu(entry) }
             ForEach(entry.folders, id: \.path) { folder in
                 Label(folder.name, systemImage: "folder")
-                    .badge(folder.count)
+                    .readableBadge(folder.count)
                     .padding(.leading, CGFloat(folder.depth + 1) * 14)
                     .tag(LibrarySelection.folder(id: entry.id, path: folder.path))
             }
@@ -269,7 +269,7 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("Bibliotheken nicht verfügbar", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(error)
+                Text(error).foregroundStyle(.readableSecondary)
             } actions: {
                 Button("PDF öffnen") { actions.openPDF() }
             }
@@ -292,9 +292,10 @@ struct LibraryView: View {
                 Label("Keine Bibliothek", systemImage: "books.vertical")
             } description: {
                 Text("Wähle einen Ordner mit PDFs als Bibliothek oder öffne ein einzelnes PDF.")
+                    .foregroundStyle(.readableSecondary)
             } actions: {
                 Button("Bibliothek wählen") { actions.addLibrary() }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
                 Button("PDF öffnen") { actions.openPDF() }
             }
         }
@@ -323,7 +324,7 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("Keine Favoriten", systemImage: "star")
             } description: {
-                Text("Markiere ein Dokument über sein Kontextmenü als Favorit.")
+                Text("Markiere ein Dokument über sein Kontextmenü als Favorit.").foregroundStyle(.readableSecondary)
             }
         case .library(let id), .folder(let id, _):
             switch library.entry(id)?.status {
@@ -333,7 +334,7 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label("Bibliothek nicht erreichbar", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(reason)
+                    Text(reason).foregroundStyle(.readableSecondary)
                 } actions: {
                     Button("Ordner neu wählen…") { actions.rechoose(id) }
                 }
@@ -344,20 +345,7 @@ struct LibraryView: View {
     }
 
     private func grid(_ items: [CatalogItem]) -> some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 24) {
-                ForEach(items) { item in
-                    LibraryGridCell(item: item, request: request(for: item))
-                        #if os(macOS)
-                        .onTapGesture(count: 2) { open(item) }
-                        #else
-                        .onTapGesture { open(item) }
-                        #endif
-                        .contextMenu { itemMenu(item) }
-                }
-            }
-            .padding(20)
-        }
+        LibraryGrid(items: items, request: request(for:), open: { open($0) }, menu: { itemMenu($0) })
     }
 
     private func list(_ items: [CatalogItem]) -> some View {
@@ -366,16 +354,16 @@ struct LibraryView: View {
                 HStack {
                     Text(item.name)
                     if item.isMissing {
-                        Text("Fehlt").foregroundStyle(.secondary)
+                        Text("Fehlt").foregroundStyle(.readableSecondary)
                     } else if item.source == .unavailable {
-                        Text("Nicht erreichbar").foregroundStyle(.secondary)
+                        Text("Nicht erreichbar").foregroundStyle(.readableSecondary)
                     } else if item.source == .loading {
                         ProgressView().controlSize(.small)
                     } else if item.document.availability == .downloading {
                         ProgressView().controlSize(.small)
-                        Text("Wird geladen").foregroundStyle(.secondary)
+                        Text("Wird geladen").foregroundStyle(.readableSecondary)
                     } else if !item.document.isLocal {
-                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
+                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.readableSecondary)
                     }
                 }
             }
@@ -384,14 +372,15 @@ struct LibraryView: View {
                     library.setFavorite(item, !item.isFavorite)
                 } label: {
                     Image(systemName: item.isFavorite ? "star.fill" : "star")
-                        .foregroundStyle(item.isFavorite ? Color.yellow : Color.secondary)
+                        .foregroundStyle(item.isFavorite ? .readableYellow : .readableSecondary)
+                        .accessibilityLabel(item.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten")
                 }
                 .buttonStyle(.borderless)
                 .disabled(item.libraryID == nil && item.favoriteLibrary == nil)
             }
             .width(24)
             TableColumn("Ordner") { (item: CatalogItem) in
-                Text(item.document.folder).foregroundStyle(.secondary)
+                Text(item.document.folder).foregroundStyle(.readableSecondary)
             }
             TableColumn("Größe", value: \CatalogItem.size) { item in
                 Text(Self.size(item)).monospacedDigit()
@@ -408,6 +397,11 @@ struct LibraryView: View {
             if let item = items.first(where: { ids.contains($0.id) }) { itemMenu(item) }
         } primaryAction: { ids in
             if let item = items.first(where: { ids.contains($0.id) }) { open(item) }
+        }
+        .onKeyPress(.return) {
+            guard let item = items.first(where: { tableSelection.contains($0.id) }), item.isOpenable else { return .ignored }
+            open(item)
+            return .handled
         }
     }
 
@@ -479,7 +473,7 @@ struct LibraryView: View {
                     .lineLimit(1)
                 Text(countLabel(count))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
             }
             Spacer(minLength: 8)
             searchField
@@ -525,13 +519,14 @@ struct LibraryView: View {
         } label: {
             Label("Sync: \(state.label)", systemImage: state.symbol)
                 .labelStyle(.iconOnly)
-                .foregroundStyle(state.isWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+                .foregroundStyle(state.isWarning ? AnyShapeStyle(.readableOrange) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.borderless)
         .help("Sync: \(state.label)")
         // Auf dem iPad unter dem Knopf, über ihm in der Kopfzeile war nur ein Streifen Platz (#240).
         .popover(isPresented: $syncShown, arrowEdge: PopoverEdge.belowOnPad) {
             SyncPopover(library: library, id: id)
+                .opaquePopover()
         }
     }
 
@@ -545,8 +540,11 @@ struct LibraryView: View {
     private var searchField: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("In Bibliothek suchen", text: $search.text)
+                .foregroundStyle(.readableSecondary)
+            TextField(
+                "In Bibliothek suchen", text: $search.text,
+                prompt: Text("In Bibliothek suchen").foregroundStyle(.readableSecondary)
+            )
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .onKeyPress(.escape) {
@@ -565,7 +563,7 @@ struct LibraryView: View {
                 } label: {
                     Label("Suche löschen", systemImage: "xmark.circle.fill")
                         .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                 }
                 .buttonStyle(.borderless)
                 .help("Suche löschen")
@@ -636,9 +634,11 @@ struct LibraryGridCell: View {
                 .overlay(alignment: .topTrailing) {
                     if item.isFavorite {
                         Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                            .shadow(radius: 1)
-                            .padding(6)
+                            .foregroundStyle(Color(hex: 0xFFD60A))
+                            // Dunkler Grund: Gelb auf einer weißen Titelseite wäre nicht zu sehen.
+                            .padding(5)
+                            .background(.black.opacity(0.65), in: Circle())
+                            .padding(4)
                     }
                 }
             Text(item.name)
@@ -680,12 +680,12 @@ struct LibraryGridCell: View {
                     } else {
                         Image(systemName: symbol)
                             .font(.largeTitle)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.readableSecondary)
                     }
-                    if let note {
-                        Text(note)
+                    if let note = item.note {
+                        Text(verbatim: note)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.readableSecondary)
                     }
                 }
             }
@@ -700,11 +700,16 @@ struct LibraryGridCell: View {
         return "doc"
     }
 
-    private var note: LocalizedStringKey? {
-        if item.isMissing { return "Fehlt" }
-        if item.source == .unavailable { return "Nicht erreichbar" }
-        if item.document.availability == .downloading { return "Wird geladen" }
-        if !item.document.isLocal { return "Nicht geladen" }
+}
+
+extension CatalogItem {
+    /// Warum sich das Dokument nicht gleich öffnen lässt; steht auf der Titelseite und in der
+    /// Ansage.
+    var note: String? {
+        if isMissing { return String(localized: "Fehlt") }
+        if source == .unavailable { return String(localized: "Nicht erreichbar") }
+        if document.availability == .downloading { return String(localized: "Wird geladen") }
+        if !document.isLocal { return String(localized: "Nicht geladen") }
         return nil
     }
 }

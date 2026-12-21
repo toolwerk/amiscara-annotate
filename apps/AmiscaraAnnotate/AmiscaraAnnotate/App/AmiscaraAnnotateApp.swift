@@ -50,6 +50,8 @@ struct AmiscaraAnnotateApp: App {
             SidebarCommands()
             ViewCommands()
             GoCommands()
+            ToolCommands()
+            MarkCommands()
             ExportCommands()
             #if os(iOS)
             SettingsCommands()
@@ -136,10 +138,11 @@ struct ViewCommands: Commands {
     }
 }
 
-/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links und Lesezeichen der
-/// aktuellen Seite, ohne Dokument aus.
+/// Menü „Gehe zu“: Zurück und Vorwärts über die Sprünge mit Links, Blättern, eine Seite nach
+/// ihrer Nummer, die andere Hälfte und Lesezeichen der aktuellen Seite, ohne Dokument aus.
 struct GoCommands: Commands {
     @FocusedValue(\.navigationCommands) private var actions
+    @FocusedValue(\.windowActions) private var windowActions
 
     var body: some Commands {
         CommandMenu("Gehe zu") {
@@ -149,6 +152,22 @@ struct GoCommands: Commands {
             Button("Vorwärts") { actions?.goForward() }
                 .keyboardShortcut("]")
                 .disabled(actions?.canGoForward != true)
+            Divider()
+            Button("Nächste Seite") { actions?.turnPage(1) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                .disabled(actions == nil)
+            Button("Vorige Seite") { actions?.turnPage(-1) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                .disabled(actions == nil)
+            Button("Seite…") { actions?.askForPage() }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .disabled(actions == nil)
+            Button("Links auf der Seite…") { actions?.showLinks() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(actions == nil)
+            Button("Andere Hälfte") { windowActions?.otherPane?() }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(windowActions?.otherPane == nil)
             Divider()
             Button {
                 actions?.toggleBookmark()
@@ -185,6 +204,7 @@ extension FocusedValues {
     @Entry var libraryCommands: LibraryCommandActions?
     @Entry var viewCommands: ViewActions?
     @Entry var navigationCommands: NavigationActions?
+    @Entry var markCommands: MarkActions?
 }
 
 /// „Bibliothek hinzufügen…“ (⇧⌘O) und „Bibliotheken neu einlesen“ (⌘R) im Menü Ablage.

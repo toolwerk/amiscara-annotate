@@ -29,6 +29,10 @@ struct MarkupOverlay: View {
             }
         }
         .overlay(alignment: .top) { notice }
+        // Menü, Notiz oder Textfeld ist zu: Die Tasten gehören wieder der Seite.
+        .onChange(of: model.hasOverlay) { _, open in
+            if !open { model.canvas.source?.takeFocusBack() }
+        }
         .alert(
             "Markierung", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
         ) {
@@ -46,7 +50,7 @@ struct MarkupOverlay: View {
             HStack(spacing: 10) {
                 Text("Diese Datei ist eine Kopie eines Dokuments der Bibliothek.")
                 Button("Als eigenes Dokument übernehmen") { Task { await model.adoptCopy() } }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
                     .controlSize(.small)
             }
             .modifier(NoticeStyle())
@@ -78,7 +82,7 @@ private struct ReadingOfferBar: View {
             Text("Auf dem \(offer.deviceName) zuletzt Seite \(offer.page + 1) · \(SyncSnapshot.when(offer.timeMs))")
                 .monospacedDigit()
             Button("Weiterlesen auf Seite \(offer.page + 1)") { model.continueReading() }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
                 .controlSize(.small)
             Button {
                 model.dismissReadingOffer()
@@ -135,7 +139,7 @@ private struct AmbiguousNotice: View {
         HStack(spacing: 10) {
             Text("Diese Datei passt zu mehreren Dokumenten der Bibliothek.")
             Button("Dokument wählen…") { Task { await model.showCandidates() } }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
                 .controlSize(.small)
         }
         .sheet(isPresented: $model.showsCandidates) {
@@ -163,7 +167,7 @@ private struct CandidateSheet: View {
                         Text(candidate.path)
                         Text(Self.detail(candidate))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.readableSecondary)
                             .monospacedDigit()
                     }
                 }
@@ -195,7 +199,7 @@ private struct CandidateSheet: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: chosen == id ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(chosen == id ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(chosen == id ? AnyShapeStyle(.tint) : AnyShapeStyle(.readableSecondary))
                 label()
                 Spacer(minLength: 0)
             }
@@ -250,27 +254,14 @@ extension View {
     /// Derselbe deckende Hintergrund für ein Popover über der Seite auf dem iPad (#322): Das
     /// durchscheinende Glas des Systems wurde im dunklen Modus über einer weißen Seite
     /// mittelgrau, Knöpfe in Akzentfarbe und Rot waren kaum zu lesen. Die Farbe steht
-    /// ausdrücklich da, weil `.background` im Popover wieder das Glas ergibt. Nebentexte
-    /// darin nehmen `Color.popoverSecondary`. Auf dem Mac bleibt der Hintergrund des Systems.
+    /// ausdrücklich da, weil `.background` im Popover wieder das Glas ergibt. Nebentexte darin
+    /// nehmen `.readableSecondary`: Das System mischt `.secondary` dort weiter für Glas. Auf dem
+    /// Mac bleibt der Hintergrund des Systems.
     @ViewBuilder func opaquePopover() -> some View {
         #if os(iOS)
         presentationBackground(Color(uiColor: .systemBackground))
         #else
         self
-        #endif
-    }
-}
-
-extension Color {
-    /// Nebentext in einem Popover mit `opaquePopover`: Auf dem iPad mischt das System
-    /// `.secondary` dort weiter für Glas, auf der deckenden Fläche wird es zu blass (3,1:1 statt
-    /// 5,9:1 im dunklen Modus). Die Zeilen der Verwaisten nehmen sie auch im Reiter
-    /// „Annotationen“, weil es dieselbe Ansicht ist.
-    static var popoverSecondary: Color {
-        #if os(iOS)
-        Color(uiColor: .secondaryLabel)
-        #else
-        .secondary
         #endif
     }
 }
@@ -284,12 +275,24 @@ struct MarkupMenu: View {
     /// Ob die Tags der Annotation offen sind.
     @State private var tagging = false
     @State private var meaning = ""
+    /// Mit der Tastatur geöffnet steht der Fokus auf der ersten Farbe.
+    @FocusState private var firstFocused: Bool
+    /// Ebenso VoiceOver: Das Menü liegt über der Seite, durch Wischen käme man kaum hinein.
+    @AccessibilityFocusState private var firstSpoken: Bool
 
     var body: some View {
         HStack(spacing: 10) {
             if model.canMark {
                 HStack(spacing: 6) {
-                    ForEach(model.colors) { color in colorButton(color) }
+                    ForEach(model.colors) { color in
+                        if color.id == model.colors.first?.id {
+                            colorButton(color)
+                                .focused($firstFocused)
+                                .accessibilityFocused($firstSpoken)
+                        } else {
+                            colorButton(color)
+                        }
+                    }
                 }
                 if current?.type == .ink {
                     // Stift, Marker und Füller wechseln untereinander.
@@ -330,7 +333,7 @@ struct MarkupMenu: View {
             } else {
                 Text(hint)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.readableSecondary)
             }
             if current?.type.isShape != true, current?.type != .ink {
                 // Verbietet das PDF das Kopieren, bleibt der Knopf sichtbar, aber grau (#284).
@@ -346,10 +349,21 @@ struct MarkupMenu: View {
                     }
             }
             if model.menuMarkup != nil {
-                Button("Löschen", role: .destructive) { Task { await model.deleteMarkup() } }
+                DestructiveButton("Löschen") { Task { await model.deleteMarkup() } }
             }
         }
         .buttonStyle(.borderless)
+        .onAppear {
+            guard model.menu?.fromKeyboard == true else { return }
+            firstFocused = true
+            firstSpoken = true
+        }
+        .onKeyPress(.escape) {
+            model.clearSelection()
+            return .handled
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Menü der Markierung")
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .overlaySurface(RoundedRectangle(cornerRadius: 10))
@@ -358,7 +372,7 @@ struct MarkupMenu: View {
             editing.map { String(localized: "Bedeutung von \($0.name)") } ?? "",
             isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })
         ) {
-            TextField("Bedeutung", text: $meaning)
+            TextField("Bedeutung", text: $meaning, prompt: Text("Bedeutung").foregroundStyle(.readableSecondary))
             Button("Sichern") {
                 if let color = editing { Task { await model.setMeaning(meaning, for: color) } }
                 editing = nil
@@ -397,11 +411,12 @@ struct MarkupMenu: View {
             Circle()
                 .fill(Color(cgColor: color.cgColor))
                 .frame(width: 20, height: 20)
-                .overlay(Circle().strokeBorder(.primary.opacity(chosen ? 0.9 : 0.15), lineWidth: chosen ? 2 : 1))
+                .overlay(Circle().strokeBorder(.primary.opacity(chosen ? 0.9 : 0.5), lineWidth: chosen ? 2 : 1))
                 .contentShape(Circle())
         }
         .help(label)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
         .contextMenu {
             Button("Bedeutung ändern…") {
                 meaning = color.meaning ?? ""
@@ -418,10 +433,11 @@ struct MarkupMenu: View {
         } label: {
             Image(systemName: symbol)
                 .frame(width: 26, height: 22)
-                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .chosenBackground(chosen, cornerRadius: 5)
         }
         .help(title)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     /// Fein, mittel, kräftig: Linienbreite 1, 2 oder 4 Punkte.
@@ -433,10 +449,11 @@ struct MarkupMenu: View {
             Circle()
                 .frame(width: weight.dotSize, height: weight.dotSize)
                 .frame(width: 26, height: 22)
-                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .chosenBackground(chosen, cornerRadius: 5)
         }
         .help(weight.title)
         .accessibilityLabel(weight.title)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     private func inkToolButton(_ tool: InkTool) -> some View {
@@ -447,10 +464,11 @@ struct MarkupMenu: View {
         } label: {
             Image(systemName: symbol)
                 .frame(width: 26, height: 22)
-                .background(chosen ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .chosenBackground(chosen, cornerRadius: 5)
         }
         .help(title)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     /// Name und Symbol einer Stiftart, für Menü und Werkzeugleiste.

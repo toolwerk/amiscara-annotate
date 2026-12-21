@@ -584,3 +584,161 @@ fn anchor_at_builds_a_checked_anchor() -> Result<(), AnchorError> {
     ));
     Ok(())
 }
+
+// Lines and steps through the text (#51).
+
+/// Moves the boxes of the characters `range` by `dx` and `dy`.
+fn shift(text: &mut PageText, range: std::ops::Range<usize>, dx: f32, dy: f32) {
+    for bounds in text.chars[range]
+        .iter_mut()
+        .filter_map(|c| c.bounds.as_mut())
+    {
+        bounds.left += dx;
+        bounds.right += dx;
+        bounds.top += dy;
+        bounds.bottom += dy;
+    }
+}
+
+#[test]
+fn page_lines_cover_the_text_without_gaps() {
+    let text = page(&["Die Varianz", "misst"]);
+    let lines = page_lines(&text);
+    let ranges: Vec<_> = lines.iter().map(|l| (l.start, l.end)).collect();
+    // The generated line break belongs to the first line.
+    assert_eq!(ranges, [(0, 13), (13, 18)]);
+    assert_eq!(lines[0].text, "Die Varianz  ");
+    assert_eq!(lines[1].text, "misst");
+    assert_eq!((lines[0].rect.left, lines[0].rect.right), (10.0, 120.0));
+    assert_eq!((lines[1].rect.top, lines[1].rect.bottom), (30.0, 42.0));
+    // The boxes are the ones a selection of the line shows.
+    let rects = line_rects(&text.chars);
+    assert_eq!(lines.iter().map(|l| l.rect).collect::<Vec<_>>(), rects);
+    // Two edges per character; a line break stands at the end of the line.
+    assert_eq!(lines[0].edges.len(), 26);
+    assert_eq!(lines[0].edges[..4], [10.0, 20.0, 20.0, 30.0]);
+    assert_eq!(lines[0].edges[22..], [120.0; 4]);
+}
+
+#[test]
+fn page_lines_take_mixed_lines_and_pages_without_text() {
+    // Generated characters before the first box belong to the first line; a wide gap cuts a
+    // line in two; a hyphen at the end of a line reads as '-'.
+    let mut text = page(&["ab", "cd-"]);
+    let last = text.chars.len() - 1;
+    text.chars[last].ch = '\u{2}';
+    shift(&mut text, 1..2, 100.0, 0.0);
+    text.chars.insert(
+        0,
+        TextChar {
+            ch: '\n',
+            bounds: None,
+            generated: true,
+        },
+    );
+    let lines = page_lines(&text);
+    let shown: Vec<_> = lines
+        .iter()
+        .map(|l| (l.start, l.end, l.text.as_str()))
+        .collect();
+    assert_eq!(shown, [(0, 2, " a"), (2, 5, "b  "), (5, 8, "cd-")]);
+    assert_eq!(lines[0].edges[..2], [10.0, 10.0], "at the left edge");
+
+    assert!(page_lines(&PageText::default()).is_empty());
+    // A page whose characters have no boxes has no place to show.
+    let mut bare = page(&["ab"]);
+    for c in &mut bare.chars {
+        c.bounds = None;
+    }
+    assert!(page_lines(&bare).is_empty());
+    assert_eq!(line_neighbor(&bare, 0, true, None), None);
+    assert_eq!(line_neighbor(&PageText::default(), 0, true, None), None);
+    assert_eq!(word_boundary(&PageText::default(), 5, true), 0);
+    assert_eq!(char_boundary(&PageText::default(), 5, false), 0);
+}
+
+#[test]
+fn char_boundary_takes_white_space_and_marks_in_one_step() {
+    let text = page(&["ab", "cu\u{308}d"]);
+    // a b \r \n c u mark d
+    let forward: Vec<_> = (0..=8).map(|i| char_boundary(&text, i, true)).collect();
+    assert_eq!(forward, [1, 2, 4, 4, 5, 7, 7, 8, 8]);
+    let back: Vec<_> = (0..=8).map(|i| char_boundary(&text, i, false)).collect();
+    assert_eq!(back, [0, 0, 1, 2, 2, 4, 5, 5, 7]);
+    assert_eq!(char_boundary(&text, 99, true), 8, "cut at the end");
+}
+
+#[test]
+fn word_boundary_goes_to_the_end_and_the_start_of_words() {
+    let text = page(&["Die Varianz, misst", "sie"]);
+    let step = |index, forward| word_boundary(&text, index, forward);
+    assert_eq!(step(0, true), 3);
+    assert_eq!(step(3, true), 11);
+    assert_eq!(step(11, true), 18, "over the comma");
+    assert_eq!(step(18, true), 23, "into the next line");
+    assert_eq!(step(23, true), 23, "the end");
+    assert_eq!(step(23, false), 20);
+    assert_eq!(step(20, false), 13);
+    assert_eq!(step(7, false), 4, "from the middle of a word");
+    assert_eq!(step(4, false), 0);
+    assert_eq!(step(0, false), 0);
+}
+
+#[test]
+fn line_neighbor_keeps_the_place_in_the_line() {
+    let text = page(&["abcdef", "gh", "ijklmn"]);
+    let step = |index, down, x| line_neighbor(&text, index, down, x).map(|s| (s.index, s.x));
+    // Before e (index 4, x 50): the short line ends at 30, the third line has x 50 again.
+    assert_eq!(step(4, true, None), Some((10, 50.0)));
+    assert_eq!(step(10, true, Some(50.0)), Some((16, 50.0)));
+    assert_eq!(
+        step(10, true, None),
+        Some((14, 30.0)),
+        "without the kept place"
+    );
+    assert_eq!(step(16, false, Some(50.0)), Some((10, 50.0)));
+    assert_eq!(step(10, false, Some(50.0)), Some((4, 50.0)));
+    // The end of the last line counts to it; at the edges there is nothing.
+    assert_eq!(step(18, false, None), Some((10, 70.0)));
+    assert_eq!(step(2, false, None), None);
+    assert_eq!(step(14, true, None), None);
+}
+
+#[test]
+fn line_neighbor_passes_over_parts_of_the_same_line() {
+    // "ab" stands far right of the first line, on the same height.
+    let mut text = page(&["xy", "ab", "cd"]);
+    shift(&mut text, 4..6, 300.0, -20.0);
+    assert_eq!(page_lines(&text).len(), 3);
+    assert_eq!(
+        line_neighbor(&text, 0, true, None).map(|s| s.index),
+        Some(8),
+        "c, not a"
+    );
+    assert_eq!(
+        line_neighbor(&text, 8, false, None).map(|s| s.index),
+        Some(4),
+        "the part before it in the order of the page"
+    );
+}
+
+#[test]
+fn line_neighbor_passes_a_hyphen_at_the_end_of_a_line() {
+    // No break after the hyphen: the end of a line is the start of the next one.
+    let text = page(&["abc\u{2}", "def\u{2}", "ghij"]);
+    let step = |index, down, x| line_neighbor(&text, index, down, x).map(|s| (s.index, s.x));
+    // page() sets a break of two characters after every line; take them out.
+    let mut joined = text.clone();
+    joined.chars.retain(|c| !c.generated);
+    let step_joined =
+        |index, down, x| line_neighbor(&joined, index, down, x).map(|s| (s.index, s.x));
+    assert_eq!(step(0, true, None), Some((6, 10.0)));
+    assert_eq!(step_joined(0, true, None), Some((4, 10.0)));
+    // From the end of the first line down and back up, line by line.
+    assert_eq!(step_joined(4, true, Some(50.0)), Some((8, 50.0)));
+    assert_eq!(step_joined(8, true, Some(50.0)), Some((12, 50.0)));
+    assert_eq!(step_joined(12, false, Some(50.0)), Some((8, 50.0)));
+    assert_eq!(step_joined(8, false, Some(50.0)), Some((4, 50.0)));
+    // Without a kept place it is the start of the next line.
+    assert_eq!(step_joined(4, true, None), Some((8, 10.0)));
+}

@@ -196,6 +196,14 @@ impl From<annotate_core::LinkTarget> for LinkTarget {
     }
 }
 
+/// A link of a page with its text, mirrors `annotate_core::LinkEntry`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LinkEntry {
+    /// Empty for a link without text, as on a picture.
+    pub text: String,
+    pub target: LinkTarget,
+}
+
 /// Error of a session or document, mirrors `annotate_core::EngineError`.
 ///
 /// Flat: in Swift every case carries `message`, the text of the core error (`Display`).
@@ -403,6 +411,46 @@ impl From<annotate_core::Rect> for PageRect {
     }
 }
 
+/// A line of the page text, mirrors `annotate_core::TextLine`: one character in `text` and
+/// two values in `edges` (left, right) for each character `start..end`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PageLine {
+    pub start: u32,
+    pub end: u32,
+    pub rect: PageRect,
+    pub text: String,
+    pub edges: Vec<f32>,
+}
+
+impl From<annotate_core::TextLine> for PageLine {
+    fn from(line: annotate_core::TextLine) -> Self {
+        Self {
+            start: line.start,
+            end: line.end,
+            rect: line.rect.into(),
+            text: line.text,
+            edges: line.edges,
+        }
+    }
+}
+
+/// Where a step of one line ends, mirrors `annotate_core::LineStep`: `x` goes to the next
+/// step.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct LineStep {
+    pub index: u32,
+    pub x: f32,
+}
+
+impl From<annotate_core::LineStep> for LineStep {
+    fn from(step: annotate_core::LineStep) -> Self {
+        Self {
+            index: step.index,
+            x: step.x,
+        }
+    }
+}
+
 /// A page rendered whole with the boxes of a hit, mirrors `annotate_core::PagePreview`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PagePreview {
@@ -534,6 +582,52 @@ impl AnnotateDocument {
         Ok(self.inner.selection_text(page, start, end)?)
     }
 
+    /// The lines of the text of `page`, for VoiceOver; empty for a page without text.
+    pub fn page_lines(&self, page: u32) -> Result<Vec<PageLine>, AnnotateError> {
+        Ok(self
+            .inner
+            .page_lines(page)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The next stop of a cursor in the text of `page` after `index` (`forward`) or before
+    /// it, for selecting with the keyboard.
+    pub fn char_boundary(
+        &self,
+        page: u32,
+        index: u32,
+        forward: bool,
+    ) -> Result<u32, AnnotateError> {
+        Ok(self.inner.char_boundary(page, index, forward)?)
+    }
+
+    /// The end of the next word (`forward`) or the start of the previous one.
+    pub fn word_boundary(
+        &self,
+        page: u32,
+        index: u32,
+        forward: bool,
+    ) -> Result<u32, AnnotateError> {
+        Ok(self.inner.word_boundary(page, index, forward)?)
+    }
+
+    /// The position one line below (`down`) or above, nearest to `x`, the value of the step
+    /// before; `None` at the edge of the page.
+    pub fn line_neighbor(
+        &self,
+        page: u32,
+        index: u32,
+        down: bool,
+        x: Option<f32>,
+    ) -> Result<Option<LineStep>, AnnotateError> {
+        Ok(self
+            .inner
+            .line_neighbor(page, index, down, x)?
+            .map(Into::into))
+    }
+
     /// Whether the PDF allows copying its text (bit 5 of `/P`; opened with the owner
     /// password always), see `annotate_core::Document::may_copy`: a permission that cannot
     /// be read counts as denied. The app locks "Copy" for text from the PDF with it.
@@ -584,6 +678,19 @@ impl AnnotateDocument {
         tolerance: f32,
     ) -> Result<Option<LinkTarget>, AnnotateError> {
         Ok(self.inner.link_at(page, x, y, tolerance)?.map(Into::into))
+    }
+
+    /// Links of `page` the app opens, with their text, in the order of the page.
+    pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, AnnotateError> {
+        Ok(self
+            .inner
+            .links(page)?
+            .into_iter()
+            .map(|link| LinkEntry {
+                text: link.text,
+                target: link.target.into(),
+            })
+            .collect())
     }
 }
 

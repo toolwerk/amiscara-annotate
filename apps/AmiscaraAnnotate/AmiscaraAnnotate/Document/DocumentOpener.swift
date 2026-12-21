@@ -12,12 +12,31 @@ enum DocumentLink: Equatable, Sendable {
     case web(URL)
 }
 
+/// Ein Link einer Seite mit seinem Text für die Liste „Links auf der Seite“.
+struct PageLinkEntry: Equatable, Sendable {
+    let text: String
+    let target: DocumentLink
+
+    /// Der Text, ohne Text (etwa auf einem Bild) das Ziel.
+    var title: String { text.isEmpty ? destination : text }
+
+    /// „Seite 5“ oder die Adresse.
+    var destination: String {
+        switch target {
+        case .page(let page, _, _): String(localized: "Seite \(page + 1)")
+        case .web(let url): url.absoluteString
+        }
+    }
+}
+
 /// Ein offenes PDF: Kacheln, Inhaltsverzeichnis und Links; in der App `CoreDocument`.
 protocol OpenedDocument: TileRenderer {
     /// Inhaltsverzeichnis des Dokuments, außerhalb des Main Actors gelesen.
     func outline() async throws(CoreError) -> [OutlineItem]
     /// Link an `point` (Punkte der Seite) mit `tolerance`, nil ohne Link.
     func documentLink(page: Int, at point: CGPoint, tolerance: CGFloat) async -> DocumentLink?
+    /// Links der Seite in ihrer Reihenfolge, ohne solche, die die App nicht öffnet.
+    func documentLinks(page: Int) async -> [PageLinkEntry]
     /// Rechtecke der Zeichen `start ..< start + count` des Textes der Seite `page`, eins je
     /// Zeile, in Punkten der Seite oben links 0; leer bei einem Fehler.
     func textRects(page: Int, start: Int, count: Int) async -> [CGRect]

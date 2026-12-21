@@ -255,6 +255,58 @@ struct DocumentInner {
     texts: Mutex<VecDeque<(u32, Arc<PageText>)>>,
 }
 
+/// Longest text of a [`LinkEntry`], in characters.
+const MAX_LINK_TEXT: usize = 200;
+
+/// The links the app opens with their text from `text`; see [`Document::links`].
+fn link_entries(links: &[PageLink], text: &PageText) -> Vec<LinkEntry> {
+    let mut entries: Vec<LinkEntry> = Vec::new();
+    for link in links.iter().filter(|link| opens(&link.target)) {
+        let part = link_text(text, &link.rect);
+        match entries.last_mut() {
+            Some(last) if last.target == link.target => {
+                let room = MAX_LINK_TEXT.saturating_sub(last.text.chars().count());
+                let gap = (!part.is_empty() && !last.text.is_empty()).then_some(' ');
+                last.text
+                    .extend(gap.into_iter().chain(part.chars()).take(room));
+            }
+            _ => entries.push(LinkEntry {
+                text: part,
+                target: link.target.clone(),
+            }),
+        }
+    }
+    entries
+}
+
+/// Characters whose middle lies in `rect`, with single spaces, at most `MAX_LINK_TEXT`.
+fn link_text(text: &PageText, rect: &Rect) -> String {
+    let part: String = text
+        .chars
+        .iter()
+        .filter(|c| {
+            c.bounds.is_some_and(|b| {
+                let (x, y) = (
+                    f32::midpoint(b.left, b.right),
+                    f32::midpoint(b.top, b.bottom),
+                );
+                distance(rect, x, y) == 0.0
+            })
+        })
+        .map(|c| c.ch)
+        .take(MAX_LINK_TEXT)
+        .collect();
+    // Like the text of a line: a hyphen at its end as `-`, no control characters.
+    annotate_anchor::normalize(&part).trim().to_owned()
+}
+
+/// A link of a page with its text, see [`Document::links`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkEntry {
+    pub text: String,
+    pub target: LinkTarget,
+}
+
 /// Pages whose text an open document keeps.
 const TEXT_PAGES: usize = 16;
 
@@ -479,6 +531,49 @@ impl Document {
             .to_owned())
     }
 
+    /// The lines of the text of `page` with their boxes and characters (see
+    /// [`annotate_anchor::page_lines`]); empty for a page without text.
+    pub fn page_lines(&self, page: u32) -> Result<Vec<annotate_anchor::TextLine>, EngineError> {
+        Ok(annotate_anchor::page_lines(&*self.page_text(page)?))
+    }
+
+    /// The next stop of a cursor in the text of `page` after or before `index` (see
+    /// [`annotate_anchor::char_boundary`]).
+    pub fn char_boundary(&self, page: u32, index: u32, forward: bool) -> Result<u32, EngineError> {
+        Ok(annotate_anchor::char_boundary(
+            &*self.page_text(page)?,
+            index,
+            forward,
+        ))
+    }
+
+    /// The end of the next or the start of the previous word in the text of `page` (see
+    /// [`annotate_anchor::word_boundary`]).
+    pub fn word_boundary(&self, page: u32, index: u32, forward: bool) -> Result<u32, EngineError> {
+        Ok(annotate_anchor::word_boundary(
+            &*self.page_text(page)?,
+            index,
+            forward,
+        ))
+    }
+
+    /// The position one line below or above `index` in the text of `page` (see
+    /// [`annotate_anchor::line_neighbor`]).
+    pub fn line_neighbor(
+        &self,
+        page: u32,
+        index: u32,
+        down: bool,
+        x: Option<f32>,
+    ) -> Result<Option<annotate_anchor::LineStep>, EngineError> {
+        Ok(annotate_anchor::line_neighbor(
+            &*self.page_text(page)?,
+            index,
+            down,
+            x,
+        ))
+    }
+
     /// The annotations that stand in the PDF on `page` (see
     /// [`annotate_engine::PdfEngine::page_annotations`]), places in PDF page space. One
     /// worker request for this page only, so tiles of other pages go on in between.
@@ -591,6 +686,16 @@ impl Document {
         Ok(hit.map(|link| link.target.clone()))
     }
 
+    /// Links of `page` the app opens, with their text, in the order of the page, to reach
+    /// them without a pointer. Parts of one link that follow each other, as over a line
+    /// break, are one entry; a link without text has an empty one. A text ends after
+    /// `MAX_LINK_TEXT` characters, so a link over a whole page of text stays small.
+    pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, EngineError> {
+        let links = self.page_links(page)?;
+        let text = self.page_text(page)?;
+        Ok(link_entries(&links, &text))
+    }
+
     /// Links of `page`, from the cache or the engine.
     fn page_links(&self, page: u32) -> Result<Arc<Vec<PageLink>>, EngineError> {
         if let Some(links) = self
@@ -697,8 +802,11 @@ fn distance(rect: &Rect, x: f32, y: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::ops::Range;
     use std::path::PathBuf;
     use std::thread;
+
+    use annotate_engine::TextChar;
 
     use super::*;
     use crate::testing::pdfium_library;
@@ -876,6 +984,118 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_links_the_app_opens() -> TestResult {
+        let path = link_file("list")?;
+        let document = session()?.open(&path, None)?;
+        let links = document.links(0)?;
+        assert_eq!(links.len(), 2, "without the script");
+        assert!(matches!(links[0].target, LinkTarget::Page { page: 0, .. }));
+        assert_eq!(
+            links[1].target,
+            LinkTarget::Uri("HTTPS://example.org".into())
+        );
+        assert_eq!(document.links(1), Err(EngineError::PageOutOfRange));
+        cleanup(document, path)
+    }
+
+    /// A page of characters of 10 x 10 points, one row per line; `name` for its file.
+    fn grid(name: &str, lines: &[&str]) -> Result<PageText, Box<dyn Error>> {
+        let path = link_file(name)?;
+        let document = session()?.open(&path, None)?;
+        let mut text = document.page_text(0)?.as_ref().clone();
+        text.chars.clear();
+        for (row, line) in (0u16..).zip(lines) {
+            for (column, ch) in (0u16..).zip(line.chars()) {
+                let (left, top) = (10.0 * f32::from(column), 10.0 * f32::from(row));
+                text.chars.push(TextChar {
+                    ch,
+                    bounds: Some(Rect {
+                        left,
+                        top,
+                        right: left + 10.0,
+                        bottom: top + 10.0,
+                    }),
+                    generated: false,
+                });
+            }
+        }
+        cleanup(document, path)?;
+        Ok(text)
+    }
+
+    /// A link over the characters `columns` of line `row` to `uri`.
+    fn grid_link(row: u16, columns: Range<u16>, uri: &str) -> PageLink {
+        PageLink {
+            rect: Rect {
+                left: 10.0 * f32::from(columns.start) + 1.0,
+                top: 10.0 * f32::from(row),
+                right: 10.0 * f32::from(columns.end) - 1.0,
+                bottom: 10.0 * f32::from(row) + 10.0,
+            },
+            target: LinkTarget::Uri(uri.into()),
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_link_are_one_entry_with_its_text() -> TestResult {
+        let text = grid("parts", &["see the  first", "part and more"])?;
+        let entries = link_entries(
+            &[
+                grid_link(0, 4..14, "https://a.example"),
+                grid_link(1, 0..4, "https://a.example"),
+                grid_link(1, 4..8, "javascript:alert(1)"),
+                grid_link(1, 9..13, "https://b.example"),
+                grid_link(5, 0..4, "https://c.example"),
+            ],
+            &text,
+        );
+        let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(texts, ["the first part", "more", ""]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_text_has_no_control_characters() -> TestResult {
+        let text = grid("hyphen", &["to Varianz\u{2}", "analyse"])?;
+        let links = [
+            grid_link(0, 3..11, "https://a.example"),
+            grid_link(1, 0..7, "https://a.example"),
+        ];
+        assert_eq!(link_entries(&links, &text)[0].text, "Varianz- analyse");
+        Ok(())
+    }
+
+    #[test]
+    fn an_overlong_address_is_no_link() -> TestResult {
+        for (length, found) in [(8000, 1), (9000, 0)] {
+            let uri = format!("https://a.example/{}", "x".repeat(length));
+            let annot = format!(
+                "<< /Type /Annot /Subtype /Link /Rect [10 80 40 90] /A << /S /URI /URI ({uri}) >> >>"
+            );
+            let path = write_file(
+                &format!("long-{length}"),
+                &pdf_with_page(&format!("/Annots [{annot}]")),
+            )?;
+            let document = session()?.open(&path, None)?;
+            assert_eq!(document.links(0)?.len(), found, "{length}");
+            cleanup(document, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_text_ends_also_over_its_parts() -> TestResult {
+        let long = "x".repeat(150);
+        let text = grid("long", &[&long, &long, &long])?;
+        let link = |row| grid_link(row, 0..150, "https://a.example");
+        let entries = link_entries(&[link(0), link(1), link(2)], &text);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text.chars().count(), MAX_LINK_TEXT);
+        assert!(entries[0].text.starts_with(&format!("{long} x")));
+        Ok(())
+    }
+
+    #[test]
     fn link_tolerance_and_blocked_schemes() -> TestResult {
         let path = link_file("tolerance")?;
         let document = session()?.open(&path, None)?;
@@ -979,6 +1199,26 @@ mod tests {
             document.text_rects(1, 0, 4),
             Err(EngineError::PageOutOfRange)
         );
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn steps_through_lines_and_words() -> TestResult {
+        let path = text_file("lines", &["Ein Wort hier", "Zweite Seite", ""])?;
+        let document = session()?.open(&path, None)?;
+        let lines = document.page_lines(0)?;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!((lines[0].start, lines[0].end), (0, 13));
+        assert_eq!(lines[0].text, "Ein Wort hier");
+        assert_eq!(lines[0].rect, document.text_rects(0, 0, 13)?[0]);
+        assert_eq!(document.char_boundary(0, 3, true)?, 4);
+        assert_eq!(document.word_boundary(0, 3, true)?, 8);
+        assert_eq!(document.word_boundary(1, 12, false)?, 7);
+        assert_eq!(document.line_neighbor(0, 4, true, None)?, None);
+        // A page without text is no error.
+        assert!(document.page_lines(2)?.is_empty());
+        assert_eq!(document.word_boundary(2, 4, true)?, 0);
+        assert_eq!(document.page_lines(3), Err(EngineError::PageOutOfRange));
         cleanup(document, path)
     }
 

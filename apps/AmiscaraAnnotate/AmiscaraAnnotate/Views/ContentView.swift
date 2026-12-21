@@ -73,6 +73,10 @@ private struct WindowView: View {
     @Environment(\.openURL) private var openURL
     /// Eingabe der Passwortabfrage, bei jeder Anzeige leer.
     @State private var password = ""
+    /// „Gehe zu“ › „Seite…“ fragt nach der Nummer.
+    @State private var asksForPage = false
+    /// Die Liste „Links auf der Seite“ ist offen.
+    @State private var showsLinks = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.scenePhase) private var scenePhase
@@ -164,6 +168,9 @@ private struct WindowView: View {
             }
             .focusedSceneValue(\.viewCommands, viewActions)
             .focusedSceneValue(\.navigationCommands, navigationActions)
+            .focusedSceneValue(\.markCommands, markActions)
+            .modifier(PageNumberAlert(isShown: $asksForPage, model: model))
+            .sheet(isPresented: $showsLinks) { if let model { PageLinksSheet(model: model) } }
             .preferredColorScheme(theme.colorScheme)
             .onChange(of: window.snapshot, initial: true) { _, snapshot in stored = snapshot }
             .onDisappear { window.close() }
@@ -337,7 +344,8 @@ private struct WindowView: View {
             splitAxis: tab.isSplit ? tab.axis : nil,
             split: { window.split($0) },
             unsplit: { window.unsplit() },
-            openSettings: { showSettings(library: nil) })
+            openSettings: { showSettings(library: nil) },
+            otherPane: tab.isSplit ? { window.activate(tab.panes[1 - tab.activePane].id) } : nil)
     }
 
     /// Befehle der Bibliothek, nil wenn sich das Regal nicht lesen lässt.
@@ -359,7 +367,20 @@ private struct WindowView: View {
             toggleBookmark: { Task { await model.toggleBookmark() } },
             canExport: model.canExportMarkdown, exportMarkdown: exportMarkdown,
             canEmbed: model.canEmbed, embed: embedIntoPDF,
-            canUndoEmbedding: model.canUndoEmbedding, undoEmbedding: { Task { await model.undoEmbedding() } })
+            canUndoEmbedding: model.canUndoEmbedding, undoEmbedding: { Task { await model.undoEmbedding() } },
+            turnPage: { model.markups.canvas.source?.turnPage(by: $0) }, askForPage: { asksForPage = true },
+            showLinks: { showsLinks = true })
+    }
+
+    /// Befehle der Menüs „Werkzeuge“ und „Markieren“, nil ohne Dokument.
+    private var markActions: MarkActions? {
+        guard let model, model.document != nil else { return nil }
+        let markups = model.markups
+        return MarkActions(
+            tool: markups.tool, canMark: markups.canMark, colors: markups.colors, color: markups.lastColor,
+            hasNoteTarget: markups.hasNoteTarget, choose: { markups.tool = $0 }, mark: { markups.mark($0) },
+            chooseColor: { markups.chooseColor(at: $0) }, writeNote: { markups.writeNote() },
+            writeTextBox: { markups.writeTextBox() })
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -395,7 +416,7 @@ private struct WindowView: View {
                 if let pageLabel {
                     Text(pageLabel)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.readableSecondary)
                         .monospacedDigit()
                 }
             }
@@ -679,6 +700,8 @@ struct WindowActions {
     let split: (SplitAxis) -> Void
     let unsplit: () -> Void
     let openSettings: () -> Void
+    /// Macht die andere Hälfte zur aktiven, nil ohne Teilung.
+    let otherPane: (() -> Void)?
 }
 
 /// Einträge „Nebeneinander“, „Untereinander“ und „Teilung aufheben“, ohne Kürzel.
@@ -732,6 +755,12 @@ struct NavigationActions {
     /// Ob sich die letzte Einbettung zurücknehmen lässt: nur auf dem Einbett-Gerät (#48).
     let canUndoEmbedding: Bool
     let undoEmbedding: () -> Void
+    /// Blättert um Zeilen der Ansicht, auch fortlaufend.
+    let turnPage: (Int) -> Void
+    /// Fragt nach der Nummer einer Seite.
+    let askForPage: () -> Void
+    /// Zeigt die Links der aktuellen Seite als Liste.
+    let showLinks: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der
