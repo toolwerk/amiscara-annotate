@@ -600,7 +600,8 @@ impl LibraryMarkups {
         let here = annotate_store::normalize_path(&facts.path);
         // Every live document of the group gets the facts, as a move in `recognize` gives
         // each the new path: no member keeps an old path or hash to be taken for a file later.
-        // The version goes first: if a later line fails, the file is still known.
+        // The version goes first: if a later line fails, the file is still known, and the
+        // other facts stay those of the version before until the next one is taken.
         let mut added = Map::new();
         added.insert("value".into(), Value::from(facts.sha256.clone()));
         let mut changes = vec![(Op::Add, doc, added)];
