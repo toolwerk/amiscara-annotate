@@ -31,6 +31,32 @@ Alle Befehle im Hauptordner des Repos. Schlüssel und Passwörter gehören nur i
 
 Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-Schlüsselbund.
 
+4. **Webseiten freigeben und veröffentlichen,** siehe Abschnitt „Webseiten“. Die App verlinkt auf Datenschutz und Hilfe, deshalb bricht `scripts/release.sh` vorher ab.
+
+## Webseiten
+
+`site/` enthält Startseite, Datenschutzerklärung und Support-Seite auf Deutsch, ohne Skripte und ohne Inhalte von anderen Adressen. Sie erscheinen über GitHub Pages dieses Repos unter `https://toolwerk.github.io/amiscara-annotate/`.
+
+> **Die Texte sind Entwürfe.** Sie sind weder freigegeben noch rechtlich geprüft und keine Rechtsberatung. Freigeben und veröffentlichen kann sie nur der Herausgeber. Solange ein Platzhalter `__…__` in `site/` steht, brechen `scripts/publish-site.sh` und `scripts/release.sh` ab.
+
+1. **Angaben eintragen und Texte freigeben, per PR.** Alles davon wird öffentlich und bleibt in der Historie des Repos:
+
+   | Platzhalter | Angabe |
+   |---|---|
+   | `__VERANTWORTLICHER__` | Name des Verantwortlichen nach DSGVO |
+   | `__VERANTWORTLICHER_KONTAKT__` | Kontaktadresse, eine E-Mail-Adresse genügt hier: Die Anschrift steht nur im verlinkten Impressum |
+   | `__SUPPORT_EMAIL__` | E-Mail-Adresse für Fragen und Fehler |
+   | `__IMPRESSUM_URL__` | Adresse des bestehenden Impressums; es muss die Anschrift nennen und auch für diese App gelten |
+   | `__STAND__` | Datum der Freigabe |
+   | `__ENTWURF__` | Kommentar oben in jeder Seite, nach der Freigabe löschen |
+
+   Im selben PR in `apps/AmiscaraAnnotate/project.yml` bei `AmiscaraSiteURL` statt `__SITE_URL__` die Adresse `https://toolwerk.github.io/amiscara-annotate/` eintragen. Bis dahin zeigt die App unter „Über“ keine Links auf die Seiten.
+2. **Veröffentlichen:** auf dem Stand von `main` `scripts/publish-site.sh` starten. Es zeigt den Unterschied, fragt nach und legt den Inhalt von `site/` in den Branch `gh-pages`.
+3. **Einmal GitHub Pages einschalten:** „Settings“ › „Pages“ › „Deploy from a branch“, Branch `gh-pages`, Ordner `/ (root)`.
+4. **Prüfen:** beide Seiten und das Impressum ohne Anmeldung im Browser öffnen, dann „Datenschutz“ und „Hilfe und Kontakt“ in der App.
+
+Vor jedem Release vergleicht `scripts/release.sh` die veröffentlichten Seiten mit `site/`. Ändert sich, was die App überträgt oder speichert, gehören `site/datenschutz.html`, das [Datenkonzept](datenkonzept.md), Abschnitt 13, und die Angaben unten in denselben PR. Nach jeder Änderung am Text gilt eine neue Freigabe mit neuem Stand.
+
 ## Eine Version veröffentlichen
 
 1. **Vorbereiten, per PR:**
@@ -46,13 +72,55 @@ Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-
 
 ## Was die Skripte tun
 
-- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der im Feed und in jedem Tag `v…`, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
+- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, Webseiten ohne Platzhalter und in diesem Stand veröffentlicht, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der im Feed und in jedem Tag `v…`, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64) und der Angaben für Apple (`tools/privacy/check.py`), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
 - **`scripts/release.sh --skip-notarize`** ist der Probelauf: Er braucht nur das Zertifikat, lädt nichts zu Apple hoch und schreibt keinen Feed. Das Zip endet auf `-unnotarized` und ist nicht zum Weitergeben.
 - **`scripts/sparkle-feed.sh`** signiert das Zip und schreibt `appcast.xml` mit genau dieser Version. Vorher vergleicht es den Schlüssel im Schlüsselbund mit `SUPublicEDKey`.
 - **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main` (nach einem Abbruch reicht der getaggte Commit), das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
-- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `release.sh`, `publish.sh` und `bump-build.sh` mit Attrappen statt GitHub, Apple und Schlüsselbund.
+- **`scripts/publish-site.sh`** veröffentlicht `site/` (Abschnitt „Webseiten“).
+- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed, die Webseiten und den Ablauf von `release.sh`, `publish.sh`, `publish-site.sh` und `bump-build.sh` mit Attrappen statt GitHub, Apple und Schlüsselbund.
 
 `target/release-app` leert jeder Lauf. Wer Absturzberichte einer Version auflösen will, hebt `AmiscaraAnnotate.xcarchive` daraus auf.
+
+## Store-Formalien
+
+Angaben für die iPad-App in App Store Connect. Eintragen kann sie nur der Account Holder oder ein Admin; Stand der Regeln von Apple: Dezember 2026.
+
+| Stelle | Angabe | Stand |
+|---|---|---|
+| Privacy Policy URL | `https://toolwerk.github.io/amiscara-annotate/datenschutz.html` | erst nach der Freigabe |
+| Support URL | `https://toolwerk.github.io/amiscara-annotate/support.html` | erst nach der Freigabe |
+| App Privacy | „Data Not Collected“ (Keine Daten erfasst): Die iPad-App sendet selbst nichts an den Herausgeber oder an Dritte in seinem Auftrag | entschieden |
+| Verschlüsselung | steht im Build, siehe unten | entschieden, Frankreich offen |
+| Händlerstatus nach DSA | **offen** | entscheidet der Herausgeber vor der Einreichung (#98) |
+
+**Händlerstatus:** Der Digital Services Act verlangt für den Vertrieb in der EU die Angabe, ob der Anbieter Händler ist. Apple prüft die Einschätzung nicht, sie ist Sache des Herausgebers. Als Händler stehen Kontaktdaten auf der Seite der App im Store, sonst ein Hinweis, dass das Verbraucherrecht der EU für Verträge mit dem Anbieter nicht gilt. Der Status gilt für das Konto und lässt sich je App abweichend setzen: „Apps“ › App › „App Compliance“ › „Digital Services Act“. Dieses Repo nimmt keine der beiden Antworten vorweg.
+
+### Verschlüsselung
+
+`ITSAppUsesNonExemptEncryption` steht in `project.yml` auf `false`, damit App Store Connect nicht bei jedem Build fragt. Grund:
+
+- PDFium öffnet passwortgeschützte PDFs mit den Verfahren des PDF-Standards (RC4, AES). Beim Einbetten bringt `lopdf` AES als Bibliothek mit.
+- Die App schreibt keine verschlüsselten PDFs, verschlüsselt keine Daten des Nutzers und enthält keine eigenen Verfahren.
+- Updates der Mac-App laufen über HTTPS von macOS, Sparkle prüft Signaturen. Die iPad-App baut keine eigenen Verbindungen auf.
+
+**Offen für Frankreich:** RC4 und AES kommen nicht aus dem Betriebssystem. Für übliche Verfahren außerhalb des Betriebssystems verlangt [Apple](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption) beim Vertrieb im App Store in Frankreich eine französische Erklärung. Vor #98 klären: Erklärung abgeben oder Frankreich auslassen.
+
+### Privacy Manifest
+
+`PrivacyInfo.xcprivacy` nennt Apple den Grund für Aufrufe, mit denen sich Geräte wiedererkennen ließen. Das Manifest der App gilt nicht für Bibliotheken darin, PDFium hat deshalb ein eigenes (`third_party/pdfium/PrivacyInfo.xcprivacy`, eingelegt von `scripts/fetch-pdfium.sh`). Beide geben kein Tracking und keine erfassten Daten an.
+
+| Bundle | Kategorie | Grund | Wofür |
+|---|---|---|---|
+| App | Dateidatum | `C617.1` | Dateien im eigenen Datenordner und Cache |
+| App | Dateidatum | `3B52.1` | geänderte PDFs und Begleitdaten in Ordnern, die der Nutzer gewählt hat |
+| App | Dateidatum | `DDA9.1` | Spalte „Geändert“ in der Bibliothek |
+| App | UserDefaults | `CA92.1` | eigene Einstellungen |
+| App | Speicherplatz | `E174.1` | `statfs`, `fstatfs` und `fstatvfs` im Kern, vor allem in SQLite, das daran die Art des Dateisystems erkennt. Einen genau passenden Grund führt Apple nicht, dieser liegt am nächsten; die App fragt den freien Platz nicht selbst ab |
+| PDFium | Dateidatum | `C617.1`, `3B52.1` | `stat` und `fstat` beim Öffnen von PDFs |
+
+`tools/privacy/check.py` (in `scripts/check.sh` für Mac und iPad, in `scripts/release.sh` für die fertige App) sucht in allen Programmen des Bundles nach diesen Aufrufen und bricht ab, wenn einer nicht angegeben ist. Dann einen [Grund von Apple](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) wählen, der wirklich zutrifft, und hier eintragen. Ob Apple das Manifest annimmt, zeigt erst das Hochladen (#57).
+
+**Nur auf dem Mac:** Apple [verlangt](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) die Gründe für iOS, iPadOS, tvOS, visionOS und watchOS und nennt macOS dort nicht. Sparkle steckt nur in der Mac-App und bringt kein Manifest mit; seine Aufrufe (Dateidatum, Startzeit, Speicherplatz, UserDefaults) stehen deshalb als Ausnahme in `check.py`, ebenso `systemUptime` der App. Kommt in Sparkle eine andere Kategorie dazu oder landet es in der iPad-App, schlägt die Prüfung fehl.
 
 ## Releases im Repo
 

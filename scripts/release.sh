@@ -37,6 +37,7 @@ cargo_version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml | head -1)
 grep -q '[^[:space:]]' "$notes" 2>/dev/null || die "$notes fehlt oder ist leer: kurze Hinweise für Nutzer schreiben."
 if [ "$notarize" -eq 1 ]; then
   require_sparkle_key
+  require_site_live
   require_clean_tree
   grep -qE "^### ${version//./\\.}(\$|[ ,])" docs/messwerte.md \
     || die "docs/messwerte.md hat keinen Abschnitt für $version: scripts/bench.sh --bericht starten und einchecken."
@@ -114,6 +115,7 @@ while IFS= read -r -d '' file; do
 done < <(find "$app" -type f -print0)
 [ "$checked" -gt 0 ] || die "keine Programme in $app gefunden."
 echo "$checked Programme und Bibliotheken geprüft"
+python3 tools/privacy/check.py "$app"
 
 # --- Notarisieren ---
 if [ "$notarize" -eq 1 ]; then

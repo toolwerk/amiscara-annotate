@@ -277,14 +277,27 @@ ln -s A "$fw/Versions/Current"
 ln -s Versions/Current/pdfium "$fw/pdfium"
 ln -s Versions/Current/Resources "$fw/Resources"
 install_name_tool -id @rpath/pdfium.framework/Versions/A/pdfium "$fw/Versions/A/pdfium"
+# Angaben für Apple (tools/privacy/check.py): Das Manifest der App gilt nicht für PDFium.
+privacy=third_party/pdfium/PrivacyInfo.xcprivacy
+plutil -lint "$privacy" >/dev/null
+cp "$privacy" "$fw/Versions/A/Resources/"
 codesign --force --sign - "$fw"
+
+# iOS: Kopien, damit die geprüften Pakete unverändert bleiben. Unsigniert, die App signiert beim Einbetten.
+ios_framework() { # <paket-dir> <name>
+  mkdir -p "$build/$2"
+  cp -R "$1/lib/pdfium.framework" "$build/$2/"
+  cp "$privacy" "$build/$2/pdfium.framework/"
+}
+ios_framework "$dev" ios-device
+ios_framework "$sim" ios-simulator
 
 # --- XCFramework ---
 rm -rf "$xcf"
 xcodebuild -create-xcframework \
   -framework "$fw" \
-  -framework "$dev/lib/pdfium.framework" \
-  -framework "$sim/lib/pdfium.framework" \
+  -framework "$build/ios-device/pdfium.framework" \
+  -framework "$build/ios-simulator/pdfium.framework" \
   -output "$xcf" >/dev/null
 
 # xcodebuild ordnet AvailableLibraries von Lauf zu Lauf anders: sortieren, damit das Ergebnis gleich bleibt.

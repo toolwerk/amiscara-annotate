@@ -483,7 +483,7 @@ Anzeige unter „Über“ aus `cargo about`, ergänzt um die Drittlizenzen von P
 ### M6-06 (#55) Recht: Datenschutz und Store-Formalien
 Typ: Task · Aufwand: normal · Kurzname: datenschutz-store · Abhängig: M6-01 · Bezug: umsetzungsplan M6, datenkonzept 13
 
-Datenschutzerklärung, Privacy Manifest mit Required-Reason-APIs, Datenschutzangaben in App Store Connect, „kein Händler“ nach DSA, Impressum auf der Support-Seite, Begründung für `ITSAppUsesNonExemptEncryption` in `docs/release.md`.
+Datenschutzerklärung, Privacy Manifest mit Required-Reason-APIs, Datenschutzangaben in App Store Connect, Händlerstatus nach DSA (offen bis #98), Impressum auf der Support-Seite, Begründung für `ITSAppUsesNonExemptEncryption` in `docs/release.md`.
 
 - [ ] Datenschutzerklärung und Support-Seite veröffentlicht
 - [ ] Privacy Manifest besteht die Prüfung beim Hochladen
