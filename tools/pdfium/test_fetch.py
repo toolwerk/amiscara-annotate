@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -61,13 +62,15 @@ class Fetch(unittest.TestCase):
 
     def test_loads_from_the_release_without_gh(self):
         _, urls = self.fetch()
+        # Der Mac lädt alle Pakete, Linux nur das der eigenen Architektur.
+        own = "linux-x64" if platform.machine() == "x86_64" else "linux-arm64"
         wanted = {
             f"https://github.com/{repo}/releases/download/{tag.replace('/', '%2F')}/pdfium-{package}.tgz"
             for (repo, tag), packages in ((release.split(), names) for release, names in ASSETS.items())
             for package in packages
+            if platform.system() == "Darwin" or package == own
         }
-        self.assertTrue(urls)
-        self.assertLessEqual(set(urls), wanted)
+        self.assertEqual(sorted(urls), sorted(wanted))
         self.assertEqual({path.name for path in self.download.iterdir()}, {url.rsplit("/", 1)[1] for url in urls})
         # Vorhandene, passende Dateien lädt es nicht noch einmal.
         self.assertEqual(self.fetch()[1], [])
