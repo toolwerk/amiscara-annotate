@@ -264,7 +264,8 @@ extension View {
 extension Color {
     /// Nebentext in einem Popover mit `opaquePopover`: Auf dem iPad mischt das System
     /// `.secondary` dort weiter für Glas, auf der deckenden Fläche wird es zu blass (3,1:1 statt
-    /// 5,9:1 im dunklen Modus).
+    /// 5,9:1 im dunklen Modus). Die Zeilen der Verwaisten nehmen sie auch im Reiter
+    /// „Annotationen“, weil es dieselbe Ansicht ist.
     static var popoverSecondary: Color {
         #if os(iOS)
         Color(uiColor: .secondaryLabel)
