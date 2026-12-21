@@ -721,3 +721,24 @@ fn line_neighbor_passes_over_parts_of_the_same_line() {
         "the part before it in the order of the page"
     );
 }
+
+#[test]
+fn line_neighbor_passes_a_hyphen_at_the_end_of_a_line() {
+    // No break after the hyphen: the end of a line is the start of the next one.
+    let text = page(&["abc\u{2}", "def\u{2}", "ghij"]);
+    let step = |index, down, x| line_neighbor(&text, index, down, x).map(|s| (s.index, s.x));
+    // page() sets a break of two characters after every line; take them out.
+    let mut joined = text.clone();
+    joined.chars.retain(|c| !c.generated);
+    let step_joined =
+        |index, down, x| line_neighbor(&joined, index, down, x).map(|s| (s.index, s.x));
+    assert_eq!(step(0, true, None), Some((6, 10.0)));
+    assert_eq!(step_joined(0, true, None), Some((4, 10.0)));
+    // From the end of the first line down and back up, line by line.
+    assert_eq!(step_joined(4, true, Some(50.0)), Some((8, 50.0)));
+    assert_eq!(step_joined(8, true, Some(50.0)), Some((12, 50.0)));
+    assert_eq!(step_joined(12, false, Some(50.0)), Some((8, 50.0)));
+    assert_eq!(step_joined(8, false, Some(50.0)), Some((4, 50.0)));
+    // Without a kept place it is the start of the next line.
+    assert_eq!(step_joined(4, true, None), Some((8, 10.0)));
+}

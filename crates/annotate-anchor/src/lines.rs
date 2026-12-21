@@ -132,13 +132,23 @@ pub fn word_boundary(text: &PageText, index: u32, forward: bool) -> u32 {
 pub fn line_neighbor(text: &PageText, index: u32, down: bool, x: Option<f32>) -> Option<LineStep> {
     let spans = spans(text);
     let at = clamp(text, index);
-    let current = spans
+    let mut current = spans
         .iter()
         .position(|(range, _)| at < range.end)
         .or_else(|| spans.len().checked_sub(1))?;
-    let x = x
-        .filter(|x| x.is_finite())
-        .or_else(|| x_of(&text.chars, &spans[current].0, at))?;
+    let x = x.filter(|x| x.is_finite());
+    // Without a break between two lines, as after a hyphen, the end of one is the start of
+    // the next; the kept position tells on which of them the last step ended.
+    if let Some(x) = x
+        && current > 0
+        && spans[current].0.start == at
+        && let Some(end) = text.chars[at - 1].bounds
+        && let Some(start) = text.chars.get(at).and_then(|c| c.bounds)
+        && (end.right - x).abs() < (start.left - x).abs()
+    {
+        current -= 1;
+    }
+    let x = x.or_else(|| x_of(&text.chars, &spans[current].0, at))?;
     let beside = |(_, rect): &&(Range<usize>, Rect)| !same_row(&spans[current].1, rect);
     let (range, _) = if down {
         spans[current + 1..].iter().find(beside)

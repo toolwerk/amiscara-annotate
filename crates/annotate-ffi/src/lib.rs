@@ -196,6 +196,14 @@ impl From<annotate_core::LinkTarget> for LinkTarget {
     }
 }
 
+/// A link of a page with its text, mirrors `annotate_core::LinkEntry`.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LinkEntry {
+    /// Empty for a link without text, as on a picture.
+    pub text: String,
+    pub target: LinkTarget,
+}
+
 /// Error of a session or document, mirrors `annotate_core::EngineError`.
 ///
 /// Flat: in Swift every case carries `message`, the text of the core error (`Display`).
@@ -670,6 +678,19 @@ impl AnnotateDocument {
         tolerance: f32,
     ) -> Result<Option<LinkTarget>, AnnotateError> {
         Ok(self.inner.link_at(page, x, y, tolerance)?.map(Into::into))
+    }
+
+    /// Links of `page` the app opens, with their text, in the order of the page.
+    pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, AnnotateError> {
+        Ok(self
+            .inner
+            .links(page)?
+            .into_iter()
+            .map(|link| LinkEntry {
+                text: link.text,
+                target: link.target.into(),
+            })
+            .collect())
     }
 }
 

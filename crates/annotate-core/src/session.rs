@@ -255,6 +255,13 @@ struct DocumentInner {
     texts: Mutex<VecDeque<(u32, Arc<PageText>)>>,
 }
 
+/// A link of a page with its text, see [`Document::links`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkEntry {
+    pub text: String,
+    pub target: LinkTarget,
+}
+
 /// Pages whose text an open document keeps.
 const TEXT_PAGES: usize = 16;
 
@@ -634,6 +641,45 @@ impl Document {
         Ok(hit.map(|link| link.target.clone()))
     }
 
+    /// Links of `page` the app opens, with their text, in the order of the page, to reach
+    /// them without a pointer. Parts of one link that follow each other, as over a line
+    /// break, are one entry; a link without text has an empty one.
+    pub fn links(&self, page: u32) -> Result<Vec<LinkEntry>, EngineError> {
+        let links = self.page_links(page)?;
+        let text = self.page_text(page)?;
+        let mut entries: Vec<LinkEntry> = Vec::new();
+        for link in links.iter().filter(|link| opens(&link.target)) {
+            let part: String = text
+                .chars
+                .iter()
+                .filter(|c| {
+                    c.bounds.is_some_and(|b| {
+                        let (x, y) = (
+                            f32::midpoint(b.left, b.right),
+                            f32::midpoint(b.top, b.bottom),
+                        );
+                        distance(&link.rect, x, y) == 0.0
+                    })
+                })
+                .map(|c| c.ch)
+                .collect();
+            let part = part.split_whitespace().collect::<Vec<_>>().join(" ");
+            match entries.last_mut() {
+                Some(last) if last.target == link.target => {
+                    if !part.is_empty() && !last.text.is_empty() {
+                        last.text.push(' ');
+                    }
+                    last.text.push_str(&part);
+                }
+                _ => entries.push(LinkEntry {
+                    text: part,
+                    target: link.target.clone(),
+                }),
+            }
+        }
+        Ok(entries)
+    }
+
     /// Links of `page`, from the cache or the engine.
     fn page_links(&self, page: u32) -> Result<Arc<Vec<PageLink>>, EngineError> {
         if let Some(links) = self
@@ -915,6 +961,21 @@ mod tests {
         );
         // Beside every link.
         assert_eq!(document.link_at(0, 20.0, 50.0, 0.0)?, None);
+        cleanup(document, path)
+    }
+
+    #[test]
+    fn lists_the_links_the_app_opens() -> TestResult {
+        let path = link_file("list")?;
+        let document = session()?.open(&path, None)?;
+        let links = document.links(0)?;
+        assert_eq!(links.len(), 2, "without the script");
+        assert!(matches!(links[0].target, LinkTarget::Page { page: 0, .. }));
+        assert_eq!(
+            links[1].target,
+            LinkTarget::Uri("HTTPS://example.org".into())
+        );
+        assert_eq!(document.links(1), Err(EngineError::PageOutOfRange));
         cleanup(document, path)
     }
 
