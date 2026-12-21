@@ -11,6 +11,7 @@ pub mod markups;
 pub mod reading;
 pub mod removed_devices;
 pub mod session;
+pub mod settings;
 pub mod shelf;
 pub mod style;
 #[cfg(test)]
@@ -65,11 +66,10 @@ pub use reading::{
 };
 pub use removed_devices::{REMOVED_DEVICES_FILE, RemovedDevice, RemovedDevices};
 pub use session::{Document, PagePreview, Session, TileJob};
+pub use settings::{MAX_AUTHOR_CHARS, SETTINGS_FILE, SettingsError, SettingsStore};
 pub use shelf::{Favorite, LibraryRecord, Recent, RecentTarget, Shelf, ShelfError};
 pub use style::PageStyle;
-pub use tools::{
-    MAX_FAVORITES, SETTINGS_FILE, Tool, ToolError, ToolFavorite, ToolSettings, ToolStore, ToolWidth,
-};
+pub use tools::{MAX_FAVORITES, Tool, ToolError, ToolFavorite, ToolSettings, ToolStore, ToolWidth};
 
 /// Version of the core.
 pub fn version() -> &'static str {

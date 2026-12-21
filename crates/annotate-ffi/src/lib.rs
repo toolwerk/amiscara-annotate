@@ -302,6 +302,14 @@ impl From<annotate_core::ReadingError> for AnnotateError {
     }
 }
 
+impl From<annotate_core::SettingsError> for AnnotateError {
+    fn from(err: annotate_core::SettingsError) -> Self {
+        Self::Storage {
+            detail: err.to_string(),
+        }
+    }
+}
+
 impl From<annotate_core::ToolError> for AnnotateError {
     fn from(err: annotate_core::ToolError) -> Self {
         Self::Storage {
@@ -1550,6 +1558,44 @@ impl AnnotateToolStore {
             })
             .collect();
         Ok(self.inner.set_favorites(&favorites)?)
+    }
+}
+
+/// Author name and page theme in `settings.toml`, wraps `annotate_core::SettingsStore`.
+#[derive(uniffi::Object)]
+pub struct AnnotateSettings {
+    inner: annotate_core::SettingsStore,
+}
+
+#[uniffi::export]
+impl AnnotateSettings {
+    /// The settings in `data_folder`, the data folder of the app.
+    #[uniffi::constructor]
+    pub fn new(data_folder: String) -> Arc<Self> {
+        Arc::new(Self {
+            inner: annotate_core::SettingsStore::open(Path::new(&data_folder)),
+        })
+    }
+
+    /// The name new annotations carry, none without one.
+    pub fn author(&self) -> Option<String> {
+        self.inner.author()
+    }
+
+    /// Sets the name of new annotations, trimmed and at most 100 characters; an empty one or
+    /// none removes it. Throws `Storage` when the file was not written.
+    pub fn set_author(&self, name: Option<String>) -> Result<(), AnnotateError> {
+        Ok(self.inner.set_author(name.as_deref())?)
+    }
+
+    /// The page theme of every document without its own, none if none is stored.
+    pub fn page_theme(&self) -> Option<String> {
+        self.inner.page_theme()
+    }
+
+    /// Stores the page theme. Throws `Storage` when the file was not written.
+    pub fn set_page_theme(&self, theme: String) -> Result<(), AnnotateError> {
+        Ok(self.inner.set_page_theme(&theme)?)
     }
 }
 

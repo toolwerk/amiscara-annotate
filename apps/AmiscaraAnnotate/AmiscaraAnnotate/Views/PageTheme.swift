@@ -46,26 +46,36 @@ enum PageTheme: String, CaseIterable, Sendable {
 }
 
 /// Gemerktes Erscheinungsbild: eins für alle Dokumente und Ausnahmen je Datei, am
-/// Pfad der Datei. Nach Umbenennen oder Verschieben gilt wieder das globale. Liegt bis
-/// zu den Einstellungen der App (#50) in `UserDefaults`.
+/// Pfad der Datei. Nach Umbenennen oder Verschieben gilt wieder das globale. Das globale
+/// liegt in den Einstellungen der App (`settings.toml`), die Ausnahmen in `UserDefaults`.
 @MainActor
 @Observable
 final class ThemeStore {
-    static let shared = ThemeStore()
-
+    /// Schlüssel des globalen vor den Einstellungen (#50); beim ersten Start danach übernommen.
     static let globalKey = "pageTheme"
     static let overridesKey = "pageThemeByDocument"
 
     /// Gilt für jedes Dokument ohne Ausnahme und ohne Dokument.
     private(set) var global: PageTheme
+    /// Das globale ließ sich nicht sichern und gilt nur bis zum Beenden.
+    private(set) var failed = false
     /// Ausnahmen je Pfad der Datei.
     private(set) var overrides: [String: PageTheme]
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let settings: any AppSettingsStore
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, settings: any AppSettingsStore) {
         self.defaults = defaults
-        global = defaults.string(forKey: Self.globalKey).flatMap(PageTheme.init(rawValue:)) ?? .system
+        self.settings = settings
+        let earlier = defaults.string(forKey: Self.globalKey)
+        let name = settings.pageTheme() ?? earlier
+        let theme = name.flatMap(PageTheme.init(rawValue:)) ?? .system
+        global = theme
+        // Der alte Schlüssel geht erst, wenn der Wert in den Einstellungen steht.
+        if earlier != nil, settings.pageTheme() != nil || settings.setPageTheme(theme.rawValue) {
+            defaults.removeObject(forKey: Self.globalKey)
+        }
         let stored = defaults.dictionary(forKey: Self.overridesKey) as? [String: String] ?? [:]
         // Unbekannte Werte (etwa aus einer neueren Version) fallen weg.
         overrides = stored.compactMapValues(PageTheme.init(rawValue:))
@@ -83,7 +93,7 @@ final class ThemeStore {
 
     func setGlobal(_ theme: PageTheme) {
         global = theme
-        defaults.set(theme.rawValue, forKey: Self.globalKey)
+        failed = !settings.setPageTheme(theme.rawValue)
     }
 
     func setOverride(_ theme: PageTheme, for path: String) {

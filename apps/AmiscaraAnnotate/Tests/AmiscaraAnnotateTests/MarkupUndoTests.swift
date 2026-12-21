@@ -285,6 +285,21 @@ final class ToolBoxTests: XCTestCase {
         XCTAssertTrue(ToolBox(store: store).presets.isEmpty)
     }
 
+    /// Die Reihenfolge der Favoriten ändert sich nur innerhalb der Liste und übersteht einen
+    /// Neustart (#50).
+    func testPresetsMove() {
+        let presets = ["#FFD60A", "#30D158", "#0A84FF"].map { ToolPreset(tool: .pen, color: $0, weight: .medium) }
+        let store = FakeToolSettings(presets: presets)
+        let box = ToolBox(store: store)
+        box.movePreset(presets[2], by: -1)
+        XCTAssertEqual(ToolBox(store: store).presets, [presets[0], presets[2], presets[1]])
+        box.movePreset(presets[0], by: -1)
+        box.movePreset(presets[1], by: 1)
+        XCTAssertFalse(box.canMove(presets[0], by: -1))
+        XCTAssertEqual(box.presets, [presets[0], presets[2], presets[1]])
+        XCTAssertEqual(store.written, 1)
+    }
+
     /// Ohne Ablage gelten die Favoriten ab Werk; mehr als zwölf gibt es nicht, und eine
     /// unveränderte Breite schreibt nichts.
     func testDefaultsLimitAndUnchangedWidths() {

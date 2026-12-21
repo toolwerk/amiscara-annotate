@@ -853,6 +853,15 @@ do {
     guard again.widths.contains(ToolWidthEntry(tool: .pen, width: .thick)),
         again.favorites == [ToolFavorite(tool: .rect, color: "#0A84FF", width: .thin)]
     else { fail("Werkzeuge nicht gespeichert: \(again)") }
+    // Autorname und Erscheinungsbild teilen sich die Datei mit den Werkzeugen.
+    let settings = AnnotateSettings(dataFolder: folder.path)
+    guard settings.author() == nil, settings.pageTheme() == nil else { fail("Einstellungen nicht leer") }
+    try settings.setAuthor(name: " Frank ")
+    try settings.setPageTheme(theme: "sepia")
+    try tools.setWidth(tool: .line, width: .thin)
+    guard settings.author() == "Frank", settings.pageTheme() == "sepia",
+        AnnotateToolStore(dataFolder: folder.path).settings().widths.count == 2
+    else { fail("Einstellungen nicht gespeichert") }
 } catch {
     fail("Werkzeuge: \(error)")
 }

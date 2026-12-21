@@ -32,7 +32,7 @@ protocol PasswordStore: Sendable {
 }
 
 /// Einträge `kSecClassGenericPassword` mit der Prüfsumme als Account, nur auf diesem
-/// Gerät (ohne iCloud-Schlüsselbund, diese Wahl kommt mit den Einstellungen in #50).
+/// Gerät (ohne iCloud-Schlüsselbund).
 /// Auf dem Mac im Anmelde-Schlüsselbund: Der Datenschutz-Schlüsselbund verlangt ein
 /// Entitlement, das die Fassung mit Developer ID ohne Provisioning-Profil nicht hat.
 struct KeychainPasswordStore: PasswordStore {
@@ -97,6 +97,36 @@ struct KeychainPasswordStore: PasswordStore {
     func remove(for fingerprint: String) {
         let status = SecItemDelete(baseQuery(fingerprint) as CFDictionary)
         if status != errSecSuccess, status != errSecItemNotFound { Self.log("Löschen", status) }
+    }
+
+    /// Zahl der gemerkten Passwörter, nil, wenn sich der Schlüsselbund nicht lesen lässt; liest
+    /// nur die Einträge, nie ein Passwort.
+    func count() -> Int? { fingerprints()?.count }
+
+    /// Vergisst alle gemerkten Passwörter dieser App; false, wenn eines blieb oder sich das
+    /// nicht prüfen lässt.
+    @discardableResult
+    func removeAll() -> Bool {
+        // Einzeln: Der Anmelde-Schlüsselbund des Mac löscht je Aufruf nur einen Eintrag.
+        for fingerprint in fingerprints() ?? [] { remove(for: fingerprint) }
+        return fingerprints()?.isEmpty == true
+    }
+
+    /// Prüfsummen aller Einträge dieses Diensts, nil bei einem Fehler des Schlüsselbunds.
+    private func fingerprints() -> [String]? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecMatchLimit: kSecMatchLimitAll,
+            kSecReturnAttributes: true,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else {
+            if status == errSecItemNotFound { return [] }
+            Self.log("Auflisten", status)
+            return nil
+        }
+        let items = result as? [[CFString: Any]] ?? []
+        return items.compactMap { $0[kSecAttrAccount] as? String }
     }
 
     private func baseQuery(_ fingerprint: String) -> [CFString: Any] {

@@ -2603,14 +2603,8 @@ final class MarkupModel {
             message = String(localized: "Bedeutungen lassen sich erst nach der ersten Markierung der Bibliothek ändern.")
             return
         }
-        let trimmed = meaning.trimmingCharacters(in: .whitespacesAndNewlines)
-        var changed = colors
-        guard let index = changed.firstIndex(where: { $0.id == color.id }) else { return }
-        // Höchstens 100 Unicode-Zeichen, gezählt wie im Kern.
-        changed[index].meaning =
-            trimmed.isEmpty ? nil : String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(100)))
         do throws(MarkupFailure) {
-            try await store.setColors(changed)
+            guard let changed = try await store.changeMeaning(meaning, of: color.id) else { return }
             colors = changed
         } catch {
             fail(error, store: store)

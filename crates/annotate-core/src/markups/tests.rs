@@ -451,6 +451,105 @@ fn create_change_and_delete_a_markup() -> TestResult {
     Ok(())
 }
 
+/// The author name of the settings is on every kind of annotation made after it is set, older
+/// ones stay without (#50).
+#[test]
+fn new_annotations_carry_the_author_of_the_settings() -> TestResult {
+    let fixture = Fixture::new()?;
+    let device = fixture.device("a")?;
+    let markups = library(fixture.open(&device, "a-cache", true)?)?;
+    let handle = markups.identify(&fixture.session, "Skript.pdf")?;
+    let document = fixture.document("Skript.pdf")?;
+    let before = markups.create(&handle, &document, WORD, StyleKind::Highlight, "#FFD60A")?;
+    assert_eq!(before.markup.author, None);
+
+    // Set by another store of the same folder, as the app does it.
+    let settings = crate::SettingsStore::open(&fixture.dir.0.join("a"));
+    settings.set_author(Some("Frank"))?;
+    let after = markups.create(&handle, &document, WORD, StyleKind::Underline, "#FFD60A")?;
+    let note = markups.create_shape(
+        &handle,
+        &document,
+        0,
+        StyleKind::Note,
+        ShapeGeometry::Point { x: 50.0, y: 60.0 },
+        "#FFD60A",
+        Some("Hinweis"),
+        None,
+    )?;
+    let ink = markups.create_ink(
+        &handle,
+        &document,
+        0,
+        InkTool::Pen,
+        "#1C1C1E",
+        &[stroke(100.0, 80.0, 5, 0.0)],
+    )?;
+    let bookmark = markups.create_bookmark(&handle, 0, "Formelsammlung")?;
+    let name = Some("Frank".to_owned());
+    assert_eq!(after.markup.author, name);
+    assert_eq!(bookmark.bookmark.author, name);
+    let stored: Vec<_> = markups
+        .bookmarks(&handle)?
+        .into_iter()
+        .map(|bookmark| bookmark.author)
+        .collect();
+    assert_eq!(stored, vec![name.clone()]);
+    let shown = markups.markups(&handle, &document)?;
+    for markup in &shown {
+        let expected = if markup.id == before.markup.id {
+            None
+        } else {
+            name.clone()
+        };
+        assert_eq!(markup.author, expected);
+        assert!(markup.own);
+    }
+    assert_eq!(shown.len(), 4);
+    assert!(
+        shown
+            .iter()
+            .any(|markup| markup.id == note.markup.id && markup.note.is_some())
+    );
+    assert!(shown.iter().any(|markup| markup.id == ink.markup.id));
+
+    // The export and the PDF name the author too, and none for the one made before.
+    let export = markups.export_document(&handle, &document, "Skript.pdf", "2026-12-21")?;
+    let mut authors: Vec<_> = export
+        .annotations
+        .iter()
+        .map(|entry| entry.author.as_str())
+        .collect();
+    authors.sort_unstable();
+    assert_eq!(authors, vec!["", "Frank", "Frank"], "ink has no text");
+    let copy = fixture.dir.0.join("Kopie.pdf");
+    markups.embed_copy(
+        &handle,
+        &document,
+        &fixture.root.join("Skript.pdf"),
+        &copy,
+        false,
+    )?;
+    let mut authors: Vec<_> = embedded_annotations(&fixture, &copy)?
+        .into_values()
+        .map(|annotation| annotation.author.unwrap_or_default())
+        .collect();
+    authors.sort_unstable();
+    assert_eq!(authors, vec!["", "Frank", "Frank", "Frank"]);
+
+    // Without a name again, the next one has none and the others keep theirs.
+    settings.set_author(None)?;
+    let last = markups.create(&handle, &document, WORD, StyleKind::Strikeout, "#FFD60A")?;
+    assert_eq!(last.markup.author, None);
+    let kept = markups
+        .markups(&handle, &document)?
+        .into_iter()
+        .filter(|markup| markup.author == name)
+        .count();
+    assert_eq!(kept, 3);
+    Ok(())
+}
+
 #[test]
 fn an_empty_selection_writes_nothing() -> TestResult {
     let fixture = Fixture::new()?;

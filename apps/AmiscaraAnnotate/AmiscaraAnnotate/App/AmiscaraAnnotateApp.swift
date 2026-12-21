@@ -51,9 +51,30 @@ struct AmiscaraAnnotateApp: App {
             ViewCommands()
             GoCommands()
             ExportCommands()
+            #if os(iOS)
+            SettingsCommands()
+            #endif
+        }
+        #if os(macOS)
+        Settings { SettingsView() }
+        #endif
+    }
+}
+
+#if os(iOS)
+/// „Einstellungen…“ (⌘,) für das Fenster im Vordergrund; auf dem Mac bringt `Settings` es mit.
+struct SettingsCommands: Commands {
+    @FocusedValue(\.windowActions) private var actions
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Einstellungen…") { actions?.openSettings() }
+                .keyboardShortcut(",")
+                .disabled(actions == nil)
         }
     }
 }
+#endif
 
 /// Ablage und Fenster: Tabs, Öffnen und Schließen für das Fenster im Vordergrund.
 struct WindowCommands: Commands {

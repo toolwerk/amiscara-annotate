@@ -351,6 +351,7 @@ impl LibraryMarkups {
         let before = self.identity.id();
         let doc = self.document_for_writing(handle)?;
         let opacity = ink_opacity(Some(&tool));
+        let author = self.settings.author();
         let annotation = Annotation {
             context: default_context(),
             id,
@@ -360,7 +361,7 @@ impl LibraryMarkups {
             modified: None,
             creator: Creator {
                 kind: Some("Person".into()),
-                name: None,
+                name: author.clone(),
                 device: self.identity.id().to_urn(),
                 extra: Map::new(),
             },
@@ -413,7 +414,7 @@ impl LibraryMarkups {
             note: None,
             other_notes: Vec::new(),
             time: annotation.created,
-            author: None,
+            author,
             own: true,
             from_pdf: false,
             geometry: None,

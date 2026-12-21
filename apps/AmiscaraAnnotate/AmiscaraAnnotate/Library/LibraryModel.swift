@@ -731,14 +731,16 @@ final class LibraryModel: MarkupLibraries {
         resolve(id)
     }
 
-    /// Entfernt die Bibliothek nur aus der App; Ordner und Dateien bleiben.
-    func removeLibrary(_ id: String) {
-        guard let shelf else { return }
+    /// Entfernt die Bibliothek nur aus der App; Ordner und Dateien bleiben. False,
+    /// wenn das Regal sich nicht ändern ließ.
+    @discardableResult
+    func removeLibrary(_ id: String) -> Bool {
+        guard let shelf else { return false }
         do {
             try shelf.removeLibrary(id: id)
         } catch {
             message = error.message
-            return
+            return false
         }
         // Auch eine nicht erreichbare Bibliothek gibt ihren Store an ihren gemerkten Ordner.
         let path = entry(id)?.url.map(Self.canonicalPath) ?? (try? shelf.libraries())?.first { $0.id == id }?.path
@@ -758,6 +760,7 @@ final class LibraryModel: MarkupLibraries {
         }
         libraries.removeAll { $0.id == id }
         loadLibraries()
+        return true
     }
 
     // MARK: Suche

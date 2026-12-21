@@ -45,6 +45,7 @@ use crate::errorlog::ErrorLog;
 use crate::library::{FileError, LibraryFiles};
 use crate::removed_devices::RemovedDevices;
 use crate::session::{Document, Session};
+use crate::settings::SettingsStore;
 
 mod backup;
 mod bookmarks;
@@ -238,6 +239,8 @@ pub struct Annotator {
     removed: Arc<RemovedDevices>,
     /// Folder of the daily backups in the data folder, shared by every library (#39).
     backups: PathBuf,
+    /// The settings of the app, for the author name of new annotations (#50).
+    settings: SettingsStore,
 }
 
 impl Annotator {
@@ -267,6 +270,7 @@ impl Annotator {
             error_log,
             removed: Arc::new(RemovedDevices::new(data_folder)),
             backups: data_folder.join(BACKUP_FOLDER),
+            settings: SettingsStore::open(data_folder),
         })
     }
 
@@ -387,6 +391,7 @@ impl Annotator {
             removed: Arc::clone(&self.removed),
             reported: Mutex::new(sync::Reported::default()),
             backups: self.backups.clone(),
+            settings: self.settings.clone(),
             live_exporting: Mutex::new(HashMap::new()),
         };
         // What the pass at opening put into quarantine is new only there.
@@ -639,6 +644,8 @@ pub struct LibraryMarkups {
     reported: Mutex<sync::Reported>,
     /// Folder of the daily backups in the data folder of the app (#39, #255).
     backups: PathBuf,
+    /// The settings of the app: the author name of new annotations (#50).
+    settings: SettingsStore,
     /// Held while the live export runs, one run at a time per library (#43); keeps the
     /// problem of each document by target path and document, with the fingerprint it had,
     /// so an unchanged document with a problem is not read again.
@@ -991,6 +998,7 @@ impl LibraryMarkups {
             tool: None,
             extra: Map::new(),
         };
+        let author = self.settings.author();
         let annotation = Annotation {
             context: default_context(),
             id,
@@ -1000,7 +1008,7 @@ impl LibraryMarkups {
             modified: None,
             creator: Creator {
                 kind: Some("Person".into()),
-                name: None,
+                name: author.clone(),
                 device: self.identity.id().to_urn(),
                 extra: Map::new(),
             },
@@ -1058,7 +1066,7 @@ impl LibraryMarkups {
             note: None,
             other_notes: Vec::new(),
             time: annotation.created,
-            author: None,
+            author,
             own: true,
             from_pdf: false,
             geometry: None,

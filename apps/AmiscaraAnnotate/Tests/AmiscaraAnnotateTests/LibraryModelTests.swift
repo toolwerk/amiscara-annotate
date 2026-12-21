@@ -20,7 +20,11 @@ final class MemoryShelf: ShelfStore {
         records[index] = ShelfLibrary(id: id, name: records[index].name, path: path, bookmark: bookmark)
     }
 
+    /// Fehler beim Entfernen einer Bibliothek.
+    var removeFailure: ShelfFailure?
+
     func removeLibrary(id: String) throws(ShelfFailure) {
+        if let removeFailure { throw removeFailure }
         records.removeAll { $0.id == id }
         favoriteList.removeAll { $0.library == id }
     }
@@ -370,7 +374,14 @@ final class LibraryModelTests: XCTestCase {
         await eventually("neues PDF erscheint") { model.entry(id)?.documents.count == 2 }
         XCTAssertEqual(model.entry(id)?.folders.map(\.path), ["Statistik"])
 
-        model.removeLibrary(id)
+        // Lässt sich das Regal nicht ändern, bleibt sie mit ihrem Beobachter.
+        shelf.removeFailure = .io("Platte voll")
+        XCTAssertFalse(model.removeLibrary(id))
+        XCTAssertNotNil(model.message)
+        XCTAssertNotNil(model.entry(id))
+        XCTAssertFalse(watcher.stopped)
+        shelf.removeFailure = nil
+        XCTAssertTrue(model.removeLibrary(id))
         XCTAssertTrue(watcher.stopped)
     }
 

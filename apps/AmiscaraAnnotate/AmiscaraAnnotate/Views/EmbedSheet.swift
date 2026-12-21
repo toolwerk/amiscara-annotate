@@ -154,19 +154,12 @@ struct EmbedSheet: View {
         if !model.info.inLibrary {
             Text("Diese Datei liegt in keiner Bibliothek: Die App schreibt nur eine Kopie.")
                 .foregroundStyle(.secondary)
-        } else if model.info.thisDevice {
-            Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
-                .foregroundStyle(.secondary)
-        } else if !model.info.hasEmbedDevice {
-            Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat.")
-                .foregroundStyle(.secondary)
-            Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
-                .disabled(model.busy)
         } else {
-            Text("Ins Original schreibt ein anderes Gerät dieser Bibliothek.")
-                .foregroundStyle(.secondary)
-            Button("Dieses Gerät wird Einbett-Gerät") { Task { await model.becomeEmbedDevice() } }
-                .disabled(model.busy)
+            EmbedDeviceHint(
+                thisDevice: model.info.thisDevice, hasEmbedDevice: model.info.hasEmbedDevice, busy: model.busy
+            ) {
+                await model.becomeEmbedDevice()
+            }
         }
     }
 
@@ -175,6 +168,33 @@ struct EmbedSheet: View {
             confirmSigned = true
         } else {
             Task { await model.run() }
+        }
+    }
+}
+
+/// Welches Gerät einer Bibliothek ins Original schreibt, mit dem Knopf zum Umstellen; im Dialog
+/// „In PDF schreiben“ und in den Einstellungen der Bibliothek.
+struct EmbedDeviceHint: View {
+    let thisDevice: Bool
+    let hasEmbedDevice: Bool
+    let busy: Bool
+    let become: () async -> Void
+
+    var body: some View {
+        if thisDevice {
+            Text("Dieses Gerät ist das Einbett-Gerät der Bibliothek.")
+                .foregroundStyle(.secondary)
+        } else {
+            Group {
+                if hasEmbedDevice {
+                    Text("Ins Original schreibt ein anderes Gerät dieser Bibliothek.")
+                } else {
+                    Text("Die Vorgaben der Bibliothek sind noch nicht auf diesem Gerät: Es kennt das Einbett-Gerät noch nicht. Wer jetzt umstellt, löst das Gerät ab, das die Bibliothek angelegt hat.")
+                }
+            }
+            .foregroundStyle(.secondary)
+            Button("Dieses Gerät wird Einbett-Gerät") { Task { await become() } }
+                .disabled(busy)
         }
     }
 }

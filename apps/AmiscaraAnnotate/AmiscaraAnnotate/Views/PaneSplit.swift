@@ -23,6 +23,8 @@ struct PaneSplit: View {
     let tab: TabState
     let themes: ThemeStore
     let onImport: (ImportTarget) -> Void
+    /// Öffnet die Einstellungen, mit einer Kennung bei dieser Bibliothek.
+    let onSettings: (String?) -> Void
 
     /// Breite der Fläche, an der die Trennlinie greift; sie liegt zwischen den Hälften,
     /// nicht über ihnen, weil AppKit und UIKit dort die Klicks bekommen.
@@ -51,7 +53,7 @@ struct PaneSplit: View {
     private func pane(_ pane: PaneState, index: Int) -> some View {
         PaneView(
             window: window, pane: pane, isActive: tab.activePane == index, showsHeader: tab.isSplit,
-            themes: themes, onImport: onImport)
+            themes: themes, onImport: onImport, onSettings: onSettings)
     }
 
     /// Trennlinie; Ziehen setzt den Anteil der ersten Hälfte (0,2 bis 0,8).
@@ -87,6 +89,8 @@ private struct PaneView: View {
     let showsHeader: Bool
     let themes: ThemeStore
     let onImport: (ImportTarget) -> Void
+    /// Öffnet die Einstellungen, mit einer Kennung bei dieser Bibliothek.
+    let onSettings: (String?) -> Void
     /// Verlauf des Fensters: Rückgängig der Markierungen trägt sich hier ein.
     @Environment(\.undoManager) private var undoManager
 
@@ -308,6 +312,7 @@ private struct PaneView: View {
             rechoose: { library in
                 window.activate(id)
                 onImport(.libraryFolder(library))
-            })
+            },
+            openSettings: onSettings)
     }
 }

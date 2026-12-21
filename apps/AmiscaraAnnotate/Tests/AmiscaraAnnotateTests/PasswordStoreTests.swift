@@ -70,4 +70,19 @@ final class PasswordStoreTests: XCTestCase {
         // Löschen eines fehlenden Eintrags ist kein Fehler.
         store.remove(for: a)
     }
+
+    /// „Alle vergessen“ löscht jeden Eintrag des Diensts und keinen eines anderen.
+    func testRemoveAll() {
+        let other = KeychainPasswordStore(service: "net.staude.amiscara.annotate.tests.\(UUID().uuidString)")
+        defer { other.remove(for: fingerprints[0]) }
+        XCTAssertEqual(store.count(), 0)
+        XCTAssertTrue(store.removeAll())
+        for fingerprint in fingerprints { store.save("geheim", for: fingerprint, label: "Amiscara Annotate: x.pdf") }
+        other.save("bleibt", for: fingerprints[0], label: "Amiscara Annotate: y.pdf")
+        XCTAssertEqual(store.count(), 2)
+        XCTAssertTrue(store.removeAll())
+        XCTAssertEqual(store.count(), 0)
+        XCTAssertNil(store.password(for: fingerprints[1]))
+        XCTAssertEqual(other.password(for: fingerprints[0]), "bleibt")
+    }
 }

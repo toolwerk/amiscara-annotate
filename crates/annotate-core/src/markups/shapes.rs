@@ -415,6 +415,7 @@ impl LibraryMarkups {
             tool: None,
             extra: Map::new(),
         };
+        let author = self.settings.author();
         let annotation = Annotation {
             context: default_context(),
             id,
@@ -424,7 +425,7 @@ impl LibraryMarkups {
             modified: None,
             creator: Creator {
                 kind: Some("Person".into()),
-                name: None,
+                name: author.clone(),
                 device: self.identity.id().to_urn(),
                 extra: Map::new(),
             },
@@ -474,7 +475,7 @@ impl LibraryMarkups {
             note: text.map(str::to_owned),
             other_notes: Vec::new(),
             time: annotation.created,
-            author: None,
+            author,
             own: true,
             from_pdf: false,
             geometry: Some(shown),

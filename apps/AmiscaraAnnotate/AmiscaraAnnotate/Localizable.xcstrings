@@ -1250,9 +1250,6 @@
         }
       }
     },
-    "Live-Export…" : {
-
-    },
     "Live-Export auf diesem Gerät" : {
 
     },
@@ -1456,6 +1453,231 @@
 
     },
     "In der Datei steht keine Einbettung, die sich zurücknehmen lässt." : {
+
+    },
+    "Alle gemerkten Passwörter vergessen?" : {
+
+    },
+    "Alle vergessen" : {
+
+    },
+    "Allgemein" : {
+
+    },
+    "Als Standardprogramm für PDF verwenden?" : {
+
+    },
+    "Automatisch beim Schließen" : {
+
+    },
+    "Autorname" : {
+
+    },
+    "Bearbeiten…" : {
+
+    },
+    "Beim nächsten Öffnen eines geschützten PDFs fragt die App wieder nach dem Passwort." : {
+
+    },
+    "Bestehenden Ordner mit PDFs wählen" : {
+
+    },
+    "Bibliothek entfernen…" : {
+
+    },
+    "Das Standardprogramm ließ sich nicht ändern: %@" : {
+
+    },
+    "Deine Bibliothek ist eingerichtet. Name, Bibliotheken und Werkzeuge änderst du später in den Einstellungen." : {
+
+    },
+    "Das Erscheinungsbild ließ sich nicht sichern." : {
+
+    },
+    "Der Name ließ sich nicht sichern." : {
+
+    },
+    "Der Name steht an jeder neuen Annotation, damit in geteilten Bibliotheken sichtbar ist, wer was markiert hat." : {
+
+    },
+    "Der Name steht an jeder neuen Annotation, auch in Exporten und eingebettet im PDF. Bestehende bleiben, wie sie sind." : {
+
+    },
+    "Der Ordner ließ sich nicht anlegen: %@" : {
+
+    },
+    "Der Schlüsselbund lässt sich nicht lesen." : {
+
+    },
+    "Doppeltippen und Drücken folgen den Einstellungen des iPad unter „Apple Pencil“." : {
+
+    },
+    "Einbetten" : {
+
+    },
+    "Eine Bibliothek ist ein Ordner. Was den Ordner abgleicht, gleicht auch die Annotationen ab." : {
+
+    },
+    "Eingeklappt" : {
+
+    },
+    "Einige Passwörter ließen sich nicht löschen." : {
+
+    },
+    "Einstellungen" : {
+
+    },
+    "Einstellungen…" : {
+
+    },
+    "Empfohlen. Mac und iPad sehen dieselbe Bibliothek." : {
+
+    },
+    "Empfohlen. Mac und iPad sehen dieselbe Bibliothek. Wähle im nächsten Fenster in iCloud Drive den Ordner „Amiscara Annotate“ oder lege ihn dort an." : {
+
+    },
+    "Farbbedeutung" : {
+
+    },
+    "Frei wählbar, auch leer. Steht auch in Exporten und in PDFs mit deinen Annotationen. Gerät: %@." : {
+
+    },
+    "Gemerkte Passwörter" : {
+
+    },
+    "Gilt auf allen Geräten dieser Bibliothek." : {
+
+    },
+    "Gilt für die App und für jedes Dokument ohne eigenes Erscheinungsbild." : {
+
+    },
+    "In der Dateien-App unter „Auf meinem iPad“, ohne Abgleich." : {
+
+    },
+    "Ist Standardprogramm" : {
+
+    },
+    "Lage" : {
+
+    },
+    "Lesen, markieren, lernen. Kostenlos, ohne Konto. Deine PDFs bleiben unverändert, Annotationen liegen in einem offenen Format daneben." : {
+
+    },
+    "Links" : {
+
+    },
+    "MIT-Lizenz" : {
+
+    },
+    "Mit dem Apple Pencil schreibst du, mit dem Finger blätterst du." : {
+
+    },
+    "Nach oben" : {
+
+    },
+    "Nach unten" : {
+
+    },
+    "Neue Favoriten sicherst du mit dem Werkzeug im Menü „Favoriten“ eines Dokuments." : {
+
+    },
+    "Nicht jetzt" : {
+
+    },
+    "Noch keine Bibliothek" : {
+
+    },
+    "Nur auf Wunsch" : {
+
+    },
+    "Nur auf diesem Gerät" : {
+
+    },
+    "Nur das Einbett-Gerät schreibt ins Original, andere Geräte exportieren eine Kopie." : {
+
+    },
+    "Oben" : {
+
+    },
+    "Ohne Bedeutung" : {
+
+    },
+    "Ohne Namen" : {
+
+    },
+    "Ordner „Amiscara Annotate“ in Dokumente, ohne Abgleich." : {
+
+    },
+    "Ordner, PDFs und Annotationen bleiben. Die Bibliothek verschwindet nur aus der App." : {
+
+    },
+    "Ort" : {
+
+    },
+    "PDFs aus dem Finder öffnen sich dann hier. Lässt sich jederzeit ändern." : {
+
+    },
+    "Palette" : {
+
+    },
+    "Passwörter geschützter PDFs, nur im Schlüsselbund dieses Geräts." : {
+
+    },
+    "Rechts" : {
+
+    },
+    "Schritt %lld von %lld" : {
+
+    },
+    "Standardprogramm für PDF" : {
+
+    },
+    "Unten" : {
+
+    },
+    "Version %@ (Build %@)" : {
+
+    },
+    "Verwenden" : {
+
+    },
+    "Weiter" : {
+
+    },
+    "Werkzeuge" : {
+
+    },
+    "Wie sollen Annotationen unterschrieben sein?" : {
+
+    },
+    "Willkommen bei Amiscara Annotate" : {
+
+    },
+    "Wähle deine erste Bibliothek in „Willkommen“." : {
+
+    },
+    "Wo soll deine Bibliothek liegen?" : {
+
+    },
+    "Zum Beispiel eine Nextcloud-Freigabe oder ein Syncthing-Ordner." : {
+
+    },
+    "Zur Bibliothek" : {
+
+    },
+    "iCloud Drive / Amiscara Annotate" : {
+
+    },
+    "iCloud Drive ist aus." : {
+
+    },
+    "Ändern…" : {
+
+    },
+    "Über" : {
+
+    },
+    "„%@“ entfernen?" : {
 
     }
   },

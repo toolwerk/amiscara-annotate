@@ -1,7 +1,7 @@
 //! The tools of this device: the line width of every tool and the favorites (tool, color
-//! and width), kept in the section `[tools]` of [`SETTINGS_FILE`] in the data folder of the
+//! and width), kept in the section `[tools]` of [`crate::SETTINGS_FILE`] in the data folder of the
 //! app (`docs/datenkonzept.md`, section 10; `docs/app.md`, section „Werkzeugleiste,
-//! Palette und Rückgängig“). They stay on this device; the settings of #50 share the file.
+//! Palette und Rückgängig“). They stay on this device; [`crate::SettingsStore`] shares the file.
 //!
 //! ```toml
 //! [tools]
@@ -16,22 +16,19 @@
 //! width = "medium"
 //! ```
 //!
-//! The store reads the file once. Writing replaces only what it changes inside `[tools]`:
-//! other sections, other keys of `[tools]`, widths and favorites of tools of a newer
-//! version stay as they are.
+//! The store reads the file once for its values. Every write reads it again and replaces only
+//! what changed inside `[tools]`: other sections, other keys of `[tools]`, widths and
+//! favorites of tools of a newer version stay as they are.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use toml::{Table, Value};
 
-/// Name of the file in the data folder of the app.
-pub const SETTINGS_FILE: &str = "settings.toml";
+use crate::settings::{self, SettingsError};
+
 /// Version of the section `[tools]` this core reads and writes.
 pub const TOOLS_VERSION: i64 = 1;
 /// Most favorites.
@@ -198,13 +195,25 @@ impl fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+impl From<SettingsError> for ToolError {
+    fn from(err: SettingsError) -> Self {
+        match err {
+            SettingsError::Io(detail) => Self::Io(detail),
+            SettingsError::NewerFormat => Self::NewerFormat,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct State {
-    /// The whole file as read, with the changes of this run.
-    table: Table,
     settings: ToolSettings,
-    /// Why nothing is written: a newer version or a file that exists but cannot be read.
-    blocked: Option<ToolError>,
+    /// Widths changed in this run that are not in the file yet.
+    widths: BTreeMap<Tool, ToolWidth>,
+    /// Whether the favorites changed in this run and are not in the file yet.
+    favorites: bool,
+    /// Why the file could not be read at the start: it is not written in this run, because
+    /// the defaults would replace favorites nobody saw.
+    unread: Option<ToolError>,
 }
 
 /// The tools of this device, read once and written after every change.
@@ -255,15 +264,11 @@ fn favorite_value(favorite: &ToolFavorite) -> Value {
     Value::Table(table)
 }
 
-/// The settings in the section `tools` of `table`, and whether its version is newer.
-fn settings_of(table: &Table) -> (ToolSettings, bool) {
+/// The settings in the section `tools` of `table`.
+fn settings_of(table: &Table) -> ToolSettings {
     let Some(tools) = table.get("tools").and_then(Value::as_table) else {
-        return (ToolSettings::defaults(), false);
+        return ToolSettings::defaults();
     };
-    let newer = tools
-        .get("version")
-        .and_then(Value::as_integer)
-        .is_some_and(|version| version > TOOLS_VERSION);
     let widths = tools
         .get("widths")
         .and_then(Value::as_table)
@@ -280,70 +285,59 @@ fn settings_of(table: &Table) -> (ToolSettings, bool) {
         Some(list) => list.iter().filter_map(favorite).collect(),
         None => ToolSettings::defaults().favorites,
     };
-    (ToolSettings { widths, favorites }, newer)
+    ToolSettings { widths, favorites }
 }
 
-/// Changes the section `[tools]` of `table` with `change`; a missing section (or one that
-/// is no table) is created with its version.
-fn edit_tools(table: &mut Table, change: impl FnOnce(&mut Table)) {
-    let mut tools = match table.remove("tools") {
-        Some(Value::Table(tools)) => tools,
+/// Puts the favorites into `tools`; those of tools of a newer version stay behind them.
+fn write_favorites(tools: &mut Table, favorites: &[ToolFavorite]) {
+    let foreign: Vec<Value> = tools
+        .get("favorites")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter(|v| foreign_favorite(v))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let list = favorites
+        .iter()
+        .map(favorite_value)
+        .chain(foreign)
+        .collect();
+    tools.insert("favorites".into(), Value::Array(list));
+}
+
+/// Puts `changed` into the widths of `tools`; the others stay.
+fn write_widths(tools: &mut Table, changed: &BTreeMap<Tool, ToolWidth>) {
+    let mut widths = match tools.remove("widths") {
+        Some(Value::Table(widths)) => widths,
         _ => Table::new(),
     };
-    tools
-        .entry("version")
-        .or_insert_with(|| Value::from(TOOLS_VERSION));
-    change(&mut tools);
-    table.insert("tools".into(), Value::Table(tools));
-}
-
-fn now_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis())
+    for (tool, width) in changed {
+        widths.insert(tool.as_str().into(), Value::from(width.as_str()));
+    }
+    tools.insert("widths".into(), Value::Table(widths));
 }
 
 impl ToolStore {
-    /// Reads [`SETTINGS_FILE`] in `dir`. Never fails: a missing file gives the defaults; a
+    /// Reads [`crate::SETTINGS_FILE`] in `dir`. Never fails: a missing file gives the defaults; a
     /// file that is no TOML is renamed to `settings.toml.broken-<ms>` and gives the
     /// defaults, which the next change writes fresh. A newer version of `[tools]` is read as
     /// far as it is known and never written; a file that exists but cannot be read gives
-    /// the defaults and is never written either, so it is not lost.
+    /// the defaults and is never written by this store, so its favorites are not lost.
     pub fn open(dir: &Path) -> Self {
-        let path = dir.join(SETTINGS_FILE);
-        let (table, blocked) = match fs::read_to_string(&path) {
-            Ok(text) => match text.parse::<Table>() {
-                Ok(table) => (table, None),
-                Err(_) => {
-                    let mut aside = path.as_os_str().to_owned();
-                    aside.push(format!(".broken-{}", now_millis()));
-                    match fs::rename(&path, &aside) {
-                        Ok(()) => (Table::new(), None),
-                        Err(err) => (
-                            Table::new(),
-                            Some(ToolError::Io(format!(
-                                "{SETTINGS_FILE} not readable and not set aside: {err}"
-                            ))),
-                        ),
-                    }
-                }
-            },
-            Err(err) if err.kind() == ErrorKind::NotFound => (Table::new(), None),
-            Err(err) => (
-                Table::new(),
-                Some(ToolError::Io(format!(
-                    "{SETTINGS_FILE} not readable: {err}"
-                ))),
-            ),
+        let (settings, unread) = match settings::read(dir) {
+            Ok(table) => (settings_of(&table), None),
+            Err(err) => (ToolSettings::defaults(), Some(ToolError::from(err))),
         };
-        let (settings, newer) = settings_of(&table);
-        let blocked = blocked.or_else(|| newer.then_some(ToolError::NewerFormat));
         Self {
             dir: dir.to_path_buf(),
             state: Mutex::new(State {
-                table,
                 settings,
-                blocked,
+                widths: BTreeMap::new(),
+                favorites: false,
+                unread,
             }),
         }
     }
@@ -362,15 +356,8 @@ impl ToolStore {
     pub fn set_width(&self, tool: Tool, width: ToolWidth) -> Result<(), ToolError> {
         let mut state = self.lock();
         state.settings.widths.insert(tool, width);
-        edit_tools(&mut state.table, |tools| {
-            let mut widths = match tools.remove("widths") {
-                Some(Value::Table(widths)) => widths,
-                _ => Table::new(),
-            };
-            widths.insert(tool.as_str().into(), Value::from(width.as_str()));
-            tools.insert("widths".into(), Value::Table(widths));
-        });
-        self.save(&state)
+        state.widths.insert(tool, width);
+        self.save(&mut state)
     }
 
     /// Replaces the favorites with `favorites` and writes the file; favorites of tools of a
@@ -396,50 +383,45 @@ impl ToolStore {
         }
         let mut state = self.lock();
         state.settings.favorites = favorites.to_vec();
-        edit_tools(&mut state.table, |tools| {
-            let foreign: Vec<Value> = tools
-                .get("favorites")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter(|v| foreign_favorite(v))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let list: Vec<Value> = favorites
-                .iter()
-                .map(favorite_value)
-                .chain(foreign)
-                .collect();
-            tools.insert("favorites".into(), Value::Array(list));
-        });
-        self.save(&state)
+        state.favorites = true;
+        self.save(&mut state)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes the whole file: first a temporary file, then renamed over it.
-    fn save(&self, state: &State) -> Result<(), ToolError> {
-        if let Some(blocked) = &state.blocked {
-            return Err(blocked.clone());
+    /// Reads the file again and writes what is not in it yet; after a failure the next write
+    /// tries it once more.
+    fn save(&self, state: &mut State) -> Result<(), ToolError> {
+        if let Some(unread) = &state.unread {
+            return Err(unread.clone());
         }
-        let io = |err: std::io::Error| ToolError::Io(err.to_string());
-        let text = toml::to_string(&state.table).map_err(|err| ToolError::Io(err.to_string()))?;
-        fs::create_dir_all(&self.dir).map_err(io)?;
-        let temp = self
-            .dir
-            .join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
-        fs::write(&temp, text).map_err(io)?;
-        fs::rename(&temp, self.dir.join(SETTINGS_FILE)).map_err(io)
+        settings::edit(&self.dir, |table| {
+            if settings::is_newer(table, "tools", TOOLS_VERSION) {
+                return Err(SettingsError::NewerFormat);
+            }
+            settings::edit_section(table, "tools", TOOLS_VERSION, |tools| {
+                if !state.widths.is_empty() {
+                    write_widths(tools, &state.widths);
+                }
+                if state.favorites {
+                    write_favorites(tools, &state.settings.favorites);
+                }
+            });
+            Ok(())
+        })?;
+        state.widths.clear();
+        state.favorites = false;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SETTINGS_FILE;
+    use std::fs;
 
     /// Empty folder of one test in the temp folder, removed again on drop.
     struct TempDir(PathBuf);
@@ -610,6 +592,43 @@ color = "red"
             ToolStore::open(&dir.0).settings().width(Tool::Pen),
             ToolWidth::Thin
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_not_readable_at_the_start_is_not_written() -> std::io::Result<()> {
+        let dir = TempDir::new("unread");
+        // A folder in its place cannot be read, on every platform and for every user.
+        fs::create_dir_all(dir.file())?;
+        let store = ToolStore::open(&dir.0);
+        assert_eq!(store.settings(), ToolSettings::defaults());
+        fs::remove_dir(dir.file())?;
+        let text = "[tools]\nversion = 1\nfavorites = []\n";
+        dir.write(text);
+        assert!(matches!(
+            store.set_width(Tool::Pen, ToolWidth::Thick),
+            Err(ToolError::Io(_))
+        ));
+        assert_eq!(dir.read(), text);
+        assert_eq!(store.settings().width(Tool::Pen), ToolWidth::Thick);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_write_is_made_up_for_by_the_next() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new("pending");
+        let store = ToolStore::open(&dir.0);
+        let marker = favorite(Tool::Marker, "#30D158", ToolWidth::Thin);
+        // A folder in place of the file lets every write fail.
+        fs::create_dir_all(dir.file())?;
+        assert!(store.set_width(Tool::Pen, ToolWidth::Thick).is_err());
+        assert!(store.set_favorites(std::slice::from_ref(&marker)).is_err());
+        fs::remove_dir(dir.file())?;
+        store.set_width(Tool::Marker, ToolWidth::Thin)?;
+        let settings = ToolStore::open(&dir.0).settings();
+        assert_eq!(settings.width(Tool::Pen), ToolWidth::Thick);
+        assert_eq!(settings.width(Tool::Marker), ToolWidth::Thin);
+        assert_eq!(settings.favorites, vec![marker]);
         Ok(())
     }
 
