@@ -1292,7 +1292,15 @@ final class MarkupModel {
         guard let store, generation == self.generation else { return nil }
         if ref == nil {
             let identified = try await Self.identify(place, with: store)
-            guard generation == self.generation else { return nil }
+            guard generation == self.generation else {
+                // Für die wartenden Striche: Nach dem Schließen ist eine Einzeldatei auf dem
+                // iPad vielleicht nicht mehr lesbar.
+                if let left = leftInk[generation], left.ref == nil {
+                    leftInk[generation]?.store = store
+                    leftInk[generation]?.ref = identified
+                }
+                return nil
+            }
             if ref == nil { ref = identified }
         }
         guard let ref, generation == self.generation else { return nil }
@@ -1487,7 +1495,9 @@ final class MarkupModel {
     /// Gibt der Annotation `id` den Tag aus `input`: ohne führendes # und Leerraum am Rand,
     /// in der Schreibung eines vorhandenen Tags, der nur in Groß- und Kleinschreibung abweicht.
     func addTag(_ input: String, to id: String) async {
-        guard let id = await written(id), let store else { return }
+        let generation = generation
+        // Nicht im Store eines anderen Dokuments, das während des Wartens kam.
+        guard let id = await written(id), generation == self.generation, let store else { return }
         guard let tag = store.normalizeTag(input, known: documentTags) else { return }
         guard !tags(of: id).contains(tag) else { return }
         localChanges += 1
@@ -2209,7 +2219,7 @@ final class MarkupModel {
             markups.removeAll { $0.id == draft.id }
             guard generation == self.generation else {
                 // Nur die Meldung: Das Dokument der Hälfte ist inzwischen ein anderes.
-                Self.logger.error("Strich nach dem Schließen nicht geschrieben: \(error.message, privacy: .public)")
+                Self.logger.error("Strich nach dem Schließen nicht geschrieben: \(error.message, privacy: .private)")
                 message = error.message
                 return
             }

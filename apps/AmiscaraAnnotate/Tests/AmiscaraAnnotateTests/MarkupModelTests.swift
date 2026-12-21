@@ -237,8 +237,28 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     /// Eine Markierung, als hätte ein anderes Gerät sie geschrieben.
     func add(_ item: MarkupItem) { lock.withLock { items.append(item) } }
 
+    /// Mit `holdIdentify` wartet das Erkennen einer Datei, bis `releaseIdentify` kommt.
+    private var identifyHeld = false
+    private var identifyWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdIdentify() { lock.withLock { identifyHeld = true } }
+
+    var identifyWaitingCount: Int { lock.withLock { identifyWaiting.count } }
+
+    func releaseIdentify() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            identifyHeld = false
+            defer { identifyWaiting = [] }
+            return identifyWaiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
     func identify(path: String) async throws(MarkupFailure) -> any MarkupDocumentRef {
         try record("identify \(path)")
+        if lock.withLock({ identifyHeld }) {
+            await withCheckedContinuation { continuation in lock.withLock { identifyWaiting.append(continuation) } }
+        }
         return FakeMarkupDocument(state)
     }
 
@@ -2239,6 +2259,21 @@ final class MarkupModelTests: XCTestCase {
         XCTAssertEqual(
             libraries.store.calls.filter { $0.hasPrefix("identify") }, ["identify Statistik/Skript.pdf"],
             "die Datei wird nur einmal angemeldet")
+    }
+
+    /// Schließt das Dokument, während die Datei gerade erkannt wird, gilt diese Antwort: Eine
+    /// Einzeldatei ist auf dem iPad danach vielleicht nicht mehr lesbar.
+    func testStrokesUseTheFileRecognizedWhileTheDocumentCloses() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        model.tool = .ink(.pen)
+        libraries.store.holdIdentify()
+        for y in [100, 200] { model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: CGFloat(y)))) }
+        await eventually(libraries.store.identifyWaitingCount == 1)
+        model.setDocument(nil, url: nil)
+        libraries.store.releaseIdentify()
+        await eventually(libraries.store.current.count == 2)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("identify") }.count, 1)
     }
 
     /// Die Hälfte geht gleich nach dem Schließen weg (Tab geschlossen): das Schreiben hält das Modell.
