@@ -833,7 +833,7 @@ Zweiter Mac-Build in der Sandbox ohne MCP-Server, Befehl und Claude Code, Biblio
 ### V1.6-09 (#98) Release: App-Store-Einreichung und öffentliches Repo
 Typ: Task · Aufwand: normal · Kurzname: release-v1 · Abhängig: V1.6-01, V1.6-08 · Bezug: umsetzungsplan V1.6
 
-Datenschutzerklärung ergänzen (KI, WebDAV), Einreichung für iPad, iPhone und Mac mit Review-Notes, Repo öffentlich stellen.
+Datenschutzerklärung ergänzen (KI, WebDAV), Einreichung für iPad, iPhone und Mac mit Review-Notes. Das Repo ist schon öffentlich.
 
 - [ ] Apps sind im App Store
 - [ ] Repo ist öffentlich, ohne Secrets in der Historie
