@@ -2018,9 +2018,14 @@ extension CanvasScrollView: CanvasGeometrySource, PageAccessibility.Host {
 
     func takeFocusBack() {
         Task { [weak self] in
-            guard let self, self.isActive, self.window != nil else { return }
+            guard let self, self.isActive, let window = self.window, !Self.isTyping(in: window) else { return }
             self.becomeFirstResponder()
         }
+    }
+
+    /// Ob ein Textfeld in `view` den Fokus hat.
+    private static func isTyping(in view: UIView) -> Bool {
+        (view.isFirstResponder && view is any UITextInput) || view.subviews.contains(where: isTyping)
     }
 
     var hasKeyFocus: Bool { isFirstResponder }

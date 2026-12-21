@@ -348,6 +348,64 @@ final class CanvasKeyTests: XCTestCase {
         }
     }
 
+    /// Befehle direkt nach den Tasten warten auf die Schritte und gelten der ganzen Auswahl.
+    func testCommandsWaitForTheSteps() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { _, _ in
+            for _ in 0..<3 { model.extendSelection(.character(forward: true)) }
+            model.mark(.highlight)
+            await eventually(model.markups.contains { $0.type == .highlight })
+            XCTAssertEqual(model.markups.first { $0.type == .highlight }?.chars, 0..<3)
+
+            for _ in 0..<2 { model.extendSelection(.character(forward: true)) }
+            XCTAssertTrue(model.confirm())
+            await eventually(model.menu?.target == .selection)
+            XCTAssertEqual(model.selection?.range.count, 2)
+        }
+    }
+
+    /// Eine Farbe markiert die Auswahl, auch ohne offenes Menü.
+    func testAColorMarksTheSelectionWithoutAMenu() async {
+        let model = await open(FakeLibraries())
+        guard model.colors.count > 1 else { return XCTFail("Farben: \(model.colors)") }
+        await withWindow(model) { _, _ in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            XCTAssertNil(model.menu)
+            model.chooseColor(at: 1)
+            await eventually(model.markups.count == 2)
+            XCTAssertEqual(model.markups.first { $0.id != "s1" }?.color, model.colors[1].hex)
+        }
+    }
+
+    /// Nach einem Sprung aus der Liste öffnet die Eingabetaste das Menü dieser Annotation, nicht
+    /// das einer vorher ausgewählten Form.
+    func testReturnOpensTheMarkupShownFromTheList() async {
+        let model = await open(FakeLibraries())
+        await withWindow(model) { window, canvas in
+            model.extendSelection(.character(forward: true))
+            await model.finishCaretSteps()
+            model.mark(.highlight)
+            await eventually(model.markups.count == 2)
+            guard let id = model.markups.first(where: { $0.id != "s1" })?.id else {
+                return XCTFail("keine Markierung")
+            }
+            await mouse([CGPoint(x: 100, y: 175), CGPoint(x: 100, y: 175)], in: canvas, window: window)
+            XCTAssertEqual(model.selectedShape, "s1")
+            model.shown(fromList: id)
+            XCTAssertNil(model.selectedShape)
+            press(36, "\r", in: window)
+            XCTAssertEqual(model.menu?.target, .markup(id))
+        }
+    }
+
+    /// Zeile der Linkliste: der Text, ohne Text das Ziel.
+    func testLinkListTitles() {
+        let page = PageLinkEntry(text: "", target: .page(4, left: nil, top: nil))
+        XCTAssertEqual(page.title, "Seite 5")
+        XCTAssertEqual(PageLinkEntry(text: "Kapitel 2", target: page.target).title, "Kapitel 2")
+    }
+
     /// Buchstaben wählen Werkzeuge; mit „N“ setzt die Eingabetaste eine Notiz in die Mitte der
     /// sichtbaren Seite. Nach dem Schließen hat die Seite die Tasten wieder.
     func testLettersChooseToolsAndReturnPlacesANote() async {

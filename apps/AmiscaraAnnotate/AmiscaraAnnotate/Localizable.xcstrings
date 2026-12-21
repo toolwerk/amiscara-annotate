@@ -1889,6 +1889,18 @@
     },
     "„+“ setzt ein Lesezeichen für die aktuelle Seite." : {
 
+    },
+    "Keine Links auf dieser Seite" : {
+
+    },
+    "Links auf Seite %lld" : {
+
+    },
+    "Links auf der Seite…" : {
+
+    },
+    "Schließen" : {
+
     }
   },
   "version" : "1.0"

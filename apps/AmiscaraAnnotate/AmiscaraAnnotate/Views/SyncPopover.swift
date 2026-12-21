@@ -60,7 +60,7 @@ struct SyncPopover: View {
                     }
                 }
                 if let copyHint = snapshot.copyHint {
-                    hint(copyHint, symbol: "info.circle.fill", tint: .secondary) { EmptyView() }
+                    hint(copyHint, symbol: "info.circle.fill", tint: .readableSecondary) { EmptyView() }
                 }
                 devices
                 if let transfer = snapshot.transferLine {
@@ -292,7 +292,7 @@ struct SyncPopover: View {
     }
 
     private func hint<Action: View>(
-        _ text: String, symbol: String = "exclamationmark.triangle.fill", tint: Color = .orange,
+        _ text: String, symbol: String = "exclamationmark.triangle.fill", tint: ReadableStyle = .readableOrange,
         @ViewBuilder action: () -> Action
     ) -> some View {
         HStack(alignment: .top, spacing: 8) {

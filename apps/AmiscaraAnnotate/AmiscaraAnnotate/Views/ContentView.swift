@@ -75,6 +75,8 @@ private struct WindowView: View {
     @State private var password = ""
     /// „Gehe zu“ › „Seite…“ fragt nach der Nummer.
     @State private var asksForPage = false
+    /// Die Liste „Links auf der Seite“ ist offen.
+    @State private var showsLinks = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.scenePhase) private var scenePhase
@@ -168,6 +170,7 @@ private struct WindowView: View {
             .focusedSceneValue(\.navigationCommands, navigationActions)
             .focusedSceneValue(\.markCommands, markActions)
             .modifier(PageNumberAlert(isShown: $asksForPage, model: model))
+            .sheet(isPresented: $showsLinks) { if let model { PageLinksSheet(model: model) } }
             .preferredColorScheme(theme.colorScheme)
             .onChange(of: window.snapshot, initial: true) { _, snapshot in stored = snapshot }
             .onDisappear { window.close() }
@@ -365,7 +368,8 @@ private struct WindowView: View {
             canExport: model.canExportMarkdown, exportMarkdown: exportMarkdown,
             canEmbed: model.canEmbed, embed: embedIntoPDF,
             canUndoEmbedding: model.canUndoEmbedding, undoEmbedding: { Task { await model.undoEmbedding() } },
-            turnPage: { model.markups.canvas.source?.turnPage(by: $0) }, askForPage: { asksForPage = true })
+            turnPage: { model.markups.canvas.source?.turnPage(by: $0) }, askForPage: { asksForPage = true },
+            showLinks: { showsLinks = true })
     }
 
     /// Befehle der Menüs „Werkzeuge“ und „Markieren“, nil ohne Dokument.
@@ -755,6 +759,8 @@ struct NavigationActions {
     let turnPage: (Int) -> Void
     /// Fragt nach der Nummer einer Seite.
     let askForPage: () -> Void
+    /// Zeigt die Links der aktuellen Seite als Liste.
+    let showLinks: () -> Void
 }
 
 /// Einträge des Menüs „Darstellung“, in der Menüleiste mit Tastenkürzeln, in der

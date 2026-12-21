@@ -162,6 +162,9 @@ struct GoCommands: Commands {
             Button("Seite…") { actions?.askForPage() }
                 .keyboardShortcut("g", modifiers: [.command, .option])
                 .disabled(actions == nil)
+            Button("Links auf der Seite…") { actions?.showLinks() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(actions == nil)
             Button("Andere Hälfte") { windowActions?.otherPane?() }
                 .keyboardShortcut("a", modifiers: [.command, .option])
                 .disabled(windowActions?.otherPane == nil)

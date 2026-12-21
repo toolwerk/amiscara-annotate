@@ -337,13 +337,18 @@ final class DocumentModel {
         guard let document else { return false }
         let link = await document.documentLink(page: page, at: point, tolerance: tolerance)
         guard document === self.document, let link else { return false }
+        open(link, generation: generation)
+        return true
+    }
+
+    /// Öffnet einen Link: im Dokument als Sprung, eine Webadresse nach der Rückfrage.
+    func open(_ link: DocumentLink, generation: Int? = nil) {
         switch link {
         case .page(let page, let left, let top):
             navigate(.follow(CanvasLocation(page: page, left: left, top: top), generation: generation))
         case .web(let url):
             pendingURL = url
         }
-        return true
     }
 
     private func navigate(_ action: CanvasNavigation.Action) {
@@ -792,7 +797,7 @@ final class DocumentModel {
     /// ausgewählt, damit kein Menü über der Seite aufgeht.
     func show(_ row: MarkupListModel.Row) {
         jump(page: row.page, top: row.top)
-        markups.shownFromList = row.id
+        markups.shown(fromList: row.id)
     }
 
     /// Der Name eines neuen Lesezeichens auf `page`: der Abschnitt des Inhaltsverzeichnisses,

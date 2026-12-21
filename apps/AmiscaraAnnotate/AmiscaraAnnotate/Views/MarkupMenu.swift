@@ -273,6 +273,8 @@ struct MarkupMenu: View {
     @State private var meaning = ""
     /// Mit der Tastatur geöffnet steht der Fokus auf der ersten Farbe.
     @FocusState private var firstFocused: Bool
+    /// Ebenso VoiceOver: Das Menü liegt über der Seite, durch Wischen käme man kaum hinein.
+    @AccessibilityFocusState private var firstSpoken: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -280,7 +282,9 @@ struct MarkupMenu: View {
                 HStack(spacing: 6) {
                     ForEach(model.colors) { color in
                         if color.id == model.colors.first?.id {
-                            colorButton(color).focused($firstFocused)
+                            colorButton(color)
+                                .focused($firstFocused)
+                                .accessibilityFocused($firstSpoken)
                         } else {
                             colorButton(color)
                         }
@@ -345,7 +349,11 @@ struct MarkupMenu: View {
             }
         }
         .buttonStyle(.borderless)
-        .onAppear { if model.menu?.fromKeyboard == true { firstFocused = true } }
+        .onAppear {
+            guard model.menu?.fromKeyboard == true else { return }
+            firstFocused = true
+            firstSpoken = true
+        }
         .onKeyPress(.escape) {
             model.clearSelection()
             return .handled

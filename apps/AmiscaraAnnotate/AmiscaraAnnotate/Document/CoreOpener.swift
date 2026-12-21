@@ -11,6 +11,16 @@ extension CoreDocument: OpenedDocument {
         case nil: nil
         }
     }
+
+    func documentLinks(page: Int) async -> [PageLinkEntry] {
+        await links(page: page).map { text, link in
+            switch link {
+            case .page(let page, let left, let top):
+                PageLinkEntry(text: text, target: .page(page, left: left, top: top))
+            case .web(let url): PageLinkEntry(text: text, target: .web(url))
+            }
+        }
+    }
 }
 
 extension CoreSession: DocumentOpener {

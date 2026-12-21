@@ -260,10 +260,12 @@ final class MarkupModel {
     @ObservationIgnored let canvas = CanvasGeometry()
     /// Schritte der Auswahl mit der Tastatur, nacheinander.
     @ObservationIgnored private var caretSteps: Task<Void, Never>?
+    /// Schritte, die noch laufen.
+    @ObservationIgnored private var pendingSteps = 0
     /// Stelle nach dem letzten Schritt; hält die waagerechte Lage von Zeile zu Zeile.
     @ObservationIgnored private var lastCaret: TextCaret?
     /// Zuletzt aus der Liste gezeigte Annotation; die Eingabetaste öffnet ihr Menü.
-    @ObservationIgnored var shownFromList: String?
+    @ObservationIgnored private(set) var shownFromList: String?
 
     /// Ob die offene Datei Markierungen bekommen kann.
     var canMark: Bool { availability == .ready }
@@ -2706,7 +2708,9 @@ extension MarkupModel {
         let previous = caretSteps
         let generation = generation
         let round = beginQuery
+        pendingSteps += 1
         caretSteps = Task {
+            defer { self.pendingSteps -= 1 }
             await previous?.value
             guard generation == self.generation, round == self.beginQuery else { return }
             await self.extend(step, in: text)
@@ -2715,6 +2719,28 @@ extension MarkupModel {
 
     /// Wartet auf die Schritte der Tastatur (Tests).
     func finishCaretSteps() async { await caretSteps?.value }
+
+    /// Laufen noch Schritte der Auswahl, kommt `action` danach und gilt so der ganzen
+    /// Auswahl; Escape dazwischen verwirft auch sie. false ohne laufende Schritte.
+    private func afterSteps(_ action: @escaping @MainActor () -> Void) -> Bool {
+        guard pendingSteps > 0, let steps = caretSteps else { return false }
+        let generation = generation
+        let round = beginQuery
+        Task {
+            await steps.value
+            guard generation == self.generation, round == self.beginQuery else { return }
+            action()
+        }
+        return true
+    }
+
+    /// Die Liste hat zur Annotation `id` gesprungen; die Eingabetaste gilt jetzt ihr, nicht
+    /// mehr einer Auswahl oder Form von vorher.
+    func shown(fromList id: String) {
+        clearSelection()
+        selectedShape = nil
+        shownFromList = id
+    }
 
     private func extend(_ step: CaretStep, in text: any TextSelecting) async {
         moveQuery += 1
@@ -2758,6 +2784,7 @@ extension MarkupModel {
     /// die Markierung), sonst öffnet das Menü der ausgewählten oder zuletzt aus der Liste
     /// gezeigten Annotation. false ohne Ziel.
     func confirm() -> Bool {
+        if afterSteps({ _ = self.confirm() }) { return true }
         if let tool, tool.placedType != nil { return placeInMiddle(tool) }
         if let selection, !selection.isEmpty {
             let end = selection.rects.last ?? .zero
@@ -2798,6 +2825,7 @@ extension MarkupModel {
     /// „Hervorheben“ und die übrigen Arten im Menü „Markieren“: markiert die Auswahl oder
     /// ändert die Annotation mit offenem Menü; ohne beides schaltet es das Werkzeug.
     func mark(_ type: MarkupType) {
+        if afterSteps({ self.mark(type) }) { return }
         if menuMarkup.map({ !$0.type.isShape && $0.type != .ink }) ?? false {
             Task { await choose(type: type) }
         } else if let selection, !selection.isEmpty {
@@ -2809,17 +2837,25 @@ extension MarkupModel {
         }
     }
 
-    /// Farbe Nummer `index` der Bibliothek: für das nächste Werkzeug, mit offenem Menü auch
-    /// für dessen Auswahl oder Annotation.
+    /// Farbe Nummer `index` der Bibliothek: für das nächste Werkzeug, dazu markiert sie die
+    /// Auswahl oder färbt die Annotation mit offenem Menü.
     func chooseColor(at index: Int) {
+        if afterSteps({ self.chooseColor(at: index) }) { return }
         guard colors.indices.contains(index) else { return }
         let color = colors[index]
-        Task { await choose(color: color) }
+        if menu == nil, let selection, !selection.isEmpty {
+            toolBox.color = color.hex
+            let type = lastType
+            Task { _ = await create(type: type, color: color.hex) }
+        } else {
+            Task { await choose(color: color) }
+        }
     }
 
     /// „Notiz“ im Menü „Markieren“: an der Auswahl oder der Annotation mit offenem Menü, sonst
     /// eine Pop-up-Notiz auf der Seite.
     func writeNote() {
+        if afterSteps({ self.writeNote() }) { return }
         if let item = menuMarkup {
             editNote(of: item.id)
         } else if let selection, !selection.isEmpty {
@@ -2843,7 +2879,12 @@ extension MarkupModel {
     func editNote(of id: String) {
         openMenu(for: id)
         guard let item = menuMarkup, let location = menu?.location else { return }
-        if item.type == .textbox { editTextBox() } else { openNote(for: id, at: location) }
+        if item.type == .textbox {
+            editTextBox()
+        } else {
+            openNote(for: id, at: location)
+            note?.editing = true
+        }
     }
 
     /// Hebt `range` der Seite in `color` hervor, mit `note` öffnet danach die Notiz.
