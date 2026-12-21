@@ -22,7 +22,7 @@ struct TagEditor: View {
             if tags.isEmpty {
                 Text("Noch keine Tags.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.popoverSecondary)
             } else {
                 ForEach(tags, id: \.self) { tag in
                     HStack {
@@ -33,7 +33,7 @@ struct TagEditor: View {
                             Task { await markups.removeTag(tag, from: id) }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.popoverSecondary)
                         }
                         .buttonStyle(.borderless)
                         .help("Tag entfernen")
@@ -53,7 +53,7 @@ struct TagEditor: View {
             if !suggestions.isEmpty {
                 Text("Vorschläge")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.popoverSecondary)
                 ForEach(suggestions, id: \.self) { tag in
                     Button {
                         add(tag)
@@ -68,6 +68,7 @@ struct TagEditor: View {
         }
         .padding(14)
         .frame(width: 240)
+        .opaquePopover()
         .onAppear { focused = true }
     }
 
