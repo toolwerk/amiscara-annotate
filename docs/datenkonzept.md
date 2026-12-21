@@ -808,8 +808,8 @@ wurden, und bieten an, sie zu laden.
 | Updates | Mac außerhalb des Stores | Update-Prüfung über Sparkle einmal am Tag und Download bei GitHub (Releases von `toolwerk/amiscara-annotate`), dabei fällt dort die IP-Adresse an, die Anfrage nennt Name und Version der App und von Sparkle, kein Systemprofil; abschaltbar unter „Allgemein“ |
 | Fehlerberichte | nur auf ausdrücklichen Wunsch | als vorausgefüllte E-Mail mit Vorschau, kein eigener Dienst |
 
-Keine Telemetrie. Was der Herausgeber selbst verarbeitet (Download-Server,
-Update-Prüfung, Fehlerberichte per E-Mail), beschreibt die
+Keine Telemetrie. Was beim Download und bei der Update-Prüfung (GitHub) und beim
+Herausgeber selbst (Fehlerberichte per E-Mail) anfällt, beschreibt die
 Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
 
 ## 14. Sicherheit

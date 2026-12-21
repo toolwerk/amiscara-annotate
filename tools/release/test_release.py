@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests für appcast.py und die Release-Skripte, mit Attrappen statt GitHub und Apple."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ URL = "https://github.com/toolwerk/amiscara-annotate/releases/download/v1.2.3/Am
 # Eine Attrappe für alle Werkzeuge, die GitHub, Apple oder das Netz ansprechen. Der Zustand
 # (Releases mit Dateien) liegt als Ordner in $STATE, jeder ändernde Aufruf steht in $STATE/log.
 STUB = r'''#!/usr/bin/env python3
-import hashlib, json, os, shutil, sys
+import hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
@@ -30,16 +31,65 @@ def log(line):
     with open(state / "log", "a") as file:
         file.write(line + "\n")
 
+# FAIL nennt den Aufruf, der scheitern soll, z. B. "codesign --verify".
+if os.environ.get("FAIL") and " ".join([name, *args]).startswith(os.environ["FAIL"]):
+    sys.exit(1)
 if name == "ditto":
-    (Path(args[-1]) / "Amiscara Annotate.app").mkdir(parents=True)
-elif name in ("codesign", "xcrun"):
-    sys.exit(0)
-elif name in ("cargo", "xcodebuild", "xcodegen", "security"):
-    log(name)
+    if "-x" in args:
+        (Path(args[-1]) / "Amiscara Annotate.app").mkdir(parents=True)
+    else:
+        Path(args[-1]).write_bytes(b"app")
+elif name == "codesign":
+    flags = "0x0(none)" if os.environ.get("NOT_HARDENED") else "0x10000(runtime)"
+    if "-dv" in args:
+        print(
+            f"CodeDirectory v=20500 flags={flags}", "Authority=Developer ID Application: Test (7N2W4T6UPV)",
+            "TeamIdentifier=7N2W4T6UPV", "Timestamp=heute", sep="\n", file=sys.stderr,
+        )
+elif name == "xcrun":
+    if args[:2] == ["notarytool", "submit"]:
+        print(json.dumps({"id": "1", "status": os.environ.get("NOTARY", "Accepted")}))
+    elif args[:2] == ["notarytool", "log"]:
+        Path(args[-1]).write_text("Grund")
+elif name == "lipo":
+    print(os.environ.get("ARCHS", "x86_64 arm64"))
+elif name == "file":
+    print("Mach-O universal binary: executable")
+elif name == "security":
+    if "NO_IDENTITY" not in os.environ:
+        print('1) 00 "Developer ID Application: Test (7N2W4T6UPV)"')
+elif name == "generate_keys":
+    print(os.environ.get("KEYCHAIN_KEY", "A" * 43 + "="))
+elif name == "sign_update":
+    if "--verify" not in args:
+        print(os.environ.get("SIGNATURE", "B" * 86 + "=="))
+elif name == "xcodebuild":
+    log(f"xcodebuild {args[0]}")
+    if args[0] == "-resolvePackageDependencies":
+        packages = Path(args[args.index("-derivedDataPath") + 1]) / "SourcePackages"
+        subprocess.run(["git", "clone", "-q", os.environ["SPARKLE"], str(packages / "checkouts/Sparkle")], check=True)
+        tools = packages / "artifacts/sparkle/Sparkle/bin"
+        tools.mkdir(parents=True)
+        for tool in ("generate_keys", "sign_update"):
+            shutil.copy(sys.argv[0], tools / tool)
+    elif args[0] == "-exportArchive":
+        program = Path(args[args.index("-exportPath") + 1]) / "Amiscara Annotate.app/Contents/MacOS/app"
+        program.parent.mkdir(parents=True)
+        program.write_text("Programm")
+elif name in ("cargo", "xcodegen", "spctl"):
+    pass
 elif name == "curl":
     url = next(a for a in args if a.startswith("https://")).split("?")[0]
     tag, file = url.split("/releases/download/")[1].split("/")
     source = releases / tag / file
+    if tag in os.environ.get("OFFLINE", "").split():
+        if "-w" in args:
+            print(503, end="")
+            sys.exit(0)
+        sys.exit(22)
+    if tag in os.environ.get("OTHER_FILE", "").split():
+        Path(args[args.index("-o") + 1]).write_bytes(b"anders")
+        sys.exit(0)
     if source.exists():
         shutil.copy(source, args[args.index("-o") + 1])
     if "-w" in args:
@@ -54,15 +104,17 @@ elif args[0] == "release":
     if command == "view":
         if not folder.exists():
             sys.exit("release not found")
-        print(json.dumps({"isDraft": False, "assets": [
+        print(json.dumps({"isDraft": (state / f"draft-{tag}").exists(), "assets": [
             {"name": f.name, "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()}
-            for f in folder.iterdir()]}))
+            for f in sorted(folder.iterdir())]}))
         sys.exit(0)
-    flags = " ".join(a for a in args[3:] if a in ("--latest", "--latest=false", "--prerelease", "--clobber"))
+    flags = " ".join(a for a in args[3:] if a in ("--latest", "--latest=false", "--prerelease", "--clobber", "--draft=false"))
     log(f"{command} {tag} {flags} {' '.join(Path(f).name for f in files)}")
     if os.environ.get("FAIL_AT") == f"{command} {tag}":
         sys.exit(1)
     folder.mkdir(parents=True, exist_ok=True)
+    if command == "edit" and "--draft=false" in args:
+        (state / f"draft-{tag}").unlink(missing_ok=True)
     for file in files:
         shutil.copy(file, folder)
 '''
@@ -136,8 +188,11 @@ class Scripts(Folder):
         tools = self.folder / "bin"
         for path in (self.repo / "scripts", self.repo / "tools/release", self.state / "releases", tools):
             path.mkdir(parents=True)
-        for name in ("publish.sh", "release.sh", "bump-build.sh", "apple-common.sh"):
+        for name in ("publish.sh", "release.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts")
+        for name in ("licenses.sh", "fetch-pdfium.sh", "build-ffi.sh"):
+            (self.repo / "scripts" / name).write_text("#!/bin/sh\n")
+            (self.repo / "scripts" / name).chmod(0o755)
         shutil.copy(ROOT / "tools/release/appcast.py", self.repo / "tools/release")
         spec = self.repo / "apps/AmiscaraAnnotate/project.yml"
         spec.parent.mkdir(parents=True)
@@ -153,7 +208,10 @@ class Scripts(Folder):
         notes = self.repo / "docs/versionshinweise/1.2.3.md"
         notes.parent.mkdir()
         notes.write_text("Neu\n")
-        for name in ("gh", "curl", "ditto", "codesign", "xcrun", "cargo", "xcodebuild", "xcodegen", "security"):
+        for name in (
+            *("gh", "curl", "ditto", "codesign", "xcrun", "cargo", "xcodebuild", "xcodegen", "security"),
+            *("lipo", "file", "spctl"),
+        ):
             (tools / name).write_text(STUB)
             (tools / name).chmod(0o755)
         self.environment = {
@@ -166,6 +224,14 @@ class Scripts(Folder):
         }
         for who in ("AUTHOR", "COMMITTER"):
             self.environment.update({f"GIT_{who}_NAME": "Test", f"GIT_{who}_EMAIL": "test@example.org"})
+        # Sparkle ist ein Repo mit einem Commit, den die Kopie von apple-common.sh erwartet.
+        sparkle = self.folder / "sparkle"
+        self.environment["SPARKLE"] = str(sparkle)
+        self.git("init", "-q", str(sparkle))
+        self.git("-C", str(sparkle), "commit", "-q", "--allow-empty", "-m", "Sparkle")
+        common = self.repo / "scripts/apple-common.sh"
+        commit = self.git("-C", str(sparkle), "rev-parse", "HEAD").strip()
+        common.write_text(re.sub(r"(?m)^sparkle_commit=.*$", f"sparkle_commit={commit}", common.read_text()))
         self.git("init", "-q", "--bare", str(self.folder / "origin.git"))
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", str(self.folder / "origin.git"))
@@ -196,9 +262,9 @@ class Scripts(Folder):
             + ["--notes", str(self.repo / "docs/versionshinweise/1.2.3.md")]
         )
 
-    def run_script(self, name, answer="", **environment):
+    def run_script(self, name, answer="", argument=None, **environment):
         return subprocess.run(
-            ["/bin/bash", f"scripts/{name}"],
+            ["/bin/bash", f"scripts/{name}"] + ([argument] if argument else []),
             cwd=self.repo,
             env={**self.environment, **environment},
             input=answer,
@@ -212,18 +278,49 @@ class Scripts(Folder):
 
 
 class Release(Scripts):
-    def assert_stops(self, message):
-        done = self.run_script("release.sh")
+    def assert_stops(self, message, built=False, **environment):
+        done = self.run_script("release.sh", **environment)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn(message, done.stderr)
-        self.assertNotIn("xcodebuild", self.log())
+        self.assertEqual("xcodebuild archive" in self.log(), built)
+        self.assertFalse((self.out / "commit").exists() and built)
 
     def change(self, name, value):
         self.spec.write_text(with_value(self.spec.read_text(encoding="utf-8"), name, value), encoding="utf-8")
         self.commit()
 
-    def test_passes_the_checks_up_to_the_certificate(self):
-        self.assert_stops("Zertifikat „Developer ID Application“")
+    def test_builds_what_publish_accepts(self):
+        done = self.run_script("release.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(appcast.build(self.out / "appcast.xml"), "7")
+        self.assertEqual(self.run_script("publish.sh", "1.2.3\n").returncode, 0)
+
+    def test_dry_run_cannot_be_published(self):
+        self.assertEqual(self.run_script("release.sh", argument="--skip-notarize").returncode, 0)
+        self.assertEqual([path.name for path in self.out.glob("*.zip")], ["Amiscara-Annotate-1.2.3-7-unnotarized.zip"])
+        self.assertFalse((self.out / "appcast.xml").exists())
+
+    def test_missing_certificate_or_login_stops(self):
+        self.assert_stops("Zertifikat „Developer ID Application“", NO_IDENTITY="1")
+        self.assert_stops("notarytool kann sich nicht anmelden", FAIL="xcrun notarytool history")
+        self.assert_stops("nur zusammen setzen", APPLE_API_KEY_ID="x")
+
+    def test_other_sparkle_commit_stops(self):
+        self.git("-C", self.environment["SPARKLE"], "commit", "-q", "--allow-empty", "-m", "verschoben")
+        self.assert_stops("Sparkle kommt aus Commit")
+
+    def test_weak_signature_or_missing_architecture_stops(self):
+        self.assert_stops("ohne gehärtete Laufzeit", built=True, NOT_HARDENED="1")
+        self.assert_stops("nicht für arm64 und x86_64", built=True, ARCHS="arm64")
+
+    def test_rejected_notarization_stops_and_keeps_the_reason(self):
+        self.assert_stops("Status: Invalid", built=True, NOTARY="Invalid")
+        self.assertEqual((self.out / "notarize-log.json").read_text(), "Grund")
+        self.assertEqual(list(self.out.glob("Amiscara*.zip")), [])
+
+    def test_foreign_key_or_signature_stops(self):
+        self.assert_stops("passt nicht zu SUPublicEDKey", built=True, KEYCHAIN_KEY="C" * 43 + "=")
+        self.assert_stops("unerwartete Ausgabe von sign_update", built=True, SIGNATURE="kaputt")
 
     def test_placeholder_of_the_key_stops_with_a_hint(self):
         self.change("SUPublicEDKey", "__SPARKLE_PUBLIC_KEY__")
@@ -251,6 +348,15 @@ class Release(Scripts):
     def test_build_not_above_the_published_stops(self):
         self.feed(self.state / "releases/updates", "1.2.2", "7", self.archive)
         self.assert_stops("nicht höher als der veröffentlichte (7)")
+
+    def test_build_of_a_withdrawn_version_stops(self):
+        """Der Feed zeigt wieder auf Build 6, Build 7 ist aber schon installiert."""
+        self.git("push", "-q", "origin", "HEAD:refs/tags/v1.2.2")
+        self.feed(self.state / "releases/updates", "1.2.1", "6", self.archive)
+        self.assert_stops("nicht höher als der veröffentlichte (7)")
+
+    def test_unreadable_feed_stops(self):
+        self.assert_stops("ließ sich nicht lesen", OFFLINE="updates")
 
     def test_bump_build_counts_up_and_leaves_other_values_alone(self):
         before = self.spec.read_text(encoding="utf-8")
@@ -284,6 +390,35 @@ class Publish(Scripts):
             ],
         )
         self.assertIn("refs/tags/v1.2.3", self.git("ls-remote", "--tags", "origin"))
+
+    def test_later_version_only_replaces_the_feed(self):
+        self.feed(self.state / "releases/updates", "1.2.2", "6", self.archive)
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("create updates --prerelease --latest=false ", self.log())
+        self.assertEqual(appcast.build(self.state / "releases/updates/appcast.xml"), "7")
+
+    def test_bad_signature_missing_ticket_or_unreadable_feed_stop(self):
+        self.assert_nothing_published(self.publish(FAIL="codesign --verify"), "Signatur der App")
+        self.assert_nothing_published(self.publish(FAIL="xcrun stapler validate"), "nicht notarisiert")
+        self.assert_nothing_published(self.publish(OFFLINE="updates"), "ließ sich nicht lesen")
+
+    def test_feed_waits_until_everybody_can_load_the_zip(self):
+        for environment, message in (({"OFFLINE": "v1.2.3"}, "nicht laden"), ({"OTHER_FILE": "v1.2.3"}, "andere Datei")):
+            done = self.publish(**environment)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(message, done.stderr)
+            self.assertFalse((self.state / "releases/updates").exists())
+
+    def test_draft_with_half_a_file_is_filled_and_released(self):
+        draft = self.state / "releases/v1.2.3"
+        draft.mkdir()
+        (draft / self.archive.name).write_bytes(b"a")
+        (self.state / "draft-v1.2.3").touch()
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((draft / self.archive.name).read_bytes(), b"app")
+        self.assertIn("edit v1.2.3 --draft=false --latest ", self.log())
 
     def test_private_repo_stops_before_anything(self):
         self.assert_nothing_published(self.publish(VISIBILITY="PRIVATE"), "nicht öffentlich (PRIVATE)")

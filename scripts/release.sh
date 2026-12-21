@@ -40,17 +40,20 @@ if [ "$notarize" -eq 1 ]; then
   require_clean_tree
   grep -qE "^### ${version//./\\.}(\$|[ ,])" docs/messwerte.md \
     || die "docs/messwerte.md hat keinen Abschnitt für $version: scripts/bench.sh --bericht starten und einchecken."
-  git rev-parse -q --verify "refs/tags/v$version" >/dev/null && die "Tag v$version gibt es schon."
+  git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "Tag $tag gibt es schon (docs/release.md, Abschnitt Abgebrochen)."
   rc=0
-  git ls-remote --exit-code origin "refs/tags/v$version" >/dev/null || rc=$?
+  git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null || rc=$?
   case "$rc" in
-    0) die "Tag v$version gibt es schon auf origin." ;;
+    0) die "Tag $tag gibt es schon auf origin (docs/release.md, Abschnitt Abgebrochen)." ;;
     2) ;;
-    *) die "origin ist nicht erreichbar, Tag v$version nicht geprüft." ;;
+    *) die "origin ist nicht erreichbar, Tag $tag nicht geprüft." ;;
   esac
   live=$(live_build) || die "Der veröffentlichte Feed ließ sich nicht lesen: $(feed_url)"
-  [ -z "$live" ] || [ "$build" -gt "$live" ] \
-    || die "Build $build ist nicht höher als der veröffentlichte ($live): scripts/bump-build.sh starten und einchecken."
+  tagged=$(highest_tagged_build) || die "Die Tags von origin ließen sich nicht laden."
+  for before in $live $tagged; do
+    [ "$build" -gt "$before" ] \
+      || die "Build $build ist nicht höher als der veröffentlichte ($before): scripts/bump-build.sh starten und einchecken."
+  done
 fi
 require_identity "Developer ID Application"
 if [ "$notarize" -eq 1 ]; then
@@ -61,8 +64,7 @@ fi
 scripts/licenses.sh --check
 
 commit=$(git rev-parse HEAD)
-name="Amiscara-Annotate-$version-$build"
-[ "$notarize" -eq 1 ] || name="$name-unnotarized"
+[ "$notarize" -eq 1 ] || archive="$archive-unnotarized"
 out=$release_out
 rm -rf "$out"
 mkdir -p "$out"
@@ -101,6 +103,8 @@ while IFS= read -r -d '' file; do
   grep -q '^Authority=Developer ID Application' <<<"$info" || die "nicht mit Developer ID signiert: $file"
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || die "anderes Team: $file"
   grep -q '^Timestamp=' <<<"$info" || die "ohne Zeitstempel signiert: $file"
+  archs=" $(lipo -archs "$file") "
+  [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || die "nicht für arm64 und x86_64: $file ($archs)"
   if [[ "$kind" == *executable* ]]; then
     grep -q '^CodeDirectory.*flags=.*runtime' <<<"$info" || die "ohne gehärtete Laufzeit: $file"
     entitlements=$(codesign -d --entitlements - --xml "$file" 2>/dev/null || true)
@@ -108,12 +112,8 @@ while IFS= read -r -d '' file; do
   fi
   checked=$((checked + 1))
 done < <(find "$app" -type f -print0)
+[ "$checked" -gt 0 ] || die "keine Programme in $app gefunden."
 echo "$checked Programme und Bibliotheken geprüft"
-for binary in "$app/Contents/MacOS/amiscara-annotate" "$app/Contents/Frameworks/pdfium.framework/pdfium" \
-  "$app/Contents/Frameworks/Sparkle.framework/Sparkle"; do
-  archs=" $(lipo -archs "$binary") "
-  [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || die "nicht für arm64 und x86_64: $binary ($archs)"
-done
 
 # --- Notarisieren ---
 if [ "$notarize" -eq 1 ]; then
@@ -134,7 +134,7 @@ if [ "$notarize" -eq 1 ]; then
   spctl -a -vvv -t exec "$app"
 fi
 
-zip="$out/$name.zip"
+zip="$out/$archive.zip"
 ditto -c -k --keepParent "$app" "$zip"
 
 if [ "$notarize" -eq 0 ]; then
@@ -143,7 +143,7 @@ if [ "$notarize" -eq 0 ]; then
 fi
 
 step "Update-Feed"
-scripts/sparkle-feed.sh "$zip" "$version" "$build"
+scripts/sparkle-feed.sh "$zip"
 require_clean_tree
 [ "$(git rev-parse HEAD)" = "$commit" ] || die "HEAD hat sich während des Baus geändert, bitte neu starten."
 # publish.sh gibt nur frei, was aus dem Stand von main gebaut ist.

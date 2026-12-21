@@ -16,12 +16,9 @@ done
 read_version
 require_feed_url
 require_sparkle_key
-tag="v$version"
-name="Amiscara-Annotate-$version-$build"
-zip="$release_out/$name.zip"
+zip="$release_out/$archive.zip"
 feed="$release_out/appcast.xml"
 notes="docs/versionshinweise/$version.md"
-url="https://github.com/$release_repo/releases/download/$tag/$name.zip"
 for file in "$zip" "$feed" "$release_out/commit" "$notes"; do
   [ -f "$file" ] || die "$file fehlt, zuerst scripts/release.sh."
 done
@@ -60,7 +57,7 @@ else
   [ "$head" = "$main" ] || die "HEAD ist nicht der Stand von origin/main."
 fi
 [ "$(cat "$release_out/commit")" = "$head" ] || die "$zip ist aus einem anderen Commit gebaut, scripts/release.sh neu starten."
-python3 tools/release/appcast.py check "$feed" --version "$version" --build "$build" --url "$url" --zip "$zip" \
+python3 tools/release/appcast.py check "$feed" --version "$version" --build "$build" --url "$archive_url" --zip "$zip" \
   || die "$feed passt nicht zu $zip."
 ditto -x -k "$zip" "$work/app"
 app="$work/app/Amiscara Annotate.app"
@@ -87,9 +84,13 @@ for asset in json.load(open(sys.argv[1]))["assets"]:
         print(asset.get("digest") or "ohne")
 PY
 }
-has_release=0
+# Ein abgebrochener Lauf hinterlässt einen Entwurf, vielleicht mit einer halben Datei. Den hat
+# noch niemand gesehen, seine Dateien werden ersetzt.
+state=none
 if load_release "$tag"; then
-  has_release=1
+  state=$(python3 -c 'import json, sys; print("draft" if json.load(open(sys.argv[1]))["isDraft"] else "public")' "$work/release.json")
+fi
+if [ "$state" = public ]; then
   for file in "$zip" "$feed"; do
     digest=$(asset_digest "$(basename "$file")")
     [ -z "$digest" ] || [ "$digest" = "sha256:$(sha_of "$file")" ] \
@@ -107,7 +108,7 @@ read -r -p "Zum Veröffentlichen die Version eintippen: " answer || true
 # --- Veröffentlichen ---
 step "Tag $tag"
 if [ "$tagged" -eq 0 ]; then
-  git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git tag -m "Amiscara Annotate $version" "$tag"
+  git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git tag -m "Amiscara Annotate $version" "$tag" "$head"
   # Ein Tag nur auf diesem Mac hielte den nächsten Bau auf.
   if ! git push -q origin "refs/tags/$tag"; then
     git tag -d "$tag" >/dev/null
@@ -116,21 +117,22 @@ if [ "$tagged" -eq 0 ]; then
 fi
 
 step "Release $tag"
-if [ "$has_release" -eq 0 ]; then
+if [ "$state" = none ]; then
   # --latest: „Latest“ gehört der App, nicht den PDFium-Paketen im selben Repo.
   gh release create "$tag" "$zip" "$feed" -R "$release_repo" --verify-tag --latest \
     --title "Amiscara Annotate $version" --notes-file "$notes"
+elif [ "$state" = draft ]; then
+  gh release upload "$tag" "$zip" "$feed" -R "$release_repo" --clobber
+  gh release edit "$tag" -R "$release_repo" --draft=false --latest
 else
   for file in "$zip" "$feed"; do
     [ -n "$(asset_digest "$(basename "$file")")" ] || gh release upload "$tag" "$file" -R "$release_repo"
   done
-  # Ein abgebrochener Lauf hinterlässt einen Entwurf.
-  gh release edit "$tag" -R "$release_repo" --draft=false --latest >/dev/null
 fi
 
 # Erst wenn jeder das Zip laden kann, darf der Feed darauf zeigen.
-curl -fsSL --retry 5 --retry-all-errors -o "$work/geladen.zip" "$url" || die "$url lässt sich ohne Anmeldung nicht laden, Feed unverändert."
-[ "$(sha_of "$work/geladen.zip")" = "$(sha_of "$zip")" ] || die "$url liefert eine andere Datei, Feed unverändert."
+curl -fsSL --retry 5 --retry-all-errors -o "$work/geladen.zip" "$archive_url" || die "$archive_url lässt sich ohne Anmeldung nicht laden, Feed unverändert."
+[ "$(sha_of "$work/geladen.zip")" = "$(sha_of "$zip")" ] || die "$archive_url liefert eine andere Datei, Feed unverändert."
 
 step "Feed"
 if ! load_release updates; then

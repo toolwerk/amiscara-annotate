@@ -11,8 +11,11 @@ Alle Befehle im Hauptordner des Repos. Schlüssel und Passwörter gehören nur i
    ```sh
    (cd apps/AmiscaraAnnotate && xcodegen generate)
    xcodebuild -resolvePackageDependencies -project apps/AmiscaraAnnotate/AmiscaraAnnotate.xcodeproj -scheme AmiscaraAnnotate -derivedDataPath target/xcode
-   target/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account amiscara-annotate
+   test "$(git -C target/xcode/SourcePackages/checkouts/Sparkle rev-parse HEAD)" = "$(sed -n 's/^sparkle_commit=//p' scripts/apple-common.sh)" &&
+     target/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account amiscara-annotate
    ```
+
+   Die Zeile mit `test` vergleicht Sparkle mit dem festgehaltenen Commit. Kommt keine Ausgabe, passt er nicht: dann nicht weitermachen.
 
    Die Ausgabe zeigt den **öffentlichen** Schlüssel (44 Zeichen). Ihn in `apps/AmiscaraAnnotate/project.yml` bei `SUPublicEDKey` statt `__SPARKLE_PUBLIC_KEY__` eintragen und per PR einchecken. Bis dahin sucht keine Fassung nach Updates, und `scripts/release.sh` bricht mit einem Hinweis hierher ab.
 
@@ -43,11 +46,11 @@ Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-
 
 ## Was die Skripte tun
 
-- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der veröffentlichte, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
+- **`scripts/release.sh`** prüft zuerst und baut erst dann: Zertifikat, Anmeldung bei `notarytool`, Schlüssel eingetragen, sauberer Arbeitsordner (auch keine neuen Dateien), gleiche Version in `Cargo.toml`, Tag `v<version>` noch frei, Build höher als der im Feed und in jedem Tag `v…`, Hinweise und Messwerte vorhanden, `scripts/licenses.sh --check`. Danach Kern im Release-Profil, Abgleich von Sparkle mit dem festgehaltenen Commit (`sparkle_commit` in `scripts/apple-common.sh`), Archiv und Export mit Developer ID, Prüfung jeder ausführbaren Datei und Bibliothek im Bundle (Team, Zeitstempel, gehärtete Laufzeit, arm64 und x86_64), Notarisierung, geheftetes Ticket, `spctl`, Zip und Feed. Lehnt Apple ab, steht der Grund in `target/release-app/notarize-log.json`.
 - **`scripts/release.sh --skip-notarize`** ist der Probelauf: Er braucht nur das Zertifikat, lädt nichts zu Apple hoch und schreibt keinen Feed. Das Zip endet auf `-unnotarized` und ist nicht zum Weitergeben.
 - **`scripts/sparkle-feed.sh`** signiert das Zip und schreibt `appcast.xml` mit genau dieser Version. Vorher vergleicht es den Schlüssel im Schlüsselbund mit `SUPublicEDKey`.
 - **`scripts/publish.sh`** verlangt, dass das Repo öffentlich ist, der Arbeitsordner sauber und gleich `origin/main` (nach einem Abbruch reicht der getaggte Commit), das Zip aus genau diesem Commit gebaut und notarisiert ist. Reihenfolge: Tag, Release `v<version>` mit Zip und Feed, Probe-Download ohne Anmeldung, zuletzt der Feed im Release `updates`. Erst damit sehen installierte Apps die Version. Ein veröffentlichtes Zip ersetzt es nie.
-- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `publish.sh` mit Attrappen statt GitHub.
+- **Tests:** `tools/release/test_release.py` (in `scripts/check.sh`) prüft den Feed und den Ablauf von `release.sh`, `publish.sh` und `bump-build.sh` mit Attrappen statt GitHub, Apple und Schlüsselbund.
 
 `target/release-app` leert jeder Lauf. Wer Absturzberichte einer Version auflösen will, hebt `AmiscaraAnnotate.xcarchive` daraus auf.
 
@@ -61,11 +64,26 @@ Dazu gehört das Zertifikat „Developer ID Application“ des Teams im Anmelde-
 
 App und Skripte benutzen nie „Latest“, sondern feste Namen; ein falsches „Latest“ verwirrt also nur Menschen auf der Seite der Releases. Die Adresse des Feeds steht in jeder installierten App (`SUFeedURL`): Repo und Release `updates` nicht umbenennen oder löschen.
 
+## Abgebrochen
+
+Solange `target/release-app` noch da ist, hilft `scripts/publish.sh` auf demselben Commit. Ist der Ordner weg (jeder Lauf von `scripts/release.sh` leert ihn) und der Tag schon gesetzt, lehnt `scripts/release.sh` die Version ab:
+
+- Release `v<version>` fehlt oder ist noch ein Entwurf (`gh release view v<version> -R toolwerk/amiscara-annotate`): Entwurf mit `gh release delete v<version> -R toolwerk/amiscara-annotate` und Tag mit `git push origin :refs/tags/v<version>` und `git tag -d v<version>` löschen, dann neu bauen.
+- Release ist schon öffentlich: Tag und Zip bleiben. Eine neue Version mit höherem Build veröffentlichen.
+
 ## Zurückziehen
 
-Eine installierte Version lässt sich nicht zurückholen, Sparkle installiert nie eine ältere. Damit niemand sonst sie bekommt, den Feed der vorigen Version wieder einsetzen, dann eine neue mit höherem Build bauen:
+Eine installierte Version lässt sich nicht zurückholen, Sparkle installiert nie eine ältere. Damit niemand sonst sie bekommt:
+
+1. Den Feed der vorigen Version wieder einsetzen. Bei der allerersten Version gibt es keinen, dann den Feed entfernen: `gh release delete-asset updates appcast.xml -R toolwerk/amiscara-annotate`.
+2. Das fehlerhafte Release zum Entwurf machen, sein Zip ist dann nicht mehr zu laden, und „Latest“ auf die vorige Version setzen. Der Tag bleibt.
+3. Eine korrigierte Version mit neuer Nummer und höherem Build veröffentlichen. Nur so kommen auch die weiter, die die fehlerhafte schon haben.
+
+Schritt 1 und 2 mit voriger Version:
 
 ```sh
 gh release download v<vorige version> -R toolwerk/amiscara-annotate -p appcast.xml -D target/zurueck --clobber &&
-  gh release upload updates target/zurueck/appcast.xml -R toolwerk/amiscara-annotate --clobber
+  gh release upload updates target/zurueck/appcast.xml -R toolwerk/amiscara-annotate --clobber &&
+  gh release edit v<fehlerhafte version> -R toolwerk/amiscara-annotate --draft &&
+  gh release edit v<vorige version> -R toolwerk/amiscara-annotate --latest
 ```

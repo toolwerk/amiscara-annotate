@@ -29,12 +29,15 @@ minimum_macos() { spec_value macOS; }
 sparkle_public_key() { spec_value SUPublicEDKey; }
 feed_url() { spec_value SUFeedURL; }
 
-# Setzt version und build und prüft ihre Form.
+# Setzt version, build, tag, Name des Zips ohne Endung und seine Adresse und prüft die Form.
 read_version() {
   version=$(marketing_version)
   build=$(build_number)
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "MARKETING_VERSION in $spec fehlt oder hat nicht die Form 1.2.3."
   [[ "$build" =~ ^[1-9][0-9]*$ ]] || die "CURRENT_PROJECT_VERSION in $spec fehlt oder ist keine ganze Zahl."
+  tag="v$version"
+  archive="Amiscara-Annotate-$version-$build"
+  archive_url="https://github.com/$release_repo/releases/download/$tag/$archive.zip"
 }
 
 # Der Feed in der App muss der sein, den publish.sh schreibt.
@@ -79,6 +82,18 @@ require_clean_tree() {
   local changes
   changes=$(git status --porcelain)
   [ -z "$changes" ] || die "Arbeitsordner nicht sauber, zuerst einchecken oder wegräumen:"$'\n'"$changes"
+}
+
+# Höchste Build-Nummer aller getaggten Versionen, leer ohne Tag. Der Feed allein reicht nicht:
+# Nach dem Zurückziehen zeigt er auf eine ältere als manche installierte App.
+highest_tagged_build() {
+  local ref found highest=""
+  git fetch -q origin 'refs/tags/v*:refs/tags/v*' || return 1
+  for ref in $(git for-each-ref --format='%(refname)' 'refs/tags/v*'); do
+    found=$(git show "$ref^{commit}:$spec" 2>/dev/null | sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"$/\1/p' | head -1)
+    [ -z "$found" ] || { [ -n "$highest" ] && [ "$found" -le "$highest" ]; } || highest=$found
+  done
+  echo "$highest"
 }
 
 # Build-Nummer im veröffentlichten Feed, leer ohne Feed. Ohne Anmeldung, wie die Apps.
