@@ -413,9 +413,23 @@ final class MarkupModel {
         var ref: (any MarkupDocumentRef)?
     }
 
-    /// Geschriebene Striche: Kennung des Entwurfs zu der aus dem Kern. Bleibt über einen Wechsel
-    /// des Dokuments, damit Notiz und Löschen eines wartenden Strichs ihn danach noch finden.
-    @ObservationIgnored private var writtenInk: [String: String] = [:]
+    /// Wo ein geschriebener Strich steht: seine Kennung aus dem Kern, Store und Dokument, in
+    /// die er kam.
+    private struct WrittenInk {
+        let id: String
+        let store: any MarkupStore
+        let document: any OpenedDocument
+    }
+
+    /// Geschriebene Striche nach der Kennung ihres Entwurfs. Bleibt über einen Wechsel des
+    /// Dokuments, damit Notiz, Änderungen und Löschen eines wartenden Strichs ihn danach noch
+    /// finden.
+    @ObservationIgnored private var writtenInk: [String: WrittenInk] = [:]
+
+    /// Änderungen an Strichen (Verschieben, Farbe, Stiftart, Tags), streng nacheinander, auch
+    /// nach einem Wechsel des Dokuments: Eine Änderung an einem wartenden Strich kommt erst nach
+    /// ihm, und das Beenden und Einbetten warten darauf (#337).
+    @ObservationIgnored private var inkChanges: Task<Void, Never>?
 
     /// Löschen und Radieren, das noch läuft; ein wartender Strich verschwindet erst nach seinem
     /// Schreiben, und das Beenden wartet auch darauf.
@@ -1302,11 +1316,18 @@ final class MarkupModel {
 
     @discardableResult
     private func startDeletion(_ id: String) -> Task<Void, Never>? {
-        guard let store else { return nil }
+        guard markups.first(where: { $0.id == id })?.type == .ink else {
+            guard let store else { return nil }
+            return trackDeletion { await self.delete(id, in: store) }
+        }
+        // Ein Strich erst nach seinem Schreiben und nach den Änderungen davor, im Store des
+        // Dokuments, in dem er entstand; beim ersten Strich legt das Schreiben den Store erst an.
+        let changes = inkChanges
+        let locate = locateInk(id)
         return trackDeletion {
-            // Ein Entwurf erst nach dem Schreiben, im Store des Dokuments, in dem er entstand.
-            guard let written = await self.written(id) else { return }
-            await self.delete(written, in: store)
+            await changes?.value
+            guard let target = await locate() else { return }
+            await self.delete(target.id, in: target.store)
         }
     }
 
@@ -1441,6 +1462,23 @@ final class MarkupModel {
     }
 
     private func restyle(_ id: String, type: MarkupType?, color: String?) async {
+        if let item = markups.first(where: { $0.id == id }), item.type == .ink {
+            let name = type.map { $0 != item.type } == true ? String(localized: "Art ändern") : String(localized: "Farbe ändern")
+            await changeInk(
+                id, name: name,
+                skip: { item in (type ?? item.type) == item.type && (color ?? item.color) == item.color },
+                write: { target, item throws(MarkupFailure) in
+                    try await target.store.setStyle(target.id, type: type ?? item.type, color: color ?? item.color)
+                },
+                apply: { index in
+                    let type = type ?? self.markups[index].type
+                    self.markups[index].type = type
+                    self.markups[index].color = color ?? self.markups[index].color
+                    self.markups[index].opacity = type == .ink ? (self.markups[index].inkTool ?? .pen).opacity : type.opacity
+                    self.markups[index].time = Date()
+                })
+            return
+        }
         guard let id = await written(id), let store, let index = markups.firstIndex(where: { $0.id == id }) else { return }
         let item = markups[index]
         let type = type ?? item.type
@@ -1553,8 +1591,11 @@ final class MarkupModel {
         return AutoEmbedJob(embedder: embedder, ref: ref, document: document)
     }
 
-    /// Notizen, Textfelder, Formen, Striche und Löschungen, die noch auf dem Weg ins Log sind.
-    var pendingWrites: [Task<Void, Never>] { [noteWrites, textWrites, shapeWrites, inkWrites, deletions].compactMap { $0 } }
+    /// Notizen, Textfelder, Formen, Striche, Änderungen an Strichen und Löschungen, die noch auf
+    /// dem Weg ins Log sind.
+    var pendingWrites: [Task<Void, Never>] {
+        [noteWrites, textWrites, shapeWrites, inkWrites, inkChanges, deletions].compactMap { $0 }
+    }
 
     // MARK: Tags und Lesezeichen
 
@@ -1578,6 +1619,26 @@ final class MarkupModel {
     /// Gibt der Annotation `id` den Tag aus `input`: ohne führendes # und Leerraum am Rand,
     /// in der Schreibung eines vorhandenen Tags, der nur in Groß- und Kleinschreibung abweicht.
     func addTag(_ input: String, to id: String) async {
+        if markups.first(where: { $0.id == id })?.type == .ink {
+            // Vor dem Warten: Beim ersten Strich gibt es den Store noch nicht, dann bestimmt der
+            // Store des Strichs den Tag, mit den Tags von jetzt.
+            let known = documentTags
+            let normalized = store?.normalizeTag(input, known: known)
+            if store != nil, normalized == nil { return }
+            let tag = { (target: WrittenInk) in normalized ?? target.store.normalizeTag(input, known: known) }
+            await changeInk(
+                id, name: String(localized: "Tag hinzufügen"),
+                skip: { item, target in tag(target).map { item.tags.contains($0) } ?? true },
+                write: { target, _ throws(MarkupFailure) in
+                    guard let tag = tag(target) else { return nil }
+                    return try await target.store.addTag(target.id, tag: tag)
+                },
+                applyTarget: { target in
+                    guard let tag = tag(target) else { return }
+                    self.changeTags(of: target.id) { tags in if !tags.contains(tag) { tags.append(tag) } }
+                })
+            return
+        }
         let generation = generation
         // Nicht im Store eines anderen Dokuments, das während des Wartens kam.
         guard let id = await written(id), generation == self.generation, let store else { return }
@@ -1597,6 +1658,14 @@ final class MarkupModel {
 
     /// Nimmt der Annotation `id` den Tag `tag`.
     func removeTag(_ tag: String, from id: String) async {
+        if markups.first(where: { $0.id == id })?.type == .ink {
+            await changeInk(
+                id, name: String(localized: "Tag entfernen"),
+                skip: { item in !item.tags.contains(tag) },
+                write: { target, _ throws(MarkupFailure) in try await target.store.removeTag(target.id, tag: tag) },
+                applyTarget: { target in self.changeTags(of: target.id) { tags in tags.removeAll { $0 == tag } } })
+            return
+        }
         guard let id = await written(id), let store, tags(of: id).contains(tag) else { return }
         localChanges += 1
         let returns = returns
@@ -1744,7 +1813,7 @@ final class MarkupModel {
         // Eine Pop-up-Notiz, die ihr erstes Zeichen noch nicht angelegt hat, und eine geleerte
         // bleiben, wie sie sind.
         guard let found = createdNotes[pending.markup] ?? (note?.place == nil ? pending.markup : nil) else { return }
-        let id = writtenInk[found] ?? found
+        let id = writtenInk[found]?.id ?? found
         guard !id.hasPrefix(MarkupItem.inkDraftPrefix) else { return }
         if pending.text == nil, markups.first(where: { $0.id == id })?.type == .note { return }
         pending.store.setNoteNow(id, text: pending.text)
@@ -2310,7 +2379,7 @@ final class MarkupModel {
                 in: target.ref, document: target.document, page: draft.page, tool: tool, color: draft.color,
                 strokes: strokes)
             let item = created.item
-            writtenInk[draft.id] = item.id
+            writtenInk[draft.id] = WrittenInk(id: item.id, store: target.store, document: target.document)
             register(created.undo, String(localized: "Anlegen"), store: target.store)
             guard generation == self.generation else { return }
             updateCanEmbed()
@@ -2350,47 +2419,130 @@ final class MarkupModel {
     private func written(_ id: String) async -> String? {
         guard id.hasPrefix(MarkupItem.inkDraftPrefix) else { return id }
         await inkWrites?.value
-        return writtenInk[id]
+        return writtenInk[id]?.id
+    }
+
+    /// Wo der Strich `id` geschrieben steht, aufzurufen vor jedem Warten: Eine Kennung aus dem
+    /// Kern gilt im Store und Dokument von jetzt, ein Entwurf in denen, in die er geschrieben
+    /// wird. Die Funktion liefert nil, wenn der Strich nie geschrieben wurde.
+    private func locateInk(_ id: String) -> @MainActor () async -> WrittenInk? {
+        guard id.hasPrefix(MarkupItem.inkDraftPrefix) else {
+            guard let store, let document else { return { nil } }
+            let found = WrittenInk(id: id, store: store, document: document)
+            return { found }
+        }
+        return {
+            await self.inkWrites?.value
+            return self.writtenInk[id]
+        }
+    }
+
+    /// Schreibt eine Änderung am Strich `id` über die Reihe `inkChanges` (#337): nach dem
+    /// Schreiben des Strichs und nach den Änderungen davor, in den Store, in den er kam, auch
+    /// wenn das Dokument inzwischen ein anderes ist. `skip` sagt, ob die Änderung schon gilt;
+    /// geprüft am Strich in `markups`, nach einem Wechsel an seinem Stand beim Aufruf. `write`
+    /// schreibt, `apply` zieht die Ansicht nach und `revert` nimmt sie bei einem Fehler zurück,
+    /// beide nur, solange das Dokument dasselbe ist. Scheitert die Änderung danach, bleibt das
+    /// neue Dokument, wie es ist, und eine Meldung sagt es.
+    private func changeInk(
+        _ id: String, name: String,
+        skip: @escaping @MainActor (MarkupItem, WrittenInk) -> Bool,
+        write: @escaping @MainActor (WrittenInk, MarkupItem) async throws(MarkupFailure) -> (any MarkupUndoStep)?,
+        apply: @escaping @MainActor (Int) -> Void = { _ in },
+        applyTarget: @escaping @MainActor (WrittenInk) -> Void = { _ in },
+        revert: @escaping @MainActor (Int) -> Void = { _ in }
+    ) async {
+        // Alles vor dem ersten Warten, damit das Schließen die Änderung schon in der Reihe findet.
+        let locate = locateInk(id)
+        let generation = generation
+        let before = markups.first { $0.id == id }
+        let previous = inkChanges
+        let task = Task {
+            await previous?.value
+            guard let target = await locate() else { return }
+            let current = generation == self.generation
+            let item: MarkupItem
+            if current {
+                // Gelöscht oder gescheitert: Die Änderung entfällt ohne Meldung.
+                guard let found = self.markups.first(where: { $0.id == target.id }) else { return }
+                item = found
+            } else {
+                guard let before else { return }
+                item = before
+            }
+            guard !skip(item, target) else { return }
+            self.localChanges += 1
+            let returns = self.returns
+            do throws(MarkupFailure) {
+                let step = try await write(target, item)
+                self.localChanges += 1
+                self.register(step, name, store: target.store)
+                if generation == self.generation {
+                    if let index = self.markups.firstIndex(where: { $0.id == target.id }) { apply(index) }
+                    applyTarget(target)
+                } else {
+                    // Das Schreiben des Strichs hat das schon vor der Änderung gemeldet.
+                    self.libraries?.markupsChanged()
+                }
+            } catch {
+                guard generation == self.generation else {
+                    Self.logger.error("Strich nach dem Schließen nicht geändert: \(error.message, privacy: .private)")
+                    self.message = error.message
+                    return
+                }
+                if let index = self.markups.firstIndex(where: { $0.id == target.id }) { revert(index) }
+                self.fail(error, store: target.store, since: returns)
+            }
+        }
+        inkChanges = task
+        await task.value
+    }
+
+    private func changeInk(
+        _ id: String, name: String,
+        skip: @escaping @MainActor (MarkupItem) -> Bool,
+        write: @escaping @MainActor (WrittenInk, MarkupItem) async throws(MarkupFailure) -> (any MarkupUndoStep)?,
+        apply: @escaping @MainActor (Int) -> Void = { _ in },
+        applyTarget: @escaping @MainActor (WrittenInk) -> Void = { _ in },
+        revert: @escaping @MainActor (Int) -> Void = { _ in }
+    ) async {
+        await changeInk(
+            id, name: name, skip: { item, _ in skip(item) }, write: write, apply: apply, applyTarget: applyTarget,
+            revert: revert)
     }
 
     /// Stiftart im Menü einer Freihand gewählt.
     func choose(inkTool: InkTool) async {
-        guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool, let store else { return }
-        guard let id = await written(item.id), store === self.store else { return }
-        localChanges += 1
-        let returns = returns
-        do throws(MarkupFailure) {
-            let step = try await store.setInkTool(id, tool: inkTool)
-            localChanges += 1
-            register(step, String(localized: "Stiftart ändern"), store: store)
-            guard let index = markups.firstIndex(where: { $0.id == id }) else { return }
-            markups[index].inkTool = inkTool
-            markups[index].opacity = inkTool.opacity
-            markups[index].time = Date()
-        } catch {
-            fail(error, store: store, since: returns)
-        }
+        guard let item = menuMarkup, item.type == .ink, item.inkTool != inkTool else { return }
+        await changeInk(
+            item.id, name: String(localized: "Stiftart ändern"),
+            skip: { $0.inkTool == inkTool },
+            write: { target, _ throws(MarkupFailure) in try await target.store.setInkTool(target.id, tool: inkTool) },
+            apply: { index in
+                self.markups[index].inkTool = inkTool
+                self.markups[index].opacity = inkTool.opacity
+                self.markups[index].time = Date()
+            })
     }
 
     /// Schreibt den Weg nach dem Verschieben einer Freihand; scheitert es, gilt die alte Lage.
     private func moveInk(_ id: String, by delta: CGSize, from original: [InkStroke]) async {
+        let moved = original.map { $0.moved(by: delta) }
         // Gleich an der neuen Stelle, auch ein Entwurf, der noch auf das Schreiben wartet.
-        if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original.map { $0.moved(by: delta) } }
-        guard let id = await written(id), let store, let document,
-            let index = markups.firstIndex(where: { $0.id == id })
-        else { return }
-        markups[index].ink = original.map { $0.moved(by: delta) }
-        localChanges += 1
-        let returns = returns
-        do throws(MarkupFailure) {
-            let step = try await store.moveInk(id, document: document, by: delta)
-            localChanges += 1
-            register(step, String(localized: "Verschieben"), store: store)
-            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].time = Date() }
-        } catch {
-            if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = original }
-            fail(error, store: store, since: returns)
-        }
+        if let index = markups.firstIndex(where: { $0.id == id }) { markups[index].ink = moved }
+        let generation = generation
+        await changeInk(
+            id, name: String(localized: "Verschieben"),
+            skip: { _ in false },
+            write: { target, _ throws(MarkupFailure) in
+                // Der geschriebene Strich kam mit der alten Lage aus dem Kern.
+                if generation == self.generation, let index = self.markups.firstIndex(where: { $0.id == target.id }) {
+                    self.markups[index].ink = moved
+                }
+                return try await target.store.moveInk(target.id, document: target.document, by: delta)
+            },
+            apply: { index in self.markups[index].time = Date() },
+            revert: { index in self.markups[index].ink = original })
     }
 
     // MARK: Breite
@@ -2455,28 +2607,37 @@ final class MarkupModel {
     /// Der Radierer hebt ab: alle getroffenen Striche gehen in einem Schritt in den Papierkorb.
     /// Scheitert das, kommen sie mit einer Meldung zurück.
     func endErase() async {
-        guard let current = erasing, let store else {
+        guard let current = erasing, !current.hits.isEmpty else {
             erasing = nil
             return
         }
-        guard !current.hits.isEmpty else {
-            erasing = nil
-            return
-        }
-        await trackDeletion { await self.erase(current, in: store) }.value
+        // Vor dem Warten: Kennungen aus dem Kern im Store von jetzt, Entwürfe in dem, in den sie
+        // kommen, auch beim ersten Strich ohne Store; nach den Änderungen, die schon in der Reihe
+        // stehen (#337).
+        let changes = inkChanges
+        let locates = current.hits.map { locateInk($0) }
+        let generation = generation
+        await trackDeletion {
+            await changes?.value
+            var targets: [WrittenInk] = []
+            for locate in locates {
+                if let target = await locate() { targets.append(target) }
+            }
+            await self.erase(current, targets: targets, generation: generation)
+        }.value
     }
 
-    private func erase(_ current: Erasing, in store: any MarkupStore) async {
-        // Striche, die der Kern noch schreibt, löscht er unter ihrer Kennung.
-        if current.hits.contains(where: { $0.hasPrefix(MarkupItem.inkDraftPrefix) }) { await inkWrites?.value }
+    private func erase(_ current: Erasing, targets: [WrittenInk], generation: Int) async {
         // Ein Zug, der in der Zeit begann, läuft weiter; dieser löscht trotzdem.
         if erasing?.serial == current.serial { erasing = nil }
-        let ids = current.hits.compactMap { id in
-            id.hasPrefix(MarkupItem.inkDraftPrefix) ? writtenInk[id] : id
+        // Alle in einem Schritt, im Store des ersten; die Striche eines Zugs stehen in einem Dokument.
+        guard let store = targets.first?.store else {
+            markups.removeAll { current.hits.contains($0.id) }
+            return
         }
+        let ids = targets.filter { $0.store === store }.map(\.id)
         let removed = markups.filter { ids.contains($0.id) || current.hits.contains($0.id) }
         markups.removeAll { ids.contains($0.id) || current.hits.contains($0.id) }
-        guard !ids.isEmpty else { return }
         localChanges += 1
         let returns = returns
         do throws(MarkupFailure) {
@@ -2484,6 +2645,11 @@ final class MarkupModel {
             localChanges += 1
             register(step, String(localized: "Radieren"), store: store)
         } catch {
+            guard generation == self.generation else {
+                Self.logger.error("Striche nach dem Schließen nicht radiert: \(error.message, privacy: .private)")
+                message = error.message
+                return
+            }
             // Was vor dem Fehler gelöscht ist, bleibt gelöscht: das nächste Laden zeigt den
             // Stand des Logs, bis dahin stehen alle wieder da.
             for item in removed where !markups.contains(where: { $0.id == item.id }) { insert(item) }

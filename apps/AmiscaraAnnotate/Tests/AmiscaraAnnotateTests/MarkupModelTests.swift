@@ -218,7 +218,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         if let failure { throw failure }
     }
 
-    /// Mit `holdAnswers` steht ein Aufruf von `setNote`, `setGeometry` oder `createShape` schon in
+    /// Mit `holdAnswers` steht ein Aufruf von `setNote`, `setGeometry`, `createShape` oder eine
+    /// Änderung an einem Strich (`moveInk`, `setInkTool`, `setStyle`, `addTag`, `removeTag`) schon in
     /// der Aufzeichnung, seine Antwort, auch ein Fehler, kommt aber erst mit `releaseAnswers` (#353).
     private var answersHeld = false
     private var answersWaiting: [CheckedContinuation<Void, Never>] = []
@@ -420,7 +421,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func setStyle(_ id: String, type: MarkupType, color: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
-        try record("style \(id) \(type) \(color)")
+        await waitForWrite()
+        try await recordAndWait("style \(id) \(type) \(color)")
         return lock.withLock {
             let step = snapshot([id])
             guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
@@ -584,7 +586,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     func moveInk(_ id: String, document: any OpenedDocument, by delta: CGSize) async throws(MarkupFailure)
         -> (any MarkupUndoStep)?
     {
-        try record("moveInk \(id) \(Int(delta.width.rounded())),\(Int(delta.height.rounded()))")
+        await waitForWrite()
+        try await recordAndWait("moveInk \(id) \(Int(delta.width.rounded())),\(Int(delta.height.rounded()))")
         return lock.withLock {
             let step = snapshot([id])
             guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
@@ -594,7 +597,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func setInkTool(_ id: String, tool: InkTool) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
-        try record("inkTool \(id) \(tool)")
+        await waitForWrite()
+        try await recordAndWait("inkTool \(id) \(tool)")
         return lock.withLock {
             let step = snapshot([id])
             guard let index = items.firstIndex(where: { $0.id == id }) else { return step }
@@ -845,7 +849,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func addTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
-        try record("tag \(id) \(tag)")
+        await waitForWrite()
+        try await recordAndWait("tag \(id) \(tag)")
         return lock.withLock {
             let step = snapshot([id])
             if let index = items.firstIndex(where: { $0.id == id }) {
@@ -860,7 +865,8 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     }
 
     func removeTag(_ id: String, tag: String) async throws(MarkupFailure) -> (any MarkupUndoStep)? {
-        try record("untag \(id) \(tag)")
+        await waitForWrite()
+        try await recordAndWait("untag \(id) \(tag)")
         return lock.withLock {
             let step = snapshot([id])
             if let index = items.firstIndex(where: { $0.id == id }) {
@@ -2494,8 +2500,170 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.availability == .ready)
         libraries.store.releaseInk()
         await tagged.value
-        XCTAssertEqual(libraries.store.current.count, 1)
-        XCTAssertFalse(libraries.store.calls.contains { $0.hasPrefix("tag ") })
+        // Der Tag kommt an den Strich im alten Dokument (#337), das neue bleibt ohne ihn.
+        XCTAssertEqual(libraries.store.current.map(\.tags), [["wichtig"]])
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("tag ") }, ["tag i1 wichtig"])
+        XCTAssertTrue(model.markups.allSatisfy { $0.tags.isEmpty })
+        XCTAssertEqual(model.documentTags, [])
+    }
+
+    /// Öffnet das Menü des wartenden Strichs bei y 100, startet `change`, wechselt zu `next`
+    /// (nil: Dokument zu) und gibt den Strich frei, wenn `release` (#337).
+    private func changeWaitingStroke(
+        _ libraries: FakeLibraries, then next: URL? = nil, release: Bool = true,
+        _ change: @escaping @MainActor (MarkupModel) async -> Void
+    ) async -> (model: MarkupModel, changed: Task<Void, Never>) {
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let changed = Task { await change(model) }
+        for _ in 0..<20 { await Task.yield() }
+        model.setDocument(next.map { _ in FakeRenderer(pages: 3) }, url: next)
+        if next != nil { await eventually(model.availability == .ready) }
+        if release { libraries.store.releaseInk() }
+        return (model, changed)
+    }
+
+    /// Verschieben, Umfärben, Stiftart und Tag eines wartenden Strichs gelten auch, wenn das
+    /// Dokument gleich danach schließt (#337).
+    func testAMoveOfAWaitingStrokeSurvivesClosing() async {
+        let libraries = FakeLibraries()
+        let (_, changed) = await changeWaitingStroke(libraries) { model in
+            model.beginShapeDrag(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero, zoom: 1)
+            model.moveShapeDrag(to: CGPoint(x: 115, y: 150))
+            await model.endShapeDrag()
+        }
+        await changed.value
+        await eventually(libraries.store.current.first?.ink?.first?.points.first?.location == CGPoint(x: 100, y: 150))
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("moveInk") }, ["moveInk i1 0,50"])
+    }
+
+    func testAColorOfAWaitingStrokeSurvivesClosing() async {
+        let libraries = FakeLibraries()
+        let (model, changed) = await changeWaitingStroke(libraries) { await $0.choose(color: MarkupColor.defaults[3]) }
+        await changed.value
+        await eventually(libraries.store.current.first?.color == MarkupColor.defaults[3].hex)
+        XCTAssertNil(model.message)
+    }
+
+    func testAPenKindOfAWaitingStrokeSurvivesClosing() async {
+        let libraries = FakeLibraries()
+        let (_, changed) = await changeWaitingStroke(libraries) { await $0.choose(inkTool: .marker) }
+        await changed.value
+        await eventually(libraries.store.current.first?.inkTool == .marker)
+    }
+
+    func testATagOfAWaitingStrokeSurvivesClosing() async {
+        let libraries = FakeLibraries()
+        let (_, changed) = await changeWaitingStroke(libraries) { model in
+            guard let id = model.markups.first?.id else { return XCTFail("kein Strich") }
+            await model.addTag("#wichtig", to: id)
+        }
+        await changed.value
+        await eventually(libraries.store.current.first?.tags == ["wichtig"])
+    }
+
+    /// Kommt danach eine Einzeldatei mit eigenem Store, geht die Änderung trotzdem in den alten.
+    func testAChangeOfAWaitingStrokeGoesToItsOwnStore() async {
+        let libraries = FakeLibraries()
+        let (model, changed) = await changeWaitingStroke(libraries, then: URL(fileURLWithPath: "/Downloads/a.pdf")) {
+            await $0.choose(color: MarkupColor.defaults[3])
+        }
+        await changed.value
+        await eventually(libraries.store.current.first?.color == MarkupColor.defaults[3].hex)
+        XCTAssertFalse(libraries.single.calls.contains { $0.hasPrefix("style") })
+        XCTAssertTrue(model.markups.isEmpty, "das neue Dokument zeigt den Strich nicht")
+        XCTAssertNil(model.message)
+    }
+
+    /// Zwei Änderungen nacheinander: Die zweite beginnt erst, wenn die erste geantwortet hat.
+    func testChangesOfAWaitingStrokeKeepTheirOrder() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let first = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        for _ in 0..<20 { await Task.yield() }
+        let second = Task { await model.choose(color: MarkupColor.defaults[1]) }
+        for _ in 0..<20 { await Task.yield() }
+        libraries.store.holdAnswers()
+        libraries.store.releaseInk()
+        await eventually(libraries.store.answersWaitingCount == 1)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("style") }.count, 1, "die zweite wartet")
+        libraries.store.releaseAnswers()
+        await first.value
+        await second.value
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("style") },
+            ["style i1 ink \(MarkupColor.defaults[3].hex)", "style i1 ink \(MarkupColor.defaults[1].hex)"])
+        XCTAssertEqual(libraries.store.current.first?.color, MarkupColor.defaults[1].hex)
+    }
+
+    /// Erst geändert, dann gelöscht: Das Löschen wartet auf die Änderung, ohne Meldung.
+    func testAWaitingStrokeChangedAndDeletedBeforeClosingIsDeletedLast() async {
+        let libraries = FakeLibraries()
+        libraries.exists = true
+        let model = await ready(libraries)
+        await drawHeld([100], in: model, libraries.store)
+        model.tool = nil
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        let changed = Task { await model.choose(color: MarkupColor.defaults[3]) }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+        XCTAssertTrue(model.deleteSelectedShape())
+        for _ in 0..<20 { await Task.yield() }
+        model.setDocument(nil, url: nil)
+        libraries.store.releaseInk()
+        await changed.value
+        await eventually(libraries.store.current.isEmpty && libraries.store.calls.contains("delete i1"))
+        XCTAssertEqual(
+            libraries.store.calls.filter { $0.hasPrefix("style") || $0.hasPrefix("delete") },
+            ["style i1 ink \(MarkupColor.defaults[3].hex)", "delete i1"])
+        XCTAssertNil(model.message)
+    }
+
+    /// Scheitert die Änderung nach dem Wechsel, sagt es eine Meldung; das neue Dokument bleibt
+    /// bereit, auch wenn die Bibliothek dieselbe ist.
+    func testAChangeFailingAfterTheDocumentChangedLeavesTheNewOneReady() async {
+        let libraries = FakeLibraries()
+        libraries.store.pauseWrites(.milliseconds(150))
+        let (model, changed) = await changeWaitingStroke(
+            libraries, then: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf")
+        ) { await $0.choose(color: MarkupColor.defaults[3]) }
+        await eventually(libraries.store.current.count == 1)
+        libraries.store.failure = .unreachable
+        await changed.value
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertEqual(libraries.store.current.first?.color, MarkupColor.defaults[0].hex, "der Strich bleibt, wie er war")
+    }
+
+    /// Beim allerersten Strich einer Bibliothek gibt es den Begleitordner noch nicht: Stiftart
+    /// und Löschen gelten trotzdem (#337).
+    func testPenKindAndDeletionOfTheFirstStrokeWithoutCompanionFolder() async {
+        for delete in [false, true] {
+            let libraries = FakeLibraries()
+            let model = await ready(libraries)
+            model.tool = .ink(.pen)
+            model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: 100)))
+            model.tool = nil
+            XCTAssertTrue(model.openMenu(page: 0, point: CGPoint(x: 115, y: 100), tolerance: 2, location: .zero))
+            if delete {
+                XCTAssertTrue(model.deleteSelectedShape())
+                await eventually(libraries.store.calls.contains("delete i1"))
+                await eventually(libraries.store.current.isEmpty)
+            } else {
+                await model.choose(inkTool: .marker)
+                XCTAssertEqual(libraries.store.current.first?.inkTool, .marker)
+                XCTAssertEqual(model.markups.first?.inkTool, .marker)
+            }
+            XCTAssertNil(model.message)
+        }
     }
 
     /// Schließt das Dokument, während die Datei gerade erkannt wird, gilt diese Antwort: Eine
