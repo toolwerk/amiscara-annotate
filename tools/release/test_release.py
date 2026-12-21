@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -15,6 +16,7 @@ import appcast  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "A" * 43 + "="
+SITE = "https://toolwerk.github.io/amiscara-annotate/"
 URL = "https://github.com/toolwerk/amiscara-annotate/releases/download/v1.2.3/Amiscara-Annotate-1.2.3-7.zip"
 
 # Eine Attrappe für alle Werkzeuge, die GitHub, Apple oder das Netz ansprechen. Der Zustand
@@ -84,6 +86,12 @@ elif name == "xcodebuild":
             library.chmod(0)
 elif name in ("cargo", "xcodegen", "spctl"):
     pass
+elif name == "curl" and any(a.startswith("https://toolwerk.github.io/amiscara-annotate/") for a in args):
+    page = next(a for a in args if a.startswith("https://")).split("?")[0].rsplit("/", 1)[1]
+    source = state / "site" / page
+    if not source.exists():
+        sys.exit(22)
+    shutil.copy(source, args[args.index("-o") + 1])
 elif name == "curl":
     url = next(a for a in args if a.startswith("https://")).split("?")[0]
     tag, file = url.split("/releases/download/")[1].split("/")
@@ -194,16 +202,23 @@ class Scripts(Folder):
         tools = self.folder / "bin"
         for path in (self.repo / "scripts", self.repo / "tools/release", self.state / "releases", tools):
             path.mkdir(parents=True)
-        for name in ("publish.sh", "release.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
+        for name in ("publish.sh", "publish-site.sh", "release.sh", "bump-build.sh", "sparkle-feed.sh", "apple-common.sh"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts")
         for name in ("licenses.sh", "fetch-pdfium.sh", "build-ffi.sh"):
             (self.repo / "scripts" / name).write_text("#!/bin/sh\n")
             (self.repo / "scripts" / name).chmod(0o755)
         shutil.copy(ROOT / "tools/release/appcast.py", self.repo / "tools/release")
+        (self.repo / "tools/privacy").mkdir()
+        (self.repo / "tools/privacy/check.py").write_text("")
+        # Die Seiten so, wie sie nach der Freigabe aussehen, und schon veröffentlicht.
+        shutil.copytree(ROOT / "site", self.repo / "site")
+        for page in (self.repo / "site").glob("*.html"):
+            page.write_text(re.sub(r"__[A-Z_]+__", "Text", page.read_text(encoding="utf-8")), encoding="utf-8")
+        shutil.copytree(self.repo / "site", self.state / "site")
         spec = self.repo / "apps/AmiscaraAnnotate/project.yml"
         spec.parent.mkdir(parents=True)
         text = (ROOT / "apps/AmiscaraAnnotate/project.yml").read_text(encoding="utf-8")
-        for name, value in (("MARKETING_VERSION", '"1.2.3"'), ("CURRENT_PROJECT_VERSION", '"7"'), ("SUPublicEDKey", KEY)):
+        for name, value in (("MARKETING_VERSION", '"1.2.3"'), ("CURRENT_PROJECT_VERSION", '"7"'), ("SUPublicEDKey", KEY), ("AmiscaraSiteURL", SITE)):
             text = with_value(text, name, value)
         spec.write_text(text, encoding="utf-8")
         self.spec = spec
@@ -339,6 +354,23 @@ class Release(Scripts):
     def test_placeholder_of_the_key_stops_with_a_hint(self):
         self.change("SUPublicEDKey", "__SPARKLE_PUBLIC_KEY__")
         self.assert_stops("docs/release.md, Schritt 1")
+
+    def test_site_with_placeholders_or_not_published_stops(self):
+        self.change("AmiscaraSiteURL", "__SITE_URL__")
+        self.assert_stops("AmiscaraSiteURL")
+        self.change("AmiscaraSiteURL", SITE)
+        page = self.repo / "site/datenschutz.html"
+        page.write_text(page.read_text(encoding="utf-8") + "neu", encoding="utf-8")
+        self.commit()
+        self.assert_stops("datenschutz.html fehlt oder hat einen anderen Stand")
+        page.write_text("__STAND__", encoding="utf-8")
+        self.commit()
+        self.assert_stops("Platzhalter: __STAND__")
+
+    def test_missing_privacy_manifest_stops(self):
+        (self.repo / "tools/privacy/check.py").write_text("raise SystemExit('Angabe fehlt')")
+        self.commit()
+        self.assert_stops("Angabe fehlt", built=True)
 
     def test_new_file_stops(self):
         (self.repo / "neu.txt").write_text("x")
@@ -484,6 +516,85 @@ class Publish(Scripts):
         self.assertEqual(done.returncode, 1)
         self.assertIn("andere Datei", done.stderr)
         self.assertEqual(self.log(), before)
+
+
+class PublishSite(Scripts):
+    def branch(self):
+        return self.git("ls-remote", "origin", "refs/heads/gh-pages").split("\t")[0]
+
+    def test_pushes_only_the_site_and_keeps_the_history(self):
+        done = self.run_script("publish-site.sh", "ja\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first = self.branch()
+        names = self.git("--git-dir", str(self.folder / "origin.git"), "ls-tree", "--name-only", first).split()
+        self.assertEqual(sorted(names), sorted(path.name for path in (self.repo / "site").iterdir()))
+        self.assertEqual(self.run_script("publish-site.sh").returncode, 0)
+        self.assertEqual(self.branch(), first)
+        (self.repo / "site/support.html").write_text("neu")
+        self.commit()
+        self.assertEqual(self.run_script("publish-site.sh", "ja\n").returncode, 0)
+        parent = self.git("--git-dir", str(self.folder / "origin.git"), "rev-parse", "gh-pages^").strip()
+        self.assertEqual(parent, first)
+
+    def test_stops_without_yes_with_placeholders_or_changes(self):
+        def assert_stops(message, answer="ja\n"):
+            done = self.run_script("publish-site.sh", answer)
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn(message, done.stderr)
+            self.assertEqual(self.branch(), "")
+
+        assert_stops("Nichts veröffentlicht", answer="\n")
+        page = self.repo / "site/support.html"
+        page.write_text("anders")
+        assert_stops("nicht sauber")
+        self.git("commit", "-aqm", "nur hier")
+        assert_stops("nicht der Stand von origin/main")
+        page.write_text("__SUPPORT_EMAIL__")
+        self.commit()
+        assert_stops("Platzhalter: __SUPPORT_EMAIL__")
+
+
+class Site(unittest.TestCase):
+    """Die Seiten versprechen, nichts von anderen Adressen zu laden."""
+
+    def test_loads_nothing_from_outside_and_links_exist(self):
+        pages = sorted((ROOT / "site").glob("*.html"))
+        self.assertEqual([page.name for page in pages], ["datenschutz.html", "index.html", "support.html"])
+        for page in pages:
+            tags = Tags(page.read_text(encoding="utf-8"))
+            self.assertLessEqual(tags.names, ALLOWED_TAGS, page.name)
+            for tag, target in tags.targets:
+                if target.startswith(("__", "mailto:")) or (tag == "a" and target.startswith("https://")):
+                    continue
+                self.assertTrue((ROOT / "site" / target).is_file(), f"{page.name}: {target}")
+        self.assertNotRegex((ROOT / "site/style.css").read_text(encoding="utf-8"), r"@import|url\(")
+
+    def test_icon_is_the_current_one(self):
+        icon = ROOT / "design/icon/desktop/icon.png"
+        self.assertEqual((ROOT / "site/icon.png").read_bytes(), icon.read_bytes(), "scripts/icon.sh starten")
+
+    def test_app_opens_pages_that_exist(self):
+        source = (ROOT / "apps/AmiscaraAnnotate/AmiscaraAnnotate/App/SitePage.swift").read_text(encoding="utf-8")
+        names = re.findall(r'case \w+ = "([^"]+)"', source)
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertTrue((ROOT / "site" / name).is_file(), name)
+
+
+ALLOWED_TAGS = set(
+    "html head meta title link body header main footer a img h1 h2 p ul li br strong".split()
+)
+
+
+class Tags(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.names, self.targets = set(), []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        self.names.add(tag)
+        self.targets += [(tag, value) for name, value in attrs if name in ("href", "src", "srcset", "style")]
 
 
 def with_value(text, name, value):

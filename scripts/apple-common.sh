@@ -28,6 +28,8 @@ build_number() { spec_value CURRENT_PROJECT_VERSION; }
 minimum_macos() { spec_value macOS; }
 sparkle_public_key() { spec_value SUPublicEDKey; }
 feed_url() { spec_value SUFeedURL; }
+# Adresse der Webseiten aus site/, veröffentlicht mit scripts/publish-site.sh.
+site_url=https://toolwerk.github.io/amiscara-annotate/
 
 # Setzt version, build, tag, Name des Zips ohne Endung und seine Adresse und prüft die Form.
 read_version() {
@@ -54,6 +56,30 @@ require_sparkle_key() {
     die "SUPublicEDKey in $spec ist noch der Platzhalter. Schlüssel nach docs/release.md, Schritt 1, erzeugen und den öffentlichen Teil dort eintragen."
   fi
   [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "SUPublicEDKey in $spec ist kein öffentlicher Schlüssel (44 Zeichen Base64)."
+}
+
+# Bricht ab, solange in site/ Platzhalter stehen: Angaben fehlen oder die Texte sind nicht freigegeben.
+require_site_texts() {
+  local open
+  [ -s site/datenschutz.html ] && [ -s site/support.html ] || die "site/datenschutz.html oder site/support.html fehlt."
+  open=$(grep -rIohE '__[A-Z_]+__' site | sort -u | tr '\n' ' ') || true
+  [ -z "$open" ] || die "In site/ stehen noch Platzhalter: ${open% }. Angaben eintragen und Texte freigeben (docs/release.md, Abschnitt Webseiten)."
+}
+
+# Die App verlinkt auf die Seiten: Sie müssen ohne Anmeldung und in diesem Stand erreichbar sein.
+require_site_live() {
+  local page file
+  require_site_texts
+  [ "$(spec_value AmiscaraSiteURL)" = "$site_url" ] \
+    || die "AmiscaraSiteURL in $spec ist nicht $site_url (docs/release.md, Abschnitt Webseiten)."
+  file=$(mktemp)
+  for page in index.html datenschutz.html support.html; do
+    if ! curl -fsSL --retry 3 -o "$file" "$site_url$page?t=$(date +%s)" || ! cmp -s "$file" "site/$page"; then
+      rm -f "$file"
+      die "$site_url$page fehlt oder hat einen anderen Stand als site/$page: scripts/publish-site.sh starten und ein paar Minuten warten."
+    fi
+  done
+  rm -f "$file"
 }
 
 # Setzt notary_auth für notarytool.

@@ -805,12 +805,15 @@ wurden, und bieten an, sie zu laden.
 | Sync | immer | nur über den vom Nutzer gewählten Ordner. Die App spricht selbst mit keinem Dienst, Ausnahme ist der direkte WebDAV-Zugang ab V1 mit den Zugangsdaten des Nutzers |
 | KI | nur wenn eingerichtet, erlaubt und je Anbieter zugestimmt | Frage und benötigter Text an den gewählten Anbieter, Anzeige vorher |
 | Metadaten | nur auf Klick | DOI an Crossref |
-| Updates | Mac außerhalb des Stores | Update-Prüfung über Sparkle einmal am Tag und Download bei GitHub (Releases von `toolwerk/amiscara-annotate`), dabei fällt dort die IP-Adresse an, die Anfrage nennt Name und Version der App und von Sparkle, kein Systemprofil; abschaltbar unter „Allgemein“ |
-| Fehlerberichte | nur auf ausdrücklichen Wunsch | als vorausgefüllte E-Mail mit Vorschau, kein eigener Dienst |
+| Updates | Mac außerhalb des Stores | Update-Prüfung über Sparkle einmal am Tag und Download bei GitHub (Releases von `toolwerk/amiscara-annotate`), dabei fällt dort die IP-Adresse an, die Anfrage nennt Name und Version der App und von Sparkle und, wie jede Anfrage über macOS, die bevorzugten Sprachen, kein Systemprofil; abschaltbar unter „Allgemein“ |
+| Fehlerberichte | noch nicht vorhanden; dann nur auf ausdrücklichen Wunsch | als vorausgefüllte E-Mail mit Vorschau, kein eigener Dienst |
 
-Keine Telemetrie. Was beim Download und bei der Update-Prüfung (GitHub) und beim
-Herausgeber selbst (Fehlerberichte per E-Mail) anfällt, beschreibt die
-Datenschutzerklärung, die mit dem ersten Release in M6 erscheint.
+Keine Telemetrie. Was beim Download, bei der Update-Prüfung und auf den Webseiten
+(GitHub), bei TestFlight (Apple) und bei E-Mails an den Support anfällt, beschreibt die
+Datenschutzerklärung in `site/datenschutz.html` (Entwurf bis zur Freigabe,
+`docs/release.md`, Abschnitt „Webseiten“). Sie nennt nur, was es schon gibt: KI, WebDAV,
+Metadaten und Fehlerberichte kommen mit der jeweiligen Funktion dazu. Wer hier einen
+Datenfluss ändert, ändert sie mit.
 
 ## 14. Sicherheit
 

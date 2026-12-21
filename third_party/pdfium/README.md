@@ -12,8 +12,9 @@ PDFium für Mac und iPad bauen wir selbst aus den Quellen (`https://pdfium.googl
 
 1. lädt die Pakete nach `vendor/download/` und prüft sha256 (vorhandene, passende Dateien werden nicht neu geladen), unter Linux nur `pdfium-linux-<arm64|x64>` passend zu `uname -m`. Pakete aus dem eigenen Repo lädt es mit `gh release download`, weil das Repo privat ist (fehlt `gh`: `brew install gh`, fehlt die Anmeldung: `gh auth login`), alle anderen mit `curl`,
 2. entpackt sie nach `vendor/pdfium-<paket>/` und bricht ab, wenn `BUILD` in `VERSION` nicht zu `tag` passt oder `args.gn` V8 oder XFA nicht ausschaltet. Bei den eigenen Paketen müssen zusätzlich die Lizenztexte zu dieser Kopie passen (dieselben Dateien mit gleichem Inhalt, nachdem `// ` am Zeilenanfang auf beiden Seiten entfernt ist),
-3. baut aus der Mac-Dylib ein `pdfium.framework` (`net.staude.amiscara.annotate.pdfium`, ad-hoc signiert) und
-4. erzeugt `vendor/pdfium.xcframework` mit den Slices `macos-arm64_x86_64`, `ios-arm64` und `ios-arm64-simulator`.
+3. baut aus der Mac-Dylib ein `pdfium.framework` (`net.staude.amiscara.annotate.pdfium`, ad-hoc signiert),
+4. legt `PrivacyInfo.xcprivacy` aus diesem Ordner in das Framework jeder Plattform, für iOS in Kopien unter `vendor/build/` (`docs/release.md`, Abschnitt „Store-Formalien“), und
+5. erzeugt `vendor/pdfium.xcframework` mit den Slices `macos-arm64_x86_64`, `ios-arm64` und `ios-arm64-simulator`.
 
 Unter Linux endet das Skript nach Schritt 2 und meldet den Pfad von `lib/libpdfium.so`.
 

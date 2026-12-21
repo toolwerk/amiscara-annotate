@@ -195,8 +195,8 @@ Mockups: `export`, `markdown`, `einbetten`
 - Messwerte aus Abschnitt 7 in `scripts/bench.sh`, Ergebnis je Release in `docs/messwerte.md`
 - PDFium selbst bauen (`scripts/build-pdfium.sh`)
 - Lizenzanzeige mit `cargo about` und den Drittlizenzen von PDFium
-- Datenschutzerklärung (Download-Server, Update-Prüfung, Fehlerberichte per E-Mail, KI-Anbieter und WebDAV als Empfänger in Verantwortung des Nutzers, Store-Betreiber), Privacy Manifest mit Required-Reason-APIs, Datenschutzangaben in App Store Connect
-- Store-Formalien: „kein Händler“ nach DSA, Impressum auf der Support-Seite, `ITSAppUsesNonExemptEncryption = NO` mit Begründung in `docs/release.md`
+- Datenschutzerklärung (Download-Server, Update-Prüfung, Webseiten, E-Mail an den Support, TestFlight), nur was es schon gibt; KI, WebDAV und Fehlerberichte kommen mit der Funktion dazu, Privacy Manifest mit Required-Reason-APIs, Datenschutzangaben in App Store Connect
+- Store-Formalien: Händlerstatus nach DSA (offen bis zur Einreichung in V1.6), Impressum auf der Support-Seite, `ITSAppUsesNonExemptEncryption = NO` mit Begründung in `docs/release.md`
 - Mac: Developer ID, Notarisierung, Sparkle (`scripts/release.sh`, `scripts/bump-build.sh`)
 - iPad: TestFlight
 - Tägliche Sicherung der eigenen Logs im Datenordner
