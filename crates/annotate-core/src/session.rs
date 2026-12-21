@@ -296,7 +296,8 @@ fn link_text(text: &PageText, rect: &Rect) -> String {
         .map(|c| c.ch)
         .take(MAX_LINK_TEXT)
         .collect();
-    part.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Like the text of a line: a hyphen at its end as `-`, no control characters.
+    annotate_anchor::normalize(&part).trim().to_owned()
 }
 
 /// A link of a page with its text, see [`Document::links`].
@@ -997,9 +998,9 @@ mod tests {
         cleanup(document, path)
     }
 
-    /// A page of characters of 10 x 10 points, one row per line.
-    fn grid(lines: &[&str]) -> Result<PageText, Box<dyn Error>> {
-        let path = link_file("grid")?;
+    /// A page of characters of 10 x 10 points, one row per line; `name` for its file.
+    fn grid(name: &str, lines: &[&str]) -> Result<PageText, Box<dyn Error>> {
+        let path = link_file(name)?;
         let document = session()?.open(&path, None)?;
         let mut text = document.page_text(0)?.as_ref().clone();
         text.chars.clear();
@@ -1037,7 +1038,7 @@ mod tests {
 
     #[test]
     fn the_parts_of_a_link_are_one_entry_with_its_text() -> TestResult {
-        let text = grid(&["see the  first", "part and more"])?;
+        let text = grid("parts", &["see the  first", "part and more"])?;
         let entries = link_entries(
             &[
                 grid_link(0, 4..14, "https://a.example"),
@@ -1054,9 +1055,38 @@ mod tests {
     }
 
     #[test]
+    fn a_link_text_has_no_control_characters() -> TestResult {
+        let text = grid("hyphen", &["to Varianz\u{2}", "analyse"])?;
+        let links = [
+            grid_link(0, 3..11, "https://a.example"),
+            grid_link(1, 0..7, "https://a.example"),
+        ];
+        assert_eq!(link_entries(&links, &text)[0].text, "Varianz- analyse");
+        Ok(())
+    }
+
+    #[test]
+    fn an_overlong_address_is_no_link() -> TestResult {
+        for (length, found) in [(8000, 1), (9000, 0)] {
+            let uri = format!("https://a.example/{}", "x".repeat(length));
+            let annot = format!(
+                "<< /Type /Annot /Subtype /Link /Rect [10 80 40 90] /A << /S /URI /URI ({uri}) >> >>"
+            );
+            let path = write_file(
+                &format!("long-{length}"),
+                &pdf_with_page(&format!("/Annots [{annot}]")),
+            )?;
+            let document = session()?.open(&path, None)?;
+            assert_eq!(document.links(0)?.len(), found, "{length}");
+            cleanup(document, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_link_text_ends_also_over_its_parts() -> TestResult {
         let long = "x".repeat(150);
-        let text = grid(&[&long, &long, &long])?;
+        let text = grid("long", &[&long, &long, &long])?;
         let link = |row| grid_link(row, 0..150, "https://a.example");
         let entries = link_entries(&[link(0), link(1), link(2)], &text);
         assert_eq!(entries.len(), 1);

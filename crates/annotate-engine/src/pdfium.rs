@@ -40,6 +40,8 @@ const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// Most link annotations read per page. Each target page with a point to place is loaded
 /// once per call to read its frame.
 const MAX_PAGE_LINKS: usize = 1024;
+/// Longest address of a link in bytes; a longer one is no link.
+const MAX_URI_BYTES: usize = 8192;
 
 /// Frame and size of each target page read during one `page_links` call, `None` if the
 /// page cannot be loaded.
@@ -198,7 +200,8 @@ impl PdfiumEngine {
             Some(PdfAction::Uri(action)) => {
                 let uri = action.uri().ok()?;
                 let uri = uri.trim();
-                (!uri.is_empty()).then(|| LinkTarget::Uri(uri.to_owned()))
+                (!uri.is_empty() && uri.len() <= MAX_URI_BYTES)
+                    .then(|| LinkTarget::Uri(uri.to_owned()))
             }
             Some(_) => None,
             None => self.page_target(document, &link.destination()?, pages, frames),
