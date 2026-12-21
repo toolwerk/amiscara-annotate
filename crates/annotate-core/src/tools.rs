@@ -211,6 +211,9 @@ struct State {
     widths: BTreeMap<Tool, ToolWidth>,
     /// Whether the favorites changed in this run and are not in the file yet.
     favorites: bool,
+    /// Why the file could not be read at the start: it is not written in this run, because
+    /// the defaults would replace favorites nobody saw.
+    unread: Option<ToolError>,
 }
 
 /// The tools of this device, read once and written after every change.
@@ -322,16 +325,19 @@ impl ToolStore {
     /// file that is no TOML is renamed to `settings.toml.broken-<ms>` and gives the
     /// defaults, which the next change writes fresh. A newer version of `[tools]` is read as
     /// far as it is known and never written; a file that exists but cannot be read gives
-    /// the defaults and is not written as long as that holds, so it is not lost.
+    /// the defaults and is never written by this store, so its favorites are not lost.
     pub fn open(dir: &Path) -> Self {
-        let settings = settings::read(dir)
-            .map_or_else(|_| ToolSettings::defaults(), |table| settings_of(&table));
+        let (settings, unread) = match settings::read(dir) {
+            Ok(table) => (settings_of(&table), None),
+            Err(err) => (ToolSettings::defaults(), Some(ToolError::from(err))),
+        };
         Self {
             dir: dir.to_path_buf(),
             state: Mutex::new(State {
                 settings,
                 widths: BTreeMap::new(),
                 favorites: false,
+                unread,
             }),
         }
     }
@@ -388,6 +394,9 @@ impl ToolStore {
     /// Reads the file again and writes what is not in it yet; after a failure the next write
     /// tries it once more.
     fn save(&self, state: &mut State) -> Result<(), ToolError> {
+        if let Some(unread) = &state.unread {
+            return Err(unread.clone());
+        }
         settings::edit(&self.dir, |table| {
             if settings::is_newer(table, "tools", TOOLS_VERSION) {
                 return Err(SettingsError::NewerFormat);
@@ -583,6 +592,25 @@ color = "red"
             ToolStore::open(&dir.0).settings().width(Tool::Pen),
             ToolWidth::Thin
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_not_readable_at_the_start_is_not_written() -> std::io::Result<()> {
+        let dir = TempDir::new("unread");
+        // A folder in its place cannot be read, on every platform and for every user.
+        fs::create_dir_all(dir.file())?;
+        let store = ToolStore::open(&dir.0);
+        assert_eq!(store.settings(), ToolSettings::defaults());
+        fs::remove_dir(dir.file())?;
+        let text = "[tools]\nversion = 1\nfavorites = []\n";
+        dir.write(text);
+        assert!(matches!(
+            store.set_width(Tool::Pen, ToolWidth::Thick),
+            Err(ToolError::Io(_))
+        ));
+        assert_eq!(dir.read(), text);
+        assert_eq!(store.settings().width(Tool::Pen), ToolWidth::Thick);
         Ok(())
     }
 

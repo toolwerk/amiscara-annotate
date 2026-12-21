@@ -126,7 +126,18 @@ final class WelcomeModel {
             go(to: .author)
             return
         }
-        switch add(folder) {
+        var result = add(folder)
+        // Der neue Ordner kann den ersten enthalten oder in ihm liegen: erst nach dem Entfernen
+        // passt er ins Regal. Geht es auch dann nicht, kommt der erste zurück.
+        if case .failure = result, let first = chosen {
+            remove(first.id)
+            chosen = nil
+            result = add(folder)
+            if case .failure = result, case .success(let id) = add(first.folder) {
+                chosen = (id, first.folder)
+            }
+        }
+        switch result {
         case .success(let id):
             if let chosen { remove(chosen.id) }
             chosen = (id, folder)

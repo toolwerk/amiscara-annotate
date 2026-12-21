@@ -186,7 +186,7 @@ struct WelcomeView: View {
             if author.failed {
                 Text("Der Name ließ sich nicht sichern.").foregroundStyle(.red)
             }
-            Text("Frei wählbar, auch leer. Steht nur in deiner Bibliothek. Gerät: \(ThisDevice.name).")
+            Text("Frei wählbar, auch leer. Steht auch in Exporten und in PDFs mit deinen Annotationen. Gerät: \(ThisDevice.name).")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             navigation { model.authorEntered() }

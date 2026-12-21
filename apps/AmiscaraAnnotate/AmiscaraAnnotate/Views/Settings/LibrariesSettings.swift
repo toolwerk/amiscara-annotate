@@ -252,14 +252,21 @@ private struct LibraryDataSections: View {
         // Nach jeder Änderung neu lesen.
         let _ = exports.revision
         let settings = exports.settings(entry.id)
-        Section("Export") {
+        Section {
             Toggle(
                 "Live-Export auf diesem Gerät",
                 isOn: Binding(
                     get: { settings?.enabled ?? false },
                     set: { on in
                         // Ohne Ziel gibt es nichts einzuschalten: erst wählen.
-                        if settings == nil { if on { editExport() } } else { exports.setEnabled(on, for: entry.id) }
+                        guard settings != nil else {
+                            if on { editExport() }
+                            return
+                        }
+                        exports.setEnabled(on, for: entry.id)
+                        if exports.settings(entry.id)?.enabled != on, let message = exports.status[entry.id]?.message {
+                            report(message)
+                        }
                     }))
                 .disabled(exports.unavailable != nil)
             LabeledContent("Ziel") {
@@ -268,6 +275,12 @@ private struct LibraryDataSections: View {
                         .foregroundStyle(settings == nil ? .secondary : .primary)
                     Button("Bearbeiten…", action: editExport)
                 }
+            }
+        } header: {
+            Text("Export")
+        } footer: {
+            if let unavailable = exports.unavailable {
+                Text(verbatim: unavailable).foregroundStyle(.red)
             }
         }
     }
@@ -278,18 +291,18 @@ private struct LibraryDataSections: View {
 private struct MeaningField: View {
     let color: MarkupColor
     let save: (String) -> Void
-    @State private var text: String
+    @State private var draft: MeaningDraft
     @FocusState private var focused: Bool
 
     init(color: MarkupColor, save: @escaping (String) -> Void) {
         self.color = color
         self.save = save
-        _text = State(initialValue: color.meaning ?? "")
+        _draft = State(initialValue: MeaningDraft(color.meaning))
     }
 
     var body: some View {
         LabeledContent {
-            TextField(text: $text, prompt: Text("Ohne Bedeutung")) { Text(verbatim: color.name) }
+            TextField(text: $draft.text, prompt: Text("Ohne Bedeutung")) { Text(verbatim: color.name) }
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .focused($focused)
@@ -303,11 +316,11 @@ private struct MeaningField: View {
             }
         }
         .onChange(of: focused) { if !focused { commit() } }
-        .onChange(of: color.meaning) { if !focused { text = color.meaning ?? "" } }
+        .onChange(of: color.meaning) { draft.take(color.meaning) }
         .onDisappear { commit() }
     }
 
     private func commit() {
-        if text != color.meaning ?? "" { save(text) }
+        if draft.isChanged { save(draft.text) }
     }
 }

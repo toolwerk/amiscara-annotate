@@ -103,6 +103,18 @@ final class PageThemeTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: ThemeStore.globalKey))
     }
 
+    /// Lässt sich das globale nicht sichern, gilt es bis zum Beenden und die App sagt es.
+    func testFailedThemeIsReported() {
+        let store = ThemeStore(defaults: defaults, settings: settings)
+        settings.writable = false
+        store.setGlobal(.night)
+        XCTAssertEqual(store.global, .night)
+        XCTAssertTrue(store.failed)
+        settings.writable = true
+        store.setGlobal(.dark)
+        XCTAssertFalse(store.failed)
+    }
+
     /// Der Autorname ist mit jeder Änderung gesichert und nach einem Neustart da.
     func testAuthorNameIsSaved() {
         let author = AuthorName(store: settings)

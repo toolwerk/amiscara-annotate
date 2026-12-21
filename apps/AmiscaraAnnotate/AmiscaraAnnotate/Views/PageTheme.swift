@@ -57,6 +57,8 @@ final class ThemeStore {
 
     /// Gilt für jedes Dokument ohne Ausnahme und ohne Dokument.
     private(set) var global: PageTheme
+    /// Das globale ließ sich nicht sichern und gilt nur bis zum Beenden.
+    private(set) var failed = false
     /// Ausnahmen je Pfad der Datei.
     private(set) var overrides: [String: PageTheme]
 
@@ -91,7 +93,7 @@ final class ThemeStore {
 
     func setGlobal(_ theme: PageTheme) {
         global = theme
-        _ = settings.setPageTheme(theme.rawValue)
+        failed = !settings.setPageTheme(theme.rawValue)
     }
 
     func setOverride(_ theme: PageTheme, for path: String) {

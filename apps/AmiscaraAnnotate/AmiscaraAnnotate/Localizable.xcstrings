@@ -1491,16 +1491,22 @@
     "Deine Bibliothek ist eingerichtet. Name, Bibliotheken und Werkzeuge änderst du später in den Einstellungen." : {
 
     },
+    "Das Erscheinungsbild ließ sich nicht sichern." : {
+
+    },
     "Der Name ließ sich nicht sichern." : {
 
     },
     "Der Name steht an jeder neuen Annotation, damit in geteilten Bibliotheken sichtbar ist, wer was markiert hat." : {
 
     },
-    "Der Name steht an jeder neuen Annotation. Bestehende bleiben, wie sie sind." : {
+    "Der Name steht an jeder neuen Annotation, auch in Exporten und eingebettet im PDF. Bestehende bleiben, wie sie sind." : {
 
     },
     "Der Ordner ließ sich nicht anlegen: %@" : {
+
+    },
+    "Der Schlüsselbund lässt sich nicht lesen." : {
 
     },
     "Doppeltippen und Drücken folgen den Einstellungen des iPad unter „Apple Pencil“." : {
@@ -1533,7 +1539,7 @@
     "Farbbedeutung" : {
 
     },
-    "Frei wählbar, auch leer. Steht nur in deiner Bibliothek. Gerät: %@." : {
+    "Frei wählbar, auch leer. Steht auch in Exporten und in PDFs mit deinen Annotationen. Gerät: %@." : {
 
     },
     "Gemerkte Passwörter" : {

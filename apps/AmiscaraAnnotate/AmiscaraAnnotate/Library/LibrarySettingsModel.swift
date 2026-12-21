@@ -14,6 +14,34 @@ struct LibraryEmbedding: Equatable, Sendable {
     var autoEmbed = false
 }
 
+/// Text im Feld einer Bedeutung, bis er gesichert ist.
+struct MeaningDraft: Equatable {
+    var text: String
+    /// Die Bedeutung, von der das Bearbeiten ausging.
+    private var base: String
+
+    init(_ meaning: String?) {
+        text = meaning ?? ""
+        base = text
+    }
+
+    /// Ob es etwas zu sichern gibt. Ohne Eingabe nie, auch wenn ein anderes Gerät die Bedeutung
+    /// inzwischen geändert hat: Sonst schriebe das Verlassen des Felds die alte zurück.
+    var isChanged: Bool { Self.clean(text) != Self.clean(base) }
+
+    /// Übernimmt eine neue Bedeutung, außer es steht eine andere, ungesicherte Eingabe da.
+    mutating func take(_ meaning: String?) {
+        if !isChanged || Self.clean(text) == meaning { self = MeaningDraft(meaning) }
+    }
+
+    /// Wie eine Bedeutung gespeichert wird: ohne Leerraum am Rand, höchstens 100 Unicode-Zeichen,
+    /// gezählt wie im Kern; leer ist keine.
+    static func clean(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(100)))
+    }
+}
+
 /// Die Vorgaben zum Einbetten; in der App `CoreMarkupStore`, wie bei `PDFEmbedder`.
 protocol LibraryEmbeddingStore: AnyObject, Sendable {
     func embedding() async throws(MarkupFailure) -> LibraryEmbedding
@@ -91,9 +119,7 @@ final class LibrarySettingsModel {
 
     private func write(_ meaning: String, for id: MarkupColor.ID) async {
         guard let store else { return }
-        let trimmed = meaning.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Höchstens 100 Unicode-Zeichen, gezählt wie im Kern.
-        let new = trimmed.isEmpty ? nil : String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(100)))
+        let new = MeaningDraft.clean(meaning)
         // Der Stand von jetzt: Ein offenes Dokument kann eine andere Farbe geändert haben.
         var current = await store.colors()
         guard let index = current.firstIndex(where: { $0.id == id }), current[index].meaning != new else { return }

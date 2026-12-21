@@ -63,6 +63,27 @@ final class LibrarySettingsModelTests: XCTestCase {
         XCTAssertEqual(model.state, .failed(MarkupFailure.notDownloaded.message))
     }
 
+    /// Ein Feld ohne Eingabe sichert nie: Was ein anderes Gerät inzwischen geändert hat, bliebe
+    /// sonst nicht stehen. Eine eigene Eingabe bleibt, bis sie gesichert ist.
+    func testMeaningDraft() {
+        var draft = MeaningDraft("Wichtig")
+        draft.take("Klausur")
+        XCTAssertEqual(draft.text, "Klausur")
+        XCTAssertFalse(draft.isChanged)
+        draft.text = " Prüfung "
+        XCTAssertTrue(draft.isChanged)
+        draft.take("Anderes")
+        XCTAssertEqual(draft.text, " Prüfung ")
+        XCTAssertTrue(draft.isChanged)
+        draft.take("Prüfung")
+        XCTAssertEqual(draft.text, "Prüfung")
+        XCTAssertFalse(draft.isChanged)
+        draft.text = ""
+        XCTAssertTrue(draft.isChanged)
+        draft.take(nil)
+        XCTAssertFalse(draft.isChanged)
+    }
+
     func testAutoEmbedSwitches() async {
         let store = FakeMarkupStore()
         let model = model(store)

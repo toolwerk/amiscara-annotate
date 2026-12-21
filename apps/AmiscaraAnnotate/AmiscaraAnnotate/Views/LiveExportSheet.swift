@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// „Live-Export…“ einer Bibliothek (#43, docs/app.md, Abschnitt „Live-Export“): Zielordner
+/// Live-Export einer Bibliothek (#43, docs/app.md, Abschnitt „Live-Export“): Zielordner
 /// dieses Geräts, Vorlage, Ein und Aus, was zuletzt geschrieben wurde und welche Dateien
 /// nicht.
 struct LiveExportSheet: View {

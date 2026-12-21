@@ -4,8 +4,9 @@ import SwiftUI
 struct GeneralSettings: View {
     @Bindable var author: AuthorName
     let themes: ThemeStore
-    /// Zahl der gemerkten Passwörter, nil, bis sie gezählt sind.
+    /// Zahl der gemerkten Passwörter, nil, bis sie gezählt sind oder wenn das nicht geht.
     @State private var passwords: Int?
+    @State private var passwordsUnreadable = false
     @State private var confirmForget = false
     @State private var message: String?
     #if os(macOS)
@@ -28,7 +29,7 @@ struct GeneralSettings: View {
                 if author.failed {
                     Text("Der Name ließ sich nicht sichern.").foregroundStyle(.red)
                 } else {
-                    Text("Der Name steht an jeder neuen Annotation. Bestehende bleiben, wie sie sind.")
+                    Text("Der Name steht an jeder neuen Annotation, auch in Exporten und eingebettet im PDF. Bestehende bleiben, wie sie sind.")
                 }
             }
             #if os(macOS)
@@ -53,7 +54,11 @@ struct GeneralSettings: View {
                     }
                 }
             } footer: {
-                Text("Gilt für die App und für jedes Dokument ohne eigenes Erscheinungsbild.")
+                if themes.failed {
+                    Text("Das Erscheinungsbild ließ sich nicht sichern.").foregroundStyle(.red)
+                } else {
+                    Text("Gilt für die App und für jedes Dokument ohne eigenes Erscheinungsbild.")
+                }
             }
             Section {
                 LabeledContent("Gemerkte Passwörter") {
@@ -64,7 +69,11 @@ struct GeneralSettings: View {
                     }
                 }
             } footer: {
-                Text("Passwörter geschützter PDFs, nur im Schlüsselbund dieses Geräts.")
+                if passwordsUnreadable {
+                    Text("Der Schlüsselbund lässt sich nicht lesen.").foregroundStyle(.red)
+                } else {
+                    Text("Passwörter geschützter PDFs, nur im Schlüsselbund dieses Geräts.")
+                }
             }
         }
         .task { await countPasswords() }
@@ -93,6 +102,7 @@ struct GeneralSettings: View {
     private func countPasswords() async {
         let store = Self.store
         passwords = await Task.detached { store.count() }.value
+        passwordsUnreadable = passwords == nil
     }
 
     private func forgetPasswords() {

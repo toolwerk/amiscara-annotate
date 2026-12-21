@@ -33,6 +33,12 @@ final class WelcomeModelTests: XCTestCase {
             hasLibraries: hasLibraries, cloud: cloud ?? .folder(drive), documents: documents, defaults: defaults,
             add: { [unowned self] folder in
                 if let failure { return .failure(failure) }
+                // Wie das Regal: keine Bibliothek in einer anderen.
+                let path = folder.standardizedFileURL.path + "/"
+                if added.values.contains(where: {
+                    let other = $0.standardizedFileURL.path + "/"
+                    return path.hasPrefix(other) || other.hasPrefix(path)
+                }) { return .failure(WelcomeFailure(message: "verschachtelt")) }
                 let id = "b\(added.count + 1)"
                 added[id] = folder
                 return .success(id)
@@ -127,6 +133,36 @@ final class WelcomeModelTests: XCTestCase {
         XCTAssertTrue(model.needsPicker)
         model.use(root)
         XCTAssertEqual(added.values.map(\.path), [root.path])
+        model.authorEntered()
+        model.finish()
+        XCTAssertEqual(opened, Array(added.keys))
+    }
+
+    /// Lässt sich der andere Ordner gar nicht nehmen, bleibt der erste gewählt.
+    func testFailedReplacementKeepsTheFirstFolder() {
+        let refused = root.appending(path: "Gesperrt", directoryHint: .isDirectory)
+        var added: [String: URL] = [:]
+        var opened: [String] = []
+        var count = 0
+        let model = WelcomeModel(
+            hasLibraries: false, cloud: .off, documents: documents, defaults: defaults,
+            add: { folder in
+                if folder == refused { return .failure(WelcomeFailure(message: "geht nicht")) }
+                count += 1
+                added["b\(count)"] = folder
+                return .success("b\(count)")
+            },
+            remove: { added[$0] = nil }, open: { opened.append($0) })
+        model.skipDefaultApp()
+        model.place = .local
+        model.useDefaultFolder()
+        let first = Array(added.values)
+        model.back()
+        model.use(refused)
+        XCTAssertEqual(model.step, .library)
+        XCTAssertEqual(model.message, "geht nicht")
+        XCTAssertEqual(Array(added.values), first)
+        model.useDefaultFolder()
         model.authorEntered()
         model.finish()
         XCTAssertEqual(opened, Array(added.keys))
