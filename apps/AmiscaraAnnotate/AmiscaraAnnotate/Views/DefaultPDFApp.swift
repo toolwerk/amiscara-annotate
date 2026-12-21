@@ -1,4 +1,4 @@
-// Name des Geräts und, auf dem Mac, das Standardprogramm für PDF; für den ersten Start und die
+import SwiftUI
 // Einstellungen (docs/app.md, Abschnitte „Erster Start“ und „Einstellungen“).
 import UniformTypeIdentifiers
 
@@ -38,4 +38,14 @@ enum ThisDevice {
         UIDevice.current.name
         #endif
     }()
+
+    #if os(iOS)
+    /// Hell oder dunkel laut System, auch wenn das Fenster ein eigenes Erscheinungsbild hat.
+    @MainActor static var colorScheme: ColorScheme? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        // Die Szene selbst trägt schon das Erscheinungsbild der App.
+        return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+            .flatMap { ColorScheme($0.screen.traitCollection.userInterfaceStyle) }
+    }
+    #endif
 }

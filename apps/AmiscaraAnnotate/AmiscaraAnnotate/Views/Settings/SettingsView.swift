@@ -51,6 +51,9 @@ struct SettingsView: View {
     @Bindable var navigation = SettingsNavigation.shared
     @State private var themes = ThemeStore.shared
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
 
     var body: some View {
         NavigationSplitView {
@@ -62,12 +65,13 @@ struct SettingsView: View {
                 }
                 .tag(area)
             }
-            .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 240)
+            .navigationSplitViewColumnWidth(min: 160, ideal: 230, max: 280)
             .navigationTitle(Text("Einstellungen"))
             #if os(macOS)
             .toolbar(removing: .sidebarToggle)
             #else
-            .toolbar { doneButton }
+            // Nebeneinander reicht der Knopf über dem Bereich.
+            .toolbar { if width == .compact { doneButton } }
             #endif
         } detail: {
             detail
@@ -81,7 +85,17 @@ struct SettingsView: View {
         #if os(macOS)
         .frame(minWidth: 700, idealWidth: 760, minHeight: 460, idealHeight: 560)
         #endif
-        .preferredColorScheme(themes.global.colorScheme)
+        .preferredColorScheme(colorScheme)
+    }
+
+    private var colorScheme: ColorScheme? {
+        #if os(macOS)
+        themes.global.colorScheme
+        #else
+        // Ein offenes Blatt kommt mit nil nicht von „Hell“ zu „Wie System“ zurück, deshalb gibt
+        // es dann das des Systems.
+        themes.global.colorScheme ?? ThisDevice.colorScheme
+        #endif
     }
 
     @ViewBuilder private var detail: some View {

@@ -18,7 +18,11 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section {
-                TextField("Autorname", text: $author.text, prompt: Text("Ohne Namen"))
+                LabeledContent("Autorname") {
+                    TextField("Autorname", text: $author.text, prompt: Text("Ohne Namen"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                }
                 LabeledContent("Gerät", value: ThisDevice.name)
             } footer: {
                 if author.failed {

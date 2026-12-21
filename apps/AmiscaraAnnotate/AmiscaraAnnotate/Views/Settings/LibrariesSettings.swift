@@ -9,6 +9,9 @@ struct LibrariesSettings: View {
     /// Bibliothek, deren Ordner neu gewählt wird; nil fügt eine hinzu.
     @State private var rechoosing: String?
     @State private var confirmRemove = false
+    /// Bibliothek, deren Live-Export offen ist. Blatt und Meldungen hängen außen: Aus einem
+    /// Abschnitt des Formulars heraus schließt ein Blatt auf dem iPad die Einstellungen.
+    @State private var exporting: LibraryModel.Entry?
     @State private var message: String?
 
     private var entry: LibraryModel.Entry? {
@@ -29,7 +32,10 @@ struct LibrariesSettings: View {
                         importing = true
                     }
                     if entry.url != nil, !entry.isUnreachable {
-                        LibraryDataSections(library: library, entry: entry)
+                        LibraryDataSections(
+                            library: library, entry: entry, editExport: { exporting = entry },
+                            report: { message = $0 }
+                        )
                             .id(entry.id)
                     }
                 }
@@ -49,6 +55,9 @@ struct LibrariesSettings: View {
                 navigation.library = id
             }
             takeMessage()
+        }
+        .sheet(item: $exporting) { entry in
+            LiveExportSheet(model: .shared, library: library, libraryID: entry.id)
         }
         .alert(
             Text("„\(entry?.name ?? "")“ entfernen?"), isPresented: $confirmRemove, presenting: entry
@@ -73,7 +82,7 @@ struct LibrariesSettings: View {
     }
 
     private func chooser(_ entry: LibraryModel.Entry) -> some View {
-        HStack {
+        HStack(spacing: 16) {
             Picker(
                 "Bibliothek", selection: Binding(get: { entry.id }, set: { navigation.library = $0 })
             ) {
@@ -158,11 +167,19 @@ private struct LibraryDataSections: View {
     let entry: LibraryModel.Entry
     @State private var model: LibrarySettingsModel
     @State private var exports = LiveExportModel.shared
-    @State private var showsExport = false
+    /// Öffnet „Live-Export“ dieser Bibliothek.
+    private let editExport: () -> Void
+    /// Zeigt eine Meldung des Modells.
+    private let report: (String) -> Void
 
-    init(library: LibraryModel, entry: LibraryModel.Entry) {
+    init(
+        library: LibraryModel, entry: LibraryModel.Entry, editExport: @escaping () -> Void,
+        report: @escaping (String) -> Void
+    ) {
         self.library = library
         self.entry = entry
+        self.editExport = editExport
+        self.report = report
         let id = entry.id
         _model = State(
             initialValue: LibrarySettingsModel(
@@ -170,26 +187,18 @@ private struct LibraryDataSections: View {
                 changed: { library.markupsChanged() }))
     }
 
+    /// Die Aufgabe hängt an einem Abschnitt: An allen zusammen liefe sie je Abschnitt einmal.
     var body: some View {
-        Group {
-            colorSection
-            embedSection
-            exportSection
-        }
-        // Nach einem Abgleich können andere Geräte etwas geändert haben.
-        .task(id: library.markupRevision) { await model.load() }
-        .sheet(isPresented: $showsExport) {
-            LiveExportSheet(model: exports, library: library, libraryID: entry.id)
-        }
-        .alert(
-            "Bibliothek",
-            isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } }),
-            presenting: model.message
-        ) { _ in
-            Button("OK") { model.message = nil }
-        } message: { message in
-            Text(message)
-        }
+        colorSection
+            // Nach einem Abgleich können andere Geräte etwas geändert haben.
+            .task(id: library.markupRevision) { await model.load() }
+            .onChange(of: model.message) {
+                guard let message = model.message else { return }
+                model.message = nil
+                report(message)
+            }
+        embedSection
+        exportSection
     }
 
     private var colorSection: some View {
@@ -250,14 +259,14 @@ private struct LibraryDataSections: View {
                     get: { settings?.enabled ?? false },
                     set: { on in
                         // Ohne Ziel gibt es nichts einzuschalten: erst wählen.
-                        if settings == nil { showsExport = on } else { exports.setEnabled(on, for: entry.id) }
+                        if settings == nil { if on { editExport() } } else { exports.setEnabled(on, for: entry.id) }
                     }))
                 .disabled(exports.unavailable != nil)
             LabeledContent("Ziel") {
                 HStack {
                     Text(verbatim: settings?.folderName ?? String(localized: "Kein Ordner"))
                         .foregroundStyle(settings == nil ? .secondary : .primary)
-                    Button("Bearbeiten…") { showsExport = true }
+                    Button("Bearbeiten…", action: editExport)
                 }
             }
         }
@@ -282,6 +291,7 @@ private struct MeaningField: View {
         LabeledContent {
             TextField(text: $text, prompt: Text("Ohne Bedeutung")) { Text(verbatim: color.name) }
                 .labelsHidden()
+                .multilineTextAlignment(.trailing)
                 .focused($focused)
                 .onSubmit { commit() }
         } label: {
