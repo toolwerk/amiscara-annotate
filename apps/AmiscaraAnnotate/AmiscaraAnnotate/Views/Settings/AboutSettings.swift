@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// „Über“: Name, Version und Lizenz der App.
+/// „Über“: Name, Version und Lizenz der App, dazu die Lizenzen der Bibliotheken von Dritten.
 struct AboutSettings: View {
     /// Text aus `LICENSE` des Repos, als Ressource im Bundle.
     private static let license: String = {
@@ -10,6 +10,17 @@ struct AboutSettings: View {
         return text
     }()
 
+    /// Verlangen die Lizenzen von FreeType und libjpeg-turbo im Wortlaut, deshalb unübersetzt.
+    private static let notice = """
+        Portions of this software are copyright © 1996-2026 The FreeType Project \
+        (www.freetype.org). All rights reserved. This software is based in part on the work of \
+        the Independent JPEG Group.
+        """
+
+    /// Erst beim Öffnen der Liste gelesen.
+    @State private var catalog: LicenseCatalog?
+    @State private var catalogLoaded = false
+
     private var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? ""
@@ -18,24 +29,58 @@ struct AboutSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 14) {
-                    AppIconView(size: 64)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Amiscara Annotate").font(.title2.bold())
-                        Text(verbatim: version)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .textSelection(.enabled)
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 14) {
+                        AppIconView(size: 64)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Amiscara Annotate").font(.title2.bold())
+                            Text(verbatim: version)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .textSelection(.enabled)
+                        }
                     }
+                    NavigationLink("MIT-Lizenz", value: AboutPage.appLicense)
+                }
+                Section("Bibliotheken von Dritten") {
+                    Text(verbatim: Self.notice)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    NavigationLink("Lizenzen anzeigen", value: AboutPage.libraries)
                 }
             }
-            Section("MIT-Lizenz") {
-                Text(verbatim: Self.license)
-                    .font(.callout)
-                    .textSelection(.enabled)
-            }
+            .navigationTitle(Text("Über"))
+            .navigationDestination(for: AboutPage.self) { page in destination(page) }
         }
+    }
+
+    @ViewBuilder private func destination(_ page: AboutPage) -> some View {
+        switch page {
+        case .appLicense:
+            LicenseText(paragraphs: [Self.license.components(separatedBy: "\n\n")]) {}
+                .navigationTitle(Text("MIT-Lizenz"))
+        case .libraries:
+            Group {
+                if catalogLoaded {
+                    LicenseList(catalog: catalog)
+                } else {
+                    ProgressView()
+                }
+            }
+            .navigationTitle(Text("Lizenzen"))
+            .task { await loadCatalog() }
+        case .component(let component):
+            LicenseDetail(component: component, paragraphs: catalog?.paragraphs(of: component) ?? [])
+                .navigationTitle(Text(verbatim: component.name))
+        }
+    }
+
+    private func loadCatalog() async {
+        guard !catalogLoaded else { return }
+        catalog = await Task.detached { try? LicenseCatalog.load(from: .main) }.value
+        catalogLoaded = true
     }
 }

@@ -162,7 +162,7 @@ targets:
     # dazu die Tasten der Kachelansicht samt Überlagerung in einem echten Fenster und die
     # Reiter der Seitenleiste, dazu das Modell des Markdown-Exports mit Attrappen und die
     # Steuerung des Live-Exports mit Attrappen, dazu der erste Start und die Einstellungen
-    # der Bibliothek.
+    # der Bibliothek, dazu die Liste der Lizenzen.
     sources:
       - path: Tests/AmiscaraAnnotateTests
       - path: AmiscaraAnnotate/TileView/TileLayout.swift
@@ -201,6 +201,9 @@ targets:
       - path: AmiscaraAnnotate/Document/ToolBox.swift
       - path: AmiscaraAnnotate/Document/AppSettings.swift
       - path: AmiscaraAnnotate/App/WelcomeModel.swift
+      - path: AmiscaraAnnotate/App/LicenseCatalog.swift
+      - path: AmiscaraAnnotate/Resources/licenses.json
+        buildPhase: resources
       - path: AmiscaraAnnotate/Library/LibrarySettingsModel.swift
       - path: AmiscaraAnnotate/TileView/MarkupLayer.swift
       - path: AmiscaraAnnotate/TileView/InkImageCache.swift

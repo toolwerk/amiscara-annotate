@@ -50,7 +50,7 @@ Folgen für den Bau:
 **MIT**, wie Amiscara Edit, der Markdown-Editor der Familie. PDFium (BSD-3 und freizügige Drittlizenzen), `pdfium-render`, `lopdf`, `hayro`, UniFFI (MPL-2.0, Datei-Copyleft, mit MIT vereinbar), `rmcp`, Tantivy und FSRS passen dazu. MuPDF und Poppler scheiden aus, weil sie die ganze App unter AGPL bzw. GPL stellen und mit den Bedingungen der App Stores kollidieren.
 
 - `cargo deny` erlaubt nur MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, MPL-2.0, Unicode, Zlib, FTL, IJG und ISC (`libloading`, über das `pdfium-render` PDFium lädt).
-- Die Lizenzanzeige unter „Über“ erzeugt `cargo about` automatisch, ergänzt um die Drittlizenzen von PDFium (unter anderem FreeType, libjpeg-turbo, Abseil, ICU) mit ihren Anerkennungspflichten und um die Swift-Pakete.
+- Die Lizenzanzeige unter „Über“ erzeugt `scripts/licenses.sh` mit `cargo about`, ergänzt um die Drittlizenzen von PDFium (unter anderem FreeType, libjpeg-turbo, Abseil, ICU) mit ihren Anerkennungspflichten, um die Rust-Standardbibliothek und um die Swift-Pakete. Die Liste ist eingecheckt, `scripts/check.sh` prüft, dass sie zu den Bibliotheken passt (`docs/app.md`, Abschnitt „Lizenzen“).
 
 ### 2.3 Aufbau des Codes
 
