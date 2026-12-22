@@ -82,6 +82,10 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
     private var stored: [MarkupColor] = MarkupColor.defaults
     private var log: [String] = []
     private var next = 0
+    private var refs: [ObjectIdentifier] = []
+
+    /// Die Dateien, in die Striche und Formen geschrieben wurden: je erkannter Datei eine.
+    var createdInFiles: Set<ObjectIdentifier> { lock.withLock { Set(refs) } }
     private var identified: MarkupDocumentState = .unknown
     private var failing: MarkupFailure?
     private var outdating = false
@@ -484,6 +488,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
             "shape \(page) \(type) \(Self.describe(geometry)) \(color) \(text ?? "-")"
                 + (width.map { $0 == 2 ? "" : " width \($0)" } ?? ""))
         let item = lock.withLock { () -> MarkupItem in
+            refs.append(ObjectIdentifier(ref as AnyObject))
             next += 1
             let item = MarkupItem(
                 id: "s\(next)", type: type, color: color, opacity: type.opacity, page: page, corners: [], chars: 0..<0,
@@ -572,6 +577,7 @@ final class FakeMarkupStore: MarkupStore, @unchecked Sendable {
         let first = strokes.first?.points.first?.location ?? .zero
         try record("ink \(page) \(tool) \(color) \(strokes.count) \(Int(first.x.rounded())),\(Int(first.y.rounded()))")
         let item = lock.withLock { () -> MarkupItem in
+            refs.append(ObjectIdentifier(ref as AnyObject))
             next += 1
             let item = MarkupItem(
                 id: "i\(next)", type: .ink, color: color, opacity: tool.opacity, page: page, corners: [], chars: 0..<0,
@@ -2372,12 +2378,34 @@ final class MarkupModelTests: XCTestCase {
         await eventually(model.tool == nil)
     }
 
-    /// Das erste Textfeld einer Bibliothek schreibt seinen ganzen Text, auch wenn das Dokument
-    /// schließt, solange der Begleitordner noch entsteht (#355).
-    func testFirstTextBoxOfALibraryKeepsItsTextWhenTheDocumentCloses() async {
+    /// Das erste Textfeld und die erste Pop-up-Notiz einer Bibliothek schreiben ihren ganzen Text,
+    /// auch wenn das Dokument schließt, solange der Begleitordner noch entsteht (#355).
+    func testFirstTextBoxAndNoteOfALibraryKeepTheirTextWhenTheDocumentCloses() async {
+        for type in [MarkupType.textbox, .note] {
+            let libraries = FakeLibraries()
+            let model = await ready(libraries)
+            libraries.holdOpening()
+            model.tool = type == .note ? .note : .textbox
+            XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero))
+            await eventually(model.textBox != nil || model.note != nil)
+            if type == .note { model.editNote("H") } else { model.editText("H") }
+            await eventually(libraries.openingWaitingCount == 1)
+            if type == .note { model.editNote("Hallo Welt") } else { model.editText("Hallo Welt") }
+            model.setDocument(nil, url: nil)
+            libraries.releaseOpening()
+            await eventually(libraries.store.current.first?.note == "Hallo Welt")
+            XCTAssertEqual(libraries.store.current.map(\.type), [type])
+            XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }.count, 1, "\(type) nur einmal angelegt")
+        }
+    }
+
+    /// Beim Beenden schreibt das erste Textfeld einer Bibliothek, das erst nach dem Schließen
+    /// angelegt wurde, seinen Text sofort in den Store, in den es kam (#355).
+    func testQuittingWritesTheFirstTextBoxOfALibraryCreatedAfterClosing() async {
         let libraries = FakeLibraries()
         let model = await ready(libraries)
         libraries.holdOpening()
+        libraries.store.holdText()
         model.tool = .textbox
         XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero))
         await eventually(model.textBox != nil)
@@ -2386,8 +2414,59 @@ final class MarkupModelTests: XCTestCase {
         model.editText("Hallo Welt")
         model.setDocument(nil, url: nil)
         libraries.releaseOpening()
-        await eventually(libraries.store.current.first?.note == "Hallo Welt")
-        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }, ["shape 0 textbox rect 72,100 180x36 #FFD60A H"])
+        // Angelegt; das Schreiben des ganzen Texts beim Schließen wartet.
+        await eventually(libraries.store.textWaitingCount == 1)
+        model.flushNote(wait: true)
+        XCTAssertTrue(libraries.store.calls.contains("textNow s1 Hallo Welt"), "\(libraries.store.calls)")
+        libraries.store.releaseText()
+    }
+
+    /// Warten ein Strich und eine Form, während eine Datei ohne Begleitordner schließt, melden
+    /// beide Reihen die Datei nur einmal an: Sie schreiben in dieselbe erkannte Datei (#355).
+    func testAStrokeAndAShapeWaitingAtClosingShareTheRecognizedFile() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        libraries.holdOpening()
+        model.tool = .ink(.pen)
+        model.addInk(page: 0, stroke: stroke(from: CGPoint(x: 100, y: 100)))
+        model.tool = .shape(.rect)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 100, y: 300), tolerance: 1, location: .zero))
+        await eventually(libraries.openingWaitingCount == 2)
+        libraries.store.holdIdentify()
+        model.setDocument(nil, url: nil)
+        libraries.releaseOpening()
+        await eventually(libraries.store.identifyWaitingCount == 2)
+        libraries.store.releaseIdentify()
+        await eventually(libraries.store.current.count == 2)
+        XCTAssertEqual(libraries.store.createdInFiles.count, 1, "die Datei wird nur einmal angemeldet")
+    }
+
+    /// Ein neues Textfeld hinter einer Form wird geleert, das Dokument wechselt in derselben
+    /// Bibliothek, und das späte Löschen scheitert: Das neue Dokument bleibt bereit (#355).
+    func testALateDeletionOfAnEmptiedTextBoxLeavesTheNewDocumentReady() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        libraries.store.holdAnswers()
+        model.tool = .shape(.arrow)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 300, y: 50), tolerance: 1, location: .zero))
+        await eventually(libraries.store.answersWaitingCount == 1)
+        model.tool = .textbox
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero))
+        await eventually(model.textBox != nil)
+        model.editText("H")
+        model.editText("")
+        model.setDocument(FakeRenderer(pages: 2), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(model.availability == .ready)
+        // Der Pfeil antwortet, das Anlegen des Textfelds hält gleich wieder an.
+        libraries.store.releaseAnswers()
+        libraries.store.holdAnswers()
+        await eventually(libraries.store.answersWaitingCount == 1)
+        libraries.store.failure = .unreachable
+        libraries.store.releaseAnswers()
+        await eventually(libraries.store.calls.contains("delete s2"))
+        await eventually(model.message != nil)
+        XCTAssertEqual(model.availability, .ready)
+        XCTAssertEqual(libraries.store.current.map(\.type), [.arrow, .textbox], "das Löschen scheiterte")
     }
 
     // MARK: Freihand
