@@ -1949,7 +1949,7 @@ final class MarkupModel {
         let shown = markups.first { $0.id == id }
         if popup, text == nil {
             // Eine geleerte Pop-up-Notiz geht beim Schließen in den Papierkorb, nicht vorher.
-            if closing { await delete(id, in: store) }
+            if closing { await delete(id, in: store, generation: generation) }
             return
         }
         guard version > writtenVersion || !dropping.isEmpty else { return }
@@ -2845,7 +2845,7 @@ final class MarkupModel {
             let document
         else { return }
         guard let text else {
-            if closing { await delete(id, in: store) }
+            if closing { await delete(id, in: store, generation: generation) }
             return
         }
         let shown = markups.first { $0.id == id }
