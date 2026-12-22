@@ -343,6 +343,36 @@ final class AutoEmbedTests: XCTestCase {
         XCTAssertEqual(store.autoEmbeds.count, 1)
     }
 
+    /// Wartet beim Schließen oder Beenden eine Form auf das Schreiben einer anderen, bettet der
+    /// Lauf erst nach beiden ein (#355).
+    private func embedTwoShapes(_ finish: @MainActor (DocumentModel) -> Void) async throws {
+        let model = await half()
+        store.holdAnswers()
+        model.markups.tool = .shape(.arrow)
+        XCTAssertTrue(
+            model.markups.tapped(page: 0, point: CGPoint(x: 100, y: 100), tolerance: 1, location: .zero))
+        for _ in 0..<200 where store.answersWaitingCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(store.answersWaitingCount, 1)
+        model.markups.tool = .shape(.rect)
+        XCTAssertTrue(
+            model.markups.tapped(page: 0, point: CGPoint(x: 100, y: 300), tolerance: 1, location: .zero))
+        for _ in 0..<200 where model.markups.tool != nil { try await Task.sleep(for: .milliseconds(5)) }
+        finish(model)
+        store.releaseAnswers()
+        await embedder.finishAll(timeout: .seconds(5))
+        let before = try XCTUnwrap(store.autoEmbeds.first)
+        XCTAssertEqual(before.components(separatedBy: "shape 0").count - 1, 2, before)
+        withExtendedLifetime(model) {}
+    }
+
+    func testAShapeWaitingBehindAnotherBeforeClosingIsEmbedded() async throws {
+        try await embedTwoShapes { $0.close() }
+    }
+
+    func testQuittingWaitsForAShapeWaitingBehindAnother() async throws {
+        try await embedTwoShapes { _ in NotificationCenter.default.post(name: AutoEmbedder.appWillQuit, object: nil) }
+    }
+
     /// Radiert man einen Strich, der noch auf das Schreiben wartet, wartet das Einbetten auch auf
     /// das Löschen; sonst stünde er noch im PDF (#328).
     func testAWaitingStrokeErasedBeforeClosingIsNotEmbedded() async throws {
