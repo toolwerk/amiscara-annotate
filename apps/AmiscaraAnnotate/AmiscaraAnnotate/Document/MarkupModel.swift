@@ -381,8 +381,10 @@ final class MarkupModel {
     var showsCandidates = false
     /// Ob gerade ein Dokument gewählt wird; ein zweiter Klick wählt nicht noch einmal.
     @ObservationIgnored private var choosing = false
-    /// Neue Pop-up-Notizen, die ihr erstes Zeichen schon angelegt hat: Platzhalter zu Kennung.
-    @ObservationIgnored private var createdNotes: [String: String] = [:]
+    /// Neue Pop-up-Notizen, die ihr erstes Zeichen schon angelegt hat: Platzhalter zu Kennung und
+    /// Store, in den sie kam. Bleibt über einen Wechsel des Dokuments, damit der Text, der nach
+    /// dem ersten Zeichen kam, die Notiz noch findet (#355); jeder Platzhalter ist neu.
+    @ObservationIgnored private var createdNotes: [String: (id: String, store: any MarkupStore)] = [:]
     @ObservationIgnored private var nextDraft = 0
     /// Neue Pop-up-Notizen, deren Anlegen gerade läuft.
     @ObservationIgnored private var creatingNotes: Set<String> = []
@@ -399,14 +401,16 @@ final class MarkupModel {
     /// Strich eine neue Datei als Dokument an.
     @ObservationIgnored private var inkWrites: Task<Void, Never>?
     @ObservationIgnored private var nextInk = 0
-    /// Striche, die noch nicht geschrieben sind, der laufende mitgezählt.
-    @ObservationIgnored private var waitingInk = 0
-    /// Wohin die Striche verlassener Dokumente gehören, die beim Wechsel noch warteten (#328),
-    /// je Dokument (`generation`), bis alle geschrieben sind.
-    @ObservationIgnored private var leftInk: [Int: InkTarget] = [:]
+    /// Striche, Formen, Textfelder und Notizen, die noch nicht geschrieben sind, die laufenden
+    /// mitgezählt.
+    @ObservationIgnored private var waitingWrites = 0
+    /// Wohin die Striche und neuen Annotationen verlassener Dokumente gehören, die beim Wechsel
+    /// noch warteten (#328, #355), je Dokument (`generation`), bis alle geschrieben sind.
+    @ObservationIgnored private var leftTargets: [Int: LeftTarget] = [:]
 
-    /// Ort, Dokument und, sofern schon bekannt, Store und Datei wartender Striche.
-    private struct InkTarget {
+    /// Ort, Dokument und, sofern schon bekannt, Store und Datei wartender Striche und
+    /// Annotationen.
+    private struct LeftTarget {
         let place: MarkupPlace
         let document: any OpenedDocument
         var store: (any MarkupStore)?
@@ -531,7 +535,7 @@ final class MarkupModel {
     private func forget() {
         saveNoteNow(closing: true)
         closeTextBox()
-        leaveInk()
+        leaveDocument()
         generation += 1
         store = nil
         ref = nil
@@ -546,7 +550,6 @@ final class MarkupModel {
         erasing = nil
         lastCaret = nil
         shownFromList = nil
-        createdNotes = [:]
         message = nil
         imported = false
         orphans = []
@@ -630,7 +633,7 @@ final class MarkupModel {
             forget()
         } else {
             // Ein laufendes Laden zählt nicht mehr, sonst meldete es die Datei wieder bereit.
-            leaveInk()
+            leaveDocument()
             generation += 1
         }
         tool = nil
@@ -1396,7 +1399,7 @@ final class MarkupModel {
     /// Store und Datei zum Schreiben; die erste Annotation der Bibliothek legt den
     /// Begleitordner an. nil, wenn das Dokument dazwischen wechselte oder die Datei keine
     /// Markierungen bekommen kann. Wechselte es, während der Kern die Datei erkannte, steht die
-    /// Antwort für die wartenden Striche in `leftInk`.
+    /// Antwort für die wartenden Striche und Annotationen in `leftTargets`.
     private func writableTarget() async throws(MarkupFailure) -> (store: any MarkupStore, ref: any MarkupDocumentRef)? {
         guard let place, let libraries, canMark else { return nil }
         let generation = generation
@@ -1409,11 +1412,11 @@ final class MarkupModel {
         if ref == nil {
             let identified = try await Self.identify(place, with: store)
             guard generation == self.generation else {
-                // Für die wartenden Striche: Nach dem Schließen ist eine Einzeldatei auf dem
-                // iPad vielleicht nicht mehr lesbar.
-                if let left = leftInk[generation], left.ref == nil {
-                    leftInk[generation]?.store = store
-                    leftInk[generation]?.ref = identified
+                // Für die wartenden Striche und Annotationen: Nach dem Schließen ist eine
+                // Einzeldatei auf dem iPad vielleicht nicht mehr lesbar.
+                if let left = leftTargets[generation], left.ref == nil {
+                    leftTargets[generation]?.store = store
+                    leftTargets[generation]?.ref = identified
                 }
                 return nil
             }
@@ -1829,7 +1832,7 @@ final class MarkupModel {
         guard let pending = unwritten, pending.version > writtenVersion else { return }
         // Eine Pop-up-Notiz, die ihr erstes Zeichen noch nicht angelegt hat, und eine geleerte
         // bleiben, wie sie sind.
-        guard let found = createdNotes[pending.markup] ?? (note?.place == nil ? pending.markup : nil) else { return }
+        guard let found = createdNotes[pending.markup]?.id ?? (note?.place == nil ? pending.markup : nil) else { return }
         let id = writtenInk[found]?.id ?? found
         guard !id.hasPrefix(MarkupItem.inkDraftPrefix) else { return }
         if pending.text == nil, markups.first(where: { $0.id == id })?.type == .note { return }
@@ -1858,7 +1861,7 @@ final class MarkupModel {
 
     /// Ob `editor` eine Pop-up-Notiz ist (auch eine neue).
     private func isPopupNote(_ editor: NoteEditor) -> Bool {
-        editor.place != nil || markups.first { $0.id == (createdNotes[editor.markup] ?? editor.markup) }?.type == .note
+        editor.place != nil || markups.first { $0.id == (createdNotes[editor.markup]?.id ?? editor.markup) }?.type == .note
     }
 
     /// „Übernehmen“: die andere Fassung gilt, sie steht nicht mehr als andere da.
@@ -1906,12 +1909,15 @@ final class MarkupModel {
         let previous = noteWrites
         let popup = note.map(isPopupNote) ?? false
         let generation = generation
+        // Zählt, damit ein Wechsel des Dokuments sich merkt, wohin eine neue Notiz gehört (#355).
+        waitingWrites += 1
         // Hält das Modell, bis geschrieben ist, auch wenn die Hälfte gleich danach schließt.
         let write = Task {
             await previous?.value
             await self.writeNote(
                 note, store: store, dropping: dropping, version: version, closing: closing, popup: popup,
                 generation: generation)
+            self.writeFinished()
         }
         noteWrites = write
         return write
@@ -1923,14 +1929,15 @@ final class MarkupModel {
     ) async {
         guard let note else { return }
         if note.place != nil, createdNotes[note.markup] == nil {
-            // Nur im Dokument, in dem die Notiz begann.
-            if generation == self.generation { await createNote(note, version: version) }
+            // Im Dokument, in dem die Notiz begann, auch wenn es inzwischen geschlossen ist (#355).
+            await createNote(note, version: version, generation: generation)
             return
         }
-        // Die erste Pop-up-Notiz einer Bibliothek legt den Store erst an: dann gilt er, solange
-        // das Dokument dasselbe ist.
-        guard let store = store ?? (generation == self.generation ? self.store : nil) else { return }
-        var id = createdNotes[note.markup] ?? note.markup
+        // Die erste Pop-up-Notiz einer Bibliothek legt den Store erst an: dann gilt der, in den sie
+        // kam, sonst der des Dokuments, solange es dasselbe ist.
+        let created = createdNotes[note.markup]
+        guard let store = store ?? created?.store ?? (generation == self.generation ? self.store : nil) else { return }
+        var id = created?.id ?? note.markup
         if id.hasPrefix(MarkupItem.inkDraftPrefix) {
             // Notiz an einem Strich, den der Kern noch schreibt: danach unter seiner Kennung.
             guard let written = await written(id) else { return }
@@ -1965,21 +1972,24 @@ final class MarkupModel {
             markups[index].otherNotes.removeAll { dropping.contains($0.version) }
             markups[index].time = Date()
         } catch {
+            guard generation == self.generation else { return reportLate(error, "Notiz") }
             fail(error, store: store, since: returns)
         }
     }
 
-    /// Legt die neue Pop-up-Notiz `note` mit ihrem Text an; ein leerer Entwurf schreibt nichts.
-    private func createNote(_ note: NoteEditor, version: Int) async {
+    /// Legt die neue Pop-up-Notiz `note` mit ihrem Text im Dokument `generation` an; ein leerer
+    /// Entwurf schreibt nichts.
+    private func createNote(_ note: NoteEditor, version: Int, generation: Int) async {
         defer { creatingNotes.remove(note.markup) }
         guard let place = note.place, createdNotes[note.markup] == nil, let text = Self.noteText(note.text) else {
             return
         }
         guard
-            let item = await createShape(
-                page: place.page, type: .note, geometry: .point(place.point), color: place.color, text: text)
+            let (item, store) = await createShape(
+                page: place.page, type: .note, geometry: .point(place.point), color: place.color, text: text,
+                generation: generation)
         else { return }
-        createdNotes[note.markup] = item.id
+        createdNotes[note.markup] = (item.id, store)
         writtenVersion = max(writtenVersion, version)
         if self.note?.markup == note.markup {
             self.note?.markup = item.id
@@ -2207,7 +2217,8 @@ final class MarkupModel {
         default:
             let generation = generation
             guard
-                let item = await createShape(page: page, type: type, geometry: geometry, color: lastColor, text: nil),
+                let (item, _) = await createShape(
+                    page: page, type: type, geometry: geometry, color: lastColor, text: nil, generation: generation),
                 generation == self.generation
             else { return }
             selectedShape = item.id
@@ -2243,13 +2254,15 @@ final class MarkupModel {
         return document.pageSizes[page]
     }
 
-    /// Legt eine Notiz, ein Textfeld oder eine Form an; der erste Eintrag der Bibliothek legt
-    /// den Begleitordner an.
-    private func createShape(page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?)
-        async -> MarkupItem?
-    {
+    /// Legt eine Notiz, ein Textfeld oder eine Form im Dokument `generation` an, auch wenn es
+    /// inzwischen geschlossen ist (#355); der erste Eintrag der Bibliothek legt den
+    /// Begleitordner an. Liefert die Annotation und den Store, in den sie kam.
+    private func createShape(
+        page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?, generation: Int
+    ) async -> (item: MarkupItem, store: any MarkupStore)? {
         let previous = shapeWrites
-        let generation = generation
+        // Vor dem ersten Warten, damit ein Wechsel des Dokuments sich ihr Ziel merkt.
+        waitingWrites += 1
         // Wie die Farbe: die Breite von jetzt, nicht die nach dem Warten.
         let width = ToolChoice(shape: type).flatMap(toolBox.width(for:))
         let write = Task {
@@ -2264,15 +2277,16 @@ final class MarkupModel {
     private func writeShape(
         page: Int, type: MarkupType, geometry: ShapeGeometry, color: String, text: String?, width: CGFloat?,
         generation: Int
-    ) async -> MarkupItem? {
-        guard let document, generation == self.generation else { return nil }
+    ) async -> (item: MarkupItem, store: any MarkupStore)? {
+        defer { writeFinished() }
         let returns = returns
         do throws(MarkupFailure) {
-            guard let target = try await writableTarget() else { return nil }
+            // Wechselte das Dokument, solange sie wartete, kommt sie in das, in dem sie begann.
+            guard let target = try await leftTarget(generation) else { return nil }
             localChanges += 1
             let created = try await target.store.createShape(
-                in: target.ref, document: document, page: page, type: type, geometry: geometry, color: color, text: text,
-                width: width)
+                in: target.ref, document: target.document, page: page, type: type, geometry: geometry, color: color,
+                text: text, width: width)
             let item = created.item
             localChanges += 1
             register(created.undo, String(localized: "Anlegen"), store: target.store)
@@ -2282,9 +2296,13 @@ final class MarkupModel {
                 updateCanEmbed()
                 insert(item)
             }
-            return item
+            return (item, target.store)
         } catch {
-            guard generation == self.generation else { return nil }
+            // Nur die Meldung: Das Dokument der Hälfte ist inzwischen ein anderes.
+            guard generation == self.generation else {
+                reportLate(error, "Form")
+                return nil
+            }
             fail(error, since: returns)
             return nil
         }
@@ -2326,7 +2344,7 @@ final class MarkupModel {
             inkTool: style.tool)
         insert(draft)
         localChanges += 1
-        waitingInk += 1
+        waitingWrites += 1
         let previous = inkWrites
         let generation = generation
         // Hält das Modell, bis geschrieben ist, wie bei der Notiz.
@@ -2336,16 +2354,28 @@ final class MarkupModel {
         }
     }
 
-    /// Merkt vor einem Wechsel des Dokuments, wohin die noch wartenden Striche gehören (#328).
-    private func leaveInk() {
-        guard waitingInk > 0, let place, let document else { return }
-        leftInk[generation] = InkTarget(place: place, document: document, store: store, ref: ref)
+    /// Merkt vor einem Wechsel des Dokuments, wohin die noch wartenden Striche (#328) und
+    /// neuen Formen, Textfelder und Pop-up-Notizen (#355) gehören.
+    private func leaveDocument() {
+        guard waitingWrites > 0, let place, let document else { return }
+        leftTargets[generation] = LeftTarget(place: place, document: document, store: store, ref: ref)
     }
 
-    /// Wohin ein Strich des Dokuments `generation` geschrieben wird, auch wenn die Hälfte
-    /// inzwischen ein anderes oder keins mehr zeigt; nil, wenn die Datei keine Markierungen
-    /// bekommen kann.
-    private func inkTarget(_ generation: Int) async throws(MarkupFailure)
+    /// Ein Schreiben aus `waitingWrites` ist fertig; nach dem letzten gilt kein gemerktes Ziel
+    /// mehr.
+    private func writeFinished() {
+        waitingWrites -= 1
+        guard waitingWrites == 0, !leftTargets.isEmpty else { return }
+        leftTargets = [:]
+        // Ist die Datei wieder offen, hier oder in einer anderen Hälfte, zeigt sie das
+        // Geschriebene erst nach einem Laden.
+        libraries?.markupsChanged()
+    }
+
+    /// Wohin ein Strich oder eine neue Annotation des Dokuments `generation` geschrieben wird,
+    /// auch wenn die Hälfte inzwischen ein anderes oder keins mehr zeigt; nil, wenn die Datei
+    /// keine Markierungen bekommen kann.
+    private func leftTarget(_ generation: Int) async throws(MarkupFailure)
         -> (store: any MarkupStore, ref: any MarkupDocumentRef, document: any OpenedDocument)?
     {
         if generation == self.generation {
@@ -2359,16 +2389,16 @@ final class MarkupModel {
             // Wechselte das Dokument währenddessen, gilt der gemerkte Ort.
             guard generation != self.generation else { return nil }
         }
-        guard var left = leftInk[generation] else { return nil }
+        guard var left = leftTargets[generation] else { return nil }
         if left.store == nil {
             left.store = try await libraries?.markupStore(for: left.place, create: true)
-            leftInk[generation] = left
+            leftTargets[generation] = left
         }
         guard let store = left.store else { return nil }
         if left.ref == nil {
             // Gemerkt, damit nur der erste Strich eine neue Datei anmeldet.
             left.ref = try await Self.identify(left.place, with: store)
-            leftInk[generation] = left
+            leftTargets[generation] = left
         }
         guard let ref = left.ref, ref.state == .document || ref.state == .unknown else { return nil }
         return (store, ref, left.document)
@@ -2377,18 +2407,12 @@ final class MarkupModel {
     private func writeInk(_ draft: MarkupItem, generation: Int) async {
         defer {
             localChanges += 1
-            waitingInk -= 1
-            if waitingInk == 0, !leftInk.isEmpty {
-                leftInk = [:]
-                // Ist die Datei wieder offen, hier oder in einer anderen Hälfte, zeigt sie die
-                // Striche erst nach einem Laden.
-                libraries?.markupsChanged()
-            }
+            writeFinished()
         }
         guard let tool = draft.inkTool, let strokes = draft.ink else { return }
         let returns = returns
         do throws(MarkupFailure) {
-            guard let target = try await inkTarget(generation) else {
+            guard let target = try await leftTarget(generation) else {
                 markups.removeAll { $0.id == draft.id }
                 return
             }
@@ -2762,7 +2786,8 @@ final class MarkupModel {
         textTask = nil
         let open = textDirty ? textBox.map { (editor: $0, store: store, document: document) } : nil
         guard let pending = open ?? unwrittenText,
-            let id = markupID(of: pending.editor), let store = pending.store,
+            let id = markupID(of: pending.editor),
+            let store = pending.store ?? createdTextBoxes[pending.editor.key]?.store,
             let document = pending.document, Self.noteText(pending.editor.text) != nil
         else { return }
         store.setTextNow(id, document: document, text: pending.editor.text, geometry: .rect(pending.editor.rect))
@@ -2778,10 +2803,13 @@ final class MarkupModel {
         let document = document
         let generation = generation
         unwrittenText = (editor, store, document)
+        // Zählt, damit ein Wechsel des Dokuments sich merkt, wohin ein neues Textfeld gehört (#355).
+        waitingWrites += 1
         // Hält das Modell, bis geschrieben ist, wie bei der Notiz.
         textWrites = Task {
             await previous?.value
             await self.writeText(editor, closing: closing, store: store, document: document, generation: generation)
+            self.writeFinished()
         }
     }
 
@@ -2797,21 +2825,25 @@ final class MarkupModel {
         let text = Self.noteText(editor.text)
         guard let id = markupID(of: editor) else {
             defer { creatingTextBoxes.remove(editor.key) }
-            // Nur im Dokument, in dem das Textfeld begann.
-            guard let text, generation == self.generation else { return }
+            // Im Dokument, in dem das Textfeld begann, auch wenn es inzwischen geschlossen ist (#355).
+            guard let text else { return }
             guard
-                let item = await createShape(
-                    page: editor.page, type: .textbox, geometry: .rect(editor.rect), color: editor.color, text: text)
+                let (item, store) = await createShape(
+                    page: editor.page, type: .textbox, geometry: .rect(editor.rect), color: editor.color, text: text,
+                    generation: generation)
             else { return }
-            createdTextBoxes[editor.key] = item.id
+            createdTextBoxes[editor.key] = (item.id, store)
             if textBox?.key == editor.key {
                 textBox?.markup = item.id
                 if textBox?.text == editor.text { textDirty = false }
             }
             return
         }
-        // Das erste Textfeld einer Bibliothek legt den Store erst an.
-        guard let store = store ?? (generation == self.generation ? self.store : nil), let document else { return }
+        // Das erste Textfeld einer Bibliothek legt den Store erst an: dann gilt der, in den es kam.
+        guard
+            let store = store ?? createdTextBoxes[editor.key]?.store ?? (generation == self.generation ? self.store : nil),
+            let document
+        else { return }
         guard let text else {
             if closing { await delete(id, in: store) }
             return
@@ -2832,18 +2864,19 @@ final class MarkupModel {
             markups[index].geometry = .rect(editor.rect)
             markups[index].time = Date()
         } catch {
+            guard generation == self.generation else { return reportLate(error, "Textfeld") }
             fail(error, store: store, since: returns)
         }
     }
 
     /// Kennung der Annotation zu `editor`, auch wenn erst sein erstes Zeichen sie angelegt hat.
     private func markupID(of editor: TextBoxEditor) -> String? {
-        editor.markup ?? createdTextBoxes[editor.key]
+        editor.markup ?? createdTextBoxes[editor.key]?.id
     }
 
-    /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung), und
-    /// solche, deren Anlegen gerade läuft.
-    @ObservationIgnored private var createdTextBoxes: [Int: String] = [:]
+    /// Textfelder, die ihr erstes Zeichen angelegt hat (Nummer des Felds zu Kennung und Store, in
+    /// den es kam), und solche, deren Anlegen gerade läuft.
+    @ObservationIgnored private var createdTextBoxes: [Int: (id: String, store: any MarkupStore)] = [:]
     /// Zuletzt in die Reihe gestellter Stand des Textfelds, bis er geschrieben ist.
     @ObservationIgnored private var unwrittenText: (editor: TextBoxEditor, store: (any MarkupStore)?, document: (any OpenedDocument)?)?
     @ObservationIgnored private var creatingTextBoxes: Set<Int> = []
