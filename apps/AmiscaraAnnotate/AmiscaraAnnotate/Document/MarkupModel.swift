@@ -2300,7 +2300,7 @@ final class MarkupModel {
         } catch {
             // Nur die Meldung: Das Dokument der Hälfte ist inzwischen ein anderes.
             guard generation == self.generation else {
-                reportLate(error, "Form")
+                reportLate(error, type == .textbox ? "Textfeld" : type == .note ? "Notiz" : "Form")
                 return nil
             }
             fail(error, since: returns)
