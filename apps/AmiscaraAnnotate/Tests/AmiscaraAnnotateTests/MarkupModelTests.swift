@@ -946,7 +946,23 @@ final class FakeLibraries: MarkupLibraries {
         return unreachable ? .unreachable : .library(id: "lib", path: String(path.dropFirst("/Bibliothek/".count)))
     }
 
+    /// Mit `holdOpening` wartet das Anlegen eines Stores (`create`), bis `releaseOpening` kommt.
+    private var openingHeld = false
+    private var openingWaiting: [CheckedContinuation<Void, Never>] = []
+
+    func holdOpening() { openingHeld = true }
+
+    var openingWaitingCount: Int { openingWaiting.count }
+
+    func releaseOpening() {
+        openingHeld = false
+        let waiting = openingWaiting
+        openingWaiting = []
+        for continuation in waiting { continuation.resume() }
+    }
+
     func markupStore(for place: MarkupPlace, create: Bool) async throws(MarkupFailure) -> (any MarkupStore)? {
+        if create, openingHeld { await withCheckedContinuation { openingWaiting.append($0) } }
         switch place {
         case .library:
             opened.append(create)
@@ -2270,6 +2286,108 @@ final class MarkupModelTests: XCTestCase {
         model.tapped(page: 0, point: CGPoint(x: 72, y: 300), tolerance: 1, location: .zero)
         await eventually(libraries.store.calls.contains { $0.hasPrefix("text \(first) Alles drin") })
         XCTAssertEqual(model.textBox?.markup, nil, "das neue Feld ist noch ein Entwurf")
+    }
+
+    /// Hält die Antworten des Stores an, legt einen Pfeil an (er wartet auf seine Antwort) und
+    /// dahinter ein Textfeld und eine Pop-up-Notiz, je mit dem ersten Zeichen und weiterem Text.
+    private func queueBehindAHeldShape(_ model: MarkupModel, _ store: FakeMarkupStore) async {
+        store.holdAnswers()
+        model.tool = .shape(.arrow)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 300, y: 50), tolerance: 1, location: .zero))
+        await eventually(store.answersWaitingCount == 1)
+        model.tool = .textbox
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero))
+        await eventually(model.textBox != nil)
+        model.editText("H")
+        model.editText("Hallo Welt")
+        model.tool = .note
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 50, y: 300), tolerance: 1, location: .zero))
+        await eventually(model.note != nil)
+        model.editNote("N")
+        model.editNote("Notiz")
+        XCTAssertEqual(store.calls.filter { $0.hasPrefix("shape") }.count, 1, "alles wartet auf den Pfeil")
+    }
+
+    /// Form, Textfeld und Pop-up-Notiz, die beim Schließen oder beim Wechsel in eine Datei mit
+    /// anderem Store noch warten, kommen in den Store des Dokuments, in dem sie begannen, Textfeld
+    /// und Notiz mit dem ganzen Text (#355).
+    func testAnnotationsWaitingWhenTheDocumentClosesAreWritten() async {
+        let single = URL(fileURLWithPath: "/Downloads/a.pdf")
+        for next in [nil, single] {
+            let libraries = FakeLibraries()
+            let model = await ready(libraries)
+            await queueBehindAHeldShape(model, libraries.store)
+            model.setDocument(next.map { _ in FakeRenderer(pages: 2) }, url: next)
+            libraries.store.releaseAnswers()
+            await eventually(libraries.store.current.first { $0.type == .textbox }?.note == "Hallo Welt")
+            await eventually(libraries.store.current.first { $0.type == .note }?.note == "Notiz")
+            XCTAssertEqual(libraries.store.current.map(\.type), [.arrow, .textbox, .note])
+            XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }.count, 3, "jede nur einmal")
+            XCTAssertTrue(model.markups.isEmpty, "das andere Dokument zeigt sie nicht")
+            XCTAssertTrue(libraries.single.current.isEmpty)
+            await eventually(libraries.changes > 0)
+            if next != nil { XCTAssertEqual(model.availability, .ready) }
+        }
+    }
+
+    /// Fällt die Bibliothek weg, solange eine Form wartet, versucht die App es trotzdem und meldet,
+    /// dass es scheiterte (#355).
+    func testAShapeWaitingWhenTheLibraryGoesAwayIsReported() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        await queueSecondShape(model, libraries.store)
+        libraries.unreachable = true
+        model.reload()
+        XCTAssertEqual(model.availability, .unreachable)
+        XCTAssertNil(model.message)
+        libraries.store.failure = .unreachable
+        libraries.store.releaseAnswers()
+        await eventually(model.message != nil)
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }.count, 2, "die zweite wurde versucht")
+        XCTAssertEqual(libraries.store.current.count, 1)
+    }
+
+    /// Scheitert eine wartende Form erst nach dem Wechsel, bleibt das neue Dokument derselben
+    /// Bibliothek bereit, und eine Meldung sagt es (#355).
+    func testAShapeFailingAfterTheDocumentChangedLeavesTheNewOneReady() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        await queueSecondShape(model, libraries.store)
+        model.setDocument(FakeRenderer(pages: 2), url: URL(fileURLWithPath: "/Bibliothek/Anderes.pdf"))
+        await eventually(model.availability == .ready)
+        libraries.store.failure = .unreachable
+        libraries.store.releaseAnswers()
+        await eventually(model.message != nil)
+        XCTAssertEqual(model.availability, .ready)
+    }
+
+    /// Ein Pfeil wartet auf seine Antwort, ein Rechteck dahinter.
+    private func queueSecondShape(_ model: MarkupModel, _ store: FakeMarkupStore) async {
+        store.holdAnswers()
+        model.tool = .shape(.arrow)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 300, y: 50), tolerance: 1, location: .zero))
+        await eventually(store.answersWaitingCount == 1)
+        model.tool = .shape(.rect)
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 100, y: 300), tolerance: 1, location: .zero))
+        await eventually(model.tool == nil)
+    }
+
+    /// Das erste Textfeld einer Bibliothek schreibt seinen ganzen Text, auch wenn das Dokument
+    /// schließt, solange der Begleitordner noch entsteht (#355).
+    func testFirstTextBoxOfALibraryKeepsItsTextWhenTheDocumentCloses() async {
+        let libraries = FakeLibraries()
+        let model = await ready(libraries)
+        libraries.holdOpening()
+        model.tool = .textbox
+        XCTAssertTrue(model.tapped(page: 0, point: CGPoint(x: 72, y: 100), tolerance: 1, location: .zero))
+        await eventually(model.textBox != nil)
+        model.editText("H")
+        await eventually(libraries.openingWaitingCount == 1)
+        model.editText("Hallo Welt")
+        model.setDocument(nil, url: nil)
+        libraries.releaseOpening()
+        await eventually(libraries.store.current.first?.note == "Hallo Welt")
+        XCTAssertEqual(libraries.store.calls.filter { $0.hasPrefix("shape") }, ["shape 0 textbox rect 72,100 180x36 #FFD60A H"])
     }
 
     // MARK: Freihand
