@@ -2390,15 +2390,19 @@ final class MarkupModel {
             guard generation != self.generation else { return nil }
         }
         guard var left = leftTargets[generation] else { return nil }
+        // Striche und Formen kommen aus zwei Reihen: Was die andere während des Wartens gemerkt
+        // hat, gilt, wie bei `writableTarget`.
         if left.store == nil {
-            left.store = try await libraries?.markupStore(for: left.place, create: true)
-            leftTargets[generation] = left
+            let opened = try await libraries?.markupStore(for: left.place, create: true)
+            left.store = leftTargets[generation]?.store ?? opened
+            leftTargets[generation]?.store = left.store
         }
         guard let store = left.store else { return nil }
         if left.ref == nil {
-            // Gemerkt, damit nur der erste Strich eine neue Datei anmeldet.
-            left.ref = try await Self.identify(left.place, with: store)
-            leftTargets[generation] = left
+            // Gemerkt, damit nur die erste Annotation eine neue Datei anmeldet.
+            let identified = try await Self.identify(left.place, with: store)
+            left.ref = leftTargets[generation]?.ref ?? identified
+            leftTargets[generation]?.ref = left.ref
         }
         guard let ref = left.ref, ref.state == .document || ref.state == .unknown else { return nil }
         return (store, ref, left.document)
